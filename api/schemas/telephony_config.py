@@ -25,6 +25,9 @@ from api.services.telephony.providers.exotel.config import (
 from api.services.telephony.providers.plivo.config import (
     PlivoConfigurationRequest,
 )
+from api.services.telephony.providers.pulse.config import (
+    PulseConfigurationRequest,
+)
 from api.services.telephony.providers.telnyx.config import (
     TelnyxConfigurationRequest,
 )
@@ -54,6 +57,7 @@ TelephonyConfigRequest = Annotated[
         CloudonixConfigurationRequest,
         ExotelConfigurationRequest,
         PlivoConfigurationRequest,
+        PulseConfigurationRequest,
         TelnyxConfigurationRequest,
         TwilioConfigurationRequest,
         VobizConfigurationRequest,
@@ -196,6 +200,7 @@ __all__ = [
     "CloudonixConfigurationRequest",
     "ExotelConfigurationRequest",
     "PlivoConfigurationRequest",
+    "PulseConfigurationRequest",
     "TelephonyConfigRequest",
     "TrunkCreateRequest",
     "TrunkListResponse",

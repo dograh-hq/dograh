@@ -11,6 +11,7 @@ from api.services.telephony.providers import (  # noqa: F401  -- import for side
     cloudonix,
     exotel,
     plivo,
+    pulse,
     telnyx,
     twilio,
     vobiz,

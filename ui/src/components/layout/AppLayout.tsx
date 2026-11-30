@@ -104,8 +104,10 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   // Always render SidebarProvider to keep the component tree shape consistent
   // across route changes (avoids React hooks ordering violations during navigation).
+  // Start collapsed (icon rail) on each fresh load; expanding persists within the
+  // session (the provider lives in the root layout) but resets on a hard reload.
   return (
-    <SidebarProvider defaultOpen>
+    <SidebarProvider defaultOpen={false}>
       {shouldShowSidebar ? (
         <LeadFormsProvider>
           <NewUserOnboarding />

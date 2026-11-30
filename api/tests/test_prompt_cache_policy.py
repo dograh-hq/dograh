@@ -11,6 +11,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.schemas.prompt_preview import PromptReplayRequest
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.pipecat.prompt_cache import CacheClient
 from api.services.pipecat.service_factory import create_llm_service_from_provider
 from api.services.workflow.final_extraction import _close_llm
 from api.services.workflow.pipecat_engine import PipecatEngine
@@ -27,7 +28,9 @@ async def test_node_setup_automatically_selects_cache_policy(
     monkeypatch, three_node_workflow, provider, mode, disabled
 ):
     monkeypatch.setenv("DOGRAH_PROMPT_CACHE_DISABLED", "1" if disabled else "0")
-    registry = SimpleNamespace(prewarm=Mock())
+    registry = SimpleNamespace(
+        prewarm=Mock(), client_for=Mock(return_value=CacheClient(Mock()))
+    )
     monkeypatch.setattr(
         "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",
         lambda: registry,

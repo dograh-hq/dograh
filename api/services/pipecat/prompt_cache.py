@@ -16,6 +16,7 @@ import os
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,6 +32,11 @@ from api.constants import is_prompt_cache_disabled as cache_disabled
 TTL_SECONDS = 3600
 EXPIRY_MARGIN_SECONDS = 30
 INFERENCE_PREPARE_TIMEOUT_SECONDS = 2
+ENSURE_TIMEOUT_SECONDS = 25
+MAX_CACHE_CLIENTS = 32
+# Work that took a client before it was evicted, including one queued
+# recreate, ends within two ensure timeouts; close the client only after that.
+RETIRE_AFTER_SECONDS = 2 * ENSURE_TIMEOUT_SECONDS + 5
 _counter = metrics.get_meter(__name__).create_counter("dograh.prompt_cache.operations")
 _RELEASE = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0"
 _INVALIDATE = """
@@ -110,6 +116,21 @@ class CacheEntry:
         return self.expires > time.time() + EXPIRY_MARGIN_SECONDS
 
 
+@dataclass(frozen=True)
+class CacheClient:
+    """A provider client the registry owns, and the credentials it signs with."""
+
+    client: Any
+    credentials: Any = None
+
+
+async def _close_client(client: Any) -> None:
+    try:
+        await client.aio.aclose()
+    except Exception:
+        pass
+
+
 def rejected_cached_content(error: Exception) -> bool:
     code = getattr(error, "code", None)
     message = str(getattr(error, "message", error)).lower()
@@ -129,7 +150,37 @@ class PromptCacheRegistry:
         self.redis = redis
         self.local: OrderedDict[str, tuple[CacheEntry, float]] = OrderedDict()
         self.tasks: dict[str, asyncio.Task] = {}
+        self.clients: OrderedDict[str, CacheClient] = OrderedDict()
+        self._retiring: set[asyncio.Task] = set()
         self._closed = False
+
+    def client_for(self, scope: str, create: Callable[[], CacheClient]) -> CacheClient:
+        """This worker's cache-management client for one provider connection.
+
+        Cache work is shared by every call on a node and outlives the call that
+        starts it, so it must not borrow a call's client: Pipecat closes that
+        client when the call ends, failing any create or refresh in flight and
+        backing the cache off for a minute.
+        """
+        found = self.clients.get(scope)
+        if found is None:
+            found = self.clients[scope] = create()
+            while len(self.clients) > MAX_CACHE_CLIENTS:
+                _, evicted = self.clients.popitem(last=False)
+                self._retire(evicted)
+        self.clients.move_to_end(scope)
+        return found
+
+    def _retire(self, evicted: CacheClient) -> None:
+        async def close_when_idle():
+            try:
+                await asyncio.sleep(RETIRE_AFTER_SECONDS)
+            finally:
+                await _close_client(evicted.client)
+
+        task = asyncio.create_task(close_when_idle())
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
 
     def _remember(self, key: str, entry: CacheEntry) -> None:
         self.local[key] = (entry, time.monotonic() + 5)
@@ -212,10 +263,8 @@ class PromptCacheRegistry:
     async def prepare_inference(
         self, spec: CacheSpec, client, *, credentials=None
     ) -> CacheEntry | None:
-        """Bound cache preparation to two seconds and the inference client's lifetime.
+        """Wait at most two seconds for cache work before inline inference.
 
-        Unlike streaming clients, completion clients close after one request.
-        Do not leave background cache work using a client that is about to close.
         Redis leases still serialize creation/refresh across concurrent callers.
         """
         try:
@@ -229,7 +278,7 @@ class PromptCacheRegistry:
         key, lease = spec.key, uuid.uuid4().hex
         locked = False
         try:
-            async with asyncio.timeout(25):
+            async with asyncio.timeout(ENSURE_TIMEOUT_SECONDS):
                 if cache_disabled() or await self.redis.exists(
                     key + ":backoff", spec.model_key
                 ):
@@ -371,10 +420,12 @@ class PromptCacheRegistry:
 
     async def close(self) -> None:
         self._closed = True
-        tasks = list(self.tasks.values())
+        tasks = [*self.tasks.values(), *self._retiring]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        clients, self.clients = list(self.clients.values()), OrderedDict()
+        await asyncio.gather(*(_close_client(cache.client) for cache in clients))
         await self.redis.aclose()
 
 

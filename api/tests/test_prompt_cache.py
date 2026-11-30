@@ -15,7 +15,9 @@ from google.genai.types import (
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.google.llm import GoogleLLMSettings
 
+from api.services.pipecat import prompt_cache
 from api.services.pipecat.prompt_cache import (
+    CacheClient,
     CacheEntry,
     CacheSpec,
     PromptCacheRegistry,
@@ -89,6 +91,7 @@ def service(monkeypatch, *, cached=True):
         ),
         prewarm=Mock(),
         invalidate=AsyncMock(),
+        client_for=Mock(return_value=CacheClient(SimpleNamespace(name="registry"))),
     )
     monkeypatch.setattr(
         "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",
@@ -348,7 +351,8 @@ async def test_fallback_models_prewarm_independent_keys(monkeypatch):
     from api.services.pipecat.service_factory import create_llm_service
     from api.tests.test_llm_fallback_configuration import configuration
 
-    registry = SimpleNamespace(prewarm=Mock())
+    registry = PromptCacheRegistry(SimpleNamespace(aclose=AsyncMock()))
+    registry.prewarm = Mock()
     monkeypatch.setattr(
         "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",
         lambda: registry,
@@ -374,8 +378,13 @@ async def test_fallback_models_prewarm_independent_keys(monkeypatch):
         primary, backup = [call.args[0] for call in registry.prewarm.call_args_list]
         assert primary.model != backup.model
         assert primary.key != backup.key and primary.scope != backup.scope
+        primary_client, backup_client = [
+            call.args[1] for call in registry.prewarm.call_args_list
+        ]
+        assert primary_client is not backup_client
     finally:
         await llm.cleanup()
+        await registry.close()
 
 
 @pytest.mark.asyncio
@@ -416,3 +425,58 @@ async def test_prewarm_single_flight_and_sliding_refresh():
     }
     await registry._ensure(spec(), client)
     caches.update.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cache_work_uses_the_registry_client_not_the_calls(monkeypatch):
+    llm, registry = service(monkeypatch)
+    llm._client.aio.models.generate_content_stream.return_value = chunks()
+    stream = await llm._stream_content(LLMContext([{"role": "user", "content": "hi"}]))
+    assert len([chunk async for chunk in stream]) == 1
+    owned = registry.client_for.return_value.client
+    assert registry.client_for.call_args.args[0] == "google-api-key-digest"
+    assert registry.prewarm.call_args.args[1] is owned
+    assert owned is not llm._client
+
+
+def closable():
+    return CacheClient(SimpleNamespace(aio=SimpleNamespace(aclose=AsyncMock())))
+
+
+@pytest.mark.asyncio
+async def test_ending_a_call_leaves_the_cache_client_open():
+    registry = PromptCacheRegistry(SimpleNamespace(aclose=AsyncMock()))
+    first, second = (DograhGoogleLLMService(api_key="test") for _ in range(2))
+    for llm in (first, second):
+        llm.prompt_cache_scope = "google-api-key-digest"
+    calls_client = first._client
+    cache = first._prompt_cache_client(registry)
+    assert cache.client is not calls_client and first._client is calls_client
+    assert second._prompt_cache_client(registry) is cache
+    cache.client.aio.aclose = AsyncMock()
+    await first.cleanup()
+    await second.cleanup()
+    assert first._client is None
+    cache.client.aio.aclose.assert_not_awaited()
+    await registry.close()
+    cache.client.aio.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_evicted_cache_client_closes_only_after_its_work_drains(monkeypatch):
+    monkeypatch.setattr(prompt_cache, "MAX_CACHE_CLIENTS", 2)
+    monkeypatch.setattr(prompt_cache, "RETIRE_AFTER_SECONDS", 0.05)
+    registry = PromptCacheRegistry(SimpleNamespace(aclose=AsyncMock()))
+    a, b, c = closable(), closable(), closable()
+    assert registry.client_for("a", lambda: a) is a
+    assert registry.client_for("b", lambda: b) is b
+    assert registry.client_for("a", Mock(side_effect=AssertionError)) is a
+    assert registry.client_for("c", lambda: c) is c
+    assert list(registry.clients) == ["a", "c"]
+    retiring = list(registry._retiring)
+    b.client.aio.aclose.assert_not_awaited()
+    await asyncio.gather(*retiring)
+    b.client.aio.aclose.assert_awaited_once()
+    await registry.close()
+    for kept in (a, c):
+        kept.client.aio.aclose.assert_awaited_once()

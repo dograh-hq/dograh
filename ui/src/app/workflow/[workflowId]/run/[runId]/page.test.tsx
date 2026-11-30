@@ -8,12 +8,14 @@ import WorkflowRunPage from './page';
 
 const mocks = vi.hoisted(() => ({
     auth: { isAuthenticated: true, loading: false },
+    params: { workflowId: '12', runId: '34' },
     toolResults: [] as unknown[],
     events: [] as RealtimeFeedbackEvent[],
     getRun: vi.fn(),
+    getWorkflow: vi.fn(),
 }));
 
-vi.mock('next/navigation', () => ({ useParams: () => ({ workflowId: '12', runId: '34' }) }));
+vi.mock('next/navigation', () => ({ useParams: () => mocks.params }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => mocks.auth }));
 vi.mock('posthog-js', () => ({ default: { capture: vi.fn() } }));
 vi.mock('@/hooks/useOrganizationTimezone', () => ({ useOrganizationTimezone: () => 'UTC' }));
@@ -31,13 +33,15 @@ vi.mock('@/lib/files', () => ({
     downloadFile: vi.fn(),
 }));
 vi.mock('@/client/sdk.gen', () => ({
-    getWorkflowApiV1WorkflowFetchWorkflowIdGet: async () => ({ data: { name: 'Test agent' } }),
+    getWorkflowApiV1WorkflowFetchWorkflowIdGet: mocks.getWorkflow,
     getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet: mocks.getRun,
 }));
 
 beforeEach(() => {
+    mocks.params.runId = '34';
     mocks.toolResults = [];
     mocks.events = [];
+    mocks.getWorkflow.mockReset().mockResolvedValue({ data: { name: 'Test agent' } });
     mocks.getRun.mockReset().mockImplementation(async () => ({
         data: {
             is_completed: true,
@@ -78,7 +82,12 @@ it.each(['server error', 'rejected request'])('lets a user retry a %s loading a 
     expect(mocks.getRun).toHaveBeenCalledTimes(2);
 });
 
-it('distinguishes a missing run from a run that has not completed', async () => {
+it.each(['available', 'rejected', 'pending'])('shows a missing run when workflow metadata is %s', async (metadata) => {
+    if (metadata === 'rejected') {
+        mocks.getWorkflow.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    } else if (metadata === 'pending') {
+        mocks.getWorkflow.mockReturnValueOnce(new Promise(() => {}));
+    }
     mocks.getRun.mockResolvedValueOnce({
         error: { detail: 'Workflow run not found' },
         response: new Response(null, { status: 404 }),
@@ -87,6 +96,42 @@ it('distinguishes a missing run from a run that has not completed', async () => 
 
     expect((await screen.findByRole('alert')).textContent).toContain('Workflow run not found');
     expect(screen.getByRole('link', { name: 'Back to Runs' }).getAttribute('href')).toBe('/workflow/12/runs');
+    expect(screen.queryByText('Run Details Unavailable')).toBeNull();
+});
+
+it('shows run details when workflow metadata fails to load', async () => {
+    mocks.getWorkflow.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<WorkflowRunPage />);
+
+    await screen.findByText('Run Metrics');
+    expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('aborts the previous request on navigation and keeps the current run visible', async () => {
+    let resolvePreviousRun!: (response: { data: { mode: string; is_completed: boolean } }) => void;
+    mocks.getRun.mockReturnValueOnce(new Promise((resolve) => {
+        resolvePreviousRun = resolve;
+    }));
+
+    const { rerender } = render(<WorkflowRunPage />);
+    expect(mocks.getRun).toHaveBeenCalledTimes(1);
+    const [previousRequest] = mocks.getRun.mock.calls[0];
+    expect(previousRequest.path.run_id).toBe(34);
+    expect(previousRequest.signal.aborted).toBe(false);
+
+    mocks.params.runId = '35';
+    rerender(<WorkflowRunPage />);
+    await screen.findByText('Run Metrics');
+    expect(mocks.getRun).toHaveBeenCalledTimes(2);
+    const [currentRequest] = mocks.getRun.mock.calls[1];
+    expect(currentRequest.path.run_id).toBe(35);
+    expect(previousRequest.signal.aborted).toBe(true);
+    expect(currentRequest.signal.aborted).toBe(false);
+
+    await act(async () => {
+        resolvePreviousRun({ data: { mode: 'twilio', is_completed: false } });
+    });
+    expect(screen.getByText('Run Metrics')).toBeTruthy();
     expect(screen.queryByText('Run Details Unavailable')).toBeNull();
 });
 

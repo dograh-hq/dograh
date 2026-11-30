@@ -760,21 +760,14 @@ export default function WorkflowRunPage() {
             const runId = Number(params.runId);
 
             try {
-                const [runResponse, workflowResponse] = await Promise.all([
-                    getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet({
-                        path: {
-                            workflow_id: workflowId,
-                            run_id: runId,
-                        },
-                        signal: controller.signal,
-                    }),
-                    getWorkflowApiV1WorkflowFetchWorkflowIdGet({
-                        path: {
-                            workflow_id: workflowId,
-                        },
-                        signal: controller.signal,
-                    }),
-                ]);
+                const workflowResponsePromise = getWorkflowApiV1WorkflowFetchWorkflowIdGet({
+                    path: { workflow_id: workflowId },
+                    signal: controller.signal,
+                }).catch(() => undefined);
+                const runResponse = await getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet({
+                    path: { workflow_id: workflowId, run_id: runId },
+                    signal: controller.signal,
+                });
 
                 if (controller.signal.aborted) return;
                 if (!runResponse.data) {
@@ -782,7 +775,10 @@ export default function WorkflowRunPage() {
                     return;
                 }
 
-                setWorkflowName(workflowResponse.data?.name ?? null);
+                const workflowResponse = await workflowResponsePromise;
+                if (controller.signal.aborted) return;
+
+                setWorkflowName(workflowResponse?.data?.name ?? null);
                 const runData = {
                     mode: runResponse.data?.mode ?? '',
                     created_at: runResponse.data?.created_at ?? null,
@@ -799,8 +795,8 @@ export default function WorkflowRunPage() {
                 };
                 setWorkflowRun(runData);
                 posthog.capture(PostHogEvent.WORKFLOW_RUN_DETAILS_VIEWED, {
-                    workflow_uuid: workflowResponse.data?.workflow_uuid ?? null,
-                    workflow_name: workflowResponse.data?.name ?? null,
+                    workflow_uuid: workflowResponse?.data?.workflow_uuid ?? null,
+                    workflow_name: workflowResponse?.data?.name ?? null,
                     is_completed: runData.is_completed,
                     has_recording: !!runData.recording_url,
                     has_split_recordings: !!runData.user_recording_url && !!runData.bot_recording_url,

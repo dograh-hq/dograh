@@ -91,7 +91,6 @@ def service(monkeypatch, *, cached=True):
         ),
         prewarm=Mock(),
         invalidate=AsyncMock(),
-        client_for=Mock(return_value=CacheClient(SimpleNamespace(name="registry"))),
     )
     monkeypatch.setattr(
         "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",
@@ -351,8 +350,7 @@ async def test_fallback_models_prewarm_independent_keys(monkeypatch):
     from api.services.pipecat.service_factory import create_llm_service
     from api.tests.test_llm_fallback_configuration import configuration
 
-    registry = PromptCacheRegistry(SimpleNamespace(aclose=AsyncMock()))
-    registry.prewarm = Mock()
+    registry = SimpleNamespace(prewarm=Mock())
     monkeypatch.setattr(
         "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",
         lambda: registry,
@@ -378,13 +376,8 @@ async def test_fallback_models_prewarm_independent_keys(monkeypatch):
         primary, backup = [call.args[0] for call in registry.prewarm.call_args_list]
         assert primary.model != backup.model
         assert primary.key != backup.key and primary.scope != backup.scope
-        primary_client, backup_client = [
-            call.args[1] for call in registry.prewarm.call_args_list
-        ]
-        assert primary_client is not backup_client
     finally:
         await llm.cleanup()
-        await registry.close()
 
 
 @pytest.mark.asyncio
@@ -413,7 +406,7 @@ async def test_prewarm_single_flight_and_sliding_refresh():
     registry = PromptCacheRegistry(redis)
     client = SimpleNamespace(aio=SimpleNamespace(caches=caches))
     for _ in range(60):
-        registry.prewarm(spec(), client)
+        registry.prewarm(spec(), lambda: CacheClient(client))
     await asyncio.gather(*registry.tasks.values())
     caches.create.assert_awaited_once()
     assert (await registry.lookup(spec())).tokens == 6000
@@ -427,16 +420,95 @@ async def test_prewarm_single_flight_and_sliding_refresh():
     caches.update.assert_awaited_once()
 
 
+def fake_redis():
+    return SimpleNamespace(
+        exists=AsyncMock(return_value=0),
+        hgetall=AsyncMock(return_value={}),
+        set=AsyncMock(return_value=True),
+        eval=AsyncMock(return_value=1),
+        aclose=AsyncMock(),
+    )
+
+
 @pytest.mark.asyncio
-async def test_cache_work_uses_the_registry_client_not_the_calls(monkeypatch):
-    llm, registry = service(monkeypatch)
-    llm._client.aio.models.generate_content_stream.return_value = chunks()
-    stream = await llm._stream_content(LLMContext([{"role": "user", "content": "hi"}]))
-    assert len([chunk async for chunk in stream]) == 1
-    owned = registry.client_for.return_value.client
-    assert registry.client_for.call_args.args[0] == "google-api-key-digest"
-    assert registry.prewarm.call_args.args[1] is owned
-    assert owned is not llm._client
+async def test_cache_creation_outlives_the_call_that_started_it(monkeypatch):
+    from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+
+    monkeypatch.setenv("DOGRAH_PROMPT_CACHE_DISABLED", "0")
+    creating, resume = asyncio.Event(), asyncio.Event()
+    resource = CachedContent(
+        name="cachedContents/new",
+        expire_time=datetime.now(UTC) + timedelta(hours=1),
+        usage_metadata=CachedContentUsageMetadata(total_token_count=6000),
+    )
+
+    class Client:
+        """Fails like the SDK when used after aclose()."""
+
+        def __init__(self):
+            self.closed = False
+            self.aio = SimpleNamespace(
+                aclose=self.aclose,
+                caches=SimpleNamespace(list=self.list, create=self.create),
+            )
+
+        async def aclose(self):
+            self.closed = True
+
+        async def list(self, **kwargs):
+            async def empty():
+                return
+                yield
+
+            return empty()
+
+        async def create(self, **kwargs):
+            creating.set()
+            await resume.wait()
+            if self.closed:
+                raise RuntimeError(
+                    "Cannot send a request, as the client has been closed"
+                )
+            return resource
+
+    def create_client(self):
+        self._client = Client()
+
+    monkeypatch.setattr(DograhGoogleLLMService, "create_client", create_client)
+    registry = PromptCacheRegistry(fake_redis())
+    monkeypatch.setattr(
+        "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",
+        lambda: registry,
+    )
+    llm = DograhGoogleLLMService(
+        api_key="test",
+        settings=GoogleLLMSettings(model="gemini-3-flash-preview"),
+    )
+    llm.prompt_cache_scope = "google-api-key-digest"
+    llm.configure_prompt_cache(
+        organization_id=1, workflow_id=2, node_id="node", enabled=True
+    )
+    calls_client = llm._client
+    (task,) = llm.prewarm_prompt_cache(
+        node_id="node",
+        system_instruction="Static {{name}}",
+        tools=ToolsSchema(standard_tools=[]),
+    )
+    await creating.wait()
+    await llm.cleanup()
+    resume.set()
+    await task
+    assert calls_client.closed
+    spec = llm.prompt_cache_spec_for_node(
+        node_id="node",
+        system_instruction="Static {{name}}",
+        tools=ToolsSchema(standard_tools=[]),
+    )
+    assert (await registry.lookup(spec)).name == "cachedContents/new"
+    (cache,) = registry.clients.values()
+    assert cache.client is not calls_client and not cache.client.closed
+    await registry.close()
+    assert cache.client.closed
 
 
 def closable():
@@ -444,39 +516,34 @@ def closable():
 
 
 @pytest.mark.asyncio
-async def test_ending_a_call_leaves_the_cache_client_open():
-    registry = PromptCacheRegistry(SimpleNamespace(aclose=AsyncMock()))
-    first, second = (DograhGoogleLLMService(api_key="test") for _ in range(2))
-    for llm in (first, second):
-        llm.prompt_cache_scope = "google-api-key-digest"
-    calls_client = first._client
-    cache = first._prompt_cache_client(registry)
-    assert cache.client is not calls_client and first._client is calls_client
-    assert second._prompt_cache_client(registry) is cache
-    cache.client.aio.aclose = AsyncMock()
-    await first.cleanup()
-    await second.cleanup()
-    assert first._client is None
-    cache.client.aio.aclose.assert_not_awaited()
+async def test_evicted_client_closes_when_its_last_cache_operation_ends(monkeypatch):
+    monkeypatch.setattr(prompt_cache, "MAX_CACHE_CLIENTS", 2)
+    registry = PromptCacheRegistry(fake_redis())
+    a, b, c, d = closable(), closable(), closable(), closable()
+    registry._release(registry._acquire("a", lambda: a))
+    busy = registry._acquire("b", lambda: b)
+    registry._release(registry._acquire("a", Mock(side_effect=AssertionError)))
+    registry._release(registry._acquire("c", lambda: c))
+    assert list(registry.clients) == ["a", "c"]
+    await asyncio.sleep(0)
+    b.client.aio.aclose.assert_not_awaited()
+    registry._release(busy)
+    await asyncio.gather(*registry._closing)
+    b.client.aio.aclose.assert_awaited_once()
+    registry._release(registry._acquire("d", lambda: d))
+    await asyncio.gather(*registry._closing)
+    a.client.aio.aclose.assert_awaited_once()
     await registry.close()
-    cache.client.aio.aclose.assert_awaited_once()
+    for cache in (b, c, d):
+        cache.client.aio.aclose.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_evicted_cache_client_closes_only_after_its_work_drains(monkeypatch):
-    monkeypatch.setattr(prompt_cache, "MAX_CACHE_CLIENTS", 2)
-    monkeypatch.setattr(prompt_cache, "RETIRE_AFTER_SECONDS", 0.05)
-    registry = PromptCacheRegistry(SimpleNamespace(aclose=AsyncMock()))
-    a, b, c = closable(), closable(), closable()
-    assert registry.client_for("a", lambda: a) is a
-    assert registry.client_for("b", lambda: b) is b
-    assert registry.client_for("a", Mock(side_effect=AssertionError)) is a
-    assert registry.client_for("c", lambda: c) is c
-    assert list(registry.clients) == ["a", "c"]
-    retiring = list(registry._retiring)
-    b.client.aio.aclose.assert_not_awaited()
-    await asyncio.gather(*retiring)
-    b.client.aio.aclose.assert_awaited_once()
+async def test_closed_registry_creates_no_clients():
+    registry = PromptCacheRegistry(fake_redis())
     await registry.close()
-    for kept in (a, c):
-        kept.client.aio.aclose.assert_awaited_once()
+    create = Mock()
+    assert registry.prewarm(spec(), create) is None
+    assert await registry.prepare_inference(spec(), create) is None
+    create.assert_not_called()
+    assert not registry.clients

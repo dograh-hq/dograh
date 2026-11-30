@@ -16,6 +16,12 @@ from typing import Any
 
 from loguru import logger
 
+from api.errors.failure import (
+    classify_exception,
+    classify_message,
+    failure_metadata_for_processor,
+    redact_failure_message,
+)
 from api.schemas.llm_fallback import FallbackCondition
 from pipecat.frames.frames import (
     AssistantImageRawFrame,
@@ -80,6 +86,35 @@ class _Race:
 
 _attempt: ContextVar[_Attempt | None] = ContextVar("fallback_attempt", default=None)
 _input_id: ContextVar[int | None] = ContextVar("fallback_input_id", default=None)
+_FAILURE_REASON_CHARS = 300
+
+
+def _describe_failure(error: ErrorFrame | BaseException, service: LLMService) -> str:
+    """Name why an attempt failed: its failure code and the redacted reason.
+
+    When another attempt wins, the failed attempt's error never leaves this
+    processor, so the race summary is the only record of it.
+    """
+    try:
+        metadata = failure_metadata_for_processor(service)
+        owner = {
+            "source": metadata.source,
+            "provider": metadata.provider,
+            "error_owner": metadata.error_owner,
+        }
+        exception = error.exception if isinstance(error, ErrorFrame) else error
+        failure = (
+            classify_exception(exception, **owner)
+            if exception is not None
+            else classify_message(error.error, **owner)
+        )
+        code, reason = failure.code, failure.internal_message
+    except Exception:  # noqa: BLE001 - diagnostics must never break arbitration
+        code = "unclassified"
+        reason = redact_failure_message(getattr(error, "error", error))
+    if len(reason) > _FAILURE_REASON_CHARS:
+        reason = reason[:_FAILURE_REASON_CHARS] + "…"
+    return f"{code}: {reason}"
 
 
 class FallbackLLMProcessor(LLMService):
@@ -210,6 +245,7 @@ class FallbackLLMProcessor(LLMService):
             if index:
                 self._fallback_metrics["started"] += 1
 
+        winner = None
         launch(0)
         try:
             while True:
@@ -224,6 +260,7 @@ class FallbackLLMProcessor(LLMService):
                         else:
                             if index:
                                 self._fallback_metrics["won"] += 1
+                            winner = index
                             return result
                 error_index = self._routes.get("error")
                 if errors and error_index is not None and error_index not in tasks:
@@ -261,6 +298,27 @@ class FallbackLLMProcessor(LLMService):
                     await asyncio.shield(cleanup)
                 except asyncio.CancelledError:
                     cancelled = True
+            if len(tasks) > 1:
+                logger.info(
+                    "LLM fallback (inference): winner={}, attempts={}",
+                    winner,
+                    [
+                        {
+                            "index": index,
+                            "failed": index in errors,
+                            **(
+                                {
+                                    "error": _describe_failure(
+                                        errors[index], self._services[index]
+                                    )
+                                }
+                                if index in errors
+                                else {}
+                            ),
+                        }
+                        for index in tasks
+                    ],
+                )
             if cancelled:
                 raise asyncio.CancelledError
 
@@ -554,6 +612,15 @@ class FallbackLLMProcessor(LLMService):
                             "first_output": a.first_output,
                             "failed": a.error is not None and not a.cancelled,
                             "cancelled": a.cancelled,
+                            **(
+                                {
+                                    "error": _describe_failure(
+                                        a.error, self._services[a.index]
+                                    )
+                                }
+                                if a.error is not None and not a.cancelled
+                                else {}
+                            ),
                         }
                         for a in race.attempts
                     ],

@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from typing import Dict
 
 from loguru import logger
@@ -19,8 +18,7 @@ async def sync_campaign_source(ctx: Dict, campaign_id: int) -> None:
     - Fetches data via the appropriate sync service
     - Creates queued_run entries with unique source_uuid
     - Updates campaign total_rows
-    - Transitions campaign state to 'running' on success
-    - Enqueues process_campaign_batch tasks
+    - Records successful sync and starts dispatch only if the campaign is running
     """
     logger.info(f"Starting source sync for campaign {campaign_id}")
 
@@ -36,25 +34,15 @@ async def sync_campaign_source(ctx: Dict, campaign_id: int) -> None:
         # Sync source data
         rows_synced = await sync_service.sync_source_data(campaign_id)
 
-        if rows_synced == 0:
-            # No data to process
-            await db_client.update_campaign(
-                campaign_id=campaign_id,
-                state="completed",
-                completed_at=datetime.now(UTC),
-                source_sync_status="completed",
-                source_last_synced_at=datetime.now(UTC),
-            )
-            logger.info(f"Campaign {campaign_id} completed with no data to process")
-            return
-
-        # Update campaign state to running
-        await db_client.update_campaign(
-            campaign_id=campaign_id,
-            state="running",
-            source_sync_status="completed",
-            source_last_synced_at=datetime.now(UTC),
+        campaign_state = await db_client.finish_campaign_source_sync(
+            campaign_id, campaign.organization_id, rows_synced
         )
+        if campaign_state != "running":
+            logger.info(
+                f"Campaign {campaign_id} source sync completed with "
+                f"{rows_synced} rows and state {campaign_state}"
+            )
+            return
 
         # Publish sync completed event - orchestrator will schedule first batch
         publisher = await get_campaign_event_publisher()

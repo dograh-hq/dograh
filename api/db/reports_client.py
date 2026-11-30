@@ -36,23 +36,10 @@ class ReportsClient(BaseDBClient):
                     WorkflowRunModel.id,
                     WorkflowRunModel.workflow_id,
                     WorkflowRunModel.created_at,
-                    # Extract only specific fields from JSON columns
-                    # Use TRIM and REPLACE to remove any quotes from JSON values
                     func.coalesce(
-                        func.replace(
-                            func.replace(
-                                func.cast(
-                                    WorkflowRunModel.gathered_context[
-                                        "mapped_call_disposition"
-                                    ],
-                                    String,
-                                ),
-                                '"',
-                                "",
-                            ),
-                            "'",
-                            "",
-                        ),
+                        WorkflowRunModel.gathered_context[
+                            "mapped_call_disposition"
+                        ].as_string(),
                         "UNKNOWN",
                     ).label("disposition"),
                     func.coalesce(

@@ -169,7 +169,7 @@ export default function ReportsPage() {
         // Create CSV content
         const csvContent = [
           headers.join(','),
-          ...rows.map((row: string[]) => row.map((cell: string) => `"${cell}"`).join(','))
+          ...rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(','))
         ].join('\n');
 
         // Create blob and download

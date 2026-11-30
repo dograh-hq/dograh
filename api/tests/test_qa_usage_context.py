@@ -3,32 +3,31 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from api.services.pipecat.realtime_feedback_events import (
+    build_bot_text_event,
+    stamp_realtime_feedback_event,
+)
 from api.services.workflow.qa import analysis, node_summary
 
 
 @pytest.mark.asyncio
 async def test_per_node_qa_uses_centralized_qa_llm_service():
     qa_data = SimpleNamespace(qa_system_prompt="Review the call")
+    event = stamp_realtime_feedback_event(
+        build_bot_text_event(text="hello"),
+        timestamp="2026-01-01T12:00:00+00:00",
+        turn=0,
+        node_id="start",
+        node_name="Start",
+    )
     workflow_run = SimpleNamespace(
-        logs={"realtime_feedback_events": [{"type": "transcript"}]},
+        logs={"realtime_feedback_events": [event]},
         initial_context={},
     )
     llm = object()
     qa_llm_factory = AsyncMock(return_value=(llm, "default"))
 
     with (
-        patch.object(
-            analysis,
-            "split_events_by_node",
-            return_value=[("start", "Start", [{"type": "transcript"}])],
-        ),
-        patch.object(
-            analysis,
-            "build_conversation_structure",
-            return_value=[{"role": "user", "content": "hello"}],
-        ),
-        patch.object(analysis, "format_transcript", return_value="user: hello"),
-        patch.object(analysis, "compute_call_metrics", return_value={}),
         patch.object(
             analysis,
             "create_qa_llm_service",

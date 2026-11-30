@@ -182,7 +182,7 @@ async def run_per_node_qa_analysis(
     for event_index, event in enumerate(rtf_events):
         first_event_by_node.setdefault(event.get("node_id"), event_index)
 
-    for idx, (node_id, node_name, node_events) in enumerate(node_splits):
+    for node_id, node_name, node_events in node_splits:
         # Build this node's conversation and transcript
         node_conversation = build_conversation_structure(node_events)
         node_transcript = format_transcript(node_conversation)
@@ -195,10 +195,11 @@ async def run_per_node_qa_analysis(
         # Get node summary
         node_summary = get_node_summary_text(node_summaries, node_id)
 
-        # A grouped node can contain a later visit, so use the original event order.
+        # Use the original timeline, including earlier nodes that only called tools.
         previous_conversation_summary = ""
-        if idx > 0:
-            prior_events = rtf_events[: first_event_by_node[node_id]]
+        first_event_index = first_event_by_node[node_id]
+        if first_event_index > 0:
+            prior_events = rtf_events[:first_event_index]
             prior_transcript = format_transcript(
                 build_conversation_structure(prior_events)
             )

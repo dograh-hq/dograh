@@ -707,11 +707,18 @@ class CampaignClient(BaseDBClient):
         - All inserts/updates happen in a single transaction.
         """
         async with self.async_session() as session:
-            parent_meta = dict(parent_campaign.orchestrator_metadata or {})
+            # The route's detached parent can predate another redial request.
+            parent_row = await session.scalar(
+                select(CampaignModel)
+                .where(CampaignModel.id == parent_campaign.id)
+                .with_for_update()
+            )
+            if parent_row is None:
+                raise ValueError(f"Campaign {parent_campaign.id} not found")
+
+            parent_meta = dict(parent_row.orchestrator_metadata or {})
             if parent_meta.get("redialed_campaign_id"):
-                raise ValueError(
-                    f"Campaign {parent_campaign.id} has already been redialed"
-                )
+                raise ValueError(f"Campaign {parent_row.id} has already been redialed")
 
             child_meta = {
                 k: v
@@ -724,23 +731,23 @@ class CampaignClient(BaseDBClient):
                     "traffic_split",
                 )
             }
-            child_meta["parent_campaign_id"] = parent_campaign.id
+            child_meta["parent_campaign_id"] = parent_row.id
 
             child = CampaignModel(
                 name=new_name,
-                workflow_id=parent_campaign.workflow_id,
-                source_type=parent_campaign.source_type,
-                source_id=parent_campaign.source_id,
-                telephony_configuration_id=parent_campaign.telephony_configuration_id,
-                created_by=parent_campaign.created_by,
-                organization_id=parent_campaign.organization_id,
+                workflow_id=parent_row.workflow_id,
+                source_type=parent_row.source_type,
+                source_id=parent_row.source_id,
+                telephony_configuration_id=parent_row.telephony_configuration_id,
+                created_by=parent_row.created_by,
+                organization_id=parent_row.organization_id,
                 retry_config=(
                     retry_config
                     if retry_config
                     else CampaignModel.retry_config.default.arg
                 ),
                 orchestrator_metadata=child_meta,
-                rate_limit_per_second=parent_campaign.rate_limit_per_second,
+                rate_limit_per_second=parent_row.rate_limit_per_second,
                 total_rows=len(queued_runs_data),
                 source_sync_status="completed",
             )
@@ -752,11 +759,6 @@ class CampaignClient(BaseDBClient):
             session.add_all([QueuedRunModel(**data) for data in queued_runs_data])
 
             parent_meta["redialed_campaign_id"] = child.id
-            parent_stmt = select(CampaignModel).where(
-                CampaignModel.id == parent_campaign.id
-            )
-            parent_result = await session.execute(parent_stmt)
-            parent_row = parent_result.scalar_one()
             parent_row.orchestrator_metadata = parent_meta
             parent_row.updated_at = datetime.now(UTC)
 

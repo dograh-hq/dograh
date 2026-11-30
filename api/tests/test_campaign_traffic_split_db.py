@@ -388,6 +388,42 @@ async def test_redial_copies_split_and_keeps_contact_assignment(data):
 
 
 @pytest.mark.asyncio
+async def test_concurrent_redials_create_only_one_child(data, sessions):
+    parent = await db_client.update_campaign(data.campaign.id, state="completed")
+    recipient = {
+        "campaign_id": 0,
+        "source_uuid": data.row.source_uuid,
+        "context_variables": data.row.context_variables,
+    }
+
+    results = await asyncio.gather(
+        db_client.create_redial_campaign(
+            parent, "first redial", None, [recipient.copy()]
+        ),
+        db_client.create_redial_campaign(
+            parent, "second redial", None, [recipient.copy()]
+        ),
+        return_exceptions=True,
+    )
+    children = [result for result in results if isinstance(result, CampaignModel)]
+    errors = [result for result in results if isinstance(result, ValueError)]
+    assert len(children) == len(errors) == 1, results
+    assert "has already been redialed" in str(errors[0])
+    child = children[0]
+
+    async with sessions() as session:
+        current_parent = await session.get(CampaignModel, parent.id)
+        child_ids = await session.scalars(
+            select(CampaignModel.id).where(
+                CampaignModel.organization_id == data.org.id,
+                CampaignModel.id != parent.id,
+            )
+        )
+        assert child_ids.all() == [child.id]
+        assert current_parent.orchestrator_metadata["redialed_campaign_id"] == child.id
+
+
+@pytest.mark.asyncio
 async def test_definition_ownership_and_draft_checks(data, sessions):
     workflow, definition = data.workflows[0], data.definitions[0]
     assert (

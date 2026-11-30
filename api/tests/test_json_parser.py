@@ -124,6 +124,15 @@ I hope this helps!"""
         input_str = '[Results] From reference [1]: [{"id": 1}, {"id": 2}].'
         assert parse_llm_json(input_str) == [{"id": 1}, {"id": 2}]
 
+    def test_bracketed_prose_before_an_empty_array(self):
+        assert parse_llm_json("[Results] output: []", raise_on_error=True) == []
+
+    def test_bracketed_prose_before_an_array_of_strings(self):
+        assert parse_llm_json('[Results] [confirmed] output: ["tag1", "tag2"]') == [
+            "tag1",
+            "tag2",
+        ]
+
     def test_json_array_in_markdown(self):
         """JSON array in markdown code block is extracted."""
         input_str = """```json

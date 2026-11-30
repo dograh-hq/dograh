@@ -129,7 +129,7 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
 
 
 def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:
-    """Extract a JSON array, skipping earlier bracketed prose when looking for an enclosing span."""
+    """Extract the first valid JSON array, optionally requiring it to enclose an index."""
     start = content.find("[")
     if start == -1:
         return None
@@ -169,6 +169,7 @@ def _extract_json_array(content: str, *, encloses: int | None = None) -> list | 
             depth -= 1
             if depth == 0 and (encloses is None or encloses < i):
                 parsed = _try_parse_json(content[start : i + 1])
-                return parsed if isinstance(parsed, list) else None
+                if isinstance(parsed, list):
+                    return parsed
 
     return None

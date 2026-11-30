@@ -15,7 +15,7 @@ def parse_llm_json(
     Handles the following common LLM mistakes:
     1. JSON wrapped in markdown code blocks (```json ... ``` or ``` ... ```)
     2. Extra whitespace or newlines around JSON
-    3. Text before/after the JSON object
+    3. Text before/after the JSON object or array
 
     Args:
         raw_content: The raw string output from the LLM.
@@ -51,12 +51,18 @@ def parse_llm_json(
         if parsed is not None:
             return parsed
 
-    # Attempt 3: Find JSON object by matching braces
+    # An object inside a valid array is an element of the response.
+    object_start = content.find("{")
+    array_start = content.find("[")
+    if 0 <= array_start < object_start:
+        parsed = _extract_json_array(content, encloses=object_start)
+        if parsed is not None:
+            return parsed
+
     parsed = _extract_json_object(content)
     if parsed is not None:
         return parsed
 
-    # Attempt 4: Find JSON array by matching brackets
     parsed = _extract_json_array(content)
     if parsed is not None:
         return parsed
@@ -122,8 +128,8 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
     return _try_parse_json(json_str)
 
 
-def _extract_json_array(content: str) -> list | None:
-    """Extract a JSON array from text by finding matching brackets."""
+def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:
+    """Extract a JSON array from text, optionally requiring it to cover an index."""
     # Find the first opening bracket
     start = content.find("[")
     if start == -1:
@@ -159,7 +165,7 @@ def _extract_json_array(content: str) -> list | None:
                 end = i
                 break
 
-    if end == -1:
+    if end == -1 or (encloses is not None and not start < encloses < end):
         return None
 
     json_str = content[start : end + 1]

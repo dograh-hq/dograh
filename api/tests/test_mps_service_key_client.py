@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from api.errors.failure import ErrorType
-from api.errors.mps import MPSUnavailableError
+from api.errors.mps import MPSRequestRejectedError, MPSUnavailableError
 from api.services import mps_service_key_client as mps_client_module
 from api.services.mps_service_key_client import MPSServiceKeyClient
 
@@ -313,6 +313,71 @@ async def test_ensure_cloudonix_domain_uses_owner_scope_headers(
         (
             f"{client.base_url}/api/v1/cloudonix/domains/self",
             expected_headers,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "status_code"),
+    [
+        (
+            {
+                "provisioning_id": "p-1",
+                "auth_id": "SA123",
+                "auth_token": "sub-token",
+                "status": "ready",
+            },
+            200,
+        ),
+        # A 200 without the subaccount's credentials is as unusable as an error.
+        ({"provisioning_id": "p-1", "auth_id": "SA123"}, 200),
+        ({"detail": "Plivo is not configured for this deployment"}, 503),
+    ],
+)
+async def test_ensure_plivo_subaccount_shares_the_managed_provisioning_contract(
+    monkeypatch, payload, status_code
+):
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def put(self, url, headers):
+            calls.append((url, headers))
+            return _Response(status_code, payload)
+
+    monkeypatch.setattr(mps_client_module.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(mps_client_module, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(mps_client_module, "DOGRAH_MPS_SECRET_KEY", "dograh-mps-secret")
+    client = MPSServiceKeyClient()
+    client._stack_team_ids[42] = TEAM_ID
+
+    if status_code == 200 and "auth_token" in payload:
+        result = await client.ensure_plivo_subaccount(
+            organization_id=42, created_by="u"
+        )
+        assert result == payload
+    else:
+        with pytest.raises(MPSUnavailableError):
+            await client.ensure_plivo_subaccount(organization_id=42, created_by="u")
+
+    assert calls == [
+        (
+            f"{client.base_url}/api/v1/plivo/subaccounts/self",
+            {
+                "Content-Type": "application/json",
+                "X-Secret-Key": "dograh-mps-secret",
+                "X-Stack-Team-Id": TEAM_ID,
+                "X-Created-By": "u",
+            },
         )
     ]
 
@@ -1104,3 +1169,114 @@ async def test_report_platform_usage_sends_duration_without_correlation(monkeypa
             },
         )
     ]
+
+
+def _managed_numbers_client(monkeypatch, response):
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def request(self, method, url, headers, params=None, json=None):
+            calls.append(
+                {
+                    "method": method,
+                    "url": url,
+                    "headers": headers,
+                    "params": params,
+                    "json": json,
+                    "timeout": self.timeout,
+                }
+            )
+            return response
+
+    monkeypatch.setattr(mps_client_module.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(mps_client_module, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(mps_client_module, "DOGRAH_MPS_SECRET_KEY", "dograh-mps-secret")
+    client = MPSServiceKeyClient()
+    client._stack_team_ids[42] = TEAM_ID
+    return client, calls
+
+
+@pytest.mark.asyncio
+async def test_buy_managed_number_sends_the_tenant_number_key_and_provider_params(
+    monkeypatch,
+):
+    rental = {"rental_id": "r-1", "number": "+14155550100", "status": "active"}
+    client, calls = _managed_numbers_client(monkeypatch, _Response(201, rental))
+
+    result = await client.buy_managed_number(
+        "plivo",
+        organization_id=42,
+        created_by="u",
+        number="+14155550100",
+        idempotency_key="key-123456",
+        params={"app_id": "app-1"},
+    )
+
+    assert result == rental
+    [call] = calls
+    assert call["method"] == "POST"
+    assert call["url"] == f"{client.base_url}/api/v1/plivo/numbers"
+    assert call["headers"]["X-Stack-Team-Id"] == TEAM_ID
+    assert call["json"] == {
+        "number": "+14155550100",
+        "idempotency_key": "key-123456",
+        "app_id": "app-1",
+    }
+    # A buy that times out early leaves the customer looking at an error for
+    # a number that was bought.
+    assert call["timeout"].read >= 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [400, 402, 404, 409])
+async def test_customer_refusals_carry_mps_message(monkeypatch, status_code):
+    detail = {"error": "insufficient_credits", "message": "Add credits to buy."}
+    client, _ = _managed_numbers_client(
+        monkeypatch, _Response(status_code, {"detail": detail})
+    )
+
+    with pytest.raises(MPSRequestRejectedError) as raised:
+        await client.search_managed_numbers(
+            "plivo",
+            organization_id=42,
+            created_by="u",
+            country_iso="US",
+            number_type="local",
+        )
+
+    assert raised.value.status_code == status_code
+    assert raised.value.code == "insufficient_credits"
+    assert raised.value.message == "Add credits to buy."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "why"),
+    [
+        (_Response(401, {"detail": "bad secret"}), "Dograh's auth is Dograh's fault"),
+        (_Response(503, {"detail": {"error": "x", "message": "y"}}), "outage"),
+        (_Response(409, {"detail": "no message"}), "refusal with no message"),
+        (_Response(201, {"rental_id": "r-1"}), "rental missing fields"),
+    ],
+)
+async def test_everything_else_is_an_mps_outage(monkeypatch, response, why):
+    client, _ = _managed_numbers_client(monkeypatch, response)
+
+    with pytest.raises(MPSUnavailableError):
+        await client.buy_managed_number(
+            "plivo",
+            organization_id=42,
+            created_by="u",
+            number="+14155550100",
+            idempotency_key="key-123456",
+            params={},
+        )

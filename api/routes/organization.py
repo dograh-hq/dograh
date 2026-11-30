@@ -1,7 +1,7 @@
 from copy import deepcopy
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
@@ -15,7 +15,10 @@ from api.db.telephony_configuration_client import (
     TelephonyConfigurationConflictError,
     TelephonyConfigurationInUseError,
 )
-from api.db.telephony_phone_number_client import TelephonyPhoneNumberConflictError
+from api.db.telephony_phone_number_client import (
+    PROVIDER_METADATA_KEY,
+    TelephonyPhoneNumberConflictError,
+)
 from api.db.telephony_trunk_client import TelephonyTrunkConflictError
 from api.enums import OrganizationConfigurationKey, PostHogEvent
 from api.errors.failure import ErrorSource, classify_exception, log_failure
@@ -37,8 +40,11 @@ from api.schemas.telephony_config import (
     TrunkUpdateRequest,
 )
 from api.schemas.telephony_phone_number import (
+    AvailablePhoneNumber,
+    AvailablePhoneNumbersResponse,
     PhoneNumberCreateRequest,
     PhoneNumberListResponse,
+    PhoneNumberPurchaseRequest,
     PhoneNumberResponse,
     PhoneNumberSyncResponse,
     PhoneNumberSyncSkipped,
@@ -65,6 +71,7 @@ from api.services.organization_preferences import (
 )
 from api.services.pipecat.tracing_config import normalize_langfuse_host
 from api.services.posthog_tenant import capture_tenant_event
+from api.services.telephony import managed_numbers
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.base import ProviderPhoneNumberLookupError
 from api.services.telephony.factory import (
@@ -846,6 +853,17 @@ async def delete_telephony_configuration(
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
+    # Deleting the configuration would drop the rows that are the only way to
+    # release its rented numbers, and they would keep billing.
+    await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
+    if await managed_numbers.configuration_has_rented_numbers(config_id):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Release the numbers bought on this configuration before deleting it."
+            ),
+        )
+
     try:
         deleted = await db_client.delete_telephony_configuration(
             config_id, user.selected_organization_id
@@ -903,6 +921,7 @@ async def _detail_response(row) -> TelephonyConfigurationDetail:
             for trunk in trunks
         ],
         supports_phone_number_sync=_provider_supports_phone_number_sync(row.provider),
+        can_buy_phone_numbers=managed_numbers.number_purchase_spec(row) is not None,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -1251,6 +1270,76 @@ async def sync_phone_numbers(config_id: int, user: UserModel = Depends(get_user)
     )
 
 
+@router.get(
+    "/telephony-configs/{config_id}/available-phone-numbers",
+    response_model=AvailablePhoneNumbersResponse,
+)
+async def search_available_phone_numbers(
+    config_id: int,
+    country_iso: str = Query(default="US", min_length=2, max_length=2),
+    number_type: str = Query(default="local", max_length=16),
+    pattern: str | None = Query(
+        default=None,
+        pattern=r"^\d{1,10}$",
+        description="Leading digits to match, e.g. an area code such as 415.",
+    ),
+    user: UserModel = Depends(get_user),
+):
+    """Numbers the organization could rent on this managed configuration."""
+    if not user.selected_organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+    cfg = await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
+
+    try:
+        numbers = await managed_numbers.search_numbers(
+            cfg,
+            organization_id=user.selected_organization_id,
+            created_by=user.provider_id,
+            country_iso=country_iso.upper(),
+            number_type=number_type,
+            pattern=pattern,
+        )
+    except managed_numbers.ManagedNumberError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    return AvailablePhoneNumbersResponse(
+        numbers=[AvailablePhoneNumber.model_validate(n) for n in numbers]
+    )
+
+
+@router.post(
+    "/telephony-configs/{config_id}/phone-numbers/purchase",
+    response_model=PhoneNumberResponse,
+)
+async def purchase_phone_number(
+    config_id: int,
+    request: PhoneNumberPurchaseRequest,
+    user: UserModel = Depends(get_user),
+):
+    """Rent a number and add it to this managed configuration.
+
+    MPS charges the organization's credits. Retrying with the same
+    ``idempotency_key`` returns the same number without charging again.
+    """
+    if not user.selected_organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+    cfg = await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
+
+    try:
+        row = await managed_numbers.buy_number(
+            cfg,
+            organization_id=user.selected_organization_id,
+            created_by=user.provider_id,
+            number=request.number,
+            idempotency_key=request.idempotency_key,
+            label=request.label,
+        )
+    except managed_numbers.ManagedNumberError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return _phone_number_to_response(row)
+
+
 @router.post(
     "/telephony-configs/{config_id}/phone-numbers",
     response_model=PhoneNumberResponse,
@@ -1304,7 +1393,13 @@ async def create_phone_number(
             telephony_trunk_id=request.telephony_trunk_id,
             is_active=request.is_active,
             is_default_caller_id=request.is_default_caller_id,
-            extra_metadata=request.extra_metadata,
+            # The provider key is written only by Dograh (provider-reported
+            # details, rentals); an operator cannot supply it.
+            extra_metadata={
+                key: value
+                for key, value in request.extra_metadata.items()
+                if key != PROVIDER_METADATA_KEY
+            },
         )
     except TelephonyPhoneNumberConflictError:
         raise HTTPException(
@@ -1425,11 +1520,25 @@ async def delete_phone_number(
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
-    await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
+    cfg = await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
 
     existing = await db_client.get_phone_number_for_config(phone_number_id, config_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Phone number not found")
+
+    # A rented number goes back first: once its row is gone nothing could
+    # release it, and it would keep billing.
+    released = False
+    if managed_numbers.rental_of(existing):
+        try:
+            released = await managed_numbers.release_number(
+                cfg,
+                existing,
+                organization_id=user.selected_organization_id,
+                created_by=user.provider_id,
+            )
+        except managed_numbers.ManagedNumberError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
 
     provider_sync = await _sync_inbound_for_phone_number(
         config_id,
@@ -1451,7 +1560,7 @@ async def delete_phone_number(
         raise HTTPException(status_code=404, detail="Phone number not found")
 
     return {
-        "message": "Phone number deleted",
+        "message": "Phone number released" if released else "Phone number deleted",
         "provider_sync": provider_sync.model_dump(),
     }
 

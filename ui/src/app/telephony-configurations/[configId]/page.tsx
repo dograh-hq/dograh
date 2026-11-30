@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShoppingCart,
   Star,
   Trash2,
 } from "lucide-react";
@@ -31,8 +32,10 @@ import type {
   TelephonyConfigurationDetail,
 } from "@/client/types.gen";
 import { PageShell } from "@/components/layout/PageShell";
+import { BuyPhoneNumberDialog } from "@/components/telephony/BuyPhoneNumberDialog";
 import { ConfigFormDialog } from "@/components/telephony/ConfigFormDialog";
 import { PhoneNumberDialog } from "@/components/telephony/PhoneNumberDialog";
+import { formatCredits, rentalOf } from "@/components/telephony/rentedPhoneNumber";
 import { SetupChecklistCard } from "@/components/telephony/SetupChecklistCard";
 import { SipConnectivityCard } from "@/components/telephony/SipConnectivityCard";
 import { TrunkCard } from "@/components/telephony/TrunkCard";
@@ -108,6 +111,7 @@ export default function TelephonyConfigurationDetailPage() {
   const [editConfigOpen, setEditConfigOpen] = useState(false);
 
   const [phoneDialogOpen, setPhoneDialogOpen] = useState(false);
+  const [buyDialogOpen, setBuyDialogOpen] = useState(false);
   const [phoneEditTarget, setPhoneEditTarget] = useState<PhoneNumberResponse | null>(
     null,
   );
@@ -270,7 +274,9 @@ export default function TelephonyConfigurationDetailPage() {
         },
       );
       if (res.error) throw new Error(detailFromError(res.error));
-      toast.success("Phone number deleted");
+      toast.success(
+        rentalOf(phoneDeleteTarget) ? "Phone number released" : "Phone number deleted",
+      );
       setPhoneDeleteTarget(null);
       fetchAll();
     } catch (err) {
@@ -387,14 +393,38 @@ export default function TelephonyConfigurationDetailPage() {
             {Object.entries(config.credentials ?? {})
               .filter(([key]) => key !== "external_pbx" || externalPbxIntegrationsEnabled)
               .filter(([key]) => key !== "stasis_app_name" && key !== "webhook_verify_token")
-              .map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-3">
-                  <dt className="text-muted-foreground">{k}</dt>
-                  <dd className="font-mono text-right truncate max-w-[60%]">
-                    {v && typeof v === "object" ? "Configured" : String(v ?? "")}
-                  </dd>
-                </div>
-              ))}
+              .map(([key, value]) => {
+                const isObject = value !== null && typeof value === "object";
+                const displayValue = isObject ? "Configured" : String(value ?? "");
+                // Masked secrets are placeholders, not usable credential values.
+                const canCopy = !isObject && displayValue !== "" && !displayValue.startsWith("*");
+
+                return (
+                  <div key={key} className="flex min-w-0 items-center justify-between gap-3">
+                    <dt className="text-muted-foreground">{key}</dt>
+                    <dd className="flex min-w-0 max-w-[60%] items-center justify-end gap-1 font-mono text-right">
+                      <span className="truncate">{displayValue}</span>
+                      {canCopy && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-6 text-muted-foreground"
+                          title={`Copy ${key}`}
+                          aria-label={`Copy ${key}`}
+                          onClick={() => {
+                            copyTextToClipboard(displayValue)
+                              .then(() => toast.success(`${key} copied`))
+                              .catch(() => toast.error(`Failed to copy ${key}`));
+                          }}
+                        >
+                          <Copy className="size-3" />
+                        </Button>
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
           </dl>
           {stasisAppName && (
             <div className="space-y-1 rounded-md border border-dashed p-3">
@@ -505,7 +535,7 @@ export default function TelephonyConfigurationDetailPage() {
             <CardDescription>
               {config.supports_outbound === false
                 ? "Numbers this configuration answers calls on."
-                : "Numbers used as caller ID for outbound and accepted for inbound matching. SIP URIs and extensions are supported alongside PSTN numbers."}{" "}
+                : "Numbers used as caller ID for outbound and accepted for inbound matching."}{" "}
               <a
                 href="https://docs.dograh.com/integrations/telephony/inbound"
                 target="_blank"
@@ -530,18 +560,26 @@ export default function TelephonyConfigurationDetailPage() {
                 Refresh numbers
               </Button>
             )}
-            <Button size="sm" onClick={() => openPhoneDialog(null)}>
-              <Plus className="h-4 w-4 mr-2" /> Add phone number
-            </Button>
+            {config.can_buy_phone_numbers ? (
+              <Button size="sm" onClick={() => setBuyDialogOpen(true)}>
+                <ShoppingCart className="h-4 w-4 mr-2" /> Buy number
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => openPhoneDialog(null)}>
+                <Plus className="h-4 w-4 mr-2" /> Add phone number
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent>
           {phoneNumbers.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No phone numbers yet.{" "}
-              {config.supports_phone_number_sync
-                ? "Click Refresh numbers to import the numbers on your account, or add one"
-                : "Add one"}{" "}
+              {config.can_buy_phone_numbers
+                ? "Buy one"
+                : config.supports_phone_number_sync
+                  ? "Click Refresh numbers to import the numbers on your account, or add one"
+                  : "Add one"}{" "}
               to start{" "}
               {config.supports_outbound === false
                 ? "receiving"
@@ -600,6 +638,12 @@ export default function TelephonyConfigurationDetailPage() {
                         {n.is_default_caller_id && (
                           <Badge className="gap-1">
                             <Star className="h-3 w-3 fill-current" /> Default caller
+                          </Badge>
+                        )}
+                        {rentalOf(n) && (
+                          <Badge variant="outline">
+                            Bought ·{" "}
+                            {formatCredits(rentalOf(n)?.monthly_price_credits)} credits/mo
                           </Badge>
                         )}
                       </div>
@@ -704,21 +748,39 @@ export default function TelephonyConfigurationDetailPage() {
         onSaved={fetchAll}
       />
 
+      {config.can_buy_phone_numbers && (
+        <BuyPhoneNumberDialog
+          open={buyDialogOpen}
+          onOpenChange={setBuyDialogOpen}
+          configId={configId}
+          onPurchased={fetchAll}
+        />
+      )}
+
       <AlertDialog
         open={!!phoneDeleteTarget}
         onOpenChange={(o) => !o && setPhoneDeleteTarget(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete phone number?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
+                ? "Release phone number?"
+                : "Delete phone number?"}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {phoneDeleteTarget?.address} will no longer accept inbound calls or be
-              available as a caller ID for this configuration.
+              {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
+                ? `${phoneDeleteTarget.address} goes back to the carrier and can't be recovered. You stop paying for it, but this month isn't refunded.`
+                : `${phoneDeleteTarget?.address} will no longer accept inbound calls or be available as a caller ID for this configuration.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={onConfirmDeletePhone}>Delete</AlertDialogAction>
+            <AlertDialogAction onClick={onConfirmDeletePhone}>
+              {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
+                ? "Release number"
+                : "Delete"}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

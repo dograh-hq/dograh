@@ -5,13 +5,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from api.services.telephony.registry import MANAGED_BY as MANAGED_BY
+
 from .regions import CLOUDONIX_REGION_NAMES, get_cloudonix_region
 
 # Identity of the configuration Dograh provisions for every organization at
 # signup. Lives here rather than in ``provisioning`` so the leaf modules that
 # only need to recognize a managed row don't pull in the provisioning path.
+# ``MANAGED_BY`` is shared by every managed provider and lives in the registry.
 MANAGED_CONFIGURATION_NAME = "Dograh Cloudonix SIP"
-MANAGED_BY = "dograh-mps"
 
 
 def normalize_cloudonix_domain(value: str | None) -> str | None:

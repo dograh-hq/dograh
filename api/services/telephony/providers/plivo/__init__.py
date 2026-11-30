@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from loguru import logger
 
 from api.services.telephony.registry import (
+    ManagedProvisioning,
     ProviderSpec,
     ProviderUIField,
     ProviderUIMetadata,
@@ -17,6 +18,12 @@ from api.utils.common import get_backend_endpoints
 
 from .config import PlivoConfigurationRequest
 from .provider import PlivoProvider
+from .provisioning import (
+    MANAGED_CONFIGURATION_NAME,
+    fetch_managed_plivo_credentials,
+    managed_plivo_enabled,
+    plivo_number_purchase_params,
+)
 from .transport import create_transport
 
 PLIVO_API_BASE_URL = "https://api.plivo.com/v1"
@@ -141,6 +148,15 @@ SPEC = ProviderSpec(
     ui_metadata=_UI_METADATA,
     account_id_credential_field="auth_id",
     preprocess_credentials_on_save=_ensure_application_id,
+    # Hosted organizations get a subaccount of Dograh's Plivo account. These
+    # mark the row as ours; a customer's edit must not drop them.
+    server_managed_credential_fields=("managed_by", "provisioning_id"),
+    managed_provisioning=ManagedProvisioning(
+        configuration_name=MANAGED_CONFIGURATION_NAME,
+        fetch_credentials=fetch_managed_plivo_credentials,
+        is_enabled=managed_plivo_enabled,
+        number_purchase_params=plivo_number_purchase_params,
+    ),
 )
 
 

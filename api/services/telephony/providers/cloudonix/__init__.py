@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from loguru import logger
 
 from api.services.telephony.registry import (
+    ManagedProvisioning,
     ProviderSpec,
     ProviderUIField,
     ProviderUIMetadata,
@@ -18,10 +19,12 @@ from api.services.telephony.registry import (
 from api.utils.common import get_backend_endpoints
 
 from .config import (
+    MANAGED_CONFIGURATION_NAME,
     CloudonixConfigurationRequest,
     CloudonixTrunkSettings,
 )
 from .provider import CLOUDONIX_API_BASE_URL, CloudonixProvider
+from .provisioning import fetch_managed_cloudonix_credentials
 from .regions import CLOUDONIX_REGION_NAMES, get_cloudonix_region
 from .setup import resolve_setup_checklist
 from .transport import create_transport
@@ -781,6 +784,11 @@ SPEC = ProviderSpec(
     trunk_settings_cls=CloudonixTrunkSettings,
     apply_trunk_on_save=_apply_trunk_on_save,
     remove_trunk_on_delete=_remove_trunk_on_delete,
+    # Every organization gets a Cloudonix domain of its own, on OSS and hosted.
+    managed_provisioning=ManagedProvisioning(
+        configuration_name=MANAGED_CONFIGURATION_NAME,
+        fetch_credentials=fetch_managed_cloudonix_credentials,
+    ),
 )
 
 

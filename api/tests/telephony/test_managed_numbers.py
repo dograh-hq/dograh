@@ -1,0 +1,314 @@
+"""Renting numbers on a Dograh-managed configuration.
+
+MPS buys, bills and releases the number; Dograh keeps it as an ordinary phone
+number on the managed configuration, tagged with its rental so that removing
+it gives the number back instead of leaving it billing.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from api import constants
+from api.db.models import OrganizationModel
+from api.errors.mps import MPSRequestRejectedError
+from api.routes import organization as routes
+from api.schemas.telephony_phone_number import (
+    PhoneNumberCreateRequest,
+    PhoneNumberPurchaseRequest,
+    ProviderSyncStatus,
+)
+from api.services.telephony import managed_numbers
+from api.services.telephony.registry import MANAGED_BY
+
+NUMBER = "+14155550100"
+KEY = "purchase-key-0001"
+APPLICATION_ID = "16880528452919577"
+RENTAL = {
+    "rental_id": "rental-1",
+    "number": NUMBER,
+    "country_iso": "US",
+    "number_type": "local",
+    "status": "active",
+    "monthly_price_credits": "50.0000",
+    "current_period_start": "2026-11-28T00:00:00Z",
+    "current_period_end": "2026-12-28T00:00:00Z",
+    "created_at": "2026-11-28T00:00:00Z",
+}
+MANAGED = {
+    "auth_id": "SATEST",
+    "auth_token": "sub-token",
+    "application_id": APPLICATION_ID,
+    "managed_by": MANAGED_BY,
+    "provisioning_id": "prov-1",
+}
+
+
+@pytest.fixture(autouse=True)
+def plivo_rentals_enabled(monkeypatch):
+    monkeypatch.setattr(constants, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(constants, "MANAGED_PLIVO_ENABLED", True)
+
+
+@pytest.fixture
+def mps(monkeypatch):
+    client = managed_numbers.mps_service_key_client
+    fake = SimpleNamespace(
+        search=AsyncMock(
+            return_value=[
+                {
+                    "number": NUMBER,
+                    "country_iso": "US",
+                    "number_type": "local",
+                    "region": "California",
+                    "city": "San Francisco",
+                    "rate_center": None,
+                    "monthly_price_credits": "50.0000",
+                }
+            ]
+        ),
+        buy=AsyncMock(return_value=dict(RENTAL)),
+        release=AsyncMock(return_value={**RENTAL, "status": "released"}),
+    )
+    monkeypatch.setattr(client, "search_managed_numbers", fake.search)
+    monkeypatch.setattr(client, "buy_managed_number", fake.buy)
+    monkeypatch.setattr(client, "release_managed_number", fake.release)
+    return fake
+
+
+@pytest.fixture
+async def org(async_session, db_session, monkeypatch):
+    monkeypatch.setattr(routes, "db_client", db_session)
+    monkeypatch.setattr(managed_numbers, "db_client", db_session)
+    # Provider-side inbound wiring is covered elsewhere and talks to Plivo.
+    monkeypatch.setattr(
+        routes,
+        "_sync_inbound_for_phone_number",
+        AsyncMock(return_value=ProviderSyncStatus(ok=True)),
+    )
+    organization = OrganizationModel(provider_id=f"managed-numbers-{uuid4()}")
+    async_session.add(organization)
+    await async_session.flush()
+    config = await db_session.create_telephony_configuration(
+        organization_id=organization.id,
+        name="Dograh Plivo",
+        provider="plivo",
+        credentials=dict(MANAGED),
+    )
+    return SimpleNamespace(
+        id=organization.id,
+        config=config,
+        user=SimpleNamespace(
+            selected_organization_id=organization.id, provider_id="stack-user-1"
+        ),
+        db=db_session,
+    )
+
+
+async def _buy(org, key=KEY):
+    return await routes.purchase_phone_number(
+        org.config.id,
+        PhoneNumberPurchaseRequest(number=NUMBER, idempotency_key=key, label="Sales"),
+        org.user,
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "credentials", "flag", "can_buy"),
+    [
+        ("plivo", MANAGED, True, True),
+        # The provider is switched off for this deployment.
+        ("plivo", MANAGED, False, False),
+        # The customer's own Plivo account: Dograh does not sell into it.
+        ("plivo", {"auth_id": "MA-customer", "auth_token": "t"}, True, False),
+        # Managed, but this provider has no numbers to rent.
+        ("cloudonix", {"managed_by": MANAGED_BY}, True, False),
+    ],
+)
+def test_only_managed_configurations_of_a_renting_provider_can_buy(
+    monkeypatch, provider, credentials, flag, can_buy
+):
+    monkeypatch.setattr(constants, "MANAGED_PLIVO_ENABLED", flag)
+    configuration = SimpleNamespace(provider=provider, credentials=credentials)
+
+    assert (managed_numbers.number_purchase_spec(configuration) is not None) is can_buy
+
+
+async def test_search_returns_mps_numbers_with_their_price(org, mps):
+    result = await routes.search_available_phone_numbers(
+        org.config.id,
+        country_iso="us",
+        number_type="local",
+        pattern="415",
+        user=org.user,
+    )
+
+    assert [n.number for n in result.numbers] == [NUMBER]
+    assert result.numbers[0].monthly_price_credits == "50.0000"
+    assert mps.search.await_args.kwargs == {
+        "organization_id": org.id,
+        "created_by": "stack-user-1",
+        "country_iso": "US",
+        "number_type": "local",
+        "pattern": "415",
+    }
+
+
+async def test_buying_rents_through_mps_and_adds_a_tagged_number(org, mps):
+    response = await _buy(org)
+
+    mps.buy.assert_awaited_once_with(
+        "plivo",
+        organization_id=org.id,
+        created_by="stack-user-1",
+        number=NUMBER,
+        idempotency_key=KEY,
+        # Bound to the configuration's Application, whose answer URL is
+        # Dograh's inbound dispatcher.
+        params={"app_id": APPLICATION_ID},
+    )
+    assert response.address_normalized == NUMBER
+    assert response.label == "Sales"
+    rental = response.extra_metadata["provider"]["rental"]
+    assert rental["rental_id"] == "rental-1"
+    assert rental["monthly_price_credits"] == "50.0000"
+
+
+async def test_retrying_a_purchase_returns_the_same_number(org, mps):
+    first = await _buy(org)
+    second = await _buy(org)
+
+    assert second.id == first.id
+    assert len(await org.db.list_phone_numbers_for_config(org.config.id)) == 1
+
+
+async def test_a_number_already_in_the_org_is_refused_before_paying(org, mps):
+    other = await org.db.create_telephony_configuration(
+        organization_id=org.id,
+        name="My Twilio",
+        provider="twilio",
+        credentials={"account_sid": "AC1", "auth_token": "t"},
+    )
+    await org.db.create_phone_number(
+        organization_id=org.id, telephony_configuration_id=other.id, address=NUMBER
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await _buy(org)
+
+    assert raised.value.status_code == 409
+    mps.buy.assert_not_awaited()
+
+
+async def test_mps_refusal_reaches_the_customer(org, mps):
+    mps.buy.side_effect = MPSRequestRejectedError(
+        "buy_managed_number",
+        status_code=402,
+        code="insufficient_credits",
+        message="Add credits to buy this number.",
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await _buy(org)
+
+    assert raised.value.status_code == 402
+    assert raised.value.detail == "Add credits to buy this number."
+    assert await org.db.list_phone_numbers_for_config(org.config.id) == []
+
+
+async def test_customer_configurations_cannot_buy(org, mps):
+    customer = await org.db.create_telephony_configuration(
+        organization_id=org.id,
+        name="My Plivo",
+        provider="plivo",
+        credentials={"auth_id": "MA-customer", "auth_token": "t"},
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await routes.purchase_phone_number(
+            customer.id,
+            PhoneNumberPurchaseRequest(number=NUMBER, idempotency_key=KEY),
+            org.user,
+        )
+
+    assert raised.value.status_code == 400
+    mps.buy.assert_not_awaited()
+
+
+async def test_an_operator_cannot_forge_a_rental(org, monkeypatch):
+    monkeypatch.setattr(routes, "_ensure_provider_phone_number", AsyncMock())
+    monkeypatch.setattr(routes, "assert_no_inbound_routing_conflict", AsyncMock())
+
+    response = await routes.create_phone_number(
+        org.config.id,
+        PhoneNumberCreateRequest(
+            address=NUMBER,
+            extra_metadata={
+                "provider": {"rental": {"rental_id": "someone-elses"}},
+                "note": "kept",
+            },
+        ),
+        org.user,
+    )
+
+    assert response.extra_metadata == {"note": "kept"}
+
+
+async def test_deleting_a_bought_number_releases_it_first(org, mps):
+    bought = await _buy(org)
+
+    result = await routes.delete_phone_number(org.config.id, bought.id, org.user)
+
+    mps.release.assert_awaited_once_with(
+        "plivo",
+        organization_id=org.id,
+        created_by="stack-user-1",
+        rental_id="rental-1",
+    )
+    assert result["message"] == "Phone number released"
+    assert await org.db.list_phone_numbers_for_config(org.config.id) == []
+
+
+async def test_a_refused_release_keeps_the_number(org, mps):
+    bought = await _buy(org)
+    mps.release.side_effect = MPSRequestRejectedError(
+        "release_managed_number",
+        status_code=409,
+        code="release_in_progress",
+        message="This number is already being released.",
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await routes.delete_phone_number(org.config.id, bought.id, org.user)
+
+    assert raised.value.status_code == 409
+    assert len(await org.db.list_phone_numbers_for_config(org.config.id)) == 1
+
+
+async def test_a_rental_mps_does_not_know_is_still_removed(org, mps):
+    bought = await _buy(org)
+    mps.release.side_effect = MPSRequestRejectedError(
+        "release_managed_number",
+        status_code=404,
+        code="not_found",
+        message="No such number.",
+    )
+
+    await routes.delete_phone_number(org.config.id, bought.id, org.user)
+
+    assert await org.db.list_phone_numbers_for_config(org.config.id) == []
+
+
+async def test_a_configuration_with_bought_numbers_cannot_be_deleted(org, mps):
+    bought = await _buy(org)
+
+    with pytest.raises(HTTPException) as raised:
+        await routes.delete_telephony_configuration(org.config.id, org.user)
+    assert raised.value.status_code == 409
+
+    await routes.delete_phone_number(org.config.id, bought.id, org.user)
+    result = await routes.delete_telephony_configuration(org.config.id, org.user)
+    assert result["message"] == "Telephony configuration deleted"

@@ -243,6 +243,46 @@ TrunkApplier = Callable[[Dict[str, Any], TrunkDesiredState], Awaitable[Optional[
 TrunkRemover = Callable[[Dict[str, Any], TrunkDesiredState], Awaitable[None]]
 
 
+# ``credentials["managed_by"]`` on every configuration Dograh provisions itself.
+# It is what separates our row from a customer's own account on the same
+# provider, so the bootstrap never reprovisions or replaces theirs.
+MANAGED_BY = "dograh-mps"
+
+# Ask MPS for the tenant-scoped credentials of an organization's managed
+# configuration: ``(mps_organization_id, created_by) -> credentials``. The
+# organization id is None on OSS, where MPS scopes ownership by ``created_by``.
+ManagedCredentialsFetcher = Callable[[int | None, str], Awaitable[Dict[str, Any]]]
+
+
+def _always_enabled() -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class ManagedProvisioning:
+    """A configuration of this provider Dograh provisions for every organization.
+
+    MPS owns the provider account and hands back tenant-scoped credentials;
+    ``services/telephony/managed_configurations`` turns them into exactly one
+    configuration per organization, named ``configuration_name`` and stamped
+    ``managed_by``, after running the provider's save hook over them. Signup
+    bootstrap provisions every enabled provider through that one path.
+    """
+
+    configuration_name: str
+    fetch_credentials: ManagedCredentialsFetcher
+    # Read on every bootstrap pass, so a provider can be switched on per
+    # deployment once MPS serves it. Organizations that predate the switch
+    # pick it up on their next authenticated request.
+    is_enabled: Callable[[], bool] = _always_enabled
+    # Set when customers can rent this provider's numbers on the managed
+    # configuration. MPS buys and bills them; this turns the configuration's
+    # stored credentials into the provider-specific fields of the purchase
+    # request (Plivo: the Application the number is bound to).
+    # ``services/telephony/managed_numbers`` owns the rest of the flow.
+    number_purchase_params: Callable[[Dict[str, Any]], Dict[str, Any]] | None = None
+
+
 @dataclass(frozen=True)
 class ProviderSpec:
     """Everything needed to plug a telephony provider into the platform.
@@ -301,6 +341,9 @@ class ProviderSpec:
             carrier paths, which phone numbers are then assigned to. Paired
             with ``apply_trunk_on_save``/``remove_trunk_on_delete`` when those
             trunks also exist on the provider's side.
+        managed_provisioning: How Dograh provisions one configuration of this
+            provider for every organization at signup, from credentials MPS
+            holds. Bootstrap iterates the providers that set it.
 
     Note: provider routes (webhooks, status callbacks, answer URLs) are
     NOT carried on the spec. They live in
@@ -366,6 +409,10 @@ class ProviderSpec:
     # our table. Called on save and delete respectively.
     apply_trunk_on_save: Optional[TrunkApplier] = None
     remove_trunk_on_delete: Optional[TrunkRemover] = None
+    # Set when Dograh provisions a configuration of this provider for every
+    # organization at signup. Pair it with ``server_managed_credential_fields``
+    # covering ``managed_by`` so a customer's edit cannot unmark the row.
+    managed_provisioning: Optional[ManagedProvisioning] = None
 
     @property
     def supports_trunks(self) -> bool:

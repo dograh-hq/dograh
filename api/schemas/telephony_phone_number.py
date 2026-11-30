@@ -120,6 +120,33 @@ class PhoneNumberListResponse(BaseModel):
     phone_numbers: list[PhoneNumberResponse]
 
 
+class AvailablePhoneNumber(BaseModel):
+    """A number the organization could rent on a managed configuration."""
+
+    number: str
+    country_iso: str
+    number_type: str
+    region: Optional[str] = None
+    city: Optional[str] = None
+    rate_center: Optional[str] = None
+    # Decimal string, as MPS prices it; Dograh only displays it.
+    monthly_price_credits: str
+
+
+class AvailablePhoneNumbersResponse(BaseModel):
+    numbers: list[AvailablePhoneNumber]
+
+
+class PhoneNumberPurchaseRequest(BaseModel):
+    """Rent a number found through ``available-phone-numbers``."""
+
+    number: str = Field(..., min_length=1, max_length=32)
+    # Generated once per purchase attempt by the client and reused on retry,
+    # so a timed-out request can never buy (or charge for) a second number.
+    idempotency_key: str = Field(..., min_length=8, max_length=64)
+    label: Optional[str] = Field(default=None, max_length=64)
+
+
 class PhoneNumberSyncSkipped(BaseModel):
     """A provider number the sync could not import, and why."""
 

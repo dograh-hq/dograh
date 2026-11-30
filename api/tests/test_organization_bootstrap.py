@@ -7,6 +7,7 @@ import pytest
 from api.db.organization_configuration_client import LEASE_COMPLETED, LEASE_PENDING
 from api.schemas.model_connections import ModelConfigurationSpec
 from api.services import organization_bootstrap as bootstrap
+from api.services.telephony import managed_configurations
 
 ORG_ID = 42
 CREATED_BY = "provider-user"
@@ -21,19 +22,34 @@ def hosted_deployment(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def state(monkeypatch):
-    """Bootstrap sentinel and catalog default; both absent by default.
+def specs(monkeypatch):
+    """Managed telephony providers enabled in this deployment.
 
-    Autouse so no test hits the DB.
+    Autouse so no test depends on which providers the real registry enables.
     """
-    state = SimpleNamespace(sentinel=None, default=None)
+    specs = [SimpleNamespace(name="cloudonix")]
+    monkeypatch.setattr(bootstrap, "_managed_provider_specs", lambda: specs)
+    return specs
 
-    async def read(*_):
+
+@pytest.fixture(autouse=True)
+def state(monkeypatch):
+    """Model-services lease, catalog default and per-provider leases.
+
+    All absent by default. Autouse so no test hits the DB.
+    """
+    state = SimpleNamespace(sentinel=None, default=None, telephony={})
+
+    async def read(_organization_id, keys):
         values = {
             bootstrap._BOOTSTRAP_KEY: state.sentinel,
             bootstrap._CATALOG_DEFAULT_KEY: state.default,
+            **{
+                bootstrap.managed_telephony_key(provider): value
+                for provider, value in state.telephony.items()
+            },
         }
-        return {key: value for key, value in values.items() if value is not None}
+        return {key: values[key] for key in keys if values.get(key) is not None}
 
     monkeypatch.setattr(
         bootstrap.db_client, "get_configuration_values", AsyncMock(side_effect=read)
@@ -43,24 +59,31 @@ def state(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def sip_present(monkeypatch):
-    """Whether managed SIP already exists; False by default."""
+    """Whether the managed configuration already exists; False by default."""
     mock = AsyncMock(return_value=False)
-    monkeypatch.setattr(bootstrap, "_has_managed_sip_connectivity", mock)
+    monkeypatch.setattr(managed_configurations, "has_managed_configuration", mock)
     return mock
 
 
 @pytest.fixture(autouse=True)
 def sip(monkeypatch):
-    """Provisioning of managed SIP. Autouse so no test reaches a real provider."""
-    mock = AsyncMock(return_value=True)
-    monkeypatch.setattr(bootstrap, "provision_managed_sip_connectivity", mock)
+    """Managed telephony provisioning. Autouse so no test reaches a provider."""
+    mock = AsyncMock()
+    monkeypatch.setattr(managed_configurations, "ensure_managed_configuration", mock)
     return mock
 
 
 @pytest.fixture
 def lease(monkeypatch):
+    """Every claim wins unless its key is listed in ``calls.held``."""
+    held: set[str] = set()
+
+    async def claim(_organization_id, key, _stale_after):
+        return None if key in held else LEASE_OWNER_TOKEN
+
     calls = SimpleNamespace(
-        claim=AsyncMock(return_value=LEASE_OWNER_TOKEN),
+        held=held,
+        claim=AsyncMock(side_effect=claim),
         complete=AsyncMock(),
         release=AsyncMock(),
     )
@@ -94,9 +117,23 @@ def catalog(monkeypatch):
     return mock
 
 
+DONE = {"status": LEASE_COMPLETED}
+CLOUDONIX_KEY = bootstrap.managed_telephony_key("cloudonix")
+PLIVO_KEY = bootstrap.managed_telephony_key("plivo")
+
+
+def _claimed_keys(lease):
+    return [call.args[1] for call in lease.claim.await_args_list]
+
+
+def _completed_keys(lease):
+    return [call.args[1] for call in lease.complete.await_args_list]
+
+
 @pytest.mark.asyncio
-async def test_completed_sentinel_short_circuits(state, lease, mps, catalog, sip):
-    state.sentinel = {"status": LEASE_COMPLETED}
+async def test_completed_bootstrap_short_circuits(state, lease, mps, catalog, sip):
+    state.sentinel = DONE
+    state.telephony["cloudonix"] = DONE
 
     assert await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
@@ -105,27 +142,32 @@ async def test_completed_sentinel_short_circuits(state, lease, mps, catalog, sip
     lease.claim.assert_not_awaited()
     mps.assert_not_awaited()
     sip.assert_not_awaited()
+    # One read covers the model-services lease and every provider's lease.
     bootstrap.db_client.get_configuration_values.assert_awaited_once()
+    keys = bootstrap.db_client.get_configuration_values.await_args.args[1]
+    assert CLOUDONIX_KEY in keys
 
 
 @pytest.mark.asyncio
 async def test_pending_sentinel_does_not_short_circuit(
     state, lease, mps, catalog, sip, sip_present
 ):
-    """Only a terminal sentinel means done; a pending one is work in progress."""
+    """Only a terminal lease means done; a pending one is work in progress."""
     state.sentinel = {"status": LEASE_PENDING}
     state.default = EXISTING_DEFAULT
+    state.telephony["cloudonix"] = DONE
 
     await bootstrap.ensure_organization_bootstrapped(ORG_ID, created_by=CREATED_BY)
 
-    lease.claim.assert_awaited_once()
+    assert _claimed_keys(lease) == [bootstrap._BOOTSTRAP_KEY]
 
 
 @pytest.mark.asyncio
-async def test_fully_provisioned_org_backfills_the_sentinel(
+async def test_fully_provisioned_org_backfills_its_leases(
     state, lease, mps, catalog, sip, sip_present
 ):
-    """Orgs provisioned before the sentinel existed must reach the fast path."""
+    """Orgs provisioned before the leases existed must reach the fast path
+    without minting a key or reprovisioning telephony."""
     state.default = EXISTING_DEFAULT
     sip_present.return_value = True
 
@@ -133,24 +175,20 @@ async def test_fully_provisioned_org_backfills_the_sentinel(
         ORG_ID, created_by=CREATED_BY
     )
 
-    lease.claim.assert_awaited_once()
     mps.assert_not_awaited()
     catalog.assert_not_awaited()
     sip.assert_not_awaited()
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
+    assert _completed_keys(lease) == [bootstrap._BOOTSTRAP_KEY, CLOUDONIX_KEY]
 
 
 @pytest.mark.asyncio
 async def test_existing_org_gets_owner_scoped_sip_without_minting_a_second_key(
-    state, lease, mps, catalog, sip
+    state, lease, mps, catalog, sip, specs
 ):
     """The backfill case: a default configuration exists, SIP does not.
 
     Re-minting would strand the org's current key and issue a second billable
-    one. SIP is independent and uses the bootstrap owner's identity. This holds
-    whatever providers the default uses.
+    one. Telephony is independent and uses the bootstrap owner's identity.
     """
     state.default = EXISTING_DEFAULT
 
@@ -160,15 +198,13 @@ async def test_existing_org_gets_owner_scoped_sip_without_minting_a_second_key(
 
     mps.assert_not_awaited()
     catalog.assert_not_awaited()
-    sip.assert_awaited_once_with(ORG_ID, created_by=CREATED_BY)
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
+    sip.assert_awaited_once_with(ORG_ID, specs[0], created_by=CREATED_BY)
+    assert _completed_keys(lease) == [bootstrap._BOOTSTRAP_KEY, CLOUDONIX_KEY]
 
 
 @pytest.mark.asyncio
 async def test_new_org_mints_key_and_independently_provisions_sip(
-    state, lease, mps, catalog, sip
+    state, lease, mps, catalog, sip, specs
 ):
     assert await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
@@ -189,16 +225,78 @@ async def test_new_org_mints_key_and_independently_provisions_sip(
         str(getattr(spec, role).provider_connection_uuid)
         for role in ("llm", "stt", "tts", "embeddings")
     } == {connection_uuid}
-    sip.assert_awaited_once_with(ORG_ID, created_by=CREATED_BY)
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
+    sip.assert_awaited_once_with(ORG_ID, specs[0], created_by=CREATED_BY)
+    assert _completed_keys(lease) == [bootstrap._BOOTSTRAP_KEY, CLOUDONIX_KEY]
+
+
+@pytest.mark.asyncio
+async def test_every_enabled_provider_is_provisioned_through_one_path(
+    state, lease, mps, catalog, sip, specs
+):
+    specs.append(SimpleNamespace(name="plivo"))
+
+    assert await bootstrap.ensure_organization_bootstrapped(
+        ORG_ID, created_by=CREATED_BY
     )
+
+    assert [call.args[1].name for call in sip.await_args_list] == [
+        "cloudonix",
+        "plivo",
+    ]
+    assert _completed_keys(lease) == [
+        bootstrap._BOOTSTRAP_KEY,
+        CLOUDONIX_KEY,
+        PLIVO_KEY,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_newly_enabled_provider_reaches_already_bootstrapped_orgs(
+    state, lease, mps, catalog, sip, specs
+):
+    """Turning a provider on gives it a lease nobody has completed, so every
+    existing org picks it up on its next request — and only it."""
+    state.sentinel = DONE
+    state.default = EXISTING_DEFAULT
+    state.telephony["cloudonix"] = DONE
+    specs.append(SimpleNamespace(name="plivo"))
+
+    assert await bootstrap.ensure_organization_bootstrapped(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    assert _claimed_keys(lease) == [PLIVO_KEY]
+    sip.assert_awaited_once_with(ORG_ID, specs[1], created_by=CREATED_BY)
+    mps.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_failing_provider_does_not_hold_back_the_others(
+    state, lease, mps, catalog, sip, specs
+):
+    state.sentinel = DONE
+    specs.append(SimpleNamespace(name="plivo"))
+
+    async def ensure(_organization_id, spec, *, created_by):
+        if spec.name == "cloudonix":
+            raise RuntimeError("Cloudonix unavailable")
+
+    sip.side_effect = ensure
+
+    assert not await bootstrap.ensure_organization_bootstrapped(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    assert _completed_keys(lease) == [PLIVO_KEY]
+    # Left pending, not released: the staleness window paces the retry.
+    lease.release.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_losing_the_lease_skips_provisioning(state, lease, mps, catalog, sip):
-    """A concurrent request already holds it; minting again would duplicate keys."""
-    lease.claim.return_value = None
+    """A concurrent request already holds both; doing the work again would
+    duplicate keys and remote accounts."""
+    lease.held.update({bootstrap._BOOTSTRAP_KEY, CLOUDONIX_KEY})
 
     assert not await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
@@ -224,7 +322,8 @@ async def test_key_mint_failure_releases_the_lease(state, lease, mps, catalog, s
     lease.release.assert_awaited_once_with(
         ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
     )
-    lease.complete.assert_not_awaited()
+    # Telephony does not depend on the key and still goes ahead.
+    assert _completed_keys(lease) == [CLOUDONIX_KEY]
 
 
 @pytest.mark.asyncio
@@ -240,23 +339,23 @@ async def test_missing_service_key_is_treated_as_failure(state, lease, mps, cata
     lease.release.assert_awaited_once_with(
         ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
     )
-    lease.complete.assert_not_awaited()
+    assert bootstrap._BOOTSTRAP_KEY not in _completed_keys(lease)
 
 
 @pytest.mark.asyncio
 async def test_sip_failure_leaves_the_lease_pending_for_a_throttled_retry(
     state, lease, mps, catalog, sip
 ):
-    """The config is persisted, so releasing would retry a failing provider on
-    every request; the staleness window should pace it instead."""
+    """Releasing would retry a failing provider on every request; the
+    staleness window should pace it instead."""
     state.default = EXISTING_DEFAULT
-    sip.return_value = False
+    sip.side_effect = RuntimeError("Cloudonix unavailable")
 
     assert not await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
     )
 
-    lease.complete.assert_not_awaited()
+    assert CLOUDONIX_KEY not in _completed_keys(lease)
     lease.release.assert_not_awaited()
 
 
@@ -264,13 +363,14 @@ async def test_sip_failure_leaves_the_lease_pending_for_a_throttled_retry(
 async def test_new_org_keeps_its_configuration_when_sip_fails(
     state, lease, mps, catalog, sip
 ):
-    sip.return_value = False
+    sip.side_effect = RuntimeError("Cloudonix unavailable")
 
     assert not await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
     )
 
     catalog.assert_awaited_once()
+    assert _completed_keys(lease) == [bootstrap._BOOTSTRAP_KEY]
     lease.release.assert_not_awaited()
 
 
@@ -289,9 +389,7 @@ async def test_billing_failure_does_not_discard_the_model_configuration(
     )
 
     catalog.assert_awaited_once()
-    lease.complete.assert_awaited_once_with(
-        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
-    )
+    assert bootstrap._BOOTSTRAP_KEY in _completed_keys(lease)
 
 
 @pytest.mark.asyncio
@@ -313,6 +411,20 @@ async def test_unreadable_state_never_fails_authentication(
 
 
 @pytest.mark.asyncio
+async def test_unclaimable_lease_never_fails_authentication(
+    state, lease, mps, catalog, sip
+):
+    lease.claim.side_effect = RuntimeError("db down")
+
+    assert not await bootstrap.ensure_organization_bootstrapped(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    mps.assert_not_awaited()
+    sip.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_oss_signup_provisions_sip_without_minting_a_key(
     monkeypatch, lease, mps, catalog, sip
 ):
@@ -324,4 +436,4 @@ async def test_oss_signup_provisions_sip_without_minting_a_key(
     mps.assert_not_awaited()
     catalog.assert_not_awaited()
     sip.assert_awaited_once()
-    lease.complete.assert_awaited_once()
+    assert _completed_keys(lease) == [bootstrap._BOOTSTRAP_KEY, CLOUDONIX_KEY]

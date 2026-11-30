@@ -23,7 +23,7 @@ from api.constants import (
 )
 from api.db import db_client
 from api.errors.failure import ErrorSource, classify_exception, log_failure
-from api.errors.mps import MPSUnavailableError
+from api.errors.mps import MPSRequestRejectedError, MPSUnavailableError
 
 _INVALID_SERVICE_KEY_STATUSES = frozenset({401, 403})
 
@@ -267,6 +267,36 @@ class MPSServiceKeyClient:
                     response=response,
                 )
 
+    async def _ensure_managed_provisioning(
+        self,
+        path: str,
+        *,
+        operation: str,
+        required: set[str],
+        organization_id: Optional[int],
+        created_by: str,
+    ) -> dict:
+        """PUT one of MPS's idempotent ``.../self`` provisioning endpoints.
+
+        Every managed telephony provider follows the same contract: the caller
+        names the owner (Stack team when hosted, ``created_by`` on OSS), MPS
+        creates or returns that owner's tenant credentials, and a 200 without
+        them is as unusable as an error.
+        """
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.put(
+                f"{self.base_url}{path}",
+                headers=await self._tenant_headers(organization_id, created_by),
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                if not isinstance(data, dict) or not required.issubset(data):
+                    raise MPSUnavailableError(operation)
+                return data
+
+            raise MPSUnavailableError(operation, status_code=response.status_code)
+
     async def ensure_cloudonix_domain(
         self,
         *,
@@ -279,28 +309,156 @@ class MPSServiceKeyClient:
         scoped by ``organization_id`` and authenticated with the Dograh/MPS
         control-plane secret. No model-service key participates in ownership.
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.put(
-                f"{self.base_url}/api/v1/cloudonix/domains/self",
+        return await self._ensure_managed_provisioning(
+            "/api/v1/cloudonix/domains/self",
+            operation="ensure_cloudonix_domain",
+            required={"provisioning_id", "domain_name", "domain_uuid", "bearer_token"},
+            organization_id=organization_id,
+            created_by=created_by,
+        )
+
+    async def ensure_plivo_subaccount(
+        self,
+        *,
+        organization_id: Optional[int],
+        created_by: str,
+    ) -> dict:
+        """Create or return the organization's Plivo subaccount.
+
+        Hosted only: MPS holds the main Plivo account for this deployment and
+        returns the subaccount's own credentials, which are all Dograh sees.
+        """
+        return await self._ensure_managed_provisioning(
+            "/api/v1/plivo/subaccounts/self",
+            operation="ensure_plivo_subaccount",
+            required={"provisioning_id", "auth_id", "auth_token"},
+            organization_id=organization_id,
+            created_by=created_by,
+        )
+
+    # Statuses on which MPS's managed-number routes refuse for a reason the
+    # customer can act on, with a customer-facing message. Anything else (auth,
+    # outages) is Dograh's problem and surfaces as ``MPSUnavailableError``.
+    _CUSTOMER_REFUSAL_STATUSES = frozenset({400, 402, 404, 409})
+
+    async def _managed_numbers_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        operation: str,
+        organization_id: int,
+        created_by: str,
+        params: dict | None = None,
+        json: dict | None = None,
+        timeout: httpx.Timeout | None = None,
+    ) -> dict:
+        """Call one of MPS's managed-number routes for an organization."""
+        async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            response = await client.request(
+                method,
+                f"{self.base_url}{path}",
                 headers=await self._tenant_headers(organization_id, created_by),
+                params=params,
+                json=json,
             )
 
-            if response.status_code == 200:
-                data = response.json()
-                required = {
-                    "provisioning_id",
-                    "domain_name",
-                    "domain_uuid",
-                    "bearer_token",
-                }
-                if not isinstance(data, dict) or not required.issubset(data):
-                    raise MPSUnavailableError("ensure_cloudonix_domain")
-                return data
+        if response.status_code in (200, 201):
+            data = response.json()
+            if not isinstance(data, dict):
+                raise MPSUnavailableError(operation)
+            return data
 
-            raise MPSUnavailableError(
-                "ensure_cloudonix_domain",
-                status_code=response.status_code,
-            )
+        if response.status_code in self._CUSTOMER_REFUSAL_STATUSES:
+            try:
+                detail = response.json().get("detail")
+            except ValueError:
+                detail = None
+            if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+                raise MPSRequestRejectedError(
+                    operation,
+                    status_code=response.status_code,
+                    code=str(detail.get("error") or "rejected"),
+                    message=detail["message"],
+                )
+        raise MPSUnavailableError(operation, status_code=response.status_code)
+
+    async def search_managed_numbers(
+        self,
+        provider: str,
+        *,
+        organization_id: int,
+        created_by: str,
+        country_iso: str,
+        number_type: str,
+        pattern: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        """Numbers the organization could rent from MPS, each with its price."""
+        params = {
+            "country_iso": country_iso,
+            "number_type": number_type,
+            "limit": limit,
+        }
+        if pattern:
+            params["pattern"] = pattern
+        data = await self._managed_numbers_request(
+            "GET",
+            f"/api/v1/{provider}/numbers/available",
+            operation="search_managed_numbers",
+            organization_id=organization_id,
+            created_by=created_by,
+            params=params,
+        )
+        numbers = data.get("numbers")
+        if not isinstance(numbers, list):
+            raise MPSUnavailableError("search_managed_numbers")
+        return numbers
+
+    async def buy_managed_number(
+        self,
+        provider: str,
+        *,
+        organization_id: int,
+        created_by: str,
+        number: str,
+        idempotency_key: str,
+        params: dict,
+    ) -> dict:
+        """Rent a number; replaying ``idempotency_key`` returns the same rental."""
+        rental = await self._managed_numbers_request(
+            "POST",
+            f"/api/v1/{provider}/numbers",
+            operation="buy_managed_number",
+            organization_id=organization_id,
+            created_by=created_by,
+            json={"number": number, "idempotency_key": idempotency_key, **params},
+            # MPS calls the provider to buy and then to read the number back.
+            # Timing out early is the costly mistake: the customer sees an
+            # error for a number that was bought (a retry with the same key
+            # recovers it, but only if they retry).
+            timeout=httpx.Timeout(30.0),
+        )
+        if not {"rental_id", "number", "status"}.issubset(rental):
+            raise MPSUnavailableError("buy_managed_number")
+        return rental
+
+    async def release_managed_number(
+        self,
+        provider: str,
+        *,
+        organization_id: int,
+        created_by: str,
+        rental_id: str,
+    ) -> dict:
+        """Give a rented number back. Irreversible; MPS makes it idempotent."""
+        return await self._managed_numbers_request(
+            "DELETE",
+            f"/api/v1/{provider}/numbers/{rental_id}",
+            operation="release_managed_number",
+            organization_id=organization_id,
+            created_by=created_by,
+        )
 
     async def get_service_keys(
         self,

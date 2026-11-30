@@ -183,6 +183,9 @@ class TelephonyConfigurationDetail(BaseModel):
     # Whether the provider can list the numbers its account holds, so the UI
     # can offer "refresh numbers" next to (not instead of) manual entry.
     supports_phone_number_sync: bool = False
+    # Whether numbers can be rented on this configuration (a Dograh-managed
+    # one whose provider offers them), so the UI can offer "Buy number".
+    can_buy_phone_numbers: bool = False
     created_at: datetime
     updated_at: datetime
 

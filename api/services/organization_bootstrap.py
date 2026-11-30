@@ -1,18 +1,22 @@
 """Once-per-organization provisioning of Dograh-managed services.
 
-Bootstrapping mints a hosted organization's MPS service key, stores it as the
-organization's default model configuration, and provisions owner-scoped
-managed SIP connectivity. Self-hosted organizations get no key here: they get
-one by connecting a Dograh account (``dograh_account_connect``). Service-key
-minting is not idempotent upstream —
-``create_service_key`` is a plain POST — so concurrent callers must not both
-run it.
+Bootstrapping does two independent kinds of work:
 
-Entry is therefore guarded two ways: the organization's own configuration state
-decides whether work is needed at all, and a database lease decides which
-single caller performs it. Keying on state rather than on a create-time flag is
-what makes a failed attempt retryable; the lease is what keeps the retry from
-racing itself.
+* **Model services** — mint a hosted organization's MPS service key and store
+  it as the organization's default model configuration. Self-hosted
+  organizations get no key here: they get one by connecting a Dograh account
+  (``dograh_account_connect``).
+* **Managed telephony** — one configuration per provider that declares
+  ``ProviderSpec.managed_provisioning`` (Cloudonix everywhere, Plivo on hosted
+  deployments that enable it), backed by an MPS-owned tenant account.
+
+Each unit is guarded two ways: the organization's own state decides whether
+work is needed at all, and a database lease of its own decides which single
+caller performs it. Keying on state rather than on a create-time flag is what
+makes a failed attempt retryable; the lease is what keeps the retry from racing
+itself. Separate leases keep a failing provider from holding back the others,
+and give a newly enabled provider a lease no organization has completed yet,
+which is how existing organizations get it on their next request.
 """
 
 from datetime import timedelta
@@ -36,12 +40,35 @@ DEFAULT_CONFIGURATION_NAME = "Organization default"
 
 # A holder that dies mid-provisioning leaves its lease pending. This bounds how
 # long the organization waits before another request is allowed to take over.
+# It also paces retries of a provider that keeps failing: its lease is left
+# pending rather than released, so it is retried at most this often.
 BOOTSTRAP_LEASE_STALE_AFTER = timedelta(minutes=5)
 
 _BOOTSTRAP_KEY = OrganizationConfigurationKey.ORGANIZATION_BOOTSTRAP.value
 _CATALOG_DEFAULT_KEY = (
     OrganizationConfigurationKey.MODEL_CONFIGURATION_DEFAULT_UUID.value
 )
+_MANAGED_TELEPHONY_KEY = OrganizationConfigurationKey.MANAGED_TELEPHONY_BOOTSTRAP.value
+
+
+def managed_telephony_key(provider: str) -> str:
+    """The lease key for one managed telephony provider."""
+    return f"{_MANAGED_TELEPHONY_KEY}:{provider}"
+
+
+def _completed(state: dict, key: str) -> bool:
+    return (state.get(key) or {}).get("status") == LEASE_COMPLETED
+
+
+def _managed_provider_specs():
+    # Imported lazily: importing the telephony package registers every
+    # provider, which auth routes importing this module should not pay for
+    # (or cycle through) at import time.
+    from api.services.telephony.managed_configurations import (
+        managed_provider_specs,
+    )
+
+    return managed_provider_specs()
 
 
 async def ensure_organization_bootstrapped(
@@ -49,24 +76,29 @@ async def ensure_organization_bootstrapped(
     *,
     created_by: str,
 ) -> bool:
-    """Ensure an organization has its Dograh-managed model services and SIP.
+    """Ensure an organization has its Dograh-managed model services and telephony.
 
     Cheap enough to call on every authenticated request: an organization that
-    has completed bootstrap costs a single indexed read. Returns True when the
-    organization is fully provisioned.
+    has completed bootstrap costs a single indexed read covering every lease.
+    Returns True when the organization is fully provisioned.
 
-    Each piece is claimed against its own state, never against a create-time
+    Each unit is claimed against its own state, never against a create-time
     flag, so this both completes a half-finished bootstrap and backfills
-    organizations that predate a piece — an existing org with a model
-    configuration but no SIP gets SIP on its owner's next sign-in without
-    depending on which model-service key it currently uses.
+    organizations that predate a unit — an existing org with a model
+    configuration but no managed Plivo gets Plivo on its owner's next sign-in.
 
     Never raises. A provisioning failure must not fail authentication — the
     caller is a legitimately authenticated user either way.
     """
     try:
+        specs = _managed_provider_specs()
         state = await db_client.get_configuration_values(
-            organization_id, [_BOOTSTRAP_KEY, _CATALOG_DEFAULT_KEY]
+            organization_id,
+            [
+                _BOOTSTRAP_KEY,
+                _CATALOG_DEFAULT_KEY,
+                *(managed_telephony_key(spec.name) for spec in specs),
+            ],
         )
     except Exception:
         logger.opt(exception=True).warning(
@@ -74,128 +106,165 @@ async def ensure_organization_bootstrapped(
             organization_id,
         )
         return False
-    if (state.get(_BOOTSTRAP_KEY) or {}).get("status") == LEASE_COMPLETED:
+
+    model_services_done = _completed(state, _BOOTSTRAP_KEY)
+    pending_specs = [
+        spec
+        for spec in specs
+        if not _completed(state, managed_telephony_key(spec.name))
+    ]
+    if model_services_done and not pending_specs:
         return True
 
+    complete = True
+    if not model_services_done:
+        complete &= await _bootstrap_model_services(
+            organization_id, created_by=created_by, state=state
+        )
+    for spec in pending_specs:
+        complete &= await _bootstrap_managed_telephony(
+            organization_id, spec, created_by=created_by
+        )
+    return complete
+
+
+async def _bootstrap_model_services(
+    organization_id: int,
+    *,
+    created_by: str,
+    state: dict,
+) -> bool:
+    """Mint the service key and default model configuration, once."""
     default = state.get(_CATALOG_DEFAULT_KEY)
     # Self-hosted organizations configure models themselves, so bootstrap
     # never waits on (or mints a key for) their model configuration.
     has_model_configuration = (
         isinstance(default, str) and bool(default)
     ) or DEPLOYMENT_MODE == "oss"
-    sip_provisioned = await _has_managed_sip_connectivity(organization_id)
 
-    owner_token = await db_client.claim_configuration_lease(
-        organization_id,
-        _BOOTSTRAP_KEY,
-        BOOTSTRAP_LEASE_STALE_AFTER,
-    )
+    try:
+        owner_token = await db_client.claim_configuration_lease(
+            organization_id, _BOOTSTRAP_KEY, BOOTSTRAP_LEASE_STALE_AFTER
+        )
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Failed to claim the model-services lease for organization {}",
+            organization_id,
+        )
+        return False
     if owner_token is None:
         # Another request holds the lease and is provisioning right now.
         return False
 
-    if has_model_configuration and sip_provisioned:
-        # Provisioned before the sentinel existed. Record it so subsequent
-        # requests take the single-read fast path above.
-        await db_client.complete_configuration_lease(
-            organization_id, _BOOTSTRAP_KEY, owner_token
-        )
-        return True
-
     try:
-        complete = await _bootstrap_organization(
-            organization_id,
-            created_by=created_by,
-            has_model_configuration=has_model_configuration,
-            sip_provisioned=sip_provisioned,
-        )
+        if not has_model_configuration:
+            await _provision_model_services(organization_id, created_by=created_by)
     except Exception:
+        # Nothing was persisted (or the write itself failed), so let the very
+        # next request retry instead of waiting out the staleness window.
         await db_client.release_configuration_lease(
             organization_id, _BOOTSTRAP_KEY, owner_token
         )
         logger.opt(exception=True).warning(
-            "Failed to bootstrap organization {}; will retry on a later request",
+            "Failed to bootstrap model services for organization {}; will retry "
+            "on a later request",
             organization_id,
         )
         return False
 
-    if not complete:
-        # Deliberately leave the lease pending rather than releasing it: the
-        # model configuration is persisted, so only SIP is outstanding, and the
-        # staleness window throttles retries instead of re-attempting a failing
-        # provider on every single request.
-        return False
-
+    # Also reached by organizations configured before the lease existed, so
+    # subsequent requests take the single-read fast path.
     await db_client.complete_configuration_lease(
         organization_id, _BOOTSTRAP_KEY, owner_token
     )
     return True
 
 
-async def _has_managed_sip_connectivity(organization_id: int) -> bool:
-    from api.services.telephony.providers.cloudonix.provisioning import (
-        has_managed_cloudonix_configuration,
+async def _provision_model_services(organization_id: int, *, created_by: str) -> None:
+    # Billing is best effort: it is recoverable out of band, and failing the
+    # whole bootstrap over it would also cost the org its model config.
+    try:
+        await ensure_hosted_mps_billing_account_v2(
+            organization_id,
+            created_by=created_by,
+        )
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Failed to initialize hosted MPS billing account for organization {}",
+            organization_id,
+        )
+
+    service_key = await mint_managed_service_key(organization_id, created_by=created_by)
+    # Persist straight away: the service key is already issued and minting is
+    # not idempotent, so the shorter the window in which a crash can lose it,
+    # the fewer orphaned keys a retry leaves behind.
+    await db_client.bootstrap_default_model_configuration(
+        organization_id,
+        connection_name=MANAGED_CONNECTION_NAME,
+        provider="dograh",
+        credentials={"api_key": service_key},
+        configuration_name=DEFAULT_CONFIGURATION_NAME,
+        configuration_for=dograh_model_configuration_spec,
     )
 
-    return await has_managed_cloudonix_configuration(organization_id)
 
-
-async def _bootstrap_organization(
+async def _bootstrap_managed_telephony(
     organization_id: int,
+    spec,
     *,
     created_by: str,
-    has_model_configuration: bool,
-    sip_provisioned: bool,
 ) -> bool:
-    """Provision whatever the organization is missing.
+    """Provision one provider's managed configuration, once.
 
-    Returns True when the organization ends up fully provisioned, i.e. when the
-    lease may be marked terminal.
+    Best effort by design, returning whether it succeeded: a telephony provider
+    outage must not fail authentication or discard the organization's other
+    independently provisioned services.
     """
-    if not has_model_configuration:
-        # Billing is best effort: it is recoverable out of band, and failing the
-        # whole bootstrap over it would also cost the org its model config.
-        try:
-            await ensure_hosted_mps_billing_account_v2(
-                organization_id,
-                created_by=created_by,
-            )
-        except Exception:
-            logger.opt(exception=True).warning(
-                "Failed to initialize hosted MPS billing account for organization {}",
-                organization_id,
-            )
-
-        service_key = await mint_managed_service_key(
-            organization_id, created_by=created_by
-        )
-        # Persist before provisioning SIP: the service key is already issued and
-        # minting is not idempotent, so the shorter the window in which a crash
-        # can lose it, the fewer orphaned keys a retry leaves behind.
-        await db_client.bootstrap_default_model_configuration(
-            organization_id,
-            connection_name=MANAGED_CONNECTION_NAME,
-            provider="dograh",
-            credentials={"api_key": service_key},
-            configuration_name=DEFAULT_CONFIGURATION_NAME,
-            configuration_for=dograh_model_configuration_spec,
-        )
-
-    if sip_provisioned:
-        return True
-
-    return await provision_managed_sip_connectivity(
-        organization_id,
-        created_by=created_by,
+    from api.services.telephony.managed_configurations import (
+        ensure_managed_configuration,
+        has_managed_configuration,
     )
+
+    key = managed_telephony_key(spec.name)
+    try:
+        owner_token = await db_client.claim_configuration_lease(
+            organization_id, key, BOOTSTRAP_LEASE_STALE_AFTER
+        )
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Failed to claim the managed {} lease for organization {}",
+            spec.name,
+            organization_id,
+        )
+        return False
+    if owner_token is None:
+        return False
+
+    try:
+        if not await has_managed_configuration(organization_id, spec):
+            await ensure_managed_configuration(
+                organization_id, spec, created_by=created_by
+            )
+    except Exception:
+        # Deliberately leave the lease pending rather than releasing it: the
+        # staleness window then throttles retries instead of re-attempting a
+        # failing provider on every single request.
+        logger.opt(exception=True).error(
+            "Failed to provision managed {} telephony for organization {}",
+            spec.name,
+            organization_id,
+        )
+        return False
+
+    await db_client.complete_configuration_lease(organization_id, key, owner_token)
+    return True
 
 
 async def mint_managed_service_key(organization_id: int, *, created_by: str) -> str:
     """Mint an organization's MPS service key.
 
     Has no side effects beyond the key mint — the caller stores the key, and
-    SIP connectivity is provisioned separately by
-    ``provision_managed_sip_connectivity``.
+    managed telephony is provisioned separately.
     """
     data = await mps_service_key_client.create_service_key(
         name=MANAGED_SERVICE_KEY_NAME,
@@ -208,38 +277,3 @@ async def mint_managed_service_key(organization_id: int, *, created_by: str) -> 
     if not service_key:
         raise MPSUnavailableError("create_service_key")
     return service_key
-
-
-async def provision_managed_sip_connectivity(
-    organization_id: int,
-    *,
-    created_by: str,
-) -> bool:
-    """Provision the organization's Dograh-managed SIP connectivity.
-
-    MPS owns the Cloudonix domain. OSS allocations are owned by ``created_by``;
-    hosted allocations are owned by ``organization_id``. Model configuration
-    and service-key rotation do not affect that identity.
-
-    Best effort by design, returning whether it succeeded: a telephony provider
-    outage must not fail authentication or discard independently provisioned
-    model configuration.
-    """
-    try:
-        from api.services.telephony.providers.cloudonix.provisioning import (
-            ensure_managed_cloudonix_configuration,
-        )
-
-        await ensure_managed_cloudonix_configuration(
-            organization_id,
-            mps_organization_id=(None if DEPLOYMENT_MODE == "oss" else organization_id),
-            created_by=created_by,
-        )
-    except Exception:
-        logger.opt(exception=True).error(
-            "Failed to provision managed Cloudonix SIP connectivity for "
-            "organization {}",
-            organization_id,
-        )
-        return False
-    return True

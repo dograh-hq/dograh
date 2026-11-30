@@ -91,6 +91,22 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         async with self.async_session() as session:
             return await session.get(TelephonyPhoneNumberModel, phone_number_id)
 
+    async def get_phone_number_by_address(
+        self, organization_id: int, address_normalized: str
+    ) -> Optional[TelephonyPhoneNumberModel]:
+        """The org's row for an address, on whichever configuration holds it.
+
+        Addresses are unique per organization, so this is at most one row.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(TelephonyPhoneNumberModel).where(
+                    TelephonyPhoneNumberModel.organization_id == organization_id,
+                    TelephonyPhoneNumberModel.address_normalized == address_normalized,
+                )
+            )
+            return result.scalars().first()
+
     async def get_phone_number_for_config(
         self, phone_number_id: int, telephony_configuration_id: int
     ) -> Optional[TelephonyPhoneNumberModel]:

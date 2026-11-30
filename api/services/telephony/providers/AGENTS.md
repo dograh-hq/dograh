@@ -40,6 +40,7 @@ If you find yourself editing anything else, re-read the registry plumbing first:
 | Carrier account vs bring-your-own-SIP framing    | `ProviderSpec.connectivity` (see *Connectivity* below)                                                                                                |
 | Carrier paths a number can dial out over         | `ProviderSpec.trunk_settings_cls` (see *Trunks* below)                                                                                                |
 | "Refresh numbers" from the provider account      | `ProviderSpec.supports_phone_number_sync` + `TelephonyProvider.list_provider_phone_numbers` (imported by `services/telephony/phone_number_sync.py`)   |
+| A configuration every organization gets at signup | `ProviderSpec.managed_provisioning` (see *Managed provisioning* below)                                                                               |
 | HTTP routes (answer URL, status callbacks)       | `providers/<name>/routes.py` (auto-mounted via `importlib`)                                                                                           |
 
 ## ProviderSpec — minimum viable shape
@@ -180,6 +181,30 @@ without it. Inbound-only steps still belong on the checklist; they just don't
 gate the Phone Call button. Step descriptions are shown verbatim to customers
 and the first blocking one becomes the error text on a rejected call, so write
 them as instructions, not diagnostics.
+
+### Managed provisioning (`managed_provisioning`)
+
+For a provider Dograh provisions for every organization — Cloudonix everywhere,
+Plivo on hosted deployments with `MANAGED_PLIVO_ENABLED` — from a tenant account
+MPS owns. The spec supplies a `ManagedProvisioning`: the configuration name, a
+`fetch_credentials(mps_organization_id, created_by)` that asks MPS for this
+organization's credentials, and an optional `is_enabled()`.
+
+Everything else is shared. `services/telephony/managed_configurations.py`
+stores the credentials as one row per organization, stamped
+`managed_by = registry.MANAGED_BY`, runs the provider's save hook over them and
+never makes the row the default outbound. `services/organization_bootstrap.py`
+gives each provider its own lease (`MANAGED_TELEPHONY_BOOTSTRAP:<provider>`), so
+a failing provider retries on its own and a newly enabled one reaches existing
+organizations on their next authenticated request. List `managed_by` in
+`server_managed_credential_fields` so a customer's edit cannot unmark the row.
+
+To let customers rent numbers on the managed configuration (Plivo), also set
+`ManagedProvisioning.number_purchase_params`: it turns the stored credentials
+into the provider-specific fields of MPS's purchase request. MPS buys, bills
+and releases the number; `services/telephony/managed_numbers.py` stores it as an
+ordinary phone-number row tagged with its rental under the provider-metadata
+key, and deleting the row releases it through MPS first.
 
 ### Inbound webhook routing
 

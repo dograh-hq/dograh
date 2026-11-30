@@ -18,6 +18,7 @@ from arq.worker import func
 from loguru import logger
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
+from redis.connection import parse_url
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -48,6 +49,8 @@ REDIS_SETTINGS = RedisSettings(
     host=parsed_url.hostname or "localhost",
     port=parsed_url.port or 6379,
     password=parsed_url.password,
+    # Resolve the DB index exactly as redis.from_url does (?db= query, then path).
+    database=parse_url(REDIS_URL).get("db", 0),
     conn_timeout=10,
     retry=_REDIS_RETRY,
     retry_on_timeout=True,

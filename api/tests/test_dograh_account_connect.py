@@ -196,15 +196,57 @@ def mps_http(monkeypatch):
 async def test_connect_calls_return_the_mps_answer(mps_http):
     mps_http.responses.append(httpx.Response(200, json={"user_code": "BCDF-GHJK"}))
     assert await mps_http.client.start_account_connect(
-        install_name="host", install_url=None, created_by="u"
+        install_name="host", created_by="u"
     ) == {"user_code": "BCDF-GHJK"}
     [request] = mps_http.requests
     assert request.url.path.endswith("/api/v1/service-keys/connect/start")
     assert json.loads(request.content) == {
         "install_name": "host",
-        "install_url": None,
         "created_by": "u",
     }
+
+
+@pytest.mark.parametrize(
+    "install_url",
+    ["http://localhost:3010", "http://127.0.0.1:3010", "http://192.168.1.5:3010"],
+)
+async def test_connect_starts_send_mps_the_host_but_never_the_url(
+    monkeypatch, owner_store, install_url
+):
+    """MPS's WAF blocks request bodies holding loopback or IP URLs."""
+    started = {
+        "device_code": "device",
+        "user_code": "BCDF-GHJK",
+        "verification_uri": "https://app.dograh.com/connect",
+        "verification_uri_complete": "https://app.dograh.com/connect?code=BCDF-GHJK",
+        "expires_in": 600,
+        "interval": 3,
+    }
+    email = AsyncMock(return_value=started)
+    browser = AsyncMock(return_value=started)
+    monkeypatch.setattr(connect.mps_service_key_client, "email_account_connect", email)
+    monkeypatch.setattr(
+        connect.mps_service_key_client, "start_account_connect", browser
+    )
+
+    await connect.start_email_connect(
+        organization_id=ORG,
+        user_id=9,
+        email="person@example.com",
+        install_url=install_url,
+        created_by="oss_user",
+    )
+    await connect.start_account_connect(
+        install_url=install_url, created_by="oss_user", organization_id=ORG, user_id=9
+    )
+
+    host = install_url.removeprefix("http://")
+    email_payload = email.await_args.args[1]
+    assert email_payload["install_name"] == host
+    assert browser.await_args.kwargs["install_name"] == host
+    for sent in (email_payload, browser.await_args.kwargs):
+        assert "install_url" not in sent
+        assert "://" not in json.dumps(sent)
 
 
 async def test_a_user_code_cannot_change_the_request_path(mps_http):

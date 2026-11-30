@@ -1271,7 +1271,7 @@ class MPSServiceKeyClient:
         raise error
 
     async def start_account_connect(
-        self, *, install_name: str, install_url: str | None, created_by: str
+        self, *, install_name: str, created_by: str
     ) -> dict:
         """Start connecting this self-hosted install to a Dograh account."""
         return await self._connect_call(
@@ -1281,7 +1281,6 @@ class MPSServiceKeyClient:
             headers={"Content-Type": "application/json"},
             json={
                 "install_name": install_name,
-                "install_url": install_url,
                 "created_by": created_by,
             },
         )

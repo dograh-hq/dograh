@@ -77,52 +77,43 @@ async def test_outbound_audio_matches_pulse_media_shape():
     assert base64.b64decode(msg["media"]["payload"])
 
 
-async def test_outbound_audio_is_stamped_with_live_inbound_counters():
-    """Pulse only plays frames carrying its current counters, in its key order."""
+def _out():
+    return OutputAudioRawFrame(audio=PCM_20MS, sample_rate=8000, num_channels=1)
+
+
+async def test_outbound_media_is_compact_json_per_spec():
+    """Pulse silently drops whitespace-separated JSON; compact JSON plays."""
     s = await _serializer()
+    out = await s.serialize(_out())
+    assert " " not in out
+    msg = json.loads(out)
+    assert list(msg) == ["event", "stream_sid", "sequence_number", "media"]
+    assert list(msg["media"]) == ["chunk", "timestamp", "payload"]
+    assert out.startswith('{"event":"media","stream_sid":"sid-1","sequence_number":1,')
+
+
+async def test_outbound_counters_are_our_own_and_advance():
+    s = await _serializer()
+    # Inbound Pulse counters must not leak into outbound numbering.
     inbound = json.loads(_media(PCM_20MS))
     inbound["sequence_number"] = 937
     inbound["media"].update({"chunk": 935, "timestamp": "18835"})
     await s.deserialize(json.dumps(inbound))
 
-    out = await s.serialize(
-        OutputAudioRawFrame(audio=PCM_20MS, sample_rate=8000, num_channels=1)
-    )
-    msg = json.loads(out)
-    assert list(msg) == ["event", "sequence_number", "stream_sid", "media"]
-    assert list(msg["media"]) == ["chunk", "timestamp", "payload"]
-    assert msg["sequence_number"] == 937
-    assert msg["media"]["chunk"] == 935
-    assert msg["media"]["timestamp"] == "18835"  # Pulse sends it as a string
-    # Same separators as Pulse's own frames.
-    assert out.startswith('{"event": "media", "sequence_number": 937, ')
+    msgs = [json.loads(await s.serialize(_out())) for _ in range(3)]
+    assert [m["sequence_number"] for m in msgs] == [1, 2, 3]
+    assert [m["media"]["chunk"] for m in msgs] == [1, 2, 3]
+    # timestamp is a string, advancing by the 20 ms of audio in each frame
+    assert [m["media"]["timestamp"] for m in msgs] == ["0", "20", "40"]
 
 
-async def test_counters_follow_the_latest_inbound_frame():
+async def test_clear_is_compact_and_does_not_advance_counters():
     s = await _serializer()
-    for seq in (10, 11, 12):
-        inbound = json.loads(_media(PCM_20MS))
-        inbound["sequence_number"] = seq
-        inbound["media"].update({"chunk": seq - 2, "timestamp": str(seq * 20)})
-        await s.deserialize(json.dumps(inbound))
-    msg = json.loads(
-        await s.serialize(
-            OutputAudioRawFrame(audio=PCM_20MS, sample_rate=8000, num_channels=1)
-        )
-    )
-    assert (msg["sequence_number"], msg["media"]["chunk"]) == (12, 10)
-    assert msg["media"]["timestamp"] == "240"
-
-
-async def test_stamping_can_be_disabled():
-    s = await _serializer(stamp_live_counters=False)
-    msg = json.loads(
-        await s.serialize(
-            OutputAudioRawFrame(audio=PCM_20MS, sample_rate=8000, num_channels=1)
-        )
-    )
-    assert list(msg) == ["event", "stream_sid", "media"]
-    assert list(msg["media"]) == ["payload"]
+    await s.serialize(_out())
+    clear = await s.serialize(InterruptionFrame())
+    assert clear == '{"event":"clear","stream_sid":"sid-1"}'
+    nxt = json.loads(await s.serialize(_out()))
+    assert nxt["sequence_number"] == 2
 
 
 async def test_interruption_sends_clear():

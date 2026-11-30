@@ -1,28 +1,33 @@
 """Pulse (ConnectHub) frame serializer.
 
-Pulse's media websocket speaks the Exotel AgentStream dialect, verified
-against a live call:
+Implements the Pulse "WebSocket Audio Stream Integration Specification":
 
-    {"event": "connected"}
-    {"event": "start", "stream_sid": "...", "start": {"stream_sid", "call_sid",
-        "from", "to", "custom_parameters", "media_format": {"encoding":
-        "audio/x-l16", "sample_rate": 8000, "bit_rate": 16}}}
-    {"event": "media", "stream_sid": "...", "media": {"chunk", "timestamp",
-        "payload": <base64 16-bit PCM, 20 ms / 320 bytes at 8 kHz>}}
-    {"event": "mark", "stream_sid": "...", "mark": {"name": "responsePart"}}
+    Server → client
+    {"event":"connected"}
+    {"event":"start","sequence_number":1,"stream_sid":"…","start":{"stream_sid",
+        "call_sid","account_sid","from","to","media_format":{"encoding":
+        "audio/x-l16","sample_rate":8000,"bit_rate":16}}}
+    {"event":"media","sequence_number":42,"stream_sid":"…","media":{"chunk":40,
+        "timestamp":"935","payload":<base64 16-bit PCM, 20 ms / 320 B @ 8 kHz>}}
+    {"event":"mark","stream_sid":"…","mark":{"name":"responsePart"}}
 
-There is no ``stop`` event — Pulse closes the socket. Barge-in uses
-``clear``, and inbound parsing is plain Exotel, so pipecat's
-``ExotelFrameSerializer`` does the audio work.
+    Client → server ("the same message format")
+    {"event":"media","stream_sid":"…","sequence_number":3,"media":{"chunk":2,
+        "timestamp":"10","payload":"…"}}
 
-Outbound audio is where Pulse differs, verified with live test calls: Pulse
-silently drops a ``media`` frame unless it carries Pulse's *current*
-``sequence_number`` / ``media.chunk`` / ``media.timestamp`` (the values on the
-most recent inbound frame) in Pulse's own key order. Self-numbered frames,
-frames without those fields (Exotel's default shape) and binary frames are
-all discarded, while a frame stamped like an inbound one plays and is
-acknowledged with a ``mark``. So outbound audio is re-stamped here
-(``stamp_live_counters``, on by default).
+There is no ``stop`` event — Pulse closes the socket. Inbound audio is the
+Exotel AgentStream dialect, so pipecat's ``ExotelFrameSerializer`` handles
+decoding/resampling and this subclass owns the outbound wire format.
+
+Two requirements verified on live calls (Nov 2026):
+
+* **Compact JSON.** Pulse silently drops outbound messages serialized with
+  whitespace (``{"event": "media", …}`` — Python's ``json.dumps`` default and
+  what pipecat emits). The identical message without spaces plays. Every
+  outbound message is therefore dumped with ``separators=(",", ":")``.
+* **Our own counters.** ``sequence_number``, ``media.chunk`` and
+  ``media.timestamp`` (a string, in ms of audio) are required; they are the
+  client's own monotonically increasing counters, not copies of Pulse's.
 
 Extension seams:
 
@@ -41,11 +46,17 @@ from pipecat.frames.frames import Frame
 from pipecat.serializers.exotel import ExotelFrameSerializer
 
 PULSE_SAMPLE_RATE = 8000
+_BYTES_PER_SAMPLE = 2
 
 # Handler signature: (serializer, parsed_message) -> Frame | None
 EventHandler = Callable[
     ["PulseFrameSerializer", Dict[str, Any]], Awaitable[Optional[Frame]]
 ]
+
+
+def compact_json(message: Any) -> str:
+    """Serialize without whitespace — Pulse ignores spaced JSON."""
+    return json.dumps(message, separators=(",", ":"))
 
 
 async def _ignore_mark(serializer: "PulseFrameSerializer", message: Dict[str, Any]):
@@ -61,7 +72,7 @@ async def _ignore_lifecycle(
 
 
 class PulseFrameSerializer(ExotelFrameSerializer):
-    """Exotel-compatible serializer with Pulse-specific extension points."""
+    """Exotel-compatible decoding with Pulse's outbound wire format."""
 
     class InputParams(ExotelFrameSerializer.InputParams):
         """Configuration for :class:`PulseFrameSerializer`.
@@ -72,14 +83,11 @@ class PulseFrameSerializer(ExotelFrameSerializer):
                 outgoing ``media`` message.
             outbound_event_fields: Extra top-level keys added to every other
                 outgoing JSON event (``clear``, transport messages).
-            stamp_live_counters: Stamp outgoing audio with the counters from
-                Pulse's latest inbound frame (required for Pulse to play it).
         """
 
         exotel_sample_rate: int = PULSE_SAMPLE_RATE
         outbound_media_fields: Dict[str, Any] = {}
         outbound_event_fields: Dict[str, Any] = {}
-        stamp_live_counters: bool = True
 
     # Events handled here before falling back to the Exotel parser. Subclasses
     # can extend with ``{**PulseFrameSerializer.EVENT_HANDLERS, "x": fn}``.
@@ -100,11 +108,11 @@ class PulseFrameSerializer(ExotelFrameSerializer):
         super().__init__(stream_sid=stream_sid, call_sid=call_sid, params=params)
         self._params: PulseFrameSerializer.InputParams = params
         self._event_handlers: Dict[str, EventHandler] = dict(self.EVENT_HANDLERS)
-        # Counters from Pulse's most recent inbound media frame, echoed onto
-        # outbound audio. Kept in Pulse's wire types (timestamp is a string).
-        self._live_sequence_number: Any = 0
-        self._live_chunk: Any = 0
-        self._live_timestamp: Any = "0"
+        # Outbound counters (ours, per the spec): +1 per media message, and
+        # timestamp advances by the milliseconds of audio already sent.
+        self._out_sequence_number = 1
+        self._out_chunk = 1
+        self._out_timestamp_ms = 0
 
     @property
     def stream_sid(self) -> str:
@@ -123,33 +131,23 @@ class PulseFrameSerializer(ExotelFrameSerializer):
             return self._params.outbound_media_fields
         return self._params.outbound_event_fields
 
-    def _track_live_counters(self, message: Dict[str, Any]) -> None:
-        media = message.get("media") or {}
-        if "sequence_number" in message:
-            self._live_sequence_number = message["sequence_number"]
-        if "chunk" in media:
-            self._live_chunk = media["chunk"]
-        if "timestamp" in media:
-            self._live_timestamp = media["timestamp"]
-
-    def _pulse_media_message(self, payload: str) -> Dict[str, Any]:
-        """An outbound media frame shaped exactly like Pulse's inbound ones."""
-        if not self._params.stamp_live_counters:
-            return {
-                "event": "media",
-                "stream_sid": self._stream_sid,
-                "media": {"payload": payload},
-            }
-        return {
+    def _next_media_message(self, payload: str, audio_bytes: int) -> Dict[str, Any]:
+        message = {
             "event": "media",
-            "sequence_number": self._live_sequence_number,
             "stream_sid": self._stream_sid,
+            "sequence_number": self._out_sequence_number,
             "media": {
-                "chunk": self._live_chunk,
-                "timestamp": self._live_timestamp,
+                "chunk": self._out_chunk,
+                "timestamp": str(self._out_timestamp_ms),
                 "payload": payload,
             },
         }
+        self._out_sequence_number += 1
+        self._out_chunk += 1
+        self._out_timestamp_ms += (
+            audio_bytes * 1000 // (_BYTES_PER_SAMPLE * self._params.exotel_sample_rate)
+        )
+        return message
 
     async def serialize(self, frame: Frame) -> str | bytes | None:
         data = await super().serialize(frame)
@@ -160,12 +158,13 @@ class PulseFrameSerializer(ExotelFrameSerializer):
         except json.JSONDecodeError:
             return data
         if not isinstance(message, dict):
-            return data
+            return compact_json(message)
 
         event = message.get("event")
         if event == "media":
             payload = (message.get("media") or {}).get("payload", "")
-            message = self._pulse_media_message(payload)
+            audio_bytes = len(payload) * 3 // 4 - payload.count("=")
+            message = self._next_media_message(payload, audio_bytes)
         extra = self._extra_fields_for(event)
         if extra:
             # Wire keys keep their position and value; extras go after them.
@@ -173,7 +172,7 @@ class PulseFrameSerializer(ExotelFrameSerializer):
                 **message,
                 **{k: v for k, v in extra.items() if k not in message},
             }
-        return json.dumps(message)
+        return compact_json(message)
 
     async def deserialize(self, data: str | bytes) -> Frame | None:
         if isinstance(data, (bytes, bytearray)):
@@ -187,12 +186,10 @@ class PulseFrameSerializer(ExotelFrameSerializer):
         if not isinstance(message, dict):
             return None
 
-        if message.get("event") == "media":
-            self._track_live_counters(message)
         handler = self._event_handlers.get(message.get("event"))
         if handler is not None:
             return await handler(self, message)
         return await super().deserialize(data)
 
 
-__all__ = ["PULSE_SAMPLE_RATE", "EventHandler", "PulseFrameSerializer"]
+__all__ = ["PULSE_SAMPLE_RATE", "EventHandler", "PulseFrameSerializer", "compact_json"]

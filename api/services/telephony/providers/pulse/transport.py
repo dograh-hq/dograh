@@ -57,8 +57,8 @@ async def create_transport(
             audio_in_sample_rate=audio_config.transport_in_sample_rate,
             audio_out_sample_rate=audio_config.transport_out_sample_rate,
             audio_out_mixer=mixer,
-            # 20 ms (320-byte) frames, matching Pulse's own cadence: each
-            # outbound frame reuses the latest inbound frame's counters.
+            # 20 ms (320-byte) frames: the size Pulse sends and the size
+            # verified to play back on live calls.
             audio_out_10ms_chunks=2,
             serializer=serializer,
             **realtime_param_overrides(is_realtime),

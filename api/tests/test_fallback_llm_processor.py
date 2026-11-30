@@ -430,6 +430,38 @@ async def test_inference_logs_why_the_primary_failed(harness, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_inference_logs_a_backup_that_failed_as_the_primary_won(
+    harness, monkeypatch
+):
+    settled = asyncio.Event()
+
+    async def primary(*args, **kwargs):
+        await settled.wait()
+        return "primary"
+
+    async def backup(*args, **kwargs):
+        # Both settle before the race looks again; it returns on the primary.
+        settled.set()
+        raise rate_limited()
+
+    monkeypatch.setattr(harness.llm.primary, "run_inference", primary)
+    monkeypatch.setattr(harness.llm._services[1], "run_inference", backup)
+    messages = []
+    sink = logger.add(
+        lambda message: messages.append(message.record["message"]), level="INFO"
+    )
+    try:
+        assert await harness.llm.run_inference(LLMContext()) == "primary"
+    finally:
+        logger.remove(sink)
+    (message,) = [m for m in messages if m.startswith("LLM fallback (inference):")]
+    assert message.startswith("LLM fallback (inference): winner=0, attempts=")
+    primary_attempt, backup_attempt = logged_attempts(message)
+    assert (primary_attempt["failed"], backup_attempt["failed"]) == (False, True)
+    assert backup_attempt["error"].startswith("google-429: ")
+
+
+@pytest.mark.asyncio
 async def test_setup_deadline_covers_both_requests(harness, monkeypatch, fallback_logs):
     harness.llm._first_output_timeout_secs = 0.04
 

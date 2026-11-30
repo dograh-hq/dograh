@@ -9,11 +9,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.schemas.llm_fallback import ErrorCondition
 from api.services.pipecat.fallback_llm import FallbackLLMProcessor, FallbackRoute
-from api.services.pipecat.prompt_cache import (
-    CacheClient,
-    CacheEntry,
-    PromptCacheRegistry,
-)
+from api.services.pipecat.prompt_cache import CacheEntry, PromptCacheRegistry
 from api.services.pipecat.service_factory import create_llm_service_from_provider
 from api.services.pipecat.usage_metrics import InferenceUsage
 from api.services.workflow import final_extraction
@@ -64,7 +60,6 @@ def extraction_service(monkeypatch, request):
             return_value=CacheEntry("cachedContents/one", time.time() + 3600, 2700)
         ),
         invalidate=AsyncMock(),
-        client_for=Mock(return_value=CacheClient(SimpleNamespace(name="registry"))),
     )
     monkeypatch.setattr(
         "api.services.pipecat.gemini_prompt_cache.get_prompt_cache_registry",

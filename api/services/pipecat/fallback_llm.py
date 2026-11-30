@@ -299,25 +299,21 @@ class FallbackLLMProcessor(LLMService):
                 except asyncio.CancelledError:
                     cancelled = True
             if len(tasks) > 1:
+                # Read each attempt's final state after cleanup: the race returns
+                # on the first success, before it scans attempts that failed in
+                # the same tick.
+                attempts = []
+                for index, task in tasks.items():
+                    error = None if task.cancelled() else task.exception()
+                    attempts.append({"index": index, "failed": error is not None})
+                    if error is not None:
+                        attempts[-1]["error"] = _describe_failure(
+                            error, self._services[index]
+                        )
                 logger.info(
                     "LLM fallback (inference): winner={}, attempts={}",
                     winner,
-                    [
-                        {
-                            "index": index,
-                            "failed": index in errors,
-                            **(
-                                {
-                                    "error": _describe_failure(
-                                        errors[index], self._services[index]
-                                    )
-                                }
-                                if index in errors
-                                else {}
-                            ),
-                        }
-                        for index in tasks
-                    ],
+                    attempts,
                 )
             if cancelled:
                 raise asyncio.CancelledError

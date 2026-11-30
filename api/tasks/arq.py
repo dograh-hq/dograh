@@ -48,6 +48,8 @@ REDIS_SETTINGS = RedisSettings(
     host=parsed_url.hostname or "localhost",
     port=parsed_url.port or 6379,
     password=parsed_url.password,
+    # Honour the DB index in REDIS_URL (redis://host:6379/3), as redis.from_url does.
+    database=int(parsed_url.path.lstrip("/") or 0),
     conn_timeout=10,
     retry=_REDIS_RETRY,
     retry_on_timeout=True,

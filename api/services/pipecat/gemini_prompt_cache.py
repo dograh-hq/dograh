@@ -9,6 +9,7 @@ from google.genai.types import GenerateContentConfig
 from loguru import logger
 
 from api.services.pipecat.prompt_cache import (
+    CacheClient,
     CacheSpec,
     cache_disabled,
     count_cache_event,
@@ -27,7 +28,11 @@ class PromptCacheMetricsData(MetricsData):
 
 
 class GeminiPromptCacheMixin:
-    """Keep conversation and extraction caches separate without mutating settings."""
+    """Keep conversation and extraction caches separate without mutating settings.
+
+    Requests use this service's client. Cache create/refresh uses a client the
+    registry keeps per connection, because that work can outlive this call.
+    """
 
     _prompt_cache_binding: tuple[int, int, str] | None = None
     _prompt_cache_node_id: str = ""
@@ -96,7 +101,7 @@ class GeminiPromptCacheMixin:
             try:
                 registry = get_prompt_cache_registry()
                 entry = await registry.prepare_inference(
-                    spec, self._client, credentials=getattr(self, "_credentials", None)
+                    spec, self._new_prompt_cache_client
                 )
             except Exception:
                 logger.warning("Extraction cache unavailable; sending inline request")
@@ -188,6 +193,15 @@ class GeminiPromptCacheMixin:
             tool_config,
         )
 
+    def _new_prompt_cache_client(self) -> CacheClient:
+        """Build a client like this service's own, for the registry to keep."""
+        own = self._client
+        try:
+            self.create_client()
+            return CacheClient(self._client, getattr(self, "_credentials", None))
+        finally:
+            self._client = own
+
     def prompt_cache_spec_for_node(
         self, *, node_id: str, system_instruction: str, tools
     ) -> CacheSpec | None:
@@ -214,7 +228,7 @@ class GeminiPromptCacheMixin:
         )
         if spec:
             task = get_prompt_cache_registry().prewarm(
-                spec, self._client, credentials=getattr(self, "_credentials", None)
+                spec, self._new_prompt_cache_client
             )
             return [task] if task is not None else []
         return []
@@ -267,9 +281,7 @@ class GeminiPromptCacheMixin:
             if spec:
                 registry = get_prompt_cache_registry()
                 entry = await registry.lookup(spec)
-                registry.prewarm(
-                    spec, self._client, credentials=getattr(self, "_credentials", None)
-                )
+                registry.prewarm(spec, self._new_prompt_cache_client)
         except Exception:
             logger.warning("Prompt cache lookup unavailable; sending inline request")
             spec = None
@@ -306,12 +318,7 @@ class GeminiPromptCacheMixin:
                     raise
                 try:
                     await registry.invalidate(spec, entry)
-                    registry.prewarm(
-                        spec,
-                        self._client,
-                        credentials=getattr(self, "_credentials", None),
-                        recreate=True,
-                    )
+                    registry.prewarm(spec, self._new_prompt_cache_client, recreate=True)
                 except Exception:
                     logger.warning("Prompt cache recreation unavailable")
                 mode = "inline_fallback"

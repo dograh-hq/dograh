@@ -30,9 +30,11 @@ from api.services.configuration.options import (
     CARTESIA_STT_MODELS,
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_DEFAULT_ENDPOINTING_MS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGE_OPTIONS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
     DEEPGRAM_LANGUAGES,
+    DEEPGRAM_NOVA_MODELS,
     DEEPGRAM_STT_MODELS,
     DEEPGRAM_TTS_DEFAULT_VOICES,
     ELEVENLABS_STT_LANGUAGES,
@@ -2154,6 +2156,18 @@ class DeepgramSTTConfiguration(BaseSTTConfiguration):
             "examples": DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
             "visible_for_models": ["flux-general-multi"],
         },
+    )
+    endpointing_ms: int | None = Field(
+        default=None,
+        ge=10,
+        le=2000,
+        description=(
+            "Silence, in milliseconds, after which Nova finalizes what the "
+            "caller said. Lower ends turns sooner but can split a pause into "
+            "two turns; higher waits out pauses. Leave empty for "
+            f"{DEEPGRAM_DEFAULT_ENDPOINTING_MS} ms."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_NOVA_MODELS)},
     )
 
     base_url: str = Field(

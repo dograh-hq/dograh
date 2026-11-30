@@ -17,7 +17,11 @@ import pytest
 from google.genai.types import CachedContent, CachedContentUsageMetadata
 from redis.asyncio import Redis
 
-from api.services.pipecat.prompt_cache import CacheSpec, PromptCacheRegistry
+from api.services.pipecat.prompt_cache import (
+    CacheClient,
+    CacheSpec,
+    PromptCacheRegistry,
+)
 
 pytestmark = pytest.mark.skipif(
     os.getenv("DOGRAH_TEST_PROMPT_CACHE_REDIS") != "1",
@@ -75,7 +79,7 @@ async def test_cross_worker_single_flight_refresh_and_rejection_fencing():
     workers = [PromptCacheRegistry(redis) for _ in range(4)]
     try:
         for index in range(60):
-            workers[index % 4].prewarm(spec, client)
+            workers[index % 4].prewarm(spec, lambda: CacheClient(client))
         await asyncio.gather(
             *(task for worker in workers for task in worker.tasks.values())
         )

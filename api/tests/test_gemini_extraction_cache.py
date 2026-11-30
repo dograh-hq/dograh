@@ -9,7 +9,11 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.schemas.llm_fallback import ErrorCondition
 from api.services.pipecat.fallback_llm import FallbackLLMProcessor, FallbackRoute
-from api.services.pipecat.prompt_cache import CacheEntry, PromptCacheRegistry
+from api.services.pipecat.prompt_cache import (
+    CacheClient,
+    CacheEntry,
+    PromptCacheRegistry,
+)
 from api.services.pipecat.service_factory import create_llm_service_from_provider
 from api.services.pipecat.usage_metrics import InferenceUsage
 from api.services.workflow import final_extraction
@@ -214,7 +218,12 @@ async def test_preparation_timeout_joins_cache_work(monkeypatch):
     monkeypatch.setattr(
         "api.services.pipecat.prompt_cache.INFERENCE_PREPARE_TIMEOUT_SECONDS", 0.01
     )
-    assert await asyncio.wait_for(registry.prepare_inference(spec(), Mock()), 1) is None
+    assert (
+        await asyncio.wait_for(
+            registry.prepare_inference(spec(), lambda: CacheClient(Mock())), 1
+        )
+        is None
+    )
     assert stopped.is_set()
     assert not registry.tasks
 
@@ -250,7 +259,12 @@ async def test_preparation_does_not_return_invalidated_cache_after_failed_recrea
     )
     registry = PromptCacheRegistry(redis)
     client = SimpleNamespace(aio=SimpleNamespace(caches=caches))
-    assert await asyncio.wait_for(registry.prepare_inference(spec(), client), 1) is None
+    assert (
+        await asyncio.wait_for(
+            registry.prepare_inference(spec(), lambda: CacheClient(client)), 1
+        )
+        is None
+    )
     caches.update.assert_awaited_once()
     caches.create.assert_awaited_once()
     assert not registry.local

@@ -16,6 +16,7 @@ import os
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,10 +28,14 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
 from api.constants import is_prompt_cache_disabled as cache_disabled
+from api.errors.failure import redact_failure_message
 
 TTL_SECONDS = 3600
 EXPIRY_MARGIN_SECONDS = 30
 INFERENCE_PREPARE_TIMEOUT_SECONDS = 2
+# Clients kept per worker. A client evicted while cache work still uses it
+# stays open until that work ends.
+MAX_CACHE_CLIENTS = 32
 _counter = metrics.get_meter(__name__).create_counter("dograh.prompt_cache.operations")
 _RELEASE = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0"
 _INVALIDATE = """
@@ -110,6 +115,25 @@ class CacheEntry:
         return self.expires > time.time() + EXPIRY_MARGIN_SECONDS
 
 
+@dataclass(eq=False)
+class CacheClient:
+    """A provider client the registry owns, and the credentials it signs with."""
+
+    client: Any
+    credentials: Any = None
+    users: int = 0  # Cache operations using the client right now.
+    evicted: bool = False
+
+
+async def _close_client(client: Any) -> None:
+    try:
+        await client.aio.aclose()
+    except Exception as error:
+        logger.debug(
+            "Prompt cache client close failed: {}", redact_failure_message(error)
+        )
+
+
 def rejected_cached_content(error: Exception) -> bool:
     code = getattr(error, "code", None)
     message = str(getattr(error, "message", error)).lower()
@@ -129,7 +153,38 @@ class PromptCacheRegistry:
         self.redis = redis
         self.local: OrderedDict[str, tuple[CacheEntry, float]] = OrderedDict()
         self.tasks: dict[str, asyncio.Task] = {}
+        self.clients: OrderedDict[str, CacheClient] = OrderedDict()
+        self._closing: set[asyncio.Task] = set()
         self._closed = False
+
+    def _acquire(self, scope: str, create: Callable[[], CacheClient]) -> CacheClient:
+        """Hold this worker's cache-management client for one provider connection.
+
+        Cache work is shared by every call on a node and outlives the call that
+        starts it, so it must not borrow a call's client: Pipecat closes that
+        client when the call ends, failing any create or refresh in flight and
+        backing the cache off for a minute. Every hold ends with `_release`.
+        """
+        cache = self.clients.get(scope)
+        if cache is None:
+            cache = self.clients[scope] = create()
+            while len(self.clients) > MAX_CACHE_CLIENTS:
+                _, evicted = self.clients.popitem(last=False)
+                evicted.evicted = True
+                self._close_if_idle(evicted)
+        self.clients.move_to_end(scope)
+        cache.users += 1
+        return cache
+
+    def _release(self, cache: CacheClient) -> None:
+        cache.users -= 1
+        self._close_if_idle(cache)
+
+    def _close_if_idle(self, cache: CacheClient) -> None:
+        if cache.evicted and not cache.users:
+            task = asyncio.create_task(_close_client(cache.client))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
 
     def _remember(self, key: str, entry: CacheEntry) -> None:
         self.local[key] = (entry, time.monotonic() + 5)
@@ -161,22 +216,32 @@ class PromptCacheRegistry:
         return None
 
     def prewarm(
-        self, spec: CacheSpec, client, *, credentials=None, recreate=False
+        self, spec: CacheSpec, create: Callable[[], CacheClient], *, recreate=False
     ) -> asyncio.Task | None:
+        """Create or refresh a cache in the background.
+
+        `create` builds a client for `spec.scope` when this worker has none.
+        """
         if cache_disabled() or self._closed:
             return None
         if spec.key in self.tasks:
             if recreate:
                 self.tasks[spec.key].add_done_callback(
-                    lambda _: self.prewarm(spec, client, credentials=credentials)
+                    lambda _: self.prewarm(spec, create)
                 )
             return self.tasks[spec.key]
+        cache = self._acquire(spec.scope, create)
         task = asyncio.create_task(
-            self._ensure(spec, client, credentials=credentials),
+            self._ensure(spec, cache.client, credentials=cache.credentials),
             name=f"prompt-cache:{spec.display_name}",
         )
         self.tasks[spec.key] = task
-        task.add_done_callback(lambda done: self.tasks.pop(spec.key, None))
+
+        def finished(_):
+            self.tasks.pop(spec.key, None)
+            self._release(cache)
+
+        task.add_done_callback(finished)
         return task
 
     async def invalidate(self, spec: CacheSpec, entry: CacheEntry) -> None:
@@ -210,19 +275,22 @@ class PromptCacheRegistry:
             return "registry_unavailable", None
 
     async def prepare_inference(
-        self, spec: CacheSpec, client, *, credentials=None
+        self, spec: CacheSpec, create: Callable[[], CacheClient]
     ) -> CacheEntry | None:
-        """Bound cache preparation to two seconds and the inference client's lifetime.
+        """Wait at most two seconds for cache work before inline inference.
 
-        Unlike streaming clients, completion clients close after one request.
-        Do not leave background cache work using a client that is about to close.
         Redis leases still serialize creation/refresh across concurrent callers.
         """
+        if self._closed:
+            return None
+        cache = self._acquire(spec.scope, create)
         try:
             async with asyncio.timeout(INFERENCE_PREPARE_TIMEOUT_SECONDS):
-                await self._ensure(spec, client, credentials=credentials)
+                await self._ensure(spec, cache.client, credentials=cache.credentials)
         except TimeoutError:
             count_cache_event("prepare_timeout")
+        finally:
+            self._release(cache)
         return await self.lookup(spec)
 
     async def _ensure(self, spec: CacheSpec, client, *, credentials=None) -> None:
@@ -375,6 +443,10 @@ class PromptCacheRegistry:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        clients, self.clients = list(self.clients.values()), OrderedDict()
+        await asyncio.gather(
+            *(_close_client(cache.client) for cache in clients), *self._closing
+        )
         await self.redis.aclose()
 
 

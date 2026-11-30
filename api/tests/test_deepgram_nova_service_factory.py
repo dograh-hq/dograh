@@ -41,7 +41,13 @@ def test_nova_sends_configured_endpointing():
     assert _nova_settings(stt).endpointing == 400
 
 
-@pytest.mark.parametrize("value", [5, 2500])
+@pytest.mark.parametrize("value", [10, 2000])
+def test_endpointing_range_includes_its_bounds(value):
+    stt = DeepgramSTTConfiguration(api_key="k", endpointing_ms=value)
+    assert _nova_settings(stt).endpointing == value
+
+
+@pytest.mark.parametrize("value", [9, 2001])
 def test_endpointing_outside_supported_range_is_rejected(value):
     with pytest.raises(ValidationError, match="endpointing_ms"):
         DeepgramSTTConfiguration(api_key="k", endpointing_ms=value)

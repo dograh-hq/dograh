@@ -75,7 +75,6 @@ async def start_email_connect(
         {
             "email": email,
             "install_name": install_name_for(install_url),
-            "install_url": install_url,
             "created_by": created_by,
         },
     )
@@ -140,7 +139,14 @@ async def get_dograh_account_status(organization_id: int) -> DograhAccountStatus
 
 
 def install_name_for(install_url: str | None) -> str:
-    """How the approval page names this install: the host people reach it on."""
+    """How the approval page names this install: the host people reach it on.
+
+    Only this host label goes to MPS, never the URL itself. MPS sits behind an
+    AWS WAF whose SSRF and RFI rules (``EC2MetaDataSSRF_BODY``,
+    ``GenericRFI_BODY``) reject any request body holding a loopback or IP URL,
+    which is every default install (``http://localhost:3010``). A bare host
+    such as ``localhost:3010`` passes.
+    """
     host = urlsplit(install_url or "").netloc
     return (host or "Self-hosted Dograh")[:_INSTALL_NAME_LIMIT]
 
@@ -150,7 +156,6 @@ async def start_account_connect(
 ) -> AccountConnectStart:
     started = await mps_service_key_client.start_account_connect(
         install_name=install_name_for(install_url),
-        install_url=install_url,
         created_by=created_by,
     )
     result = AccountConnectStart.model_validate(started)

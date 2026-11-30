@@ -30,9 +30,11 @@ from api.services.configuration.options import (
     CARTESIA_STT_MODELS,
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_DEFAULT_ENDPOINTING_MS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGE_OPTIONS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
     DEEPGRAM_LANGUAGES,
+    DEEPGRAM_NOVA_MODELS,
     DEEPGRAM_STT_MODELS,
     DEEPGRAM_TTS_DEFAULT_VOICES,
     ELEVENLABS_STT_LANGUAGES,
@@ -123,6 +125,7 @@ class ServiceProviders(str, Enum):
     SMALLEST = "smallest"
     XAI = "xai"
     LMNT = "lmnt"
+    MURF = "murf"
     SPEECHIFY = "speechify"
     SONIOX = "soniox"
 
@@ -184,6 +187,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.SMALLEST,
         ServiceProviders.XAI,
         ServiceProviders.LMNT,
+        ServiceProviders.MURF,
         ServiceProviders.SPEECHIFY,
         ServiceProviders.SONIOX,
     ]
@@ -434,6 +438,7 @@ CARTESIA_PROVIDER = Provider("cartesia", "Cartesia")
 XAI_PROVIDER = Provider("xai", "xAI")
 LMNT_PROVIDER = Provider("lmnt", "LMNT")
 MINIMAX_PROVIDER = Provider("minimax", "MiniMax")
+MURF_PROVIDER = Provider("murf", "Murf")
 SPEECHIFY_PROVIDER = Provider(
     "speechify",
     "Speechify",
@@ -498,11 +503,9 @@ AWS_NOVA_SONIC_PROVIDER = Provider(
 OPENAI_MODELS = [
     "gpt-4.1",
     "gpt-4.1-mini",
-    "gpt-4.1-nano",
     "gpt-5",
     "gpt-5-mini",
     "gpt-5-nano",
-    "gpt-3.5-turbo",
 ]
 
 ATLASCLOUD_API_BASE_URL = "https://api.atlascloud.ai/v1"
@@ -1383,6 +1386,50 @@ class DeepgramTTSConfiguration(BaseServiceConfiguration):
         )
 
 
+MURF_TTS_MODELS = ["falcon-2"]
+
+
+@register_tts(provider=MURF_PROVIDER)
+class MurfTTSConfiguration(BaseTTSConfiguration):
+    provider: Literal[ServiceProviders.MURF] = ServiceProviders.MURF
+    model: str = Field(
+        default="falcon-2",
+        json_schema_extra={"examples": MURF_TTS_MODELS, "allow_custom_input": True},
+    )
+    voice: str = Field(
+        default="Will",
+        description=(
+            "Paste a Murf Voice ID from the Voice Library (ex- Will). Explore Voices"
+        ),
+        json_schema_extra={
+            "allow_custom_input": True,
+            "docs_url": "https://murf.ai/api/dashboard?utm_source=dograh",
+            "docs_label": "here",
+        },
+    )
+    locale: str = Field(
+        default="en-US",
+        description=("Must be a locale your chosen voice supports, see the "),
+        json_schema_extra={
+            "allow_custom_input": True,
+            "docs_url": "https://murf.ai/api/dashboard?utm_source=dograh",
+            "docs_label": "Voice Library",
+        },
+    )
+    base_url: str = Field(
+        default="https://global.api.murf.ai",
+        description=(
+            "Uses the nearest server by default. Use regional endpoint for data residency. "
+        ),
+        json_schema_extra={
+            "docs_url": (
+                "https://murf.ai/api/docs/api-reference/text-to-speech/stream"
+            ),
+            "docs_label": "API Reference",
+        },
+    )
+
+
 ELEVENLABS_DIALOGUE_TTS_MODEL_PATTERN = r"^eleven_v[34]"
 ELEVENLABS_DIALOGUE_TTS_MODELS = [
     "eleven_v3",
@@ -1789,9 +1836,40 @@ class MiniMaxTTSConfiguration(BaseTTSConfiguration):
             "1.0 is normal volume."
         ),
     )
+    text_normalization_mode: Literal["basic", "quality"] | None = Field(
+        default=None,
+        description=(
+            "How MiniMax rewrites numbers, dates, times and symbols as words before "
+            "speaking them. 'basic' is rule-based. MiniMax treats 'quality' as "
+            "'basic' over the streaming WebSocket connection Dograh uses. Leave "
+            "blank to send the text as written."
+        ),
+        json_schema_extra={"examples": ["basic", "quality"]},
+    )
+    pronunciation_dict: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Pronunciation replacements MiniMax applies to every reply, one per "
+            "entry as 'original/replacement'. The replacement is plain text "
+            "('ASAP/as soon as possible') or IPA in parentheses "
+            "('Dograh/(ˈdoʊɡrɑː)')."
+        ),
+    )
     group_id: str = Field(
         description="MiniMax Group ID (found in your MiniMax dashboard under Account → Group).",
     )
+
+    @field_validator("pronunciation_dict")
+    @classmethod
+    def validate_pronunciation_dict(cls, entries: list[str]) -> list[str]:
+        cleaned = [entry.strip() for entry in entries if entry.strip()]
+        for entry in cleaned:
+            original, separator, replacement = entry.partition("/")
+            if not separator or not original.strip() or not replacement.strip():
+                raise ValueError(
+                    f"Pronunciation entry {entry!r} must look like 'original/replacement'"
+                )
+        return cleaned
 
 
 @register_tts(provider=AZURE_SPEECH_PROVIDER)
@@ -2004,6 +2082,7 @@ class SpeechifyTTSConfiguration(BaseTTSConfiguration):
 TTSConfig = Annotated[
     Union[
         DeepgramTTSConfiguration,
+        MurfTTSConfiguration,
         GoogleTTSConfiguration,
         OpenAITTSService,
         ElevenlabsTTSConfiguration,
@@ -2125,6 +2204,18 @@ class DeepgramSTTConfiguration(FluxEOTConfigMixin, BaseSTTConfiguration):
             "examples": DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
             "visible_for_models": ["flux-general-multi"],
         },
+    )
+    endpointing_ms: int | None = Field(
+        default=None,
+        ge=10,
+        le=2000,
+        description=(
+            "Silence, in milliseconds, after which Nova finalizes what the "
+            "caller said. Lower ends turns sooner but can split a pause into "
+            "two turns; higher waits out pauses. Leave empty for "
+            f"{DEEPGRAM_DEFAULT_ENDPOINTING_MS} ms."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_NOVA_MODELS)},
     )
 
     base_url: str = Field(

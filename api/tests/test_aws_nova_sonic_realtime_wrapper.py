@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pipecat.adapters.services.aws_nova_sonic_adapter import Role
+from pipecat.adapters.llm.services.aws_nova_sonic_adapter import Role
 from pipecat.frames.frames import (
     FunctionCallFromLLM,
     InputAudioRawFrame,
@@ -18,6 +18,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.services.aws.nova_sonic.llm import AudioConfig as NovaAudioConfig
 from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -36,12 +37,13 @@ from api.services.pipecat.service_factory import create_realtime_llm_service
 from api.services.workflow.pipecat_engine import PipecatEngine
 
 
-def _make_service() -> DograhAWSNovaSonicLLMService:
+def _make_service(**kwargs) -> DograhAWSNovaSonicLLMService:
     return DograhAWSNovaSonicLLMService(
         secret_access_key="test-secret",
         access_key_id="test-access",
         session_token="test-session",
         region="us-east-1",
+        **kwargs,
     )
 
 
@@ -182,7 +184,7 @@ def test_factory_normalizes_blank_nova_session_token():
         ),
     ],
 )
-def test_nova_history_starts_with_user_and_alternates_without_changing_transcript(
+async def test_nova_history_starts_with_user_and_alternates_without_changing_transcript(
     messages, expected
 ):
     service = _make_service()
@@ -190,7 +192,7 @@ def test_nova_history_starts_with_user_and_alternates_without_changing_transcrip
 
     # Repeated reconnects must not accumulate synthetic messages in the context.
     for _ in range(2):
-        params = service.get_llm_adapter().get_llm_invocation_params(context)
+        params = await service.get_llm_adapter().get_llm_invocation_params(context)
         history = params["messages"]
         assert [m.role for m in history] == [role for role, _ in expected]
         for message, (_, text) in zip(history, expected):
@@ -394,7 +396,12 @@ async def test_messages_append_frame_sends_interactive_user_text():
 async def test_muted_audio_keeps_nova_stream_alive_without_sending_user_speech(
     sample_rate,
 ):
-    service = _make_service()
+    # As the factory does, the session declares the transport's input rate.
+    service = _make_service(
+        audio_config=NovaAudioConfig(
+            input_sample_rate=sample_rate, output_sample_rate=sample_rate
+        )
+    )
     service.push_frame = AsyncMock()
     service._sc.on_audio_input = MagicMock()
     service._send_user_audio_event = AsyncMock()
@@ -758,7 +765,7 @@ async def test_end_node_reconnect_removes_previous_transition_tools(
         "promptStart"
     ]
     assert "toolConfiguration" not in closing_prompt
-    assert service.get_setup_params()[1] == []
+    assert (await service.get_setup_params())[1] == []
     sent_text = service._send_text_event.await_args_list
     assert sent_text[0].kwargs == {
         "text": service._settings.system_instruction,

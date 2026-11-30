@@ -21,6 +21,7 @@ import { PostHogEvent } from '@/constants/posthog-events';
 import { useFeatureFlagEnabled } from '@/hooks/useFeatureFlag';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { createUuid } from '@/lib/uuid';
 
 type WorkflowBuilderProps = {
     workflowId?: number;
@@ -83,7 +84,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
         const controller = new AbortController();
         execution.detach(); setSession(null); setSessionId(''); setError(null); setRestoring(true);
         const id = new URL(window.location.href).searchParams.get('session');
-        if (!workflowId && !id) { setSessionId(crypto.randomUUID()); setRestoring(false); }
+        if (!workflowId && !id) { setSessionId(createUuid()); setRestoring(false); }
         else {
             void (async () => {
                 try {
@@ -151,7 +152,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
         posthog.capture(PostHogEvent.BUILDER_NEW_CONVERSATION, { session_id: sessionId });
         shownInterrupts.current.clear();
         hasTyped.current = false; execution.detach(); setSession(null); setInput(''); setError(null); setOptimisticMessage(''); setStatus('');
-        setSessionId(crypto.randomUUID());
+        setSessionId(createUuid());
         const url = new URL(window.location.href); url.searchParams.delete('session');
         window.history.replaceState(window.history.state, '', url);
     };
@@ -193,7 +194,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             const url = new URL(window.location.href); url.searchParams.set('session', sessionId);
             window.history.replaceState(window.history.state, '', url);
         }
-        await execution.start(sessionId, { request_id: crypto.randomUUID(), checkpoint: session?.checkpoint ?? null, workflow_id: workflowId, ...content });
+        await execution.start(sessionId, { request_id: createUuid(), checkpoint: session?.checkpoint ?? null, workflow_id: workflowId, ...content });
         setOptimisticMessage('');
     };
     const testAgent = async () => {

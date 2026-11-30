@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.53.0 (2026-11-30)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Bug Fixes
+* fix: defer text chat final extraction to the completion worker by @a6kme in https://github.com/dograh-hq/dograh/pull/1015
+* fix(arq): honour the DB index in REDIS_URL by @a6kme in https://github.com/dograh-hq/dograh/pull/1022
+* fix(ui): use createUuid in agent builder and text chat, lint against randomUUID by @a6kme in https://github.com/dograh-hq/dograh/pull/1040
+* fix(api): send MPS only the install host when connecting a Dograh account by @a6kme in https://github.com/dograh-hq/dograh/pull/1041
+### Documentation
+* docs: point API, SDK and MCP examples at api.dograh.com by @a6kme in https://github.com/dograh-hq/dograh/pull/1017
+### Other Changes
+* Animated starter-prompt placeholder in the agent builder by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1023
+* Log fallback loser errors, configurable Nova endpointing, own client for prompt-cache work by @a6kme in https://github.com/dograh-hq/dograh/pull/1021
+* Collapse the left nav by default by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1024
+
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.52.0...dograh-v1.53.0
+
 ## 1.52.0 (2026-11-27)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

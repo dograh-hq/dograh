@@ -12,11 +12,13 @@ import { useModelSetup } from '@/components/onboarding/useModelSetup';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { BuilderDograhGate } from '@/components/workflow-builder/BuilderDograhGate';
+import { BUILDER_STARTERS,BuilderPromptPlaceholder } from '@/components/workflow-builder/BuilderPromptPlaceholder';
 import { PlanApprovalCard } from '@/components/workflow-builder/PlanApprovalCard';
 import { QuestionCards } from '@/components/workflow-builder/QuestionCards';
 import { ToolApprovalCard } from '@/components/workflow-builder/ToolApprovalCard';
 import { useBuilderExecution } from '@/components/workflow-builder/useBuilderExecution';
 import { PostHogEvent } from '@/constants/posthog-events';
+import { useFeatureFlagEnabled } from '@/hooks/useFeatureFlag';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 
@@ -43,6 +45,8 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     const bottom = useRef<HTMLDivElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
     const openedTracked = useRef(false);
+    const hasTyped = useRef(false);
+    const animatedPlaceholder = useFeatureFlagEnabled('builder-animated-placeholder');
     const shownInterrupts = useRef<Set<string>>(new Set());
     // OSS users can compose a request before connecting their Dograh account.
     const { dograh, selfHosted, checking: checkingDograh, ensureSetup, setupModal } = useModelSetup('builder');
@@ -139,11 +143,14 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
         ? { ...message, content: message.content.replace(/\n\nReview the preview and save a draft when ready\.$/, '') }
         : message);
     const isStarting = !restoring && !session?.messages?.length && !awaitingUser && !session?.proposal && !busy && !optimisticMessage && !session?.can_continue;
+    // Animated starter prompts: only on the empty first screen of a *new* agent,
+    // and only until the user types (never re-animate once they've engaged).
+    const showAnimatedPlaceholder = animatedPlaceholder && isStarting && !workflowId && !hasTyped.current && input === '';
     useEffect(() => { if (isStarting) composer.current?.focus(); }, [isStarting]);
     const newConversation = () => {
         posthog.capture(PostHogEvent.BUILDER_NEW_CONVERSATION, { session_id: sessionId });
         shownInterrupts.current.clear();
-        execution.detach(); setSession(null); setInput(''); setError(null); setOptimisticMessage(''); setStatus('');
+        hasTyped.current = false; execution.detach(); setSession(null); setInput(''); setError(null); setOptimisticMessage(''); setStatus('');
         setSessionId(crypto.randomUUID());
         const url = new URL(window.location.href); url.searchParams.delete('session');
         window.history.replaceState(window.history.state, '', url);
@@ -239,8 +246,11 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                 {showDograhGate ? <div className={isStarting ? '' : 'm-4'}>
                     <BuilderDograhGate reason={dograh.status as 'missing' | 'invalid'} offerBlankCanvas={!workflowId} onConnected={onDograhConnected} />
                 </div> : <form className={`rounded-xl border bg-background p-3 ${isStarting ? 'shadow-sm' : 'm-4'}`} onSubmit={event => { event.preventDefault(); if (input.trim()) void send({ message: input.trim() }); }}>
-                    <Textarea ref={composer} aria-label="Describe your agent or request a change" placeholder={pendingApproval ? 'Review the requirements above to continue…' : pendingToolApproval ? 'Review the tool above to continue…' : pendingQuestions.length ? 'Answer the questions above to continue…' : workflowId || session?.proposal ? 'Ask for a change to your agent…' : 'Build me an agent that…'} className="min-h-[80px] resize-none border-0 shadow-none focus-visible:ring-0" value={input} maxLength={12000} disabled={busy || saving || restoring || awaitingUser || disabled || !sessionId}
-                        onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (input.trim()) void send({ message: input.trim() }); } }} />
+                    <div className="relative">
+                        <Textarea ref={composer} aria-label="Describe your agent or request a change" placeholder={showAnimatedPlaceholder ? '' : pendingApproval ? 'Review the requirements above to continue…' : pendingToolApproval ? 'Review the tool above to continue…' : pendingQuestions.length ? 'Answer the questions above to continue…' : workflowId || session?.proposal ? 'Ask for a change to your agent…' : 'Build me an agent that…'} className="min-h-[80px] resize-none border-0 shadow-none focus-visible:ring-0" value={input} maxLength={12000} disabled={busy || saving || restoring || awaitingUser || disabled || !sessionId}
+                            onChange={event => { if (event.target.value !== '') hasTyped.current = true; setInput(event.target.value); }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (input.trim()) void send({ message: input.trim() }); } }} />
+                        <BuilderPromptPlaceholder examples={BUILDER_STARTERS} active={showAnimatedPlaceholder} />
+                    </div>
                     <div className="flex items-center justify-between"><span className="pl-3 text-xs text-muted-foreground">Shift + Enter for a new line</span><Button type="submit" size="icon" aria-label="Send message" disabled={!input.trim() || !sessionId || busy || saving || restoring || disabled || authLoading || !user || awaitingUser || checkingDograh}><ArrowUp className="h-4 w-4" /></Button></div>
                 </form>}
             </section>

@@ -18,6 +18,7 @@ import { Card } from '@/components/ui/card';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 
 import { DispositionChart } from './components/DispositionChart';
@@ -97,17 +98,21 @@ export default function ReportsPage() {
 
   // Fetch report data when date or workflow changes
   useEffect(() => {
-    const fetchReport = async () => {
-      if (!auth.isAuthenticated) return;
+    if (!auth.isAuthenticated) return;
 
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fetchReport = async () => {
       setLoading(true);
       setError(null);
+      setReport(null);
 
       try {
         const dateStr = format(selectedDate, 'yyyy-MM-dd');
         const workflowId = selectedWorkflow === 'all' ? undefined : parseInt(selectedWorkflow);
 
         const response = await getDailyReportApiV1OrganizationsReportsDailyGet({
+          signal,
           query: {
             date: dateStr,
             timezone,
@@ -115,18 +120,23 @@ export default function ReportsPage() {
           },
         });
 
-        if (response.data) {
-          setReport(response.data as DailyReport);
+        if (signal.aborted) return;
+        if (response.error || !response.data) {
+          setError(detailFromError(response.error, 'Failed to load report data'));
+          return;
         }
+        setReport(response.data as DailyReport);
       } catch (err) {
+        if (signal.aborted) return;
         console.error('Failed to fetch report:', err);
         setError('Failed to load report data');
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     fetchReport();
+    return () => controller.abort();
   }, [selectedDate, selectedWorkflow, timezone, auth.isAuthenticated]);
 
   const handlePreviousDay = () => {

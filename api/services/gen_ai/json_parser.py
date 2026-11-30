@@ -129,19 +129,25 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
 
 
 def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:
-    """Extract a JSON array from text, optionally requiring it to cover an index."""
-    # Find the first opening bracket
+    """Extract a JSON array, skipping earlier bracketed prose when looking for an enclosing span."""
     start = content.find("[")
     if start == -1:
         return None
 
-    # Find matching closing bracket by counting brackets
     depth = 0
     in_string = False
     escape_next = False
-    end = -1
 
-    for i, char in enumerate(content[start:], start=start):
+    for i in range(start, len(content)):
+        char = content[i]
+        if depth == 0:
+            if encloses is not None and i >= encloses:
+                break
+            if char == "[":
+                start = i
+                depth = 1
+            continue
+
         if escape_next:
             escape_next = False
             continue
@@ -161,12 +167,8 @@ def _extract_json_array(content: str, *, encloses: int | None = None) -> list | 
             depth += 1
         elif char == "]":
             depth -= 1
-            if depth == 0:
-                end = i
-                break
+            if depth == 0 and (encloses is None or encloses < i):
+                parsed = _try_parse_json(content[start : i + 1])
+                return parsed if isinstance(parsed, list) else None
 
-    if end == -1 or (encloses is not None and not start < encloses < end):
-        return None
-
-    json_str = content[start : end + 1]
-    return _try_parse_json(json_str)
+    return None

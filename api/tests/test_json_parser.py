@@ -120,6 +120,10 @@ I hope this helps!"""
     def test_bracketed_reference_before_an_object(self):
         assert parse_llm_json('From reference [1]: {"answer": 42}') == {"answer": 42}
 
+    def test_bracketed_prose_before_an_array_of_objects(self):
+        input_str = '[Results] From reference [1]: [{"id": 1}, {"id": 2}].'
+        assert parse_llm_json(input_str) == [{"id": 1}, {"id": 2}]
+
     def test_json_array_in_markdown(self):
         """JSON array in markdown code block is extracted."""
         input_str = """```json

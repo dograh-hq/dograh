@@ -18,6 +18,7 @@ from api.errors.failure import (
 )
 from api.services.configuration.options import (
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_DEFAULT_ENDPOINTING_MS,
     DEEPGRAM_FLUX_MODELS,
     GOOGLE_VERTEX_DEFAULT_LOCATION,
 )
@@ -680,7 +681,10 @@ def create_stt_service(
             settings=DeepgramSTTSettings(
                 **configurable_settings,
                 profanity_filter=False,
-                endpointing=100,
+                # Turn detection is fixed for the call, like keyterms, so it is
+                # not part of the live settings delta.
+                endpointing=getattr(user_config.stt, "endpointing_ms", None)
+                or DEEPGRAM_DEFAULT_ENDPOINTING_MS,
                 model=user_config.stt.model,
                 keyterm=keyterms or [],
             ),

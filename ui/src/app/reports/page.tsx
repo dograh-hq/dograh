@@ -98,14 +98,17 @@ export default function ReportsPage() {
 
   // Fetch report data when date or workflow changes
   useEffect(() => {
-    if (!auth.isAuthenticated) return;
+    setError(null);
+    setReport(null);
+    if (!auth.isAuthenticated) {
+      setLoading(auth.loading);
+      return;
+    }
 
     const controller = new AbortController();
     const { signal } = controller;
     const fetchReport = async () => {
       setLoading(true);
-      setError(null);
-      setReport(null);
 
       try {
         const dateStr = format(selectedDate, 'yyyy-MM-dd');
@@ -137,7 +140,7 @@ export default function ReportsPage() {
 
     fetchReport();
     return () => controller.abort();
-  }, [selectedDate, selectedWorkflow, timezone, auth.isAuthenticated]);
+  }, [selectedDate, selectedWorkflow, timezone, auth.isAuthenticated, auth.loading]);
 
   const handlePreviousDay = () => {
     setSelectedDate(subDays(selectedDate, 1));

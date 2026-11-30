@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import ReportsPage from './page';
 
 const mocks = vi.hoisted(() => ({
+  auth: { isAuthenticated: true, loading: false },
   report: vi.fn(),
   preferences: vi.fn(),
   workflows: vi.fn(),
@@ -16,7 +17,7 @@ vi.mock('@/client/sdk.gen', () => ({
   getPreferencesApiV1OrganizationsPreferencesGet: mocks.preferences,
   getWorkflowOptionsApiV1OrganizationsReportsWorkflowsGet: mocks.workflows,
 }));
-vi.mock('@/lib/auth', () => ({ useAuth: () => ({ isAuthenticated: true }) }));
+vi.mock('@/lib/auth', () => ({ useAuth: () => mocks.auth }));
 vi.mock('@/components/layout/PageLayout', () => ({
   PageLayout: ({ actions, children }: { actions: ReactNode; children: ReactNode }) => (
     <main>{actions}{children}</main>
@@ -42,6 +43,8 @@ function goToPreviousDate(container: HTMLElement) {
 }
 
 beforeEach(() => {
+  mocks.auth.isAuthenticated = true;
+  mocks.auth.loading = false;
   mocks.report.mockReset();
   mocks.preferences.mockResolvedValue({ data: {} });
   mocks.workflows.mockResolvedValue({ data: [] });
@@ -80,4 +83,37 @@ it('shows a server error instead of reusing counts and download controls for the
   expect(await screen.findByText('Report service temporarily unavailable')).toBeTruthy();
   expect(screen.queryByText('47')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Download CSV' })).toBeNull();
+});
+
+it('clears report loading when authentication is lost during a request', async () => {
+  let completeReport!: (report: ReturnType<typeof reportWithRuns>) => void;
+  mocks.report.mockReturnValue(new Promise<ReturnType<typeof reportWithRuns>>((resolve) => {
+    completeReport = resolve;
+  }));
+  const { container, rerender } = render(<ReportsPage />);
+  await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1));
+  const request = mocks.report.mock.calls[0][0];
+
+  mocks.auth.isAuthenticated = false;
+  rerender(<ReportsPage />);
+  expect(request.signal.aborted).toBe(true);
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+
+  await act(async () => {
+    completeReport(reportWithRuns(47));
+  });
+  expect(screen.queryByText('47')).toBeNull();
+  expect(mocks.report).toHaveBeenCalledTimes(1);
+});
+
+it('shows loading only until unauthenticated startup finishes', () => {
+  mocks.auth.isAuthenticated = false;
+  mocks.auth.loading = true;
+  const { container, rerender } = render(<ReportsPage />);
+  expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+
+  mocks.auth.loading = false;
+  rerender(<ReportsPage />);
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+  expect(mocks.report).not.toHaveBeenCalled();
 });

@@ -20,7 +20,7 @@ interface CampaignRunsProps {
 
 export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignRunsProps) {
     const router = useRouter();
-    const { isAuthenticated } = useAuth();
+    const { isAuthenticated, loading: authLoading } = useAuth();
     const { codes: dispositionCodes } = useDispositionCodes();
     const campaignFilterAttributes = useMemo(
         () => withDispositionCodeOptions(
@@ -41,6 +41,7 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
     const [totalPages, setTotalPages] = useState(1);
     const [totalCount, setTotalCount] = useState(0);
     const [isExecutingFilters, setIsExecutingFilters] = useState(false);
+    const [reloadVersion, setReloadVersion] = useState(0);
 
     // Sort state (initialized from URL)
     const [sortBy, setSortBy] = useState<string | null>(() => {
@@ -61,56 +62,59 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
         return searchParams ? decodeFiltersFromURL(searchParams, availableAttributes) : [];
     });
 
-    const fetchCampaignRuns = useCallback(async (
-        page: number,
-        filters?: ActiveFilter[],
-        sortByParam?: string | null,
-        sortOrderParam?: 'asc' | 'desc'
-    ) => {
-        if (!isAuthenticated) return;
-        try {
+    useEffect(() => {
+        if (authLoading || !isAuthenticated) return;
+        const controller = new AbortController();
+
+        async function fetchCampaignRuns() {
             setLoading(true);
-            // Prepare filter data for API
-            let filterParam = undefined;
-            if (filters && filters.length > 0) {
-                const filterData = filters.map(filter => ({
-                    attribute: filter.attribute.id,
-                    type: filter.attribute.type,
-                    value: filter.value
-                }));
-                filterParam = JSON.stringify(filterData);
-            }
+            try {
+                const filterParam = appliedFilters.length > 0
+                    ? JSON.stringify(appliedFilters.map(filter => ({
+                        attribute: filter.attribute.id,
+                        type: filter.attribute.type,
+                        value: filter.value,
+                    })))
+                    : undefined;
+                const response = await getCampaignRunsApiV1CampaignCampaignIdRunsGet({
+                    path: { campaign_id: campaignId },
+                    query: {
+                        page: currentPage,
+                        limit: 50,
+                        ...(filterParam && { filters: filterParam }),
+                        ...(sortBy && { sort_by: sortBy }),
+                        sort_order: sortOrder,
+                    },
+                    signal: controller.signal,
+                });
 
-            const response = await getCampaignRunsApiV1CampaignCampaignIdRunsGet({
-                path: { campaign_id: campaignId },
-                query: {
-                    page: page,
-                    limit: 50,
-                    ...(filterParam && { filters: filterParam }),
-                    ...(sortByParam && { sort_by: sortByParam }),
-                    ...(sortOrderParam && { sort_order: sortOrderParam }),
-                },
-            });
+                if (controller.signal.aborted) return;
+                if (response.error) {
+                    throw new Error("Failed to fetch campaign runs");
+                }
 
-            if (response.error) {
-                throw new Error("Failed to fetch campaign runs");
+                if (response.data) {
+                    // The API returns runs as array of dicts, convert to WorkflowRunResponseSchema
+                    setRuns((response.data.runs || []) as unknown as WorkflowRunResponseSchema[]);
+                    setTotalPages(response.data.total_pages || 1);
+                    setTotalCount(response.data.total_count || 0);
+                }
+                setError(null);
+            } catch (err) {
+                if (controller.signal.aborted) return;
+                console.error("Error fetching campaign runs:", err);
+                setError("Failed to load campaign runs");
+            } finally {
+                if (!controller.signal.aborted) {
+                    setLoading(false);
+                    setIsExecutingFilters(false);
+                }
             }
-
-            if (response.data) {
-                // The API returns runs as array of dicts, convert to WorkflowRunResponseSchema
-                setRuns((response.data.runs || []) as unknown as WorkflowRunResponseSchema[]);
-                setTotalPages(response.data.total_pages || 1);
-                setTotalCount(response.data.total_count || 0);
-                setCurrentPage(response.data.page || 1);
-            }
-            setError(null);
-        } catch (err) {
-            console.error("Error fetching campaign runs:", err);
-            setError("Failed to load campaign runs");
-        } finally {
-            setLoading(false);
         }
-    }, [campaignId, isAuthenticated]);
+
+        void fetchCampaignRuns();
+        return () => controller.abort();
+    }, [appliedFilters, authLoading, campaignId, currentPage, isAuthenticated, reloadVersion, sortBy, sortOrder]);
 
     const updatePageInUrl = useCallback((page: number, filters?: ActiveFilter[], sortByParam?: string | null, sortOrderParam?: 'asc' | 'desc') => {
         const params = new URLSearchParams();
@@ -134,34 +138,24 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
         router.push(`/campaigns/${campaignId}?${params.toString()}`, { scroll: false });
     }, [router, campaignId]);
 
-    useEffect(() => {
-        if (isAuthenticated) {
-            fetchCampaignRuns(currentPage, appliedFilters, sortBy, sortOrder);
-        }
-    }, [currentPage, appliedFilters, fetchCampaignRuns, isAuthenticated, sortBy, sortOrder]);
-
-    const handleApplyFilters = useCallback(async () => {
+    const handleApplyFilters = useCallback(() => {
         setIsExecutingFilters(true);
         setCurrentPage(1);
-        setAppliedFilters(activeFilters);
+        setAppliedFilters([...activeFilters]);
         updatePageInUrl(1, activeFilters, sortBy, sortOrder);
-        await fetchCampaignRuns(1, activeFilters, sortBy, sortOrder);
-        setIsExecutingFilters(false);
-    }, [activeFilters, fetchCampaignRuns, updatePageInUrl, sortBy, sortOrder]);
+    }, [activeFilters, updatePageInUrl, sortBy, sortOrder]);
 
     const handleFiltersChange = useCallback((filters: ActiveFilter[]) => {
         setActiveFilters(filters);
     }, []);
 
-    const handleClearFilters = useCallback(async () => {
+    const handleClearFilters = useCallback(() => {
         setIsExecutingFilters(true);
         setCurrentPage(1);
         setActiveFilters([]);
         setAppliedFilters([]);
         updatePageInUrl(1, [], sortBy, sortOrder);
-        await fetchCampaignRuns(1, [], sortBy, sortOrder);
-        setIsExecutingFilters(false);
-    }, [fetchCampaignRuns, updatePageInUrl, sortBy, sortOrder]);
+    }, [updatePageInUrl, sortBy, sortOrder]);
 
     const handlePageChange = useCallback((page: number) => {
         setCurrentPage(page);
@@ -184,8 +178,8 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
     }, [sortBy, sortOrder, updatePageInUrl, appliedFilters]);
 
     const handleReload = useCallback(() => {
-        fetchCampaignRuns(currentPage, appliedFilters, sortBy, sortOrder);
-    }, [fetchCampaignRuns, currentPage, appliedFilters, sortBy, sortOrder]);
+        setReloadVersion(version => version + 1);
+    }, []);
 
     return (
         <WorkflowRunsTable

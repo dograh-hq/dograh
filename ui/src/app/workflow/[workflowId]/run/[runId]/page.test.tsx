@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     auth: { isAuthenticated: true, loading: false },
     toolResults: [] as unknown[],
     events: [] as RealtimeFeedbackEvent[],
+    getRun: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({ useParams: () => ({ workflowId: '12', runId: '34' }) }));
@@ -31,7 +32,13 @@ vi.mock('@/lib/files', () => ({
 }));
 vi.mock('@/client/sdk.gen', () => ({
     getWorkflowApiV1WorkflowFetchWorkflowIdGet: async () => ({ data: { name: 'Test agent' } }),
-    getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet: async () => ({
+    getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet: mocks.getRun,
+}));
+
+beforeEach(() => {
+    mocks.toolResults = [];
+    mocks.events = [];
+    mocks.getRun.mockReset().mockImplementation(async () => ({
         data: {
             is_completed: true,
             user_recording_url: '/user.wav',
@@ -39,12 +46,7 @@ vi.mock('@/client/sdk.gen', () => ({
             gathered_context: { tool_results: mocks.toolResults },
             logs: { realtime_feedback_events: mocks.events },
         },
-    }),
-}));
-
-beforeEach(() => {
-    mocks.toolResults = [];
-    mocks.events = [];
+    }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ arrayBuffer: async () => new ArrayBuffer(0) }));
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
         // Native playback restarts an ended track, which would desynchronize shorter recordings.
@@ -55,6 +57,46 @@ beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
         Object.defineProperty(this, 'paused', { configurable: true, value: true });
     });
+});
+
+it.each(['server error', 'rejected request'])('lets a user retry a %s loading a workflow run', async (failure) => {
+    if (failure === 'server error') {
+        mocks.getRun.mockResolvedValueOnce({
+            error: { detail: 'Service unavailable' },
+            response: new Response(null, { status: 503 }),
+        });
+    } else {
+        mocks.getRun.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    }
+    render(<WorkflowRunPage />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not load run details');
+    fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+
+    await screen.findByText('Run Metrics');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.getRun).toHaveBeenCalledTimes(2);
+});
+
+it('distinguishes a missing run from a run that has not completed', async () => {
+    mocks.getRun.mockResolvedValueOnce({
+        error: { detail: 'Workflow run not found' },
+        response: new Response(null, { status: 404 }),
+    });
+    render(<WorkflowRunPage />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Workflow run not found');
+    expect(screen.getByRole('link', { name: 'Back to Runs' }).getAttribute('href')).toBe('/workflow/12/runs');
+    expect(screen.queryByText('Run Details Unavailable')).toBeNull();
+});
+
+it('preserves the unavailable view when a phone run has not completed', async () => {
+    mocks.getRun.mockResolvedValueOnce({ data: { mode: 'twilio', is_completed: false } });
+    render(<WorkflowRunPage />);
+
+    await screen.findByText('Run Details Unavailable');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Customize Agent' }).getAttribute('href')).toBe('/workflow/12');
 });
 
 it('shows the recorded timeout for call 2796 instead of leaving the tool running', async () => {

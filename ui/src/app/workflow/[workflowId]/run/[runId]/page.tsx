@@ -730,6 +730,8 @@ function ContextDisplay({ title, context }: { title: string; context: Record<str
 export default function WorkflowRunPage() {
     const params = useParams();
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<'not-found' | 'request-failed' | null>(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const auth = useAuth();
     const organizationTimezone = useOrganizationTimezone();
     const [workflowRun, setWorkflowRun] = useState<WorkflowRunResponse | null>(null);
@@ -746,10 +748,13 @@ export default function WorkflowRunPage() {
     const { openPreview, dialog } = MediaPreviewDialog();
 
     useEffect(() => {
+        const controller = new AbortController();
         const fetchWorkflowRun = async () => {
             if (!auth.isAuthenticated || auth.loading) return;
 
             setIsLoading(true);
+            setLoadError(null);
+            setWorkflowRun(null);
             setWorkflowName(null);
             const workflowId = Number(params.workflowId);
             const runId = Number(params.runId);
@@ -761,13 +766,21 @@ export default function WorkflowRunPage() {
                             workflow_id: workflowId,
                             run_id: runId,
                         },
+                        signal: controller.signal,
                     }),
                     getWorkflowApiV1WorkflowFetchWorkflowIdGet({
                         path: {
                             workflow_id: workflowId,
                         },
+                        signal: controller.signal,
                     }),
                 ]);
+
+                if (controller.signal.aborted) return;
+                if (!runResponse.data) {
+                    setLoadError(runResponse.response?.status === 404 ? 'not-found' : 'request-failed');
+                    return;
+                }
 
                 setWorkflowName(workflowResponse.data?.name ?? null);
                 const runData = {
@@ -793,12 +806,15 @@ export default function WorkflowRunPage() {
                     has_split_recordings: !!runData.user_recording_url && !!runData.bot_recording_url,
                     has_transcript: !!runData.transcript_url,
                 });
+            } catch {
+                if (!controller.signal.aborted) setLoadError('request-failed');
             } finally {
-                setIsLoading(false);
+                if (!controller.signal.aborted) setIsLoading(false);
             }
         };
-        fetchWorkflowRun();
-    }, [params.workflowId, params.runId, auth]);
+        void fetchWorkflowRun();
+        return () => controller.abort();
+    }, [params.workflowId, params.runId, auth, loadAttempt]);
 
     let returnValue = null;
     const isTextChatRun = workflowRun?.mode === WORKFLOW_RUN_MODES.TEXTCHAT;
@@ -1005,21 +1021,38 @@ export default function WorkflowRunPage() {
         );
     }
     else {
+        const loadErrorTitles = {
+            'not-found': 'Workflow run not found',
+            'request-failed': 'Could not load run details',
+        };
+
         returnValue = (
             <div className="flex h-full items-center justify-center p-6">
                 <Card className="w-full max-w-xl border-border">
-                    <CardHeader className="space-y-2">
-                        <CardTitle className="text-2xl">Run Details Unavailable</CardTitle>
-                        <p className="text-sm text-muted-foreground">
-                            This run does not have a details view yet. Go back to the workflow to continue testing or make changes.
-                        </p>
+                    <CardHeader className="space-y-2" role={loadError ? 'alert' : undefined}>
+                        <CardTitle className="text-2xl">
+                            {loadError ? loadErrorTitles[loadError] : 'Run Details Unavailable'}
+                        </CardTitle>
+                        {!loadError && (
+                            <p className="text-sm text-muted-foreground">
+                                This run does not have a details view yet. Go back to the workflow to continue testing or make changes.
+                            </p>
+                        )}
                     </CardHeader>
                     <CardFooter>
-                        <Button asChild className="gap-2">
-                            <Link href={`/workflow/${params.workflowId}`}>
-                                Customize Agent
-                            </Link>
-                        </Button>
+                        {loadError === 'request-failed' ? (
+                            <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+                                Try Again
+                            </Button>
+                        ) : (
+                            <Button asChild className="gap-2">
+                                {loadError === 'not-found' ? (
+                                    <Link href={`/workflow/${workflowId}/runs`}>Back to Runs</Link>
+                                ) : (
+                                    <Link href={`/workflow/${workflowId}`}>Customize Agent</Link>
+                                )}
+                            </Button>
+                        )}
                     </CardFooter>
                 </Card>
             </div>

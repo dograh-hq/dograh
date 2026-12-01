@@ -8,7 +8,7 @@
   - **Rewritten on every `setup`, whatever they hold:** the ports (`UVICORN_PORT`, `UI_PORT`), `DOGRAH_WORKTREE_*`, `CLOUDFLARED_METRICS_URL`, and the local origins in `CORS_ALLOWED_ORIGINS` (non-local origins are kept).
   - **Rewritten only while they point at the local stack:** the database, Redis, MinIO, and backend/UI URLs, and `MINIO_BUCKET`. A non-local value is left alone.
   - **Generated only when empty or a `change-me` placeholder:** `DOGRAH_DEV_PASSWORD`, `OSS_JWT_SECRET`, `DOGRAH_DEVOPS_SECRET`.
-- Each database it creates carries its owning checkout's path as a Postgres `COMMENT`. Redis indexes are reserved in the `dograh_dev_registry` database, keyed by index, so reservations are atomic and also cover separate clones, not just worktrees. Keep both: `setup --adopt`, Redis allocation and `gc` depend on them.
+- Each per-checkout app and test database it creates carries its owning checkout's path as a Postgres `COMMENT`. Redis indexes are reserved in the shared `dograh_dev_registry` database (untagged, so `gc` never drops it), keyed by index, so reservations are atomic and also cover separate clones, not just worktrees. Keep both: `setup --adopt`, Redis allocation and `gc` depend on them.
 - It carries one copy of the pipecat extras list (`PIPECAT_EXTRAS`). `api/tests/test_pipecat_extras_in_sync.py` checks it against the Dockerfiles and `setup_requirements.{sh,ps1}`. Change all copies together.
 
 ## Bash ↔ PowerShell parity — keep them in sync

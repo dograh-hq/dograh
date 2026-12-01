@@ -924,10 +924,9 @@ def ensure_node() -> None:
     ok("node_modules up to date")
 
 
-# Each database dev.py creates carries its owning checkout as a COMMENT, so
-# ownership lives with the data. (Tags from before the Redis registry may also
-# carry "redis=<n>"; that part is ignored.)
-_OWNER = re.compile(r"^dograh-dev (?:redis=\d+ )?root=(.*)$", re.S)
+# Each app and test database dev.py creates carries its owning checkout as a
+# COMMENT, so ownership lives with the data.
+_OWNER = re.compile(r"^dograh-dev root=(.*)$", re.S)
 
 
 def _owner(comment: str) -> str | None:

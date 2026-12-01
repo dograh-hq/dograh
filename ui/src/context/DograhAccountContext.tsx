@@ -58,7 +58,16 @@ export function DograhAccountProvider({ children }: { children: ReactNode }) {
     }, []);
 
     useEffect(() => {
-        if (!requests || authLoading || !scope) return;
+        if (authLoading || !scope) {
+            // There is no scoped read to await. Drop cached results and prevent
+            // an old request from restoring them after sign-out.
+            ++latest.current;
+            shownScope.current = null;
+            setChecking(false);
+            setStatus(authLoading ? 'loading' : 'unknown');
+            return;
+        }
+        if (!requests) return;
         const sameScope = shownScope.current === scope;
         shownScope.current = scope;
         void read(previous => sameScope && previous === 'connected' ? previous : 'loading');
@@ -69,9 +78,12 @@ export function DograhAccountProvider({ children }: { children: ReactNode }) {
         setRequests(count => count + 1);
     }, []);
     // The caller just changed the key and shows its own result meanwhile.
-    const refresh = useCallback(() => read(previous => previous), [read]);
+    const refresh = useCallback(async () => {
+        if (authLoading || !scope) return;
+        await read(previous => previous);
+    }, [authLoading, scope, read]);
 
-    const isChecking = checking || authLoading || shownScope.current !== scope;
+    const isChecking = authLoading || (scope !== null && (checking || shownScope.current !== scope));
     const value = useMemo(() => ({ status, isChecking, request, refresh }), [status, isChecking, request, refresh]);
     return <DograhAccountContext.Provider value={value}>{children}</DograhAccountContext.Provider>;
 }

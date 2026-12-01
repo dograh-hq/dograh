@@ -183,7 +183,7 @@ describe('verified email service key onboarding', () => {
         verifiedUser();
         state.configLoading = true;
         const view = render(<GetServiceKeyPage />);
-        expect(screen.getByRole('status').textContent).toContain('Loading');
+        expect(screen.getByRole('status').textContent).toBe('Loading service key setup…');
         expect(screen.queryByRole('button', { name: 'Create service key' })).toBeNull();
         state.configLoading = false;
         view.rerender(<GetServiceKeyPage />);

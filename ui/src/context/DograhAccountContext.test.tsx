@@ -5,7 +5,7 @@ import { DograhAccountProvider, useDograhAccount } from './DograhAccountContext'
 
 const mocks = vi.hoisted(() => ({
     status: vi.fn(),
-    auth: { user: { id: '1', organizationId: '7' }, loading: false },
+    auth: { user: { id: '1', organizationId: '7' } as { id: string; organizationId: string } | null, loading: false },
 }));
 vi.mock('@/client/sdk.gen', () => ({ getDograhAccountStatus: mocks.status }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => mocks.auth }));
@@ -58,6 +58,48 @@ it('reports a failed read as unknown', async () => {
     mocks.status.mockRejectedValue(new Error('offline'));
     render(<DograhAccountProvider><Status /></DograhAccountProvider>);
     expect(await screen.findByText('unknown')).toBeDefined();
+});
+
+it('does not stay checking or make requests when signed out', async () => {
+    mocks.auth.user = null;
+    render(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    expect(screen.getByText('unknown')).toBeDefined();
+    expect(screen.getByText('settled')).toBeDefined();
+    await act(async () => { await refresh(); });
+    expect(mocks.status).not.toHaveBeenCalled();
+    expect(screen.getByText('settled')).toBeDefined();
+});
+
+it('waits for authentication and settles if no user is signed in', async () => {
+    mocks.auth = { user: null, loading: true };
+    const { rerender } = render(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    expect(screen.getByText('checking')).toBeDefined();
+    await act(async () => { await refresh(); });
+    expect(mocks.status).not.toHaveBeenCalled();
+    mocks.auth.loading = false;
+    rerender(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    expect(screen.getByText('settled')).toBeDefined();
+    expect(screen.getByText('unknown')).toBeDefined();
+
+    mocks.auth.user = { id: '1', organizationId: '7' };
+    rerender(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    expect(await screen.findByText('missing')).toBeDefined();
+    expect(screen.getByText('settled')).toBeDefined();
+    expect(mocks.status).toHaveBeenCalledOnce();
+});
+
+it('discards an in-flight result and stops checking after sign-out', async () => {
+    const pending = deferred();
+    mocks.status.mockReturnValue(pending.promise);
+    const { rerender } = render(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    expect(screen.getByText('checking')).toBeDefined();
+    mocks.auth.user = null;
+    rerender(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    expect(screen.getByText('settled')).toBeDefined();
+    expect(screen.getByText('unknown')).toBeDefined();
+    await act(async () => { pending.resolve({ data: { status: 'connected' } }); });
+    expect(screen.getByText('unknown')).toBeDefined();
+    expect(screen.getByText('settled')).toBeDefined();
 });
 
 it('keeps the last status on screen while refreshing', async () => {

@@ -195,7 +195,7 @@ export default function GetServiceKeyPage() {
                 <span className="text-xs text-muted-foreground">Service key setup</span>
             </div>
             <div className="card-weave rounded-2xl border border-border/60 bg-card p-6 shadow-lg sm:p-8">
-                {auth.loading || configLoading ? <p role="status" className="flex items-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" aria-hidden />Loading your account…</p>
+                {auth.loading || configLoading ? <p role="status" className="flex items-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" aria-hidden />{configLoading ? 'Loading service key setup…' : 'Loading your account…'}</p>
                     : !config || config.backendStatus !== 'reachable' ? <div className="space-y-6">
                         <ServiceKeyHeading title="Unable to load setup" description="We couldn’t reach Dograh. Please try again to continue setting up your service key." />
                         <Button className="h-11 w-full" onClick={() => void refresh()}>Try again</Button>

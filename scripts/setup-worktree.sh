@@ -9,11 +9,9 @@
 # (its own editable pipecat install points at THIS worktree's pipecat, so
 # pipecat edits here take effect).
 #
-# Runs automatically once per worktree via the "folderOpen" task in
-# .vscode/tasks.json. A success sentinel (venv/.worktree-setup-complete) makes
-# it run-once:
-#   --if-needed : exit immediately if already provisioned (used by folderOpen)
-#   (no flag)   : always run / re-provision (the manual "force" task)
+# A success sentinel (venv/.worktree-setup-complete) makes it run-once:
+#   --if-needed : exit immediately if already provisioned
+#   (no flag)   : always run / re-provision
 #
 # Heavy (minutes) the first time; instant skip afterwards. uv hardlinks wheels
 # from its global cache and npm uses its cache, so even a forced re-run is fast.
@@ -42,7 +40,7 @@ if [ "$IF_NEEDED" -eq 1 ] && [ -f "$SENTINEL" ]; then
 fi
 
 # Mirror all output to a gitignored, worktree-local log so you can follow
-# progress any time this runs (folderOpen task, manual, or background):
+# progress any time this runs (manually or in the background):
 #   tail -f logs/setup-worktree.log
 # (/logs/ is already in .gitignore, and each worktree has its own logs/.)
 LOG="$ROOT/logs/setup-worktree.log"

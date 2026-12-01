@@ -26,6 +26,11 @@ from api.utils.telephony_address import normalize_telephony_address
 PROVIDER_METADATA_KEY = "provider"
 
 
+def _mask_secret(value: str) -> str:
+    """Log-safe form of a credential: enough to correlate, not to reuse."""
+    return f"'{value[:4]}…'" if len(value) > 8 else "'…'"
+
+
 class TelephonyPhoneNumberConflictError(Exception):
     """Raised when a phone number violates a DB constraint."""
 
@@ -141,8 +146,12 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         to_number: str,
         country_hint: Optional[str] = None,
         organization_id: Optional[int] = None,
+        account_id_is_secret: bool = False,
     ) -> Optional[Tuple[TelephonyConfigurationModel, TelephonyPhoneNumberModel]]:
         """Combined primary-path lookup for inbound dispatch.
+
+        ``account_id_is_secret``: the account id is a credential (e.g. a
+        server-minted URL token), so it is masked in logs.
 
         One SQL roundtrip that joins ``telephony_configurations`` and
         ``telephony_phone_numbers`` and matches all of:
@@ -160,6 +169,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             return None
 
         normalized = normalize_telephony_address(to_number, country_hint=country_hint)
+        logged_account_id = (
+            _mask_secret(account_id) if account_id_is_secret else repr(account_id)
+        )
 
         async with self.async_session() as session:
             stmt = (
@@ -189,7 +201,7 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             if not rows:
                 logger.info(
                     f"Inbound route lookup miss — provider={provider} "
-                    f"{account_id_field}={account_id!r} "
+                    f"{account_id_field}={logged_account_id} "
                     f"to={to_number!r} canonical={normalized.canonical!r} "
                     f"org_scope={organization_id}"
                 )
@@ -208,19 +220,24 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 logger.error(
                     f"Ambiguous inbound route — provider={provider} "
-                    f"{account_id_field}={account_id!r} "
+                    f"{account_id_field}={logged_account_id} "
                     f"canonical={normalized.canonical!r} matched {len(rows)} "
                     f"rows, using the first: {candidates}"
                 )
 
             config, phone_number = rows[0][0], rows[0][1]
+            config_account_id = (
+                ""
+                if account_id_is_secret
+                else f"config_{account_id_field}="
+                f"{(config.credentials or {}).get(account_id_field)!r} "
+            )
             logger.info(
                 f"Inbound route resolved — provider={provider} "
-                f"{account_id_field}={account_id!r} "
+                f"{account_id_field}={logged_account_id} "
                 f"canonical={normalized.canonical!r} -> config={config.id} "
                 f"org={config.organization_id} name={config.name!r} "
-                f"config_{account_id_field}="
-                f"{(config.credentials or {}).get(account_id_field)!r} "
+                f"{config_account_id}"
                 f"phone={phone_number.id} address={phone_number.address!r} "
                 f"inbound_workflow_id={phone_number.inbound_workflow_id}"
             )

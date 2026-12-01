@@ -58,6 +58,7 @@ async def _find_route(inbound_token: str, normalized):
             account_id=inbound_token,
             to_number=number,
             country_hint="IN",
+            account_id_is_secret=True,
         )
         if match:
             return match, number
@@ -188,5 +189,12 @@ async def pulse_inbound_websocket(websocket: WebSocket, inbound_token: str):
     except WebSocketDisconnect as e:
         logger.info(f"[Pulse inbound] disconnected: code={e.code} reason={e.reason}")
     except Exception as e:
+        # run_pipeline_telephony logs the traceback; the run is ours to close,
+        # otherwise it stays "running" (or the call-log backfill later marks a
+        # call the bot never spoke on as completed).
         logger.error(f"[Pulse inbound] pipeline error for run {workflow_run_id}: {e}")
+        await mark_workflow_run_failed(
+            workflow_run_id, f"Inbound call pipeline failed: {e}"
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run_id)
         await _close(websocket, 1011, "Internal server error")

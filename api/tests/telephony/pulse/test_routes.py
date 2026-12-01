@@ -99,6 +99,8 @@ async def test_inbound_call_creates_run_and_starts_pipeline(mocks):
     assert lookup["account_id_field"] == "inbound_ws_token"
     assert lookup["account_id"] == "tok123"
     assert lookup["to_number"] == "1600118016"
+    # The URL token is a credential: the lookup must not log it in clear.
+    assert lookup["account_id_is_secret"] is True
 
     args, kwargs = mocks.create_run.call_args
     normalized = args[4]
@@ -167,3 +169,35 @@ async def test_bad_handshake_closes_socket(mocks):
     await routes_mod.pulse_inbound_websocket(ws, "tok123")
     assert ws.closed[0] == 4400
     mocks.db.find_inbound_route_by_account.assert_not_called()
+
+
+async def test_pipeline_error_fails_run_and_releases_slot(mocks):
+    mocks.provider.run_stream.side_effect = ValueError("Unsupported model")
+    ws = FakeWebSocket([{"event": "connected"}, START_MSG])
+    await routes_mod.pulse_inbound_websocket(ws, "tok123")
+
+    assert ws.closed == (1011, "Internal server error")
+    mocks.mark_failed.assert_awaited_once()
+    run_id, message = mocks.mark_failed.call_args.args
+    assert run_id == 1234 and "Unsupported model" in message
+    mocks.concurrency.release_workflow_run_slot.assert_awaited_once_with(1234)
+
+
+async def test_caller_hangup_is_not_a_failure(mocks):
+    from starlette.websockets import WebSocketDisconnect
+
+    mocks.provider.run_stream.side_effect = WebSocketDisconnect(code=1000)
+    ws = FakeWebSocket([{"event": "connected"}, START_MSG])
+    await routes_mod.pulse_inbound_websocket(ws, "tok123")
+
+    mocks.mark_failed.assert_not_called()
+    assert ws.closed is None
+
+
+def test_mask_secret_keeps_only_a_prefix():
+    from api.db.telephony_phone_number_client import _mask_secret
+
+    token = "9iGiAbCdEfGhIjKlMnOp"
+    masked = _mask_secret(token)
+    assert masked == "'9iGi…'" and token not in masked
+    assert _mask_secret("short") == "'…'"

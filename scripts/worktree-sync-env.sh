@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# SUPERSEDED by `uv run scripts/dev.py setup`, which .vscode/tasks.json now runs
+# on folder open and which assigns ports, database, Redis index and bucket per
+# worktree. Kept only for automation that still calls it; remove once nothing
+# does. Do not run both on the same checkout: they assign ports differently.
+#
 # Localize this git worktree's env files. Runs automatically as a VS Code
 # "folderOpen" task (see .vscode/tasks.json), so it executes every time you open
 # the worktree. Three jobs, all idempotent:

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SUPERSEDED by `uv run scripts/dev.py setup`, which .vscode/tasks.json now runs
+# on folder open. Kept only for automation that still calls it; remove once
+# nothing does.
+#
 # Environment setup for a git worktree: pipecat submodule, isolated venv,
 # Python --dev deps, and ui/node_modules. A fresh worktree is just a source
 # checkout, so it has none of these; this provisions an ISOLATED environment

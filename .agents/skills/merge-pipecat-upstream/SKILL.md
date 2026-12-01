@@ -105,7 +105,7 @@ Also check non-subclass consumers: `pipecat_engine*.py` and frame/type imports a
 ## 6. Validate
 
 ```bash
-./scripts/setup_requirements.sh        # reinstall; first check its hardcoded extras list still matches upstream pyproject extras
+./scripts/setup_requirements.sh        # reinstall; first check its hardcoded extras list still matches upstream pyproject extras (the list is copied into api/Dockerfile, .devcontainer/Dockerfile, setup_requirements.{sh,ps1} and scripts/dev.py; api/tests/test_pipecat_extras_in_sync.py fails if they differ)
 source venv/bin/activate && python -c "import api.app"   # import smoke test
 cd pipecat && python -m pytest tests/test_dograh_services.py
 ```

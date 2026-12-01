@@ -65,7 +65,7 @@ Every command is `uv run scripts/dev.py <command>`.
 
 ## Worktrees and coding agents
 
-Each git worktree, whether made by VS Code, T3 Code, Conductor, Codex, Claude Code, or `git worktree add`, gets its own database, Redis index, MinIO bucket, and ports. All worktrees share one set of containers. Run `setup` in a new worktree, then `up`. `gc` drops the databases of worktrees you have deleted.
+Each git worktree, whether made by VS Code, T3 Code, Conductor, Codex, Claude Code, or `git worktree add`, gets its own database, Redis index, MinIO bucket, and ports. All worktrees share one set of containers. Run `setup` in a new worktree, then `up`. In VS Code, the repo's folder-open task runs `setup` for you. `gc` drops the databases of worktrees you have deleted.
 
 The commands never prompt, so agents can run them as-is. The repo's `AGENTS.md` lists them, and `t3.json` wires them into T3 Code.
 

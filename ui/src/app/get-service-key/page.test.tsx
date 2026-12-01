@@ -7,6 +7,9 @@ const state = vi.hoisted(() => ({
     user: null as null | { primaryEmail: string; primaryEmailVerified: boolean; selectedTeam: { displayName: string } | null },
     provider: 'stack',
     loading: false,
+    config: { deploymentMode: 'saas', backendStatus: 'reachable' } as { deploymentMode: string; backendStatus: string } | null,
+    configLoading: false,
+    refreshConfig: vi.fn(),
     sendEmail: vi.fn(),
     signInWithCode: vi.fn(),
     createKey: vi.fn(),
@@ -17,6 +20,7 @@ vi.mock('@stackframe/stack', () => ({
     useUser: () => state.user,
 }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ provider: state.provider, loading: state.loading, isAuthenticated: Boolean(state.user), getAccessToken: state.getAccessToken }) }));
+vi.mock('@/context/AppConfigContext', () => ({ useAppConfig: () => ({ config: state.config, loading: state.configLoading, refresh: state.refreshConfig }) }));
 vi.mock('@/client/sdk.gen', () => ({ createServiceKeyApiV1UserServiceKeysPost: state.createKey }));
 
 beforeEach(() => {
@@ -24,6 +28,9 @@ beforeEach(() => {
     state.user = null;
     state.provider = 'stack';
     state.loading = false;
+    state.config = { deploymentMode: 'saas', backendStatus: 'reachable' };
+    state.configLoading = false;
+    state.refreshConfig.mockResolvedValue(undefined);
     state.sendEmail.mockResolvedValue({ status: 'ok', data: { nonce: 'nonce' } });
     state.signInWithCode.mockResolvedValue({ status: 'ok', data: undefined });
     state.createKey.mockResolvedValue({ data: { service_key: 'mps_sk_test' } });
@@ -161,11 +168,38 @@ describe('verified email service key onboarding', () => {
         expect(screen.queryByLabelText('Your service key')).toBeNull();
     });
 
-    it('sends OSS users to hosted onboarding without authenticating or minting', () => {
-        state.provider = 'local';
+    it.each(['local', 'stack'])('sends OSS users with %s auth to hosted onboarding without authenticating or minting', provider => {
+        state.provider = provider;
+        state.config!.deploymentMode = 'oss';
         render(<GetServiceKeyPage />);
         expect(screen.getByRole('link', { name: 'Continue to Dograh' }).getAttribute('href')).toBe('https://app.dograh.com/get-service-key');
+        expect(screen.queryByLabelText('Email')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Create service key' })).toBeNull();
         expect(state.sendEmail).not.toHaveBeenCalled();
+        expect(state.createKey).not.toHaveBeenCalled();
+    });
+
+    it('waits for deployment configuration before offering hosted key creation', () => {
+        verifiedUser();
+        state.configLoading = true;
+        const view = render(<GetServiceKeyPage />);
+        expect(screen.getByRole('status').textContent).toContain('Loading');
+        expect(screen.queryByRole('button', { name: 'Create service key' })).toBeNull();
+        state.configLoading = false;
+        view.rerender(<GetServiceKeyPage />);
+        expect(screen.getByRole('button', { name: 'Create service key' })).toBeDefined();
+        expect(state.createKey).not.toHaveBeenCalled();
+    });
+
+    it.each(['missing', 'unreachable'])('offers a retry when configuration is %s', kind => {
+        verifiedUser();
+        if (kind === 'missing') state.config = null;
+        else state.config!.backendStatus = 'unreachable';
+        render(<GetServiceKeyPage />);
+        expect(screen.queryByRole('button', { name: 'Create service key' })).toBeNull();
+        expect(screen.queryByRole('link', { name: 'Continue to Dograh' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(state.refreshConfig).toHaveBeenCalledOnce();
         expect(state.createKey).not.toHaveBeenCalled();
     });
 });

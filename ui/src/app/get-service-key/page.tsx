@@ -21,6 +21,7 @@ import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useAppConfig } from '@/context/AppConfigContext';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -186,6 +187,7 @@ function VerifiedServiceKeyForm() {
 
 export default function GetServiceKeyPage() {
     const auth = useAuth();
+    const { config, loading: configLoading, refresh } = useAppConfig();
     return <main className="auth-imprint flex min-h-svh flex-col bg-background px-4 py-8 sm:p-10">
         <div className="my-auto w-full max-w-lg self-center py-4">
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 px-1">
@@ -193,8 +195,12 @@ export default function GetServiceKeyPage() {
                 <span className="text-xs text-muted-foreground">Service key setup</span>
             </div>
             <div className="card-weave rounded-2xl border border-border/60 bg-card p-6 shadow-lg sm:p-8">
-                {auth.loading ? <p role="status" className="flex items-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" aria-hidden />Loading your account…</p>
-                    : auth.provider === 'stack' ? <VerifiedServiceKeyForm /> : <div className="space-y-6">
+                {auth.loading || configLoading ? <p role="status" className="flex items-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" aria-hidden />Loading your account…</p>
+                    : !config || config.backendStatus !== 'reachable' ? <div className="space-y-6">
+                        <ServiceKeyHeading title="Unable to load setup" description="We couldn’t reach Dograh. Please try again to continue setting up your service key." />
+                        <Button className="h-11 w-full" onClick={() => void refresh()}>Try again</Button>
+                    </div>
+                    : config.deploymentMode === 'saas' && auth.provider === 'stack' ? <VerifiedServiceKeyForm /> : <div className="space-y-6">
                         <ServiceKeyHeading title="Get a Dograh service key" description="Get your key from your Dograh account, then return to connect it to this installation." />
                         <Button asChild className="h-11 w-full"><a href="https://app.dograh.com/get-service-key">Continue to Dograh<ExternalLink aria-hidden /></a></Button>
                         <p className="border-t pt-4 text-sm leading-6 text-muted-foreground">Already have a key? <Link href="/provider-connections" className="font-medium text-foreground underline underline-offset-4">Add it in Providers</Link>.</p>

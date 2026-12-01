@@ -21,7 +21,7 @@ let refresh: () => Promise<void> = async () => {};
 function Status({ enabled = true }: { enabled?: boolean }) {
     const dograh = useDograhAccount(enabled);
     refresh = dograh.refresh;
-    return <p>{dograh.status}</p>;
+    return <><p>{dograh.status}</p><span>{dograh.isChecking ? 'checking' : 'settled'}</span></>;
 }
 
 beforeEach(() => {
@@ -68,8 +68,10 @@ it('keeps the last status on screen while refreshing', async () => {
     let done: Promise<void> = Promise.resolve();
     act(() => { done = refresh(); });
     expect(screen.getByText('missing')).toBeDefined();
+    expect(screen.getByText('checking')).toBeDefined();
     await act(async () => { next.resolve({ data: { status: 'connected' } }); await done; });
     expect(screen.getByText('connected')).toBeDefined();
+    expect(screen.getByText('settled')).toBeDefined();
 });
 
 it('reads again for a caller that mounts later, hiding a stale blocking status', async () => {
@@ -91,6 +93,44 @@ it('keeps a connected status visible while a new caller reads it again', async (
     mocks.status.mockReturnValue(new Promise(() => {}));
     rerender(<DograhAccountProvider><Status /><Status /></DograhAccountProvider>);
     expect(screen.getAllByText('connected')).toHaveLength(2);
+    expect(screen.getAllByText('checking')).toHaveLength(2);
+});
+
+it('marks a new caller as checking from its first render with a cached connection', async () => {
+    mocks.status.mockResolvedValue({ data: { status: 'connected' } });
+    const { rerender } = render(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    await screen.findByText('settled');
+    const next = deferred();
+    mocks.status.mockReturnValue(next.promise);
+    const renders: boolean[] = [];
+    function NewCaller() {
+        const dograh = useDograhAccount();
+        renders.push(dograh.isChecking);
+        return <p>{dograh.isChecking ? 'verifying' : dograh.status}</p>;
+    }
+    rerender(<DograhAccountProvider><Status /><NewCaller /></DograhAccountProvider>);
+    expect(renders.length).toBeGreaterThan(0);
+    expect(renders.every(Boolean)).toBe(true);
+    expect(screen.getByText('verifying')).toBeDefined();
+    await act(async () => { next.resolve({ data: { status: 'invalid' } }); });
+    expect(screen.getAllByText('invalid')).toHaveLength(2);
+    expect(screen.queryByText('verifying')).toBeNull();
+});
+
+it('keeps checking until the latest refresh finishes', async () => {
+    mocks.status.mockResolvedValue({ data: { status: 'connected' } });
+    render(<DograhAccountProvider><Status /></DograhAccountProvider>);
+    await screen.findByText('settled');
+    const first = deferred();
+    const second = deferred();
+    mocks.status.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    act(() => { void refresh(); });
+    act(() => { void refresh(); });
+    await act(async () => { first.resolve({ data: { status: 'connected' } }); });
+    expect(screen.getByText('checking')).toBeDefined();
+    await act(async () => { second.resolve({ data: { status: 'invalid' } }); });
+    expect(screen.getByText('settled')).toBeDefined();
+    expect(screen.getByText('invalid')).toBeDefined();
 });
 
 it('ignores a read for an organization that is no longer selected', async () => {

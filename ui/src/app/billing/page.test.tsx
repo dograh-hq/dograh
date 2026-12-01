@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
     params: new URLSearchParams(),
     auth: { isAuthenticated: true, loading: false },
     config: { deploymentMode: "saas", backendStatus: "reachable" },
-    dograh: { status: "connected" as DograhAccountState, refresh: vi.fn() },
+    dograh: { status: "connected" as DograhAccountState, isChecking: false, refresh: vi.fn() },
     useDograhAccount: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
@@ -48,6 +48,7 @@ beforeEach(() => {
     mocks.config.deploymentMode = "saas";
     mocks.config.backendStatus = "reachable";
     mocks.dograh.status = "connected";
+    mocks.dograh.isChecking = false;
     mocks.dograh.refresh.mockResolvedValue(undefined);
     mocks.useDograhAccount.mockReturnValue(mocks.dograh);
     mocks.getCredits.mockResolvedValue(response);
@@ -88,6 +89,25 @@ describe("self-hosted billing connection", () => {
         expect(mocks.dograh.refresh).toHaveBeenCalledOnce();
         expect(mocks.getCredits).toHaveBeenCalled();
         expect(screen.queryByRole("link", { name: "Connect Dograh account" })).toBeNull();
+    });
+
+    it("withholds balance requests and checkout while a cached connection is revalidated", async () => {
+        mocks.dograh.isChecking = true;
+        const view = render(<BillingPage />);
+        expect(mocks.getCredits).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        mocks.dograh.isChecking = false;
+        view.rerender(<BillingPage />);
+        await screen.findByRole("button", { name: "Add Credits" });
+
+        mocks.dograh.isChecking = true;
+        view.rerender(<BillingPage />);
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        mocks.dograh.status = "invalid";
+        mocks.dograh.isChecking = false;
+        view.rerender(<BillingPage />);
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        expect(screen.getByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
     });
 
     it("discards an in-flight balance when the connection becomes invalid", async () => {

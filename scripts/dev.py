@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
+import http.server
 import json
 import os
 import platform
@@ -671,20 +673,11 @@ def identity(
             claims["ui"] | {api_port},
             keep_ports,
         )
-    # Redis indexes in use: those in sibling worktrees' env files, plus those
-    # recorded on the databases of every other checkout (a second clone is not
-    # a worktree, so only the shared Postgres knows about it).
-    taken = claims["redis"] | _redis_taken()
     limit = redis_limit()
     m = re.search(r"/(\d+)$", api_env.get("REDIS_URL", "")) if own else None
-    redis_db = int(m.group(1)) if m else (0 if main else None)
-    if (
-        redis_db is None
-        or redis_db in taken
-        or redis_db >= limit
-        or (redis_db == 0 and not main)
-    ):
-        redis_db = next((i for i in range(1, limit) if i not in taken), None)
+    redis_db = reserve_redis(
+        int(m.group(1)) if m else None, main, limit, exclude=claims["redis"]
+    )
     if redis_db is None:
         rt = runtime()
         die(
@@ -794,7 +787,7 @@ def sync_env(
         upd["DOGRAH_DEVOPS_SECRET"] = secrets.token_urlsafe(24)
     # Unset, the API signs logins with a public default; anyone who can reach a
     # tunnel could then forge a token. Signs everyone out once.
-    if a.get("OSS_JWT_SECRET", "change-me").startswith("change-me"):
+    if (a.get("OSS_JWT_SECRET") or "change-me").startswith("change-me"):
         upd["OSS_JWT_SECRET"] = secrets.token_urlsafe(32)
     changed = write_env_keys(API_ENV, upd)
 
@@ -932,23 +925,19 @@ def ensure_node() -> None:
 
 
 # Each database dev.py creates carries its owning checkout as a COMMENT, so
-# ownership lives with the data and needs no registry. The app database also
-# records the checkout's Redis index: a second clone is not a git worktree, so
-# the shared Postgres is the only place that knows which indexes are in use.
-_OWNER = re.compile(r"^dograh-dev (?:redis=(\d+) )?root=(.*)$", re.S)
+# ownership lives with the data. (Tags from before the Redis registry may also
+# carry "redis=<n>"; that part is ignored.)
+_OWNER = re.compile(r"^dograh-dev (?:redis=\d+ )?root=(.*)$", re.S)
 
 
-def _owner(comment: str) -> tuple[str, int | None] | None:
-    """(checkout path, Redis index) from a dev.py ownership tag, else None."""
+def _owner(comment: str) -> str | None:
+    """The checkout path in a dev.py ownership tag, else None."""
     m = _OWNER.match(comment or "")
-    if not m:
-        return None
-    return m.group(2), int(m.group(1)) if m.group(1) else None
+    return m.group(1) if m else None
 
 
-def _tag(db: str, redis_db: int | None = None) -> None:
-    tag = "dograh-dev " + (f"redis={redis_db} " if redis_db is not None else "")
-    psql(f'COMMENT ON DATABASE "{db}" IS {sql_str(tag + "root=" + str(ROOT))}')
+def _tag(db: str) -> None:
+    psql(f'COMMENT ON DATABASE "{db}" IS {sql_str("dograh-dev root=" + str(ROOT))}')
 
 
 def _db_comments() -> dict[str, str]:
@@ -959,14 +948,67 @@ def _db_comments() -> dict[str, str]:
     return dict(r.partition("|")[::2] for r in rows)
 
 
-def _redis_taken() -> set[int]:
-    """Redis indexes recorded by other checkouts that still exist."""
-    taken = set()
-    for comment in _db_comments().values():
-        o = _owner(comment)
-        if o and o[1] is not None and o[0] != str(ROOT) and Path(o[0]).exists():
-            taken.add(o[1])
-    return taken
+# Which checkout holds which Redis index, in a small database of the shared
+# Postgres. A second clone is not a git worktree, so env files can't tell us;
+# and the primary key makes a reservation atomic, so worktrees that run setup
+# at the same moment can't pick the same index. Works whatever DATABASE_URL is.
+REGISTRY_DB = "dograh_dev_registry"
+
+
+def _registry(sql: str) -> str:
+    return psql(sql, db=REGISTRY_DB)
+
+
+def _ensure_registry() -> None:
+    if not psql(f"SELECT 1 FROM pg_database WHERE datname='{REGISTRY_DB}'"):
+        try:
+            psql(f'CREATE DATABASE "{REGISTRY_DB}"')
+        except DevError:  # another checkout created it at the same moment
+            if not psql(f"SELECT 1 FROM pg_database WHERE datname='{REGISTRY_DB}'"):
+                raise
+    _registry(
+        "CREATE TABLE IF NOT EXISTS redis_index (idx int PRIMARY KEY, root text NOT NULL)"
+    )
+
+
+def _registry_rows() -> dict[int, str]:
+    rows = _registry("SELECT idx || '|' || root FROM redis_index").splitlines()
+    return {int(i): r for i, _, r in (x.partition("|") for x in rows) if i.isdigit()}
+
+
+def reserve_redis(
+    want: int | None, main: bool, limit: int, exclude: set[int]
+) -> int | None:
+    """Reserve a Redis index for this checkout: the one it has, else 0 for a
+    main checkout, else the lowest free one. Indexes held by checkouts that no
+    longer exist are taken over."""
+    _ensure_registry()
+    owners = _registry_rows()
+    me = sql_str(str(ROOT))
+    order = ([want] if want is not None else []) + ([0] if main else [])
+    chosen = None
+    for i in dict.fromkeys([*order, *range(1, limit)]):
+        if i >= limit or i in exclude or (i == 0 and not main):
+            continue
+        owner = owners.get(i)
+        if owner == str(ROOT):
+            chosen = i
+            break
+        if owner is None:
+            sql = f"INSERT INTO redis_index VALUES ({i}, {me}) ON CONFLICT DO NOTHING RETURNING idx"
+        elif not Path(owner).exists():
+            sql = (
+                f"UPDATE redis_index SET root = {me} "
+                f"WHERE idx = {i} AND root = {sql_str(owner)} RETURNING idx"
+            )
+        else:
+            continue
+        if (_registry(sql).splitlines() or [""])[0].strip() == str(i):
+            chosen = i
+            break
+    if chosen is not None:
+        _registry(f"DELETE FROM redis_index WHERE root = {me} AND idx <> {chosen}")
+    return chosen
 
 
 def _claim(db: str, adopt: bool) -> str:
@@ -980,11 +1022,11 @@ def _claim(db: str, adopt: bool) -> str:
         psql(f'CREATE DATABASE "{db}"')
         _tag(db)
         return "created"
-    o = _owner(row[1:])
-    if o:
-        if o[0] == str(ROOT):
+    owner = _owner(row[1:])
+    if owner:
+        if owner == str(ROOT):
             return "owned"
-        if Path(o[0]).exists():
+        if Path(owner).exists():
             return "foreign"
         _tag(db)  # its checkout was deleted
         return "adopted"
@@ -1024,7 +1066,6 @@ def claim_databases(ident: dict, adopt: bool, app_db: bool, test_db: bool) -> No
             )
         if res in ("created", "adopted"):
             ok(f"database {db} {res} for this checkout")
-        _tag(db, ident["redis_db"])
     if test_db:
         tdb = ident["test_db"]
         res = _claim(tdb, adopt)
@@ -1284,6 +1325,91 @@ class Proc:
             pass
 
 
+class _FilesRoute(http.server.BaseHTTPRequestHandler):
+    """What `up --public` exposes of MinIO: the objects of this checkout's
+    bucket, read and upload only, like the remote deployment's /voice-audio/
+    route. No listing, deletes, other buckets, admin API or credentials: the
+    Authorization header is dropped, so MinIO's root login is useless here."""
+
+    protocol_version = "HTTP/1.1"
+    bucket = ""
+    upstream = 9000
+
+    def _deny(self, code: int = 403) -> None:
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _forward(self) -> None:
+        path, _, query = self.path.partition("?")
+        prefix = f"/{self.bucket}/"
+        if query or not path.startswith(prefix) or path == prefix or ".." in path:
+            return self._deny()
+        if self.headers.get("Transfer-Encoding"):
+            return self._deny(411)
+        length = int(self.headers.get("Content-Length") or 0)
+
+        def body():
+            left = length
+            while left > 0:
+                chunk = self.rfile.read(min(left, 1 << 16))
+                if not chunk:
+                    return
+                left -= len(chunk)
+                yield chunk
+
+        skip = {"authorization", "host", "connection", "x-amz-security-token"}
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in skip}
+        conn = http.client.HTTPConnection("127.0.0.1", self.upstream, timeout=120)
+        try:
+            conn.request(
+                self.command, path, body=body() if length else None, headers=headers
+            )
+            resp = conn.getresponse()
+            data = None if resp.getheader("Content-Length") else resp.read()
+            self.send_response(resp.status, resp.reason)
+            for k, v in resp.getheaders():
+                if k.lower() not in ("connection", "transfer-encoding"):
+                    self.send_header(k, v)
+            if data is not None:
+                self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                if data is not None:
+                    self.wfile.write(data)
+                else:
+                    shutil.copyfileobj(resp, self.wfile)
+        except OSError:
+            self.close_connection = True
+            try:
+                self._deny(502)
+            except OSError:
+                pass
+        finally:
+            conn.close()
+
+    do_GET = do_HEAD = do_PUT = do_OPTIONS = _forward
+
+    def do_DELETE(self) -> None:
+        self._deny()
+
+    do_POST = do_PATCH = do_DELETE
+
+    def log_message(self, *_) -> None:
+        pass
+
+
+def files_route(bucket: str, minio_port: int) -> int:
+    """Serve _FilesRoute on a free localhost port; returns the port."""
+    handler = type(
+        "FilesRoute", (_FilesRoute,), {"bucket": bucket, "upstream": minio_port}
+    )
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv.server_address[1]
+
+
 # Run under watchfiles, which restarts them on save. The watcher outlives a
 # worker that crashes, so the supervisor checks for the worker itself.
 WATCHED = ("arq", "campaigns", "ari")
@@ -1291,13 +1417,16 @@ WATCHED = ("arq", "campaigns", "ari")
 
 def _cmdline(*parts: str) -> str:
     """A command string for watchfiles, which splits it with shlex (posix=False
-    on Windows, where quoting would be kept literally)."""
+    on Windows, where quotes would be kept literally, so none are added)."""
     return " ".join(str(x) if IS_WIN else shlex.quote(str(x)) for x in parts)
 
 
 def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
     py = str(VENV_PY)
     watch = [py, "-m", "watchfiles", "--filter", "python"]
+    # watchfiles splits its command string without quoting on Windows, so a
+    # path with spaces would break there; the venv is first on PATH anyway.
+    wpy = "python" if IS_WIN else py
     roots = ["api", "pipecat/src"]
     ui_env = os.environ.copy()
     ui_env.update({"UI_PORT": str(ident["ui_port"]), "PORT": str(ident["ui_port"])})
@@ -1326,7 +1455,7 @@ def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
             [
                 *watch,
                 _cmdline(
-                    py,
+                    wpy,
                     "-m",
                     "arq",
                     "api.tasks.arq.WorkerSettings",
@@ -1343,7 +1472,7 @@ def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
             "campaigns",
             [
                 *watch,
-                _cmdline(py, "-m", "api.services.campaign.campaign_orchestrator"),
+                _cmdline(wpy, "-m", "api.services.campaign.campaign_orchestrator"),
                 *roots,
             ],
             ROOT,
@@ -1352,7 +1481,7 @@ def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
         ),
         Proc(
             "ari",
-            [*watch, _cmdline(py, "-m", "api.services.telephony.ari_manager"), *roots],
+            [*watch, _cmdline(wpy, "-m", "api.services.telephony.ari_manager"), *roots],
             ROOT,
             env,
             COLORS[3],
@@ -1494,9 +1623,9 @@ def cmd_up(args) -> int:
         ui_over: dict[str, str] = {}
         public: dict[str, str] = {}
         if args.tunnel or args.public:
-            if env.get("OSS_JWT_SECRET", "change-me").startswith("change-me"):
+            if (env.get("OSS_JWT_SECRET") or "change-me").startswith("change-me"):
                 die(
-                    "OSS_JWT_SECRET in api/.env is unset or the default; a public URL would "
+                    "OSS_JWT_SECRET in api/.env is empty or the default; a public URL would "
                     "accept forged logins",
                     "remove it from api/.env and rerun: setup generates one",
                 )
@@ -1504,8 +1633,17 @@ def cmd_up(args) -> int:
             if args.public:
                 targets.append(("tunnel-ui", ident["ui_port"]))
                 if _is_local_url(env.get("MINIO_ENDPOINT")):
-                    # Upload and recording URLs point the browser at MinIO.
-                    targets.append(("tunnel-files", ident["infra"]["minio"]))
+                    # Upload and recording URLs point the browser at MinIO;
+                    # expose only this checkout's objects, never MinIO itself.
+                    targets.append(
+                        (
+                            "tunnel-files",
+                            files_route(
+                                env.get("MINIO_BUCKET") or ident["bucket"],
+                                ident["infra"]["minio"],
+                            ),
+                        )
+                    )
             step(
                 "Opening Cloudflare quick tunnel(s): public HTTPS, random hostname, new on every run"
             )
@@ -1973,10 +2111,12 @@ def cmd_gc(args) -> int:
     infra_up()
     dead = []
     for name, comment in _db_comments().items():
-        o = _owner(comment)
-        if o and name != "postgres" and not Path(o[0]).exists():
+        owner = _owner(comment)
+        if owner and name != "postgres" and not Path(owner).exists():
             dead.append(name)
-    if not dead:
+    _ensure_registry()
+    dead_redis = {i: r for i, r in _registry_rows().items() if not Path(r).exists()}
+    if not dead and not dead_redis:
         ok("nothing to collect")
         return 0
     for d in dead:
@@ -1985,6 +2125,14 @@ def cmd_gc(args) -> int:
         else:
             psql(f'DROP DATABASE IF EXISTS "{d}" WITH (FORCE)')
             ok(f"dropped {d}")
+    for i, r in sorted(dead_redis.items()):
+        if args.dry_run:
+            say(f"  would release Redis index {i}")
+        else:
+            _registry(
+                f"DELETE FROM redis_index WHERE idx = {i} AND root = {sql_str(r)}"
+            )
+            ok(f"released Redis index {i}")
     return 0
 
 

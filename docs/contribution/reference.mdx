@@ -36,9 +36,15 @@ All checkouts and worktrees on a machine share one set of containers, the compos
 | MinIO bucket | `voice-audio` | `voice-audio-<branch>` |
 | API / UI ports | 8000 / 3000 | the lowest free ports above those |
 
-Each database records the checkout that owns it, and the app database also records the checkout's Redis index. So a second clone of the repo, which is not a worktree, also gets its own database, test database, Redis index, and bucket. `setup` will not adopt a database that holds data it did not create unless you pass `--adopt`. `gc` only drops databases whose checkout no longer exists.
+Each database records the checkout that owns it. A small registry database, `dograh_dev_registry`, records which checkout holds each Redis index. So a second clone of the repo, which is not a worktree, also gets its own database, test database, Redis index, and bucket. `setup` will not adopt a database that holds data it did not create unless you pass `--adopt`. `gc` only drops databases, and releases Redis indexes, whose checkout no longer exists.
 
-In the env files, `setup` only rewrites values that point at the local stack, such as `DATABASE_URL`, `REDIS_URL`, the MinIO endpoints, `BACKEND_API_ENDPOINT`, and `UI_APP_URL`. Point one of them somewhere else, for example a remote database or a stable public URL, and `setup` leaves it alone. It doesn't migrate a database outside the local stack unless you pass `--adopt`. It also sets the ports (`UVICORN_PORT`, `UI_PORT`), `CORS_ALLOWED_ORIGINS`, `MINIO_BUCKET`, `CLOUDFLARED_METRICS_URL`, and its own `DOGRAH_*` keys. Every other key is yours to edit.
+`setup` writes three kinds of keys in `api/.env` and `ui/.env`:
+
+- **Always rewritten:** the ports (`UVICORN_PORT`, `UI_PORT`), `CLOUDFLARED_METRICS_URL`, its own `DOGRAH_WORKTREE_*` keys, and the localhost origins in `CORS_ALLOWED_ORIGINS`. Any other origins you add there are kept.
+- **Rewritten only while they point at the local stack:** `DATABASE_URL`, `REDIS_URL`, the MinIO endpoints, `MINIO_BUCKET`, `BACKEND_API_ENDPOINT`, `UI_APP_URL`, and the backend URLs in `ui/.env`. Point one of them somewhere else, for example a remote database or a stable public URL, and `setup` leaves it alone. It also doesn't migrate a database outside the local stack unless you pass `--adopt`.
+- **Generated only when empty or a `change-me` placeholder:** `DOGRAH_DEV_PASSWORD`, `OSS_JWT_SECRET`, and `DOGRAH_DEVOPS_SECRET`.
+
+`api/.env.test` follows the same rules, except that `UI_APP_URL` and `MINIO_PUBLIC_ENDPOINT` are always rewritten. Every other key is yours to edit.
 
 ### Settings
 
@@ -54,7 +60,7 @@ Set these in the environment. `DOGRAH_INFRA_PROJECT` is also remembered in `api/
 
 ### Public URLs
 
-`up --tunnel` opens a Cloudflare quick tunnel to the API, for telephony webhooks. The app stays on localhost. `up --public` also tunnels the app and MinIO, for a browser on another machine or a phone. The browser fetches uploads and recordings from MinIO directly. `cloudflared` is downloaded to `~/.cache/dograh` if it is not installed. Both URLs change on every run.
+`up --tunnel` opens a Cloudflare quick tunnel to the API, for telephony webhooks. The app stays on localhost. `up --public` also tunnels the app, for a browser on another machine or a phone. When MinIO is the local one, it also tunnels this checkout's files, so the browser can fetch recordings and upload. That tunnel only reaches objects in this checkout's bucket, for reading and uploading. It allows no listing or deletes, and it gives no access to other buckets or the MinIO admin API. `cloudflared` is downloaded to `~/.cache/dograh` if it is not installed. All tunnel URLs change on every run.
 
 ## Debugging
 

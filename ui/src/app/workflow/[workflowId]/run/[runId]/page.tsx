@@ -36,6 +36,7 @@ import { conversationItemsFromRealtimeFeedbackEvents } from '@/components/workfl
 import { PostHogEvent } from '@/constants/posthog-events';
 import { WORKFLOW_RUN_MODES } from '@/constants/workflowRunModes';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
@@ -730,7 +731,10 @@ function ContextDisplay({ title, context }: { title: string; context: Record<str
 export default function WorkflowRunPage() {
     const params = useParams();
     const [isLoading, setIsLoading] = useState(true);
-    const [loadError, setLoadError] = useState<'not-found' | 'request-failed' | null>(null);
+    const [loadError, setLoadError] = useState<{
+        kind: 'not-found' | 'request-failed';
+        detail?: string;
+    } | null>(null);
     const [loadAttempt, setLoadAttempt] = useState(0);
     const auth = useAuth();
     const organizationTimezone = useOrganizationTimezone();
@@ -770,15 +774,18 @@ export default function WorkflowRunPage() {
                 });
 
                 if (controller.signal.aborted) return;
-                if (!runResponse.data) {
-                    setLoadError(runResponse.response?.status === 404 ? 'not-found' : 'request-failed');
+                if (runResponse.error || !runResponse.data) {
+                    setLoadError(runResponse.response?.status === 404
+                        ? { kind: 'not-found' }
+                        : { kind: 'request-failed', detail: detailFromError(runResponse.error, '') });
                     return;
                 }
 
                 const workflowResponse = await workflowResponsePromise;
                 if (controller.signal.aborted) return;
 
-                setWorkflowName(workflowResponse?.data?.name ?? null);
+                const workflow = workflowResponse?.error ? undefined : workflowResponse?.data;
+                setWorkflowName(workflow?.name ?? null);
                 const runData = {
                     mode: runResponse.data?.mode ?? '',
                     created_at: runResponse.data?.created_at ?? null,
@@ -795,15 +802,15 @@ export default function WorkflowRunPage() {
                 };
                 setWorkflowRun(runData);
                 posthog.capture(PostHogEvent.WORKFLOW_RUN_DETAILS_VIEWED, {
-                    workflow_uuid: workflowResponse?.data?.workflow_uuid ?? null,
-                    workflow_name: workflowResponse?.data?.name ?? null,
+                    workflow_uuid: workflow?.workflow_uuid ?? null,
+                    workflow_name: workflow?.name ?? null,
                     is_completed: runData.is_completed,
                     has_recording: !!runData.recording_url,
                     has_split_recordings: !!runData.user_recording_url && !!runData.bot_recording_url,
                     has_transcript: !!runData.transcript_url,
                 });
             } catch {
-                if (!controller.signal.aborted) setLoadError('request-failed');
+                if (!controller.signal.aborted) setLoadError({ kind: 'request-failed' });
             } finally {
                 if (!controller.signal.aborted) setIsLoading(false);
             }
@@ -1027,8 +1034,11 @@ export default function WorkflowRunPage() {
                 <Card className="w-full max-w-xl border-border">
                     <CardHeader className="space-y-2" role={loadError ? 'alert' : undefined}>
                         <CardTitle className="text-2xl">
-                            {loadError ? loadErrorTitles[loadError] : 'Run Details Unavailable'}
+                            {loadError ? loadErrorTitles[loadError.kind] : 'Run Details Unavailable'}
                         </CardTitle>
+                        {loadError?.detail && (
+                            <p className="text-sm text-muted-foreground">{loadError.detail}</p>
+                        )}
                         {!loadError && (
                             <p className="text-sm text-muted-foreground">
                                 This run does not have a details view yet. Go back to the workflow to continue testing or make changes.
@@ -1036,13 +1046,13 @@ export default function WorkflowRunPage() {
                         )}
                     </CardHeader>
                     <CardFooter>
-                        {loadError === 'request-failed' ? (
+                        {loadError?.kind === 'request-failed' ? (
                             <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
                                 Try Again
                             </Button>
                         ) : (
                             <Button asChild className="gap-2">
-                                {loadError === 'not-found' ? (
+                                {loadError?.kind === 'not-found' ? (
                                     <Link href={`/workflow/${workflowId}/runs`}>Back to Runs</Link>
                                 ) : (
                                     <Link href={`/workflow/${workflowId}`}>Customize Agent</Link>

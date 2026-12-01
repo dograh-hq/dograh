@@ -74,12 +74,27 @@ it.each(['server error', 'rejected request'])('lets a user retry a %s loading a 
     }
     render(<WorkflowRunPage />);
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Could not load run details');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not load run details');
+    if (failure === 'server error') expect(alert.textContent).toContain('Service unavailable');
     fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
 
     await screen.findByText('Run Metrics');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(mocks.getRun).toHaveBeenCalledTimes(2);
+});
+
+it('shows the API validation message and still offers a retry', async () => {
+    mocks.params.runId = 'invalid';
+    const message = 'Input should be a valid integer, unable to parse string as an integer';
+    mocks.getRun.mockResolvedValueOnce({
+        error: { detail: [{ msg: message, loc: ['path', 'run_id'] }] },
+        response: new Response(null, { status: 422 }),
+    });
+    render(<WorkflowRunPage />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain(message);
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeTruthy();
 });
 
 it.each(['available', 'rejected', 'pending'])('shows a missing run when workflow metadata is %s', async (metadata) => {
@@ -99,8 +114,15 @@ it.each(['available', 'rejected', 'pending'])('shows a missing run when workflow
     expect(screen.queryByText('Run Details Unavailable')).toBeNull();
 });
 
-it('shows run details when workflow metadata fails to load', async () => {
-    mocks.getWorkflow.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+it.each(['API error', 'rejected request'])('shows run details when workflow metadata fails (%s)', async (failure) => {
+    if (failure === 'API error') {
+        mocks.getWorkflow.mockResolvedValueOnce({
+            error: { detail: 'Metadata unavailable' },
+            response: new Response(null, { status: 503 }),
+        });
+    } else {
+        mocks.getWorkflow.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    }
     render(<WorkflowRunPage />);
 
     await screen.findByText('Run Metrics');

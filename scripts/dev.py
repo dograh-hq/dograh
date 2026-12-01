@@ -2065,14 +2065,28 @@ def cmd_logs(args) -> int:
             for line in f.read_text(errors="replace").splitlines()[-args.lines :]:
                 say(f"{f.stem} │ {line}")
         return 0
-    pos = {f: max(0, f.stat().st_size - 4000) for f in files}
+    cursors: dict[Path, tuple[tuple[int, int], int]] = {}
     try:
         while True:
             for f in files:
-                with open(f, "rb") as fh:
-                    fh.seek(pos[f])
+                try:
+                    fh = f.open("rb")
+                except FileNotFoundError:
+                    # A restart renames the old log before the new process opens its log.
+                    continue
+                with fh:
+                    info = os.fstat(fh.fileno())
+                    identity = (info.st_dev, info.st_ino)
+                    previous = cursors.get(f)
+                    if previous is None:
+                        offset = max(0, info.st_size - 4000)
+                    else:
+                        previous_identity, offset = previous
+                        if identity != previous_identity or info.st_size < offset:
+                            offset = 0
+                    fh.seek(offset)
                     chunk = fh.read()
-                    pos[f] = fh.tell()
+                    cursors[f] = (identity, fh.tell())
                 for line in chunk.decode("utf-8", "replace").splitlines():
                     say(f"{f.stem} │ {line}")
             time.sleep(0.5)

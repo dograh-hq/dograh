@@ -43,9 +43,26 @@ If these steps do not work for you, please open an issue on [GitHub](https://git
 Run `bash scripts/setup_fork.sh` once. It prompts for your fork URL, points `origin` at it, and adds `upstream` as `dograh-hq/dograh`. See [Fork and upstream remotes](/contribution/reference#fork-and-upstream-remotes).
 </Accordion>
 <Accordion title="No VS Code? No devcontainer at all?">
-The devcontainer also runs headless via the [Dev Container CLI](/contribution/reference#dev-container-cli), or you can run everything [directly on your host](/contribution/reference#host-managed-setup).
+Use [Any editor or coding agent](#any-editor-or-coding-agent) below. The devcontainer also runs headless via the [Dev Container CLI](/contribution/reference#dev-container-cli), or you can run everything [directly on your host](/contribution/reference#host-managed-setup).
 </Accordion>
 </AccordionGroup>
+
+## Any editor or coding agent
+
+Runs the app on your machine with only Postgres, Redis, and MinIO in containers. No VS Code, no image build, and Docker or Podman both work. You need Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node 24, and Docker or Podman.
+
+```bash
+uv run scripts/dev.py setup   # safe to rerun, never prompts
+uv run scripts/dev.py up      # Ctrl-C stops; `up -d` runs in the background
+```
+
+`up` prints the app URL and a generated dev login. Every process's output streams to the terminal with a name prefix (INFO and above); `logs/dev/<name>.log` keeps all levels. Saving a file under `api/` or `pipecat/src` restarts the backend processes, and the UI hot-reloads.
+
+- **Other commands:** `status --json`, `logs api -f`, `logs --run <run id>`, `down`, `doctor`, `gc`.
+- **Git worktrees** (VS Code, T3 Code, Conductor, Codex, Claude Code): each worktree gets its own database, Redis index, bucket, and ports on the shared infra. `gc` drops the databases of deleted worktrees.
+- **Existing dev data:** if the shared `postgres` database already holds data from an earlier setup, `setup` stops and asks you to rerun it with `--adopt`.
+- **Telephony:** `up --tunnel` gives the API a public HTTPS and WSS URL for carrier webhooks; the URL changes on every run.
+- **Remote machine:** browsers only allow the microphone on `https://` or `localhost`. Forward both ports with the same numbers, or run `up --public`. Browser test calls also need inbound UDP 32768–60999 to the machine, or a TURN server.
 
 ## Daily workflow
 

@@ -34,6 +34,7 @@ import shlex
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -236,9 +237,36 @@ def port_free(port: int) -> bool:
     return True
 
 
+_TLS: ssl.SSLContext | None = None
+
+
+def tls() -> ssl.SSLContext:
+    """A verifying TLS context that works on a python.org Python for macOS,
+    which has no CA certificates until its "Install Certificates" step runs:
+    there, trust the system's root store instead."""
+    global _TLS
+    if _TLS is None:
+        _TLS = ssl.create_default_context()
+        if platform.system() == "Darwin" and not _TLS.cert_store_stats()["x509_ca"]:
+            pem = out(
+                [
+                    "security",
+                    "find-certificate",
+                    "-a",
+                    "-p",
+                    "/System/Library/Keychains/SystemRootCertificates.keychain",
+                ]
+            )
+            try:
+                _TLS.load_verify_locations(cadata=pem)
+            except (ssl.SSLError, ValueError):
+                pass
+    return _TLS
+
+
 def http_ok(url: str, timeout: float = 2.0) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with urllib.request.urlopen(url, timeout=timeout, context=tls()) as r:
             return 200 <= r.status < 400
     except Exception:
         return False
@@ -1209,11 +1237,13 @@ def _setup(args) -> dict:
 
 def download(url: str, dst: Path) -> None:
     try:
-        urllib.request.urlretrieve(url, dst)
+        with urllib.request.urlopen(url, timeout=60, context=tls()) as r:
+            with open(dst, "wb") as f:
+                shutil.copyfileobj(r, f)
         return
     except urllib.error.URLError as e:
-        # A python.org Python on macOS has no CA certificates until its
-        # "Install Certificates" step runs; the system curl has them.
+        # Proxies and TLS interception can still break urllib; curl
+        # usually copes with both.
         curl = shutil.which("curl")
         if not curl:
             die(f"could not download {url}: {e.reason}")

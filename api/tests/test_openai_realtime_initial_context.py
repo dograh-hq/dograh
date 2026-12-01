@@ -2,7 +2,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from pipecat.frames.frames import BotStoppedSpeakingFrame, TTSSpeakFrame
+from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
+    TranscriptionFrame,
+    TTSSpeakFrame,
+)
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.realtime import events
@@ -173,3 +177,23 @@ async def test_node_transition_function_call_is_deferred_until_bot_stops_speakin
 
     service.run_function_calls.assert_awaited_once()
     assert service._workflow_tool_deferral.pending == []
+
+
+@pytest.mark.asyncio
+async def test_completed_transcription_broadcasts_finalized_text():
+    service = _make_service()
+    service._call_event_handler = AsyncMock()
+    service.broadcast_frame = AsyncMock()
+    event = SimpleNamespace(item_id="item-user", transcript="Hello there")
+
+    await service.handle_evt_input_audio_transcription_completed(event)
+
+    service._call_event_handler.assert_awaited_once_with(
+        "on_conversation_item_updated", "item-user", None
+    )
+    service.broadcast_frame.assert_awaited_once()
+    args, kwargs = service.broadcast_frame.await_args
+    assert args == (TranscriptionFrame,)
+    assert kwargs["text"] == "Hello there"
+    assert kwargs["finalized"] is True
+    assert kwargs["result"] is event

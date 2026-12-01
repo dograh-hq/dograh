@@ -52,7 +52,6 @@ from pipecat.services.openai.realtime.llm import (
     OPENAI_SAMPLE_RATE,
     OpenAIRealtimeLLMService,
 )
-from pipecat.transcriptions.language import Language
 from pipecat.utils.time import time_now_iso8601
 
 
@@ -427,4 +426,3 @@ class DograhOpenAIRealtimeLLMService(
             result=evt,
             finalized=True,
         )
-        await self._handle_user_transcription(evt.transcript, True, Language.EN)

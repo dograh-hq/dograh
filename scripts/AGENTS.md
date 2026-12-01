@@ -1,5 +1,16 @@
 # scripts/
 
+## Contributor entry point: `dev.py`
+
+`dev.py` is the default way to set up and run Dograh for development: `uv run scripts/dev.py setup | up | down | status | logs | doctor | gc`. It is one Python file using only the standard library, so it has no `.ps1` twin. `.vscode/tasks.json` runs `setup` on folder open.
+
+- It owns keys in `api/.env`, `api/.env.test` and `ui/.env`, in three groups:
+  - **Rewritten on every `setup`, whatever they hold:** the ports (`UVICORN_PORT`, `UI_PORT`), `DOGRAH_WORKTREE_*`, `CLOUDFLARED_METRICS_URL`, and the local origins in `CORS_ALLOWED_ORIGINS` (non-local origins are kept).
+  - **Rewritten only while they point at the local stack:** the database, Redis, MinIO, and backend/UI URLs, and `MINIO_BUCKET`. A non-local value is left alone.
+  - **Generated only when empty or a `change-me` placeholder:** `DOGRAH_DEV_PASSWORD`, `OSS_JWT_SECRET`, `DOGRAH_DEVOPS_SECRET`.
+- Each per-checkout app and test database it creates carries its owning checkout's path as a Postgres `COMMENT`. Redis indexes are reserved in the shared `dograh_dev_registry` database (untagged, so `gc` never drops it), keyed by index, so reservations are atomic and also cover separate clones, not just worktrees. Keep both: `setup --adopt`, Redis allocation and `gc` depend on them.
+- It carries one copy of the pipecat extras list (`PIPECAT_EXTRAS`). `api/tests/test_pipecat_extras_in_sync.py` checks it against the Dockerfiles and `setup_requirements.{sh,ps1}`. Change all copies together.
+
 ## Bash ↔ PowerShell parity — keep them in sync
 
 Most contributor-facing scripts ship as a `.sh` + `.ps1` pair so macOS/Linux and Windows users get the same workflow. **When you edit one, edit the other in the same change.** Env-var names, defaults, flags, and behavior should match — if `start_services_dev.sh` reads `HEALTH_MAX_ATTEMPTS`, so should `start_services_dev.ps1`.
@@ -7,9 +18,11 @@ Most contributor-facing scripts ship as a `.sh` + `.ps1` pair so macOS/Linux and
 Current pairs:
 
 - `setup_fork.{sh,ps1}` — contributor bootstrap (git remotes, submodule, venv, env files)
-- `setup_requirements.{sh,ps1}` — Python + pipecat dependency install
+- `setup_requirements.{sh,ps1}` — Python + pipecat dependency install (also used by CI)
 - `start_services_dev.{sh,ps1}` — local backend launcher (auto-reload + health-check wait)
 - `stop_services.{sh,ps1}`
+
+The four pairs above are the devcontainer and manual (native Windows) path in `docs/contribution/reference.mdx`. Keep them working until `dev.py` covers both.
 - `makemigrate.{sh,ps1}` / `migrate.{sh,ps1}` — Alembic helpers
 - `setup_local.{sh,ps1}` — OSS local Docker-compose setup (optional coturn/TURN)
 
@@ -21,7 +34,7 @@ Bash-only (deployment / CI / OSS-user setup — not intended for Windows contrib
 - `setup_remote.sh` — OSS remote Docker-compose setup
 - `format.sh` / `lint.sh` / `pre_commit.sh`
 - `generate_sdk.sh` / `release_sdks.sh` / `dump_docs_openapi.py`
-- `setup-worktree.sh` / `worktree-sync-env.sh` — VS Code git-worktree dev flow (`.vscode/tasks.json`)
+- `setup-worktree.sh` / `worktree-sync-env.sh` — **superseded by `dev.py`**. `.vscode/tasks.json` no longer runs them. They are kept only for automation that still calls them; delete them once nothing does. Never run them on a checkout that uses `dev.py`, because they assign ports differently.
 
 ## Deployment Memory — current OSS Docker state
 
@@ -49,11 +62,12 @@ This directory now has a shared deployment model for OSS Docker installs. If you
 - Templates live under `deploy/templates/`. `nginx.remote.conf.template` contains the static shape and `dograh_render_remote_nginx_conf` expands the multi-worker upstream block dynamically. `turnserver.remote.conf.template` is also rendered from env.
 - If you rename/move any of these deployment files, update all of: bootstrap curl URLs inside scripts, helper-bundle download paths in `setup_common.sh`, backup lists in `update_remote.sh`, docs under `docs/deployment/`, and any existence checks in `setup_local.{sh,ps1}` / `setup_custom_domain.sh`.
 
-## The three "start" scripts — pick the right one
+## The "start" scripts — pick the right one
 
 | Script                     | Where it runs      | Key behavior                                                                                                                    |
 | -------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `start_services_dev.sh`    | Local dev shell    | `uvicorn --reload`, exits after launching, restart by re-running, single arq worker, waits for `/api/v1/health` before exiting. |
+| `dev.py up`                | Local dev (host)   | Supervises api, arq, campaigns, ari and ui in the foreground (`-d` detaches). Reloads all of them on save, logs to `logs/dev/`, uses per-worktree ports. |
+| `start_services_dev.sh`    | Devcontainer / manual | `uvicorn --reload`, exits after launching, restart by re-running, single arq worker, waits for `/api/v1/health` before exiting. |
 | `start_services.sh`        | VM production      | Multi-port uvicorn behind nginx, `sudo nginx -t && systemctl reload`, writes `run/active_band` for `rolling_update.sh`.         |
 | `start_services_docker.sh` | Docker image `CMD` | PID 1: traps SIGTERM, uvicorn `--workers $FASTAPI_WORKERS`, `wait -n` so a dying child tears the container down.                |
 

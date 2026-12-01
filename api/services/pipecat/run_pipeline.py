@@ -109,6 +109,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.services.deepgram.flux.stt_base import DeepgramFluxSTTBase
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.turns.user_mute import (
     CallbackUserMuteStrategy,
@@ -1001,10 +1002,13 @@ async def _run_pipeline_impl(
         run_configs.get("backchannel") or {}
     )
     if backchannel_config.enabled:
-        supported = (
-            not is_realtime
-            and not stt_uses_external_turns(user_config)
-            and run_configs.get("turn_stop_strategy") == "turn_analyzer"
+        flux_stt = stt if isinstance(stt, DeepgramFluxSTTBase) else None
+        supported = not is_realtime and (
+            flux_stt is not None
+            or (
+                not stt_uses_external_turns(user_config)
+                and run_configs.get("turn_stop_strategy") == "turn_analyzer"
+            )
         )
         if supported:
             output_params = transport.output()._params
@@ -1020,10 +1024,16 @@ async def _run_pipeline_impl(
                 audio_config=audio_config,
                 organization_id=workflow.organization_id,
                 correlation_id=mps_correlation_id,
+                flux_stt=flux_stt,
+            )
+            logger.info(
+                "Backchannels enabled: turn_source={} suitability={}",
+                "flux" if flux_stt is not None else "smart_turn",
+                "workflow_llm" if backchannel.needs_model else "audio",
             )
         else:
             logger.warning(
-                "Backchannels require a cascade with local Smart Turn; disabled for this call"
+                "Backchannels require a cascade with Flux or local Smart Turn; disabled for this call"
             )
 
     # Configure turn strategies based on STT provider, model, and workflow configuration
@@ -1053,7 +1063,7 @@ async def _run_pipeline_impl(
             f"uses_external_turns={uses_external_turns}"
         )
 
-        if backchannel is None:
+        if backchannel is None or uses_external_turns:
             user_turn_stop_strategies = _create_non_realtime_user_turn_stop_strategies(
                 run_configs,
                 uses_external_turns=uses_external_turns,

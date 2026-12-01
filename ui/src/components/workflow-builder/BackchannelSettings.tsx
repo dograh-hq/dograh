@@ -17,17 +17,17 @@ export function BackchannelSettings({ value, onChange }: {
             <Label htmlFor="backchannel-enabled">Listening acknowledgments (experimental)</Label>
             <Switch id="backchannel-enabled" checked={value.enabled} onCheckedChange={(enabled) => onChange({ ...value, enabled })} />
         </div>
-        <p className="text-xs text-muted-foreground">Short listening sounds during unfinished thoughts. Requires Smart Turn and a transcription service without its own turn detection. Not available for speech-to-speech models or transferred agents.</p>
+        <p className="text-xs text-muted-foreground">Short listening sounds during unfinished thoughts. Works with Deepgram Flux (including Dograh STT) or local Smart Turn. Flux keeps control of turn endings regardless of the Turn Detection selection and always uses a model suitability check. Not available for speech-to-speech models or transferred agents.</p>
         {value.enabled && <>
             <Label htmlFor="backchannel-mode">When to acknowledge</Label>
             <Select value={value.mode} onValueChange={(mode: BackchannelConfiguration["mode"]) => onChange({ ...value, mode })}>
                 <SelectTrigger id="backchannel-mode"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                    <SelectItem value="audio">Incomplete audio turns</SelectItem>
-                    <SelectItem value="workflow_llm">Audio + workflow model suitability check</SelectItem>
+                    <SelectItem value="audio">Automatic: Smart Turn audio / Flux model check</SelectItem>
+                    <SelectItem value="workflow_llm">Always check with workflow model</SelectItem>
                 </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">The model option uses interim transcripts and recent acknowledgments. Late or uncertain decisions stay silent. It makes additional calls to your workflow’s text model.</p>
+            <p className="text-xs text-muted-foreground">The model check uses interim transcripts and recent acknowledgments. It is always used with Flux, and optional with Smart Turn. Late or uncertain decisions stay silent. It makes additional calls to your workflow’s text model.</p>
             {value.languages.map((entry, index) => <div key={index} className="space-y-2 rounded-md border p-3">
                 <div className="flex items-center gap-2">
                     <Input aria-label={`Language ${index + 1}`} placeholder="it-IT, de-DE, en-US…" value={entry.language} onChange={(e) => onChange({ ...value, languages: value.languages.map((item, i) => i === index ? { ...item, language: e.target.value } : item) })} />

@@ -423,3 +423,81 @@ async def test_new_speech_invalidates_model_verdict(listener):
     listener._verdict = (listener.revision, True)
     await listener.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.UPSTREAM)
     assert listener._verdict is None
+
+
+@pytest.fixture
+async def flux_listener(listener, monkeypatch):
+    from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+
+    flux = DeepgramFluxSTTService(api_key="test")
+    listener.flux_stt = flux
+    listener._flux_state = "open"
+    listener.incomplete = False
+    for event, handler in listener._flux_handlers.items():
+        flux.add_event_handler(event, handler)
+    monkeypatch.setattr(flux, "push_frame", AsyncMock())
+    monkeypatch.setattr(flux, "broadcast_frame", AsyncMock())
+    yield listener
+    await asyncio.gather(*(task for _, task in flux._event_tasks))
+    for event, handler in listener._flux_handlers.items():
+        flux.remove_event_handler(event, handler)
+
+
+async def test_flux_needs_model_even_when_configuration_is_audio(flux_listener):
+    proc = flux_listener
+    assert proc.config.mode == "audio"
+    assert proc.needs_model
+    await proc._offer()
+    assert proc.mixer.clip is None
+    proc._verdict = (proc.revision, True)
+    await proc._offer()
+    assert proc.mixer.clip is not None
+    await proc.mixer.mix(bytes(3200))
+    assert proc.count == 1
+
+
+@pytest.mark.parametrize("event", ["EagerEndOfTurn", "EndOfTurn", "TurnResumed"])
+async def test_flux_events_cancel_pending_playback(flux_listener, event):
+    proc = flux_listener
+    proc._verdict = (proc.revision, True)
+    await proc._offer()
+    assert proc.mixer.clip
+    await proc.flux_stt._handle_turn_info({"event": event, "transcript": "e poi"})
+    await asyncio.gather(*(task for _, task in proc.flux_stt._event_tasks))
+    assert proc.mixer.clip is None
+    assert not proc.history
+    assert proc._verdict is None
+    await proc._offer()
+    assert proc.mixer.clip is None
+
+
+async def test_flux_final_transcript_blocks_before_turn_stop(flux_listener):
+    proc = flux_listener
+    proc._verdict = (proc.revision, True)
+    await proc._offer()
+    await proc.process_frame(
+        TranscriptionFrame("Finito.", "u", "", finalized=True),
+        FrameDirection.DOWNSTREAM,
+    )
+    assert proc.turn_open  # Aggregator hasn't processed the stop proposal yet.
+    assert not proc.playback_allowed()
+    assert proc.mixer.clip is None
+
+
+async def test_flux_identical_interims_do_not_starve_judgment(flux_listener):
+    proc = flux_listener
+    proc.user_speaking = True
+    frame = InterimTranscriptionFrame("e poi abbiamo", "u", "", language="it")
+    await proc.process_frame(frame, FrameDirection.DOWNSTREAM)
+    revision = proc.revision
+    for _ in range(5):
+        await asyncio.sleep(0.12)
+        await proc.process_frame(
+            InterimTranscriptionFrame("e poi abbiamo", "u", "", language="it"),
+            FrameDirection.DOWNSTREAM,
+        )
+    await proc._judge_task
+    assert proc.revision == revision
+    assert proc._verdict == (revision, True)
+    assert proc.engine.active_agent.inference_llm.run_inference.await_count == 1
+    assert proc.mixer.clip is None  # Still speaking.

@@ -1,4 +1,4 @@
-"""Conservative listening acknowledgments on incomplete Smart Turn pauses."""
+"""Listening acknowledgments alongside Smart Turn or provider-owned Flux turns."""
 
 import asyncio
 import json
@@ -19,6 +19,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InterimTranscriptionFrame,
+    ProposedUserStoppedSpeakingFrame,
     StartFrame,
     TranscriptionFrame,
     UserMuteStartedFrame,
@@ -30,6 +31,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.deepgram.flux.stt_base import DeepgramFluxSTTBase
 
 
 class ListeningTurnAnalyzer(LocalSmartTurnAnalyzerV3):
@@ -58,9 +60,21 @@ class BackchannelProcessor(FrameProcessor):
         audio_config,
         organization_id: int,
         correlation_id=None,
+        flux_stt: DeepgramFluxSTTBase | None = None,
     ):
         super().__init__()
         self.config = config
+        self.flux_stt = flux_stt
+        self._flux_state = "closed"
+        self._flux_handlers = {
+            "on_start_of_turn": self._flux_started,
+            "on_eager_end_of_turn": self._flux_ending,
+            "on_end_of_turn": self._flux_ending,
+            "on_turn_resumed": self._flux_resumed,
+        }
+        if flux_stt is not None:
+            for event, handler in self._flux_handlers.items():
+                flux_stt.add_event_handler(event, handler)
         self.mixer = mixer
         self.engine = engine
         self.context = context
@@ -97,13 +111,47 @@ class BackchannelProcessor(FrameProcessor):
         self.mixer.allowed = self.playback_allowed
         self.mixer.on_playback = self._played
 
+    @property
+    def needs_model(self) -> bool:
+        # An open Flux turn alone is not evidence that acknowledgment is suitable.
+        return self.flux_stt is not None or self.config.mode == "workflow_llm"
+
+    @property
+    def eligible_pause(self) -> bool:
+        return (
+            self._flux_state == "open" if self.flux_stt is not None else self.incomplete
+        )
+
+    def _flux_started(self, *_):
+        self._flux_state = "open"
+        self._invalidate_decision()
+        self._judge()
+
+    def _flux_ending(self, *_):
+        # EagerEndOfTurn is a possible answer boundary, never an invitation
+        # to acknowledge. These callbacks also work when eager generation is off.
+        self._flux_state = "ending"
+        self._invalidate_decision()
+
+    def _flux_resumed(self, *_):
+        self._flux_state = "open"
+        self.audio_epoch += 1
+        self.user_speaking = True
+        self.pause_started = 0.0
+        self._invalidate_decision()
+
+    def _invalidate_decision(self):
+        self.revision += 1
+        self._verdict = None
+        self.mixer.cancel()
+
     def playback_allowed(self) -> bool:
         agent = self.engine.active_agent
         node = agent.current_node
         return bool(
             not self._closed
             and self.turn_open
-            and self.incomplete
+            and self.eligible_pause
             and not self.user_speaking
             and not self.bot_speaking
             and not self.muted
@@ -116,7 +164,7 @@ class BackchannelProcessor(FrameProcessor):
             and (self.mixer.clip is None or node.id == self._clip_node_id)
             and (self.mixer.clip is None or self.mixer.clip.language == self.language)
             and (
-                self.config.mode != "workflow_llm"
+                not self.needs_model
                 or self.mixer.clip is None
                 or self.mixer.offset > 0
                 or self._clip_revision == self.revision
@@ -133,7 +181,7 @@ class BackchannelProcessor(FrameProcessor):
     def _schedule_offer(self):
         if self._closed or (self._offer_task and not self._offer_task.done()):
             return
-        if self.turn_open and self.incomplete and not self.user_speaking:
+        if self.turn_open and self.eligible_pause and not self.user_speaking:
             self._offer_task = self.create_task(self._offer())
 
     def _played(self, clip, status):
@@ -182,7 +230,7 @@ class BackchannelProcessor(FrameProcessor):
             or self.pause_started - self.turn_started < 0.8
         ):
             return
-        if self.config.mode == "workflow_llm" and self._verdict != (
+        if self.needs_model and self._verdict != (
             self.revision,
             True,
         ):
@@ -211,7 +259,8 @@ class BackchannelProcessor(FrameProcessor):
 
     def _can_judge(self):
         return (
-            self.config.mode == "workflow_llm"
+            self.needs_model
+            and (self.flux_stt is None or self._flux_state == "open")
             and self.turn_open
             and not self._closed
             and not self.count
@@ -275,7 +324,7 @@ class BackchannelProcessor(FrameProcessor):
             "requests for silence/time, uncertainty, or repetitive acknowledgments. Do not answer the caller."
         )
         try:
-            async with asyncio.timeout(0.8):
+            async with asyncio.timeout(1.5):
                 response = await agent.inference_llm.run_inference(
                     LLMContext(
                         [
@@ -288,12 +337,13 @@ class BackchannelProcessor(FrameProcessor):
                         ]
                     ),
                     system_instruction=prompt,
-                    max_tokens=30,
+                    max_tokens=256,
                 )
             allowed = json.loads(response).get("acknowledge") is True
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - Optional judgments must never break a call.
+        except Exception as exc:  # noqa: BLE001 - Optional judgments must never break a call.
+            logger.debug("Backchannel judgment skipped: {}", type(exc).__name__)
             allowed = False
         if (
             revision == self.revision
@@ -302,6 +352,12 @@ class BackchannelProcessor(FrameProcessor):
             and node_id == (agent.current_node.id if agent.current_node else None)
         ):
             self._verdict = (revision, allowed)
+            logger.debug(
+                "Backchannel judgment turn={} revision={} acknowledge={}",
+                turn,
+                revision,
+                allowed,
+            )
             self._schedule_offer()
         return revision
 
@@ -346,6 +402,7 @@ class BackchannelProcessor(FrameProcessor):
             self._judge()
         elif isinstance(frame, UserStoppedSpeakingFrame):
             self.turn_open = False
+            self._flux_state = "closed"
             self.final_text = self.interim_text = ""
             self.language = (
                 self.config.languages[0].language
@@ -367,6 +424,11 @@ class BackchannelProcessor(FrameProcessor):
             self.pause_started = time.monotonic() - frame.stop_secs
             self._schedule_offer()
             self._judge()
+        elif (
+            isinstance(frame, ProposedUserStoppedSpeakingFrame)
+            and self.flux_stt is not None
+        ):
+            self._flux_ending()
         elif isinstance(frame, BotStartedSpeakingFrame):
             self.bot_speaking = True
             self.mixer.cancel()
@@ -381,14 +443,22 @@ class BackchannelProcessor(FrameProcessor):
             isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame))
             and direction == FrameDirection.DOWNSTREAM
         ):
-            self.revision += 1
+            previous = (self.final_text, self.interim_text, self.language)
             self._language(frame.language)
             if isinstance(frame, InterimTranscriptionFrame):
-                self.interim_text = frame.text
+                self.interim_text = frame.text[-1600:]
             else:
+                if self.flux_stt is not None:
+                    # Flux's final transcript precedes the turn-stop proposal.
+                    # Stop acknowledging immediately, even if the aggregator is busy.
+                    self._flux_ending()
                 self.final_text = (self.final_text + " " + frame.text)[-1600:]
                 self.interim_text = ""
-            self._judge()
+            if previous != (self.final_text, self.interim_text, self.language):
+                # Flux repeats identical interim text frequently while waiting.
+                # Those frames must not invalidate an in-flight decision.
+                self._invalidate_decision()
+                self._judge()
         await self.push_frame(frame, direction)
 
     async def cleanup(self):
@@ -397,4 +467,7 @@ class BackchannelProcessor(FrameProcessor):
         for task in (self._prepare_task, self._offer_task, self._judge_task):
             if task and not task.done():
                 await self.cancel_task(task)
+        if self.flux_stt is not None:
+            for event, handler in self._flux_handlers.items():
+                self.flux_stt.remove_event_handler(event, handler)
         await super().cleanup()

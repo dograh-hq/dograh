@@ -19,7 +19,8 @@ Each step is skipped when it is already done, which is why a rerun takes seconds
 - Runs `npm ci` in `ui/` and `api/mcp_server/ts_validator/` when their lockfiles change.
 - Starts Postgres, Redis, and MinIO from `docker-compose-local.yaml`. It picks other host ports if the defaults are taken.
 - Creates `api/.env`, `api/.env.test`, and `ui/.env` from their examples if they are missing, then points them at this checkout's database, Redis index, bucket, and ports.
-- Migrates the database and creates a dev login. The password is stored as `DOGRAH_DEV_PASSWORD` in `api/.env`.
+- Migrates the database and creates a dev login. The password is stored as `DOGRAH_DEV_PASSWORD` in `api/.env`. If the database already has that login with another password, `setup` says so and leaves the password out.
+- Generates `OSS_JWT_SECRET` if it is unset, so nobody can forge a login once the API is public. This signs you out once.
 
 `up` runs the same steps first, so it also applies changed dependencies and new migrations.
 
@@ -35,9 +36,9 @@ All checkouts and worktrees on a machine share one set of containers, the compos
 | MinIO bucket | `voice-audio` | `voice-audio-<branch>` |
 | API / UI ports | 8000 / 3000 | the lowest free ports above those |
 
-Each database records the checkout that owns it. `setup` will not adopt a database that holds data it did not create unless you pass `--adopt`. `gc` only drops databases whose checkout no longer exists.
+Each database records the checkout that owns it, and the app database also records the checkout's Redis index. So a second clone of the repo, which is not a worktree, also gets its own database, test database, Redis index, and bucket. `setup` will not adopt a database that holds data it did not create unless you pass `--adopt`. `gc` only drops databases whose checkout no longer exists.
 
-In the env files, `setup` only rewrites values that point at the local stack, such as `DATABASE_URL`, `REDIS_URL`, the MinIO endpoints, `BACKEND_API_ENDPOINT`, and `UI_APP_URL`. Point one of them somewhere else, for example a remote database or a stable public URL, and `setup` leaves it alone. It also sets the ports (`UVICORN_PORT`, `UI_PORT`), `CORS_ALLOWED_ORIGINS`, `MINIO_BUCKET`, `CLOUDFLARED_METRICS_URL`, and its own `DOGRAH_*` keys. Every other key is yours to edit.
+In the env files, `setup` only rewrites values that point at the local stack, such as `DATABASE_URL`, `REDIS_URL`, the MinIO endpoints, `BACKEND_API_ENDPOINT`, and `UI_APP_URL`. Point one of them somewhere else, for example a remote database or a stable public URL, and `setup` leaves it alone. It doesn't migrate a database outside the local stack unless you pass `--adopt`. It also sets the ports (`UVICORN_PORT`, `UI_PORT`), `CORS_ALLOWED_ORIGINS`, `MINIO_BUCKET`, `CLOUDFLARED_METRICS_URL`, and its own `DOGRAH_*` keys. Every other key is yours to edit.
 
 ### Settings
 
@@ -53,7 +54,7 @@ Set these in the environment. `DOGRAH_INFRA_PROJECT` is also remembered in `api/
 
 ### Public URLs
 
-`up --tunnel` opens a Cloudflare quick tunnel to the API, for telephony webhooks. The app stays on localhost. `up --public` also tunnels the app, for a browser on another machine or a phone. `cloudflared` is downloaded to `~/.cache/dograh` if it is not installed. Both URLs change on every run.
+`up --tunnel` opens a Cloudflare quick tunnel to the API, for telephony webhooks. The app stays on localhost. `up --public` also tunnels the app and MinIO, for a browser on another machine or a phone. The browser fetches uploads and recordings from MinIO directly. `cloudflared` is downloaded to `~/.cache/dograh` if it is not installed. Both URLs change on every run.
 
 ## Debugging
 
@@ -72,12 +73,12 @@ uv run scripts/dev.py down
 | **API: Uvicorn + Arq (agent builder)** | Starts the API and background worker together; use this for agent builder development |
 | **API: Uvicorn (reload)** | The FastAPI backend, with auto-reload (port from `UVICORN_PORT` in `api/.env`, default 8000) |
 | **API: Arq worker (watch)** / **API: Campaign orchestrator** / **API: ARI manager** | The other backend services. Launch them alongside Uvicorn as needed |
-| **Tests: API (pytest, full suite / current file)** | pytest under the debugger, against `api/.env.test` |
+| **Tests: API (pytest, full suite)** / **Tests: API (pytest, current file)** | pytest under the debugger, against `api/.env.test` |
 | **Tests: Pipecat (pytest, current file)** / **Python: Current file** | Debug a pipecat test or any standalone script |
 
 3. Start the UI in a terminal with `cd ui && npm run dev`.
 
-All configurations load `api/.env` (test configs use `api/.env.test`) and set `justMyCode: false`, so you can step into FastAPI and pipecat code. Breakpoints in the `pipecat/` submodule work because it is installed editable.
+All configurations load `api/.env`, except the two **Tests: API** configurations, which load `api/.env.test`. All of them set `justMyCode: false`, so you can step into FastAPI and pipecat code. Breakpoints in the `pipecat/` submodule work because it is installed editable.
 
 The in-app agent builder executes turns in the ARQ worker. Running Uvicorn alone accepts requests but leaves them queued. If Uvicorn is already running, start **API: Arq worker (watch)** separately instead of launching a second API process.
 

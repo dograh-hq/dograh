@@ -28,6 +28,7 @@ import os
 import platform
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -84,6 +85,10 @@ PIPECAT_EXTRAS = (
 )
 
 DEV_EMAIL = "dev@example.com"
+FFMPEG_HINT = (
+    "agents that play recorded audio or background sound need it: "
+    "`brew install ffmpeg`, `sudo apt install ffmpeg` or `winget install ffmpeg`"
+)
 
 # ---------------------------------------------------------------------------
 # output
@@ -123,6 +128,57 @@ def die(msg: str, hint: str | None = None) -> None:
 # ---------------------------------------------------------------------------
 # small helpers
 # ---------------------------------------------------------------------------
+
+
+class _CheckoutLock:
+    """One setup or `up` at a time per checkout. An editor's setup-on-open hook
+    can race a manual `up`, and both write env files, create databases and
+    migrate. Re-entrant within this process, since `up` runs setup inside it.
+    The OS drops the lock if the process dies."""
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.fh = None
+
+    def _try(self) -> bool:
+        try:
+            if IS_WIN:
+                import msvcrt
+
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def __enter__(self) -> _CheckoutLock:
+        if self.depth == 0:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            self.fh = open(STATE_DIR / "lock", "a+")
+            if not self._try():
+                say("waiting for another setup or up in this checkout to finish…")
+                while not self._try():
+                    time.sleep(0.5)
+        self.depth += 1
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.depth -= 1
+        if self.depth == 0:
+            if IS_WIN:
+                import msvcrt
+
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_UNLCK, 1)
+            self.fh.close()
+            self.fh = None
+
+
+CHECKOUT_LOCK = _CheckoutLock()
 
 
 def run(cmd, *, cwd=ROOT, env=None, check=True, capture=False, quiet=False):
@@ -490,6 +546,34 @@ def psql(sql: str, db: str = "postgres") -> str:
     ).stdout.strip()
 
 
+def sql_str(s: str) -> str:
+    """Quote s as an SQL string literal."""
+    return "'" + s.replace("'", "''") + "'"
+
+
+def redis_cli(*args: str) -> str:
+    rt = runtime()
+    return out(
+        [
+            rt.cli,
+            "exec",
+            rt.container("redis"),
+            "redis-cli",
+            "-a",
+            REDIS_PASSWORD,
+            "--no-auth-warning",
+            *args,
+        ]
+    )
+
+
+def redis_limit() -> int:
+    """How many databases the running Redis has. A Redis started from an older
+    docker-compose-local.yaml keeps its old limit (16) until it is recreated."""
+    last = (redis_cli("CONFIG", "GET", "databases").splitlines() or [""])[-1]
+    return int(last) if last.isdigit() else REDIS_DATABASES
+
+
 # ---------------------------------------------------------------------------
 # checkout identity + per-worktree allocation
 # ---------------------------------------------------------------------------
@@ -550,7 +634,12 @@ def _current_db(api_env: dict[str, str]) -> str | None:
     return m.group(1) if m and _is_local_url(api_env.get("DATABASE_URL")) else None
 
 
-def identity(api_env: dict[str, str], ui_env: dict[str, str], keep_ports: bool) -> dict:
+def identity(
+    api_env: dict[str, str],
+    test_env: dict[str, str],
+    ui_env: dict[str, str],
+    keep_ports: bool,
+) -> dict:
     main = is_main_checkout()
     claims = sibling_claims()
     own = api_env.get("DOGRAH_WORKTREE_ROOT") == str(ROOT)
@@ -582,28 +671,45 @@ def identity(api_env: dict[str, str], ui_env: dict[str, str], keep_ports: bool) 
             claims["ui"] | {api_port},
             keep_ports,
         )
-    if main:
-        redis_db = 0
-    else:
-        m = re.search(r"/(\d+)$", api_env.get("REDIS_URL", "")) if own else None
-        redis_db = (
-            int(m.group(1))
-            if m and int(m.group(1)) not in claims["redis"] and int(m.group(1)) > 0
-            else None
-        )
-        if redis_db is None:
-            redis_db = next(
-                i for i in range(1, REDIS_DATABASES) if i not in claims["redis"]
+    # Redis indexes in use: those in sibling worktrees' env files, plus those
+    # recorded on the databases of every other checkout (a second clone is not
+    # a worktree, so only the shared Postgres knows about it).
+    taken = claims["redis"] | _redis_taken()
+    limit = redis_limit()
+    m = re.search(r"/(\d+)$", api_env.get("REDIS_URL", "")) if own else None
+    redis_db = int(m.group(1)) if m else (0 if main else None)
+    if (
+        redis_db is None
+        or redis_db in taken
+        or redis_db >= limit
+        or (redis_db == 0 and not main)
+    ):
+        redis_db = next((i for i in range(1, limit) if i not in taken), None)
+    if redis_db is None:
+        rt = runtime()
+        die(
+            f"no free Redis database in the shared Redis (it has {limit})",
+            (
+                "it was started before docker-compose-local.yaml raised --databases to "
+                f"{REDIS_DATABASES}; recreate it (queued jobs are lost): "
+                + " ".join(rt.compose_cmd("up", "-d", "--force-recreate", "redis"))
             )
+            if limit < REDIS_DATABASES
+            else "`uv run scripts/dev.py gc` frees the ones of deleted checkouts",
+        )
     return {
         "main": main,
         "slug": slug,
         "db": _current_db(api_env)
         if own and _current_db(api_env)
         else ("postgres" if main else f"dograh_{slug.replace('-', '_')}"),
-        "test_db": "test_db" if main else f"test_db_{slug.replace('-', '_')}",
+        "test_db": _current_db(test_env)
+        if own and _current_db(test_env)
+        else ("test_db" if main else f"test_db_{slug.replace('-', '_')}"),
         "redis_db": redis_db,
-        "bucket": "voice-audio" if main else f"voice-audio-{slug}"[:63],
+        "bucket": api_env.get("MINIO_BUCKET")
+        if own and api_env.get("MINIO_BUCKET")
+        else ("voice-audio" if main else f"voice-audio-{slug}"[:63]),
         "api_port": api_port,
         "ui_port": ui_port,
     }
@@ -629,9 +735,18 @@ def sync_env(
     if created:
         ok("created " + ", ".join(created) + " from the examples")
 
-    a, u = read_env(API_ENV), read_env(UI_ENV)
-    ident = identity(a, u, keep_ports)
-    claim_databases(ident, adopt)
+    a, t, u = read_env(API_ENV), read_env(API_ENV_TEST), read_env(UI_ENV)
+    ident = identity(a, t, u, keep_ports)
+    # A DATABASE_URL pointing elsewhere (a remote or shared database) is the
+    # user's: no local database is claimed for it, and cmd_setup migrates it
+    # only with --adopt.
+    ident["db_local"] = _is_local_url(a.get("DATABASE_URL"))
+    claim_databases(
+        ident,
+        adopt,
+        app_db=ident["db_local"],
+        test_db=_is_local_url(t.get("DATABASE_URL")),
+    )
     pg, rd, mn = infra["postgres"], infra["redis"], infra["minio"]
     api_url = f"http://localhost:{ident['api_port']}"
     ui_url = f"http://localhost:{ident['ui_port']}"
@@ -677,9 +792,12 @@ def sync_env(
         upd["DOGRAH_DEV_PASSWORD"] = secrets.token_urlsafe(12)
     if a.get("DOGRAH_DEVOPS_SECRET", "").startswith("change-me"):
         upd["DOGRAH_DEVOPS_SECRET"] = secrets.token_urlsafe(24)
+    # Unset, the API signs logins with a public default; anyone who can reach a
+    # tunnel could then forge a token. Signs everyone out once.
+    if a.get("OSS_JWT_SECRET", "change-me").startswith("change-me"):
+        upd["OSS_JWT_SECRET"] = secrets.token_urlsafe(32)
     changed = write_env_keys(API_ENV, upd)
 
-    t = read_env(API_ENV_TEST)
     tupd = {"UI_APP_URL": ui_url, "MINIO_PUBLIC_ENDPOINT": f"http://localhost:{mn}"}
     if _is_local_url(t.get("DATABASE_URL")):
         tupd["DATABASE_URL"] = (
@@ -735,6 +853,8 @@ def check_prereqs() -> None:
             "missing tools: " + ", ".join(missing),
             "; ".join(f"{t}: {hints[t]}" for t in missing),
         )
+    if not shutil.which("ffmpeg"):
+        warn(f"ffmpeg not found; {FFMPEG_HINT}")
     want = (ROOT / ".nvmrc").read_text().strip().lstrip("v").split(".")[0]
     have = out(["node", "--version"]).lstrip("v").split(".")[0]
     if have != want:
@@ -811,16 +931,46 @@ def ensure_node() -> None:
     ok("node_modules up to date")
 
 
-OWNER_TAG = "dograh-dev root="
+# Each database dev.py creates carries its owning checkout as a COMMENT, so
+# ownership lives with the data and needs no registry. The app database also
+# records the checkout's Redis index: a second clone is not a git worktree, so
+# the shared Postgres is the only place that knows which indexes are in use.
+_OWNER = re.compile(r"^dograh-dev (?:redis=(\d+) )?root=(.*)$", re.S)
 
 
-def _tag(db: str) -> None:
-    psql(f"COMMENT ON DATABASE \"{db}\" IS '{OWNER_TAG}{ROOT}'")
+def _owner(comment: str) -> tuple[str, int | None] | None:
+    """(checkout path, Redis index) from a dev.py ownership tag, else None."""
+    m = _OWNER.match(comment or "")
+    if not m:
+        return None
+    return m.group(2), int(m.group(1)) if m.group(1) else None
+
+
+def _tag(db: str, redis_db: int | None = None) -> None:
+    tag = "dograh-dev " + (f"redis={redis_db} " if redis_db is not None else "")
+    psql(f'COMMENT ON DATABASE "{db}" IS {sql_str(tag + "root=" + str(ROOT))}')
+
+
+def _db_comments() -> dict[str, str]:
+    rows = psql(
+        "SELECT datname || '|' || coalesce(shobj_description(oid, 'pg_database'), '') "
+        "FROM pg_database"
+    ).splitlines()
+    return dict(r.partition("|")[::2] for r in rows)
+
+
+def _redis_taken() -> set[int]:
+    """Redis indexes recorded by other checkouts that still exist."""
+    taken = set()
+    for comment in _db_comments().values():
+        o = _owner(comment)
+        if o and o[1] is not None and o[0] != str(ROOT) and Path(o[0]).exists():
+            taken.add(o[1])
+    return taken
 
 
 def _claim(db: str, adopt: bool) -> str:
-    """Make `db` this checkout's. Databases carry their owning checkout's path
-    as a COMMENT, so ownership lives with the data and needs no registry.
+    """Make `db` this checkout's.
     Returns created | owned | adopted | foreign | untagged-data."""
     row = psql(
         f"SELECT 'x' || coalesce(shobj_description(oid, 'pg_database'), '') "
@@ -830,12 +980,11 @@ def _claim(db: str, adopt: bool) -> str:
         psql(f'CREATE DATABASE "{db}"')
         _tag(db)
         return "created"
-    comment = row[1:]
-    if comment.startswith(OWNER_TAG):
-        owner = comment[len(OWNER_TAG) :]
-        if owner == str(ROOT):
+    o = _owner(row[1:])
+    if o:
+        if o[0] == str(ROOT):
             return "owned"
-        if Path(owner).exists():
+        if Path(o[0]).exists():
             return "foreign"
         _tag(db)  # its checkout was deleted
         return "adopted"
@@ -849,27 +998,46 @@ def _claim(db: str, adopt: bool) -> str:
     return "untagged-data"
 
 
-def claim_databases(ident: dict, adopt: bool) -> None:
-    db = ident["db"]
-    res = _claim(db, adopt)
-    if res == "foreign":
-        # Another checkout (a second clone, say) owns it: never share a schema
-        # between two working copies; take a database of our own instead.
-        alt = f"{db if db != 'postgres' else 'dograh_main'}_{sha(str(ROOT))[:6]}"
-        warn(f"database {db} belongs to another checkout; using {alt}")
-        ident["db"] = alt
-        res = _claim(alt, adopt)
-    if res == "untagged-data":
-        die(
-            f"database '{db}' in the shared infra '{INFRA_PROJECT}' already holds data that "
-            "scripts/dev.py did not create (probably your existing dev setup)",
-            "keep using it from this checkout: add --adopt (migrations then run on it). "
-            "Or leave it alone: DOGRAH_INFRA_PROJECT=<name> gives this checkout separate infra",
-        )
-    if res in ("created", "adopted"):
-        ok(f"database {ident['db']} {res} for this checkout")
-    if _claim(ident["test_db"], False) == "created":
-        ok(f"test database {ident['test_db']} created")
+def _own_name(name: str) -> str:
+    """This checkout's variant of a name another checkout already uses."""
+    return f"{name}_{sha(str(ROOT))[:6]}"
+
+
+def claim_databases(ident: dict, adopt: bool, app_db: bool, test_db: bool) -> None:
+    if app_db:
+        db = ident["db"]
+        res = _claim(db, adopt)
+        if res == "foreign":
+            # Another checkout (a second clone, say) owns it: never share data
+            # between two working copies. Take a database and bucket of our own.
+            db = _own_name(db if db != "postgres" else "dograh_main")
+            warn(f"database {ident['db']} belongs to another checkout; using {db}")
+            ident["db"] = db
+            ident["bucket"] = f"{ident['bucket'][:56]}-{sha(str(ROOT))[:6]}"
+            res = _claim(db, adopt)
+        if res in ("untagged-data", "foreign"):
+            die(
+                f"database '{db}' in the shared infra '{INFRA_PROJECT}' already holds data that "
+                "scripts/dev.py did not create (probably your existing dev setup)",
+                "keep using it from this checkout: add --adopt (migrations then run on it). "
+                "Or leave it alone: DOGRAH_INFRA_PROJECT=<name> gives this checkout separate infra",
+            )
+        if res in ("created", "adopted"):
+            ok(f"database {db} {res} for this checkout")
+        _tag(db, ident["redis_db"])
+    if test_db:
+        tdb = ident["test_db"]
+        res = _claim(tdb, adopt)
+        if res in ("foreign", "untagged-data"):
+            # Tests migrate and wipe their database: never point them at data
+            # that belongs to another checkout or predates dev.py.
+            tdb = _own_name(tdb)
+            res = _claim(tdb, adopt)
+            if res in ("foreign", "untagged-data"):
+                die(f"test database '{tdb}' belongs to someone else")
+            ident["test_db"] = tdb
+        if res == "created":
+            ok(f"test database {tdb} created")
 
 
 def migrate(env: dict) -> None:
@@ -892,21 +1060,31 @@ def migrate(env: dict) -> None:
 
 
 SEED = r"""
-import asyncio, os, sys
+import asyncio, sys
 from fastapi import HTTPException
+from api.db import db_client
 from api.routes.auth import signup
 from api.schemas.auth import SignupRequest
+from api.utils.auth import verify_password
 async def main():
+    email, password = sys.argv[1], sys.argv[2]
     try:
-        await signup(SignupRequest(email=sys.argv[1], password=sys.argv[2], name="Dev"))
+        await signup(SignupRequest(email=email, password=password, name="Dev"))
         print("created")
     except HTTPException as e:
-        print("exists" if e.status_code == 409 else f"error {e.status_code} {e.detail}")
+        if e.status_code != 409:
+            print(f"error {e.status_code} {e.detail}")
+            return
+        user = await db_client.get_user_by_email(email)
+        good = user and user.password_hash and verify_password(password, user.password_hash)
+        print("exists" if good else "exists-other-password")
 asyncio.run(main())
 """
 
 
 def seed_login(env: dict) -> None:
+    """Create the dev login. If the database already has one with another
+    password (adopted or copied data), stop advertising ours."""
     env = dict(env, ENABLE_SIGNUP="true", POSTHOG_API_KEY="", LOG_LEVEL="WARNING")
     p = run(
         [VENV_PY, "-c", SEED, DEV_EMAIL, env["DOGRAH_DEV_PASSWORD"]],
@@ -917,6 +1095,12 @@ def seed_login(env: dict) -> None:
     last = (p.stdout or "").strip().splitlines()[-1:] or [""]
     if last[0] == "created":
         ok(f"seeded login {DEV_EMAIL}")
+    elif last[0] == "exists-other-password":
+        write_env_keys(API_ENV, {"DOGRAH_DEV_PASSWORD": ""})
+        warn(
+            f"{DEV_EMAIL} already exists in this database with another password; "
+            "log in with that one, or delete the user and rerun setup"
+        )
     elif last[0] != "exists":
         warn(
             "could not seed the dev login: "
@@ -925,6 +1109,11 @@ def seed_login(env: dict) -> None:
 
 
 def cmd_setup(args) -> dict:
+    with CHECKOUT_LOCK:
+        return _setup(args)
+
+
+def _setup(args) -> dict:
     t0 = time.time()
     check_prereqs()
     runtime()  # fail fast, before minutes of installs
@@ -947,15 +1136,24 @@ def cmd_setup(args) -> dict:
         raise box["err"]
     infra = box["ports"]
     running = _state_running()
-    ident = sync_env(
-        infra, keep_ports=bool(running), adopt=getattr(args, "adopt", False)
-    )
+    adopt = getattr(args, "adopt", False)
+    ident = sync_env(infra, keep_ports=bool(running), adopt=adopt)
     env = load_api_env()
-    migrate(env)
-    seed_login(env)
+    if ident["db_local"] or adopt:
+        migrate(env)
+        seed_login(env)
+    else:
+        host = re.search(r"@([^/:?]+)", env.get("DATABASE_URL", ""))
+        write_env_keys(API_ENV, {"DOGRAH_DEV_PASSWORD": ""})
+        warn(
+            f"DATABASE_URL in api/.env points at {host.group(1) if host else 'another server'}, "
+            "outside the local stack; setup does not migrate or seed it. Rerun with --adopt to "
+            "migrate it, or run `alembic -c api/alembic.ini upgrade head` yourself"
+        )
     say()
     ok(
-        f"setup done in {time.time() - t0:.0f}s  (checkout '{ident['slug']}', db {ident['db']}, "
+        f"setup done in {time.time() - t0:.0f}s  (checkout '{ident['slug']}', "
+        f"db {ident['db'] if ident['db_local'] else '(external)'}, "
         f"redis db {ident['redis_db']}, api :{ident['api_port']}, ui :{ident['ui_port']})"
     )
     if not getattr(args, "_from_up", False):
@@ -967,6 +1165,23 @@ def cmd_setup(args) -> dict:
 # ---------------------------------------------------------------------------
 # tunnels
 # ---------------------------------------------------------------------------
+
+
+def download(url: str, dst: Path) -> None:
+    try:
+        urllib.request.urlretrieve(url, dst)
+        return
+    except urllib.error.URLError as e:
+        # A python.org Python on macOS has no CA certificates until its
+        # "Install Certificates" step runs; the system curl has them.
+        curl = shutil.which("curl")
+        if not curl:
+            die(f"could not download {url}: {e.reason}")
+    p = subprocess.run(
+        [curl, "-fsSL", "-o", str(dst), url], capture_output=True, text=True
+    )
+    if p.returncode != 0:
+        die(f"could not download {url}: {p.stderr.strip()}")
 
 
 def cloudflared() -> str:
@@ -992,7 +1207,7 @@ def cloudflared() -> str:
     step(f"Downloading cloudflared ({asset}) into {CACHE_DIR}")
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = CACHE_DIR / asset
-    urllib.request.urlretrieve(base + asset, tmp)
+    download(base + asset, tmp)
     if asset.endswith(".tgz"):
         with tarfile.open(tmp) as tf:
             member = next(m for m in tf.getmembers() if m.name.endswith("cloudflared"))
@@ -1069,6 +1284,17 @@ class Proc:
             pass
 
 
+# Run under watchfiles, which restarts them on save. The watcher outlives a
+# worker that crashes, so the supervisor checks for the worker itself.
+WATCHED = ("arq", "campaigns", "ari")
+
+
+def _cmdline(*parts: str) -> str:
+    """A command string for watchfiles, which splits it with shlex (posix=False
+    on Windows, where quoting would be kept literally)."""
+    return " ".join(str(x) if IS_WIN else shlex.quote(str(x)) for x in parts)
+
+
 def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
     py = str(VENV_PY)
     watch = [py, "-m", "watchfiles", "--filter", "python"]
@@ -1098,14 +1324,16 @@ def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
         Proc(
             "arq",
             [
-                py,
-                "-m",
-                "arq",
-                "api.tasks.arq.WorkerSettings",
-                "--custom-log-dict",
-                "api.tasks.arq.LOG_CONFIG",
-                "--watch",
-                "api",
+                *watch,
+                _cmdline(
+                    py,
+                    "-m",
+                    "arq",
+                    "api.tasks.arq.WorkerSettings",
+                    "--custom-log-dict",
+                    "api.tasks.arq.LOG_CONFIG",
+                ),
+                *roots,
             ],
             ROOT,
             env,
@@ -1113,14 +1341,18 @@ def build_procs(ident: dict, env: dict, ui_env_over: dict) -> list[Proc]:
         ),
         Proc(
             "campaigns",
-            [*watch, f"{py} -m api.services.campaign.campaign_orchestrator", *roots],
+            [
+                *watch,
+                _cmdline(py, "-m", "api.services.campaign.campaign_orchestrator"),
+                *roots,
+            ],
             ROOT,
             env,
             COLORS[2],
         ),
         Proc(
             "ari",
-            [*watch, f"{py} -m api.services.telephony.ari_manager", *roots],
+            [*watch, _cmdline(py, "-m", "api.services.telephony.ari_manager"), *roots],
             ROOT,
             env,
             COLORS[3],
@@ -1148,6 +1380,30 @@ def _state_running() -> dict | None:
     return s if s and pid_alive(s.get("pid")) else None
 
 
+def _write_state(state: dict) -> None:
+    STATE_FILE.write_text(json.dumps(state, indent=2))
+
+
+def _pids_with_children() -> set[int] | None:
+    """Every PID with a live child process right now, or None where that can't
+    be told cheaply (Windows). Zombies don't count: a watcher does not reap the
+    worker it lost."""
+    if IS_WIN:
+        return None
+    try:
+        txt = subprocess.run(
+            ["ps", "-A", "-o", "ppid=,stat="], capture_output=True, text=True, timeout=5
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    parents = set()
+    for line in txt.splitlines():
+        ppid, _, stat = line.strip().partition(" ")
+        if ppid.isdigit() and not stat.strip().startswith("Z"):
+            parents.add(int(ppid))
+    return parents
+
+
 def _banner(s: dict) -> None:
     say()
     say(
@@ -1157,7 +1413,12 @@ def _banner(s: dict) -> None:
     rows = [
         ("App", s["ui_url"]),
         ("API", f"{s['api_url']}   (docs: {s['api_url']}/docs)"),
-        ("Login", f"{DEV_EMAIL} / {s['password']}"),
+        (
+            "Login",
+            f"{DEV_EMAIL} / {s['password']}"
+            if s.get("password")
+            else f"{DEV_EMAIL} (an existing account; use its own password)",
+        ),
     ]
     if s.get("public_ui"):
         rows += [("Public app", s["public_ui"])]
@@ -1211,145 +1472,198 @@ def cmd_up(args) -> int:
     if args.detach:
         return _up_detached(args)
 
-    args._from_up = True
-    ident = cmd_setup(args)
-    env = load_api_env()
-    api_url, ui_url = (
-        f"http://localhost:{ident['api_port']}",
-        f"http://localhost:{ident['ui_port']}",
-    )
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-
-    tunnels: list[Proc] = []
-    ui_over: dict[str, str] = {}
-    public = {}
-    if args.tunnel or args.public:
-        targets = [("tunnel-api", ident["api_port"])]
-        if args.public:
-            targets.append(("tunnel-ui", ident["ui_port"]))
-        step(
-            "Opening Cloudflare quick tunnel(s): public HTTPS, random hostname, new on every run"
+    # Held until the processes are started and the state file names them, so a
+    # concurrent setup or up in this checkout waits instead of racing.
+    with CHECKOUT_LOCK:
+        running = _state_running()
+        if running:
+            say(f"Already running for this checkout (pid {running['pid']}).")
+            _banner(running)
+            return 0
+        args._from_up = True
+        ident = cmd_setup(args)
+        env = load_api_env()
+        api_url, ui_url = (
+            f"http://localhost:{ident['api_port']}",
+            f"http://localhost:{ident['ui_port']}",
         )
-        cf = cloudflared()
-        metrics_port = _pick_port(None, 20241, set(), False)
-        for name, port in targets:
-            found: list[str] = []
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
 
-            def sink(line: str, found: list[str] = found) -> None:
-                # cloudflared also logs its own API host; skip that one.
-                found.extend(
-                    u
-                    for u in re.findall(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
-                    if u != "https://api.trycloudflare.com"
+        tunnels: list[Proc] = []
+        ui_over: dict[str, str] = {}
+        public: dict[str, str] = {}
+        if args.tunnel or args.public:
+            if env.get("OSS_JWT_SECRET", "change-me").startswith("change-me"):
+                die(
+                    "OSS_JWT_SECRET in api/.env is unset or the default; a public URL would "
+                    "accept forged logins",
+                    "remove it from api/.env and rerun: setup generates one",
                 )
-
-            extra = (
-                ["--metrics", f"127.0.0.1:{metrics_port}"]
-                if name == "tunnel-api"
-                else []
+            targets = [("tunnel-api", ident["api_port"])]
+            if args.public:
+                targets.append(("tunnel-ui", ident["ui_port"]))
+                if _is_local_url(env.get("MINIO_ENDPOINT")):
+                    # Upload and recording URLs point the browser at MinIO.
+                    targets.append(("tunnel-files", ident["infra"]["minio"]))
+            step(
+                "Opening Cloudflare quick tunnel(s): public HTTPS, random hostname, new on every run"
             )
-            t = Proc(
-                name,
-                [
-                    cf,
-                    "tunnel",
-                    "--no-autoupdate",
-                    *extra,
-                    "--url",
-                    f"http://127.0.0.1:{port}",
-                ],
-                ROOT,
-                os.environ.copy(),
-                "90",
-            )
-            t.start(show=False, verbose=False, width=0, url_sink=sink)
-            deadline = time.time() + 45
-            while not found and time.time() < deadline and t.p.poll() is None:
-                time.sleep(0.3)
-            if not found:
-                for x in tunnels + [t]:
-                    x.stop()
-                die("cloudflared did not report a tunnel URL", f"see {t.log}")
-            public[name] = found[0]
-            tunnels.append(t)
-        # The API reads its public URL from cloudflared's metrics, the same way
-        # the compose deployment does; webhooks and telephony use it.
-        env["CLOUDFLARED_METRICS_URL"] = f"http://127.0.0.1:{metrics_port}/metrics"
-        ok(f"api → {public['tunnel-api']}  (telephony webhooks, WSS)")
-        if args.public:
-            # Remote browser: the app and every browser→API call go public.
-            env.update(
-                {
-                    "BACKEND_API_ENDPOINT": public["tunnel-api"],
-                    "UI_APP_URL": public["tunnel-ui"],
-                }
-            )
-            ui_over["NEXT_PUBLIC_BACKEND_URL"] = public["tunnel-api"]
-            ok(f"ui  → {public['tunnel-ui']}")
+            cf = cloudflared()
+            metrics_port = _pick_port(None, 20241, set(), False)
+            for name, port in targets:
+                found: list[str] = []
 
-    procs = build_procs(ident, env, ui_over)
-    width = max(len(p.name) for p in procs)
-    stopping = threading.Event()
+                def sink(line: str, found: list[str] = found) -> None:
+                    # cloudflared also logs its own API host; skip that one.
+                    found.extend(
+                        u
+                        for u in re.findall(
+                            r"https://[a-z0-9-]+\.trycloudflare\.com", line
+                        )
+                        if u != "https://api.trycloudflare.com"
+                    )
 
-    def shutdown(*_):
-        if stopping.is_set():
-            return
-        stopping.set()
-        say("\n" + _c("33", "stopping…"))
-        for p in procs + tunnels:
-            p.stop()
-        deadline = time.time() + 8
-        for p in procs + tunnels:
-            while p.p and p.p.poll() is None and time.time() < deadline:
-                time.sleep(0.1)
-            if p.p and p.p.poll() is None and not IS_WIN:
-                try:
-                    os.killpg(p.p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        STATE_FILE.unlink(missing_ok=True)
+                extra = (
+                    ["--metrics", f"127.0.0.1:{metrics_port}"]
+                    if name == "tunnel-api"
+                    else []
+                )
+                t = Proc(
+                    name,
+                    [
+                        cf,
+                        "tunnel",
+                        "--no-autoupdate",
+                        *extra,
+                        "--url",
+                        f"http://127.0.0.1:{port}",
+                    ],
+                    ROOT,
+                    os.environ.copy(),
+                    "90",
+                )
+                t.start(show=False, verbose=False, width=0, url_sink=sink)
+                deadline = time.time() + 45
+                while not found and time.time() < deadline and t.p.poll() is None:
+                    time.sleep(0.3)
+                if not found:
+                    for x in tunnels + [t]:
+                        x.stop()
+                    die("cloudflared did not report a tunnel URL", f"see {t.log}")
+                public[name] = found[0]
+                tunnels.append(t)
+            # The API reads its public URL from cloudflared's metrics, the same way
+            # the compose deployment does; webhooks and telephony use it.
+            env["CLOUDFLARED_METRICS_URL"] = f"http://127.0.0.1:{metrics_port}/metrics"
+            ok(f"api   → {public['tunnel-api']}  (telephony webhooks, WSS)")
+            if args.public:
+                # Remote browser: the app and every browser→API call go public.
+                env.update(
+                    {
+                        "BACKEND_API_ENDPOINT": public["tunnel-api"],
+                        "UI_APP_URL": public["tunnel-ui"],
+                    }
+                )
+                ui_over["NEXT_PUBLIC_BACKEND_URL"] = public["tunnel-api"]
+                ok(f"ui    → {public['tunnel-ui']}")
+                if "tunnel-files" in public:
+                    env["MINIO_PUBLIC_ENDPOINT"] = public["tunnel-files"]
+                    ok(f"files → {public['tunnel-files']}  (uploads, recordings)")
 
-    signal.signal(signal.SIGINT, shutdown)
-    signal.signal(signal.SIGTERM, shutdown)
-    if hasattr(signal, "SIGHUP"):
-        signal.signal(signal.SIGHUP, shutdown)
+        procs = build_procs(ident, env, ui_over)
+        width = max(len(p.name) for p in procs)
+        stopping = threading.Event()
 
-    step("Starting api, arq, campaigns, ari, ui")
-    for p in procs:
-        p.start(show=not args._quiet, verbose=args.verbose, width=width)
+        def shutdown(*_):
+            if stopping.is_set():
+                return
+            stopping.set()
+            say("\n" + _c("33", "stopping…"))
+            for p in procs + tunnels:
+                p.stop()
+            deadline = time.time() + 8
+            for p in procs + tunnels:
+                while p.p and p.p.poll() is None and time.time() < deadline:
+                    time.sleep(0.1)
+                if p.p and p.p.poll() is None and not IS_WIN:
+                    try:
+                        os.killpg(p.p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            STATE_FILE.unlink(missing_ok=True)
 
-    state = {
-        "pid": os.getpid(),
-        "slug": ident["slug"],
-        "root": str(ROOT),
-        "api_port": ident["api_port"],
-        "ui_port": ident["ui_port"],
-        "api_url": api_url,
-        "ui_url": ui_url,
-        "public_api": public.get("tunnel-api"),
-        "public_ui": public.get("tunnel-ui"),
-        "password": env.get("DOGRAH_DEV_PASSWORD"),
-        "healthy": False,
-        "procs": {p.name: p.p.pid for p in procs + tunnels},
-        "logs": str(LOG_DIR),
-        "started_at": time.time(),
-        "detached": args._quiet,
-    }
-    STATE_FILE.write_text(json.dumps(state, indent=2))
+        signal.signal(signal.SIGINT, shutdown)
+        signal.signal(signal.SIGTERM, shutdown)
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, shutdown)
+
+        step("Starting api, arq, campaigns, ari, ui")
+        for p in procs:
+            p.start(show=not args._quiet, verbose=args.verbose, width=width)
+
+        state = {
+            "pid": os.getpid(),
+            "slug": ident["slug"],
+            "root": str(ROOT),
+            "api_port": ident["api_port"],
+            "ui_port": ident["ui_port"],
+            "api_url": api_url,
+            "ui_url": ui_url,
+            "public_api": public.get("tunnel-api"),
+            "public_ui": public.get("tunnel-ui"),
+            "public_files": public.get("tunnel-files"),
+            "password": env.get("DOGRAH_DEV_PASSWORD"),
+            "healthy": False,
+            "startup_error": None,
+            "down": [],
+            "procs": {p.name: p.p.pid for p in procs + tunnels},
+            "logs": str(LOG_DIR),
+            "started_at": time.time(),
+            "detached": args._quiet,
+        }
+        _write_state(state)
 
     health = f"http://127.0.0.1:{ident['api_port']}/api/v1/health"
+    misses: dict[str, int] = {}
+
+    def down_procs() -> set[str]:
+        """Supervised processes that are not running. A watched worker that
+        crashed leaves its watcher alive with no child, so look for the child
+        (three checks in a row, since a restart briefly has none)."""
+        parents = _pids_with_children()
+        gone = set()
+        for p in procs:
+            alive = p.p.poll() is None
+            if alive and p.name in WATCHED and parents is not None:
+                misses[p.name] = 0 if p.p.pid in parents else misses.get(p.name, 0) + 1
+                alive = misses[p.name] < 3
+            if not alive:
+                gone.add(p.name)
+        return gone
+
     deadline = time.time() + 180
-    while not stopping.is_set() and time.time() < deadline:
-        if http_ok(health) and not port_free(ident["ui_port"]):
+    problem = None
+    while not stopping.is_set():
+        down = down_procs()
+        if down:
+            problem = f"{', '.join(sorted(down))} stopped during startup"
             break
-        if procs[0].p.poll() is not None:
+        api_up, ui_up = http_ok(health), not port_free(ident["ui_port"])
+        if api_up and ui_up:
+            break
+        if time.time() > deadline:
+            problem = (
+                "API not healthy"
+                if not api_up
+                else f"ui not listening on :{ident['ui_port']}"
+            ) + " after 180s"
             break
         time.sleep(1)
     if not stopping.is_set():
-        if http_ok(health):
-            state["healthy"] = True
-            STATE_FILE.write_text(json.dumps(state, indent=2))
+        state.update(healthy=problem is None, startup_error=problem)
+        _write_state(state)
+        if problem is None:
             if public:
                 pub_ok = any(
                     http_ok(public["tunnel-api"] + "/api/v1/health", timeout=5)
@@ -1362,18 +1676,37 @@ def cmd_up(args) -> int:
             _banner(state)
         else:
             warn(
-                f"API not healthy yet; watch the api lines above or {LOG_DIR / 'api.log'}"
+                f"not ready: {problem}. Read the lines above or logs/dev/<name>.log; "
+                "saving a fix restarts api, arq, campaigns and ari"
             )
 
+    reported: set[str] = set()
     while not stopping.is_set():
-        for p in procs:
-            if p.p.poll() is not None and not getattr(p, "_reported", False):
-                p._reported = True
-                warn(f"{p.name} exited with code {p.p.returncode} (log: {p.log})")
+        down = down_procs()
+        for name in sorted(down - reported):
+            p = next(x for x in procs if x.name == name)
+            code = p.p.poll()
+            warn(
+                f"{name} "
+                + (
+                    f"exited with code {code}"
+                    if code is not None
+                    else "crashed; save a fix to restart it"
+                )
+                + f" (log: {p.log})"
+            )
+        for name in sorted(reported - down):
+            ok(f"{name} running again")
+        if down != reported:
+            reported = down
+            state.update(
+                down=sorted(down), healthy=not down
+            )  # status probes the API live
+            _write_state(state)
         if all(p.p.poll() is not None for p in procs):
             shutdown()
             return 1
-        time.sleep(0.5)
+        time.sleep(1)
     return 0
 
 
@@ -1404,6 +1737,10 @@ def _up_detached(args) -> int:
     last = 0
     while time.time() < deadline:
         if p.poll() is not None:
+            other = _state_running()
+            if p.returncode == 0 and other:  # another `up` got there first
+                _banner(other)
+                return 0
             tail = (
                 (LOG_DIR / "supervisor.log")
                 .read_text(errors="replace")
@@ -1415,6 +1752,13 @@ def _up_detached(args) -> int:
         if s.get("pid") == p.pid and s.get("healthy"):
             _banner(s)
             return 0
+        if s.get("pid") == p.pid and s.get("startup_error"):
+            warn(f"started, but not ready: {s['startup_error']}")
+            say(
+                "    The processes keep running, so saving a fix can recover it. "
+                "`uv run scripts/dev.py logs <name>` shows why; `down` stops them."
+            )
+            return 1
         lines = (LOG_DIR / "supervisor.log").read_text(errors="replace").splitlines()
         for line in lines[last:]:
             if line.startswith(("==>", "  ✓", "  !", "\033")):
@@ -1482,7 +1826,9 @@ def cmd_status(args) -> int:
         "slug": a.get("DOGRAH_WORKTREE_SLUG"),
         "running": bool(s),
         "healthy": bool(s)
-        and http_ok(f"http://127.0.0.1:{s.get('api_port')}/api/v1/health"),
+        and not s.get("down")
+        and http_ok(f"http://127.0.0.1:{s.get('api_port')}/api/v1/health")
+        and not port_free(int(s.get("ui_port") or 0)),
         "ui_url": s.get("ui_url")
         or (
             f"http://localhost:{read_env(UI_ENV).get('UI_PORT')}"
@@ -1492,10 +1838,18 @@ def cmd_status(args) -> int:
         "api_url": s.get("api_url") or a.get("BACKEND_API_ENDPOINT"),
         "public_api": s.get("public_api"),
         "public_ui": s.get("public_ui"),
-        "login": {"email": DEV_EMAIL, "password": a.get("DOGRAH_DEV_PASSWORD")},
+        "public_files": s.get("public_files"),
+        "startup_error": s.get("startup_error"),
+        "login": {
+            "email": DEV_EMAIL,
+            "password": a.get("DOGRAH_DEV_PASSWORD") or None,
+        },
         "database_url": a.get("DATABASE_URL"),
         "redis_url": a.get("REDIS_URL"),
-        "processes": {n: pid_alive(p) for n, p in (s.get("procs") or {}).items()},
+        "processes": {
+            n: pid_alive(p) and n not in (s.get("down") or [])
+            for n, p in (s.get("procs") or {}).items()
+        },
         "logs": str(LOG_DIR),
     }
     try:
@@ -1564,6 +1918,7 @@ def cmd_doctor(args) -> int:
 
     for t in ("git", "uv", "node", "npm"):
         check(f"{t} on PATH", bool(shutil.which(t)))
+    check("ffmpeg on PATH", bool(shutil.which("ffmpeg")), FFMPEG_HINT)
     try:
         rt = runtime()
         check(f"container runtime: {rt}", True)
@@ -1616,16 +1971,11 @@ def cmd_gc(args) -> int:
     """Drop databases this tool created for checkouts that no longer exist.
     Untagged databases (anything you made by hand) are never touched."""
     infra_up()
-    rows = psql(
-        "SELECT datname || '|' || coalesce(shobj_description(oid, 'pg_database'), '') "
-        "FROM pg_database"
-    ).splitlines()
     dead = []
-    for row in rows:
-        name, _, comment = row.partition("|")
-        if comment.startswith(OWNER_TAG) and name != "postgres":
-            if not Path(comment[len(OWNER_TAG) :]).exists():
-                dead.append(name)
+    for name, comment in _db_comments().items():
+        o = _owner(comment)
+        if o and name != "postgres" and not Path(o[0]).exists():
+            dead.append(name)
     if not dead:
         ok("nothing to collect")
         return 0
@@ -1653,7 +2003,8 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument(
         "--adopt",
         action="store_true",
-        help="use an existing database that holds data from before scripts/dev.py",
+        help="use an existing database that holds data from before scripts/dev.py, "
+        "or migrate a DATABASE_URL that points outside the local stack",
     )
     up = sub.add_parser(
         "up", help="setup + run every process (foreground, Ctrl-C stops)"

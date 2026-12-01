@@ -5,7 +5,7 @@
 `dev.py` is the default way to set up and run Dograh for development: `uv run scripts/dev.py setup | up | down | status | logs | doctor | gc`. It is one Python file using only the standard library, so it has no `.ps1` twin. `.vscode/tasks.json` runs `setup` on folder open.
 
 - It owns the per-checkout keys in `api/.env`, `api/.env.test` and `ui/.env`: ports, database and Redis URLs, bucket, and the dev login. It rewrites a key only while that key points at the local stack.
-- Each database it creates carries its owning checkout's path as a Postgres `COMMENT`. Keep that: `setup --adopt` and `gc` depend on it.
+- Each database it creates carries its owning checkout's path as a Postgres `COMMENT`; the app database also records the checkout's Redis index there, which keeps separate clones (not just worktrees) off each other's Redis. Keep that: `setup --adopt`, Redis allocation and `gc` depend on it.
 - It carries one copy of the pipecat extras list (`PIPECAT_EXTRAS`). `api/tests/test_pipecat_extras_in_sync.py` checks it against the Dockerfiles and `setup_requirements.{sh,ps1}`. Change all copies together.
 
 ## Bash ↔ PowerShell parity — keep them in sync

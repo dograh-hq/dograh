@@ -31,6 +31,7 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { useAppConfig } from "@/context/AppConfigContext";
+import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
 import { detailFromError } from "@/lib/apiError";
@@ -113,6 +114,7 @@ export default function BillingPage() {
     const [refreshKey, setRefreshKey] = useState(0);
     const [fetchError, setFetchError] = useState<string | null>(null);
     const [purchasing, setPurchasing] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
     const currentPage = getPageFromSearchParams(searchParams);
     const activity = getBillingActivity(searchParams.get("activity"));
     const period = getBillingPeriod(searchParams.get("period"));
@@ -124,7 +126,11 @@ export default function BillingPage() {
 
     const hasAppConfig = !configLoading && config !== null;
     const isOssMode = hasAppConfig && config.deploymentMode === "oss";
-    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable";
+    const dograh = useDograhAccount(isOssMode);
+    const checkingDograh = isOssMode && dograh.status === "loading";
+    const needsDograhConnection = isOssMode && (dograh.status === "missing" || dograh.status === "invalid");
+    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
+        && (!isOssMode || dograh.status === "connected");
     const totalQuota = credits?.total_quota ?? 0;
     const remainingCredits = credits?.remaining_credits ?? 0;
     const usedCredits = credits?.total_credits_used ?? 0;
@@ -136,11 +142,13 @@ export default function BillingPage() {
     const ledgerTotalPages = credits?.total_pages ?? 0;
 
     useEffect(() => {
-        if (auth.loading || configLoading || orgLoading) {
+        if (auth.loading || configLoading || orgLoading || checkingDograh) {
             return;
         }
 
-        if (!auth.isAuthenticated) {
+        if (!auth.isAuthenticated || needsDograhConnection) {
+            setCredits(null);
+            setFetchError(null);
             setLoading(false);
             return;
         }
@@ -180,12 +188,18 @@ export default function BillingPage() {
         };
         void fetchCredits();
         return () => controller.abort();
-    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading,
+    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading, checkingDograh, needsDograhConnection,
         orgContext?.organization_id, isOssMode, currentPage, activity,
         startDate, endDate, organizationTimezone, refreshKey]);
 
-    const handleRefresh = () => {
-        setRefreshKey(value => value + 1);
+    const handleRefresh = async () => {
+        setRefreshing(true);
+        try {
+            if (isOssMode) await dograh.refresh();
+            setRefreshKey(value => value + 1);
+        } finally {
+            setRefreshing(false);
+        }
     };
 
     const updateUrlParams = useCallback((updates: Record<string, string | null>, resetPage = true) => {
@@ -229,7 +243,7 @@ export default function BillingPage() {
         }
     };
 
-    if ((loading && !credits && !fetchError) || configLoading || orgLoading) {
+    if ((loading && !credits && !fetchError && !needsDograhConnection) || auth.loading || configLoading || orgLoading || checkingDograh) {
         return (
             <PageLayout title="Billing" description="Credits, balance, and account usage for your organization.">
                 <div className="grid gap-4 md:grid-cols-2">
@@ -241,12 +255,41 @@ export default function BillingPage() {
         );
     }
 
+    const refreshButton = <Button variant="outline" onClick={handleRefresh} disabled={loading || refreshing}>
+        <RefreshCw className={`h-4 w-4 mr-2 ${loading || refreshing ? "animate-spin" : ""}`} />
+        Refresh
+    </Button>;
+
+    if (needsDograhConnection) {
+        const reconnect = dograh.status === "invalid";
+        return <PageLayout title="Billing" description="Credits, balance, and account usage for your organization." actions={refreshButton}>
+            <Card>
+                <CardHeader>
+                    <CardTitle>{reconnect ? "Reconnect your Dograh account" : "Connect Dograh to use credits"}</CardTitle>
+                    <CardDescription>{reconnect
+                        ? "Your Dograh Service Key is no longer valid. Reconnect your account or replace the key in Providers to view your balance and add credits."
+                        : "Connect a Dograh account to view your balance and add credits for Dograh-managed services."}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                    <p className="text-sm text-muted-foreground">If you use your own provider keys, those providers bill you directly.</p>
+                    <div className="flex flex-wrap gap-2">
+                        <Button asChild><Link href="/model-configurations">{reconnect ? "Reconnect Dograh account" : "Connect Dograh account"}</Link></Button>
+                        <Button variant="outline" asChild><Link href="/provider-connections">Manage provider keys</Link></Button>
+                    </div>
+                </CardContent>
+            </Card>
+        </PageLayout>;
+    }
+
+    if (isOssMode && fetchError) {
+        return <PageLayout title="Billing" description="Credits, balance, and account usage for your organization." actions={refreshButton}>
+            <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{fetchError}</p>
+        </PageLayout>;
+    }
+
     return (
         <PageLayout title="Billing" description="Credits, balance, and account usage for your organization."
-            actions={<><Button variant="outline" onClick={handleRefresh} disabled={loading}>
-                <RefreshCw className={`h-4 w-4 mr-2 ${loading ? "animate-spin" : ""}`} />
-                Refresh
-            </Button>
+            actions={<>{refreshButton}
                 {hasAppConfig && !isOssMode && (
                     <Button variant="outline" asChild>
                         <Link href="/billing/invoices">
@@ -261,7 +304,10 @@ export default function BillingPage() {
                         {purchasing ? "Opening..." : "Add Credits"}
                     </Button>
                 )}</>}>
-            {isOssMode && (
+            {isOssMode && dograh.status === "unknown" && (
+                <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">We couldn&apos;t verify your Dograh connection. Refresh to check again before adding credits.</p>
+            )}
+            {isOssMode && dograh.status === "connected" && (
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="text-sm text-amber-900 dark:text-amber-200">
@@ -292,7 +338,7 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {isOssMode ? "Usage for your configured Dograh key" : "Total ledger debits"}
+                            {isOssMode ? "Usage for your configured Dograh Service Key" : "Total ledger debits"}
                         </p>
                     </CardContent>
                 </Card>

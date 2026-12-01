@@ -14,6 +14,7 @@ from api.constants import (
     MIN_TEXT_CHAT_INACTIVITY_TIMEOUT_SECONDS,
     TEXT_CHAT_INACTIVITY_TIMEOUT_SECONDS,
 )
+from api.schemas.backchannel import BackchannelConfiguration
 from api.schemas.model_connections import ModelConfigurationOverride
 
 DEFAULT_MAX_CALL_DURATION_SECONDS = 300
@@ -142,6 +143,9 @@ class PromptVariablesConfiguration(BaseModel):
 class WorkflowConfigurationDefaults(BaseModel):
     model_config = ConfigDict(extra="allow")
     model_configuration_override: ModelConfigurationOverride | None = None
+    backchannel: BackchannelConfiguration = Field(
+        default_factory=BackchannelConfiguration
+    )
     prompt_variables: PromptVariablesConfiguration = Field(
         default_factory=PromptVariablesConfiguration
     )

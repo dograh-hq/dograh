@@ -341,6 +341,54 @@ export type AutoscaleMetricResponse = {
 };
 
 /**
+ * BackchannelConfiguration
+ */
+export type BackchannelConfiguration = {
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Mode
+     */
+    mode?: 'audio' | 'workflow_llm';
+    /**
+     * Languages
+     */
+    languages?: Array<BackchannelLanguage>;
+    /**
+     * Pause Ms
+     */
+    pause_ms?: number;
+    /**
+     * Cooldown Seconds
+     */
+    cooldown_seconds?: number;
+    /**
+     * Volume
+     */
+    volume?: number;
+    /**
+     * Disabled Node Ids
+     */
+    disabled_node_ids?: Array<string>;
+};
+
+/**
+ * BackchannelLanguage
+ */
+export type BackchannelLanguage = {
+    /**
+     * Language
+     */
+    language: string;
+    /**
+     * Phrases
+     */
+    phrases?: Array<string>;
+};
+
+/**
  * BatchRecordingCreateRequestSchema
  *
  * Request schema for creating one or more recording records after upload.
@@ -7339,6 +7387,7 @@ export type WidgetTexts = {
  */
 export type WorkflowConfigurationDefaults = {
     model_configuration_override?: ModelConfigurationOverride | null;
+    backchannel?: BackchannelConfiguration;
     prompt_variables?: PromptVariablesConfiguration;
     ambient_noise_configuration?: AmbientNoiseConfigurationDefaults;
     /**

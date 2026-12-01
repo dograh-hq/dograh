@@ -1240,18 +1240,26 @@ def download(url: str, dst: Path) -> None:
         with urllib.request.urlopen(url, timeout=60, context=tls()) as r:
             with open(dst, "wb") as f:
                 shutil.copyfileobj(r, f)
-        return
-    except urllib.error.URLError as e:
-        # Proxies and TLS interception can still break urllib; curl
-        # usually copes with both.
-        curl = shutil.which("curl")
-        if not curl:
-            die(f"could not download {url}: {e.reason}")
+            want = r.headers.get("Content-Length")
+        got = dst.stat().st_size
+        if want is None or got == int(want):
+            return
+        # urllib returns a short body without error when the connection drops.
+        reason = f"connection closed after {got} of {want} bytes"
+    except (OSError, http.client.HTTPException) as e:
+        reason = str(getattr(e, "reason", e))
+    # Proxies, TLS interception and flaky connections: curl copes with more,
+    # and fails outright on a short transfer.
+    curl = shutil.which("curl")
+    if not curl:
+        dst.unlink(missing_ok=True)
+        die(f"could not download {url}: {reason}")
     p = subprocess.run(
         [curl, "-fsSL", "-o", str(dst), url], capture_output=True, text=True
     )
     if p.returncode != 0:
-        die(f"could not download {url}: {p.stderr.strip()}")
+        dst.unlink(missing_ok=True)
+        die(f"could not download {url}: {reason}; curl: {p.stderr.strip()}")
 
 
 def cloudflared() -> str:

@@ -19,7 +19,7 @@ describe("provider field controls", () => {
     it("requires a replacement credential but permits an empty extra pool row", () => {
         render(<SchemaFields secret configuredFields={["api_key"]} values={{}} onChange={vi.fn()} schema={{ required: ["api_key"], properties: { api_key: { title: "API key", anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] } } }} />);
         fireEvent.click(screen.getByRole("button", { name: "Replace" }));
-        expect((screen.getByLabelText("API key") as HTMLInputElement).required).toBe(true);
+        expect((screen.getByLabelText("API Key") as HTMLInputElement).required).toBe(true);
     });
 
     it("allows trailing empty rows for required string arrays", () => {

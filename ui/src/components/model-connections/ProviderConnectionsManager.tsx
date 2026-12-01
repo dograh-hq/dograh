@@ -44,7 +44,7 @@ export default function ProviderConnectionsManager({ docsUrl }: { docsUrl?: stri
     };
 
     return <PageLayout title="Providers"
-        description={<>Connect provider accounts, like OpenAI, Google Gemini, ElevenLabs using API Keys, then use them in your <Link href="/model-configurations" className="underline">named model configurations</Link>.
+        description={<>Connect provider accounts with their credentials, then use them in your <Link href="/model-configurations" className="underline">named model configurations</Link>.
             {docsUrl && <> <a href={docsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline">Learn more<ExternalLink className="h-3 w-3" /></a></>}</>}
     >
         <PageSection title="Provider Connections" description="Add multiple accounts from any provider, including Dograh."

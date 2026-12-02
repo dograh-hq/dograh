@@ -47,9 +47,14 @@ def test_create_openai_tts_service_passes_configured_voice(voice, expected):
         )
     )
 
-    with patch("api.services.pipecat.service_factory.OpenAITTSService") as mock_service:
+    with (
+        patch("api.services.pipecat.service_factory.OpenAITTSService") as mock_service,
+        patch("api.services.pipecat.service_factory.logger.warning") as mock_warning,
+    ):
         create_tts_service(
             user_config, SimpleNamespace(transport_out_sample_rate=16000)
         )
 
     assert mock_service.call_args.kwargs["settings"].voice == expected
+    # Only an unknown name is worth a warning; an unset voice is not.
+    assert mock_warning.called == (voice == "not-a-voice")

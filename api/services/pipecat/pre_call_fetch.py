@@ -194,8 +194,9 @@ async def execute_pre_call_fetch_result(
     the call's initial context plus ``agent_id`` and ``workflow_run_id``.
     Missing variables render as empty strings in the body, header values and
     the URL query; a missing value in the URL path or host skips the fetch. A
-    node without a custom body sends :data:`DEFAULT_PRE_CALL_FETCH_BODY`; GET
-    requests send no body. The response JSON is returned as a dict to be merged
+    node without a custom body sends :data:`DEFAULT_PRE_CALL_FETCH_BODY`,
+    without ``workflow_run_id`` when the run has none; GET requests send no
+    body. The response JSON is returned as a dict to be merged
     into initial_context.
 
     Returns:

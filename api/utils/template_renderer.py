@@ -231,6 +231,7 @@ def _render_string(
     *,
     value_formatter: Optional[Callable[[str, Any, Optional[str]], str]] = None,
     replace_escaped_newlines: bool = True,
+    default_tz: Optional[str] = None,
 ) -> str:
     """
     Render a string template with variable substitution.
@@ -238,6 +239,8 @@ def _render_string(
     Args:
         template_str: String with {{variable}} placeholders
         context: Dict containing all available variables
+        default_tz: Timezone for ``{{current_weekday}}``; inferred from a
+            ``{{current_time_<TZ>}}`` in ``template_str`` when not given.
 
     Returns:
         Rendered string with variables replaced
@@ -247,7 +250,8 @@ def _render_string(
 
     # Pre-scan for a current_time_<TZ> variable so that {{current_weekday}}
     # can inherit the same timezone instead of defaulting to UTC.
-    default_tz = _extract_timezone_from_template(template_str)
+    if default_tz is None:
+        default_tz = _extract_timezone_from_template(template_str)
 
     def _replace(match: re.Match[str]) -> str:  # type: ignore[type-arg]
         variable_path = match.group(1).strip()
@@ -370,18 +374,26 @@ def render_url_template(
         rendered_value = str(value).lower() if isinstance(value, bool) else str(value)
         return quote(rendered_value, safe="")
 
+    # Both parts share the timezone a {{current_time_<TZ>}} anywhere in the
+    # URL sets, as they would in a single render pass.
+    url_tz = _extract_timezone_from_template(url)
+
     def _render(part: str) -> str:
         return _render_string(
             part,
             context,
             value_formatter=_format_url_value,
             replace_escaped_newlines=False,
+            default_tz=url_tz,
         )
 
-    # Placeholders never contain "?" or "#", so the first one in the template
-    # marks where the query (or fragment) starts.
+    # The query (or fragment) starts at the first literal "?" or "#".
+    # Placeholder text such as a fallback may contain either, so mask
+    # placeholders before searching.
+    masked = re.sub(TEMPLATE_VAR_PATTERN, lambda m: "_" * len(m.group(0)), url)
     split_at = min(
-        (i for i in (url.find("?"), url.find("#")) if i != -1), default=len(url)
+        (i for i in (masked.find("?"), masked.find("#")) if i != -1),
+        default=len(url),
     )
     lenient = False
     rendered_url = _render(url[:split_at])

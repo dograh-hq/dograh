@@ -199,6 +199,35 @@ def test_url_template_allows_missing_values_only_in_the_query():
         )
 
 
+def test_url_template_ignores_query_characters_inside_placeholders():
+    """A fallback containing "#" or "?" is placeholder text, not the query."""
+    rendered = render_url_template(
+        "https://api.example/items/{{sku | fallback:SKU#1}}?q={{q | fallback:a?b}}",
+        {},
+        allow_missing_in_query=True,
+    )
+
+    assert rendered == "https://api.example/items/SKU%231?q=a%3Fb"
+
+
+def test_url_template_weekday_inherits_the_query_timezone():
+    """{{current_weekday}} in the path follows a {{current_time_<TZ>}} in the
+    query, as it does when the whole URL renders in one pass."""
+    from datetime import datetime, timezone
+
+    from api.utils.template_renderer import template_clock
+
+    # 23:30 UTC on a Monday is already Tuesday in Tokyo.
+    with template_clock(datetime(2026, 11, 30, 23, 30, tzinfo=timezone.utc)):
+        rendered = render_url_template(
+            "https://api.example/{{current_weekday}}?at={{current_time_Asia/Tokyo}}",
+            {},
+            allow_missing_in_query=True,
+        )
+
+    assert rendered.startswith("https://api.example/Tuesday?at=")
+
+
 @pytest.mark.asyncio
 async def test_missing_path_variable_skips_the_request(monkeypatch):
     requests = _capture_requests(monkeypatch)

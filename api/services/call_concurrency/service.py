@@ -101,6 +101,36 @@ class CallConcurrencyService:
             organization_id, raise_on_error=True
         )
 
+    async def available_slots(
+        self,
+        organization_id: int,
+        *,
+        scope_key: str | None = None,
+        scope_max_concurrent: int | None = None,
+    ) -> int:
+        """Slots a new call could take right now.
+
+        The smaller of the org's free capacity and, when given, the scope's
+        (e.g. ``campaign:<id>``). A snapshot for sizing work, not a
+        reservation: ``acquire_org_slot`` still enforces both limits
+        atomically. Counter read errors propagate, so callers never read an
+        unavailable count as free capacity. An unreadable org limit falls back
+        to the default, as in ``acquire_org_slot``.
+        """
+        max_concurrent = await self.get_org_concurrent_limit(organization_id)
+        free = max_concurrent - await rate_limiter.get_concurrent_count(
+            organization_id, raise_on_error=True
+        )
+        if scope_key and scope_max_concurrent is not None:
+            free = min(
+                free,
+                int(scope_max_concurrent)
+                - await rate_limiter.get_scope_concurrent_count(
+                    scope_key, raise_on_error=True
+                ),
+            )
+        return max(free, 0)
+
     async def acquire_org_slot(
         self,
         organization_id: int,

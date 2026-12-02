@@ -43,6 +43,11 @@ from api.tasks.function_names import FunctionNames
 class CampaignOrchestrator:
     """Orchestrates campaign processing, retry handling, and completion detection."""
 
+    # A call can report completion before its slot is released, so a batch
+    # started by that event may still see no capacity. Look once more shortly
+    # after instead of waiting for the periodic check.
+    CAPACITY_RECHECK_DELAY_SECONDS = 10
+
     def __init__(self, redis_client: aioredis.Redis):
         self.redis = redis_client
         self.publisher = CampaignEventPublisher(redis_client)
@@ -51,6 +56,10 @@ class CampaignOrchestrator:
         self._batch_in_progress: Dict[
             int, datetime
         ] = {}  # track batches that have been scheduled but not completed
+        # Campaigns with a call that ended since their last capacity wait. A
+        # waiting batch may have read capacity before that call's slot freed.
+        self._calls_ended: set[int] = set()
+        self._capacity_rechecks: Dict[int, asyncio.Task] = {}
         self._running = False
         self._pubsub = None
 
@@ -139,6 +148,26 @@ class CampaignOrchestrator:
                 self._clear_campaign_state(campaign_id)
                 return
 
+            # No call slot was free, so the batch claimed nothing. Scheduling
+            # again now would only spin; the next batch starts when one of this
+            # campaign's calls ends (CallCompletedEvent) or, for capacity freed
+            # elsewhere in the org, at the periodic stale-campaign check. A call
+            # that ended while this batch ran, or whose slot was still held
+            # when it read capacity, gets one recheck shortly after.
+            if (event.metadata or {}).get("waiting_for_capacity"):
+                logger.info(
+                    f"campaign_id: {campaign_id} - Waiting for call capacity "
+                    "before the next batch"
+                )
+                # Keep the call end while an earlier recheck is still pending,
+                # so the batch that recheck starts can arm the next one.
+                if campaign_id in self._calls_ended and self._recheck_capacity_later(
+                    campaign_id
+                ):
+                    self._calls_ended.discard(campaign_id)
+                await self._complete_campaign(campaign)
+                return
+
             # Immediately schedule next batch, or complete if all calls have ended.
             await self._schedule_next_batch(campaign_id)
             await self._complete_campaign(campaign)
@@ -146,6 +175,7 @@ class CampaignOrchestrator:
         elif isinstance(event, CallCompletedEvent):
             campaign = await db_client.get_campaign_by_id(campaign_id)
             if campaign is not None and campaign.state == "running":
+                self._calls_ended.add(campaign_id)
                 await self._schedule_next_batch(campaign_id)
                 await self._complete_campaign(campaign)
 
@@ -368,8 +398,41 @@ class CampaignOrchestrator:
             # lock would discard completion events for batches finishing in <5s.
             self._processing_locks.pop(campaign_id, None)
 
+    def _recheck_capacity_later(self, campaign_id: int) -> bool:
+        """Schedule one delayed batch attempt; False if one is already pending."""
+        existing = self._capacity_rechecks.get(campaign_id)
+        if existing is not None and not existing.done():
+            return False
+
+        async def recheck():
+            await asyncio.sleep(self.CAPACITY_RECHECK_DELAY_SECONDS)
+            try:
+                if (
+                    campaign_id in self._batch_in_progress
+                    or campaign_id in self._processing_locks
+                ):
+                    # Another batch is already on its way. Hand the call end
+                    # back so that batch, if it too finds no capacity, rechecks.
+                    self._calls_ended.add(campaign_id)
+                    return
+                await self._schedule_next_batch(campaign_id)
+            except Exception as e:
+                logger.error(
+                    f"campaign_id: {campaign_id} - Capacity recheck failed: {e}"
+                )
+            finally:
+                if self._capacity_rechecks.get(campaign_id) is asyncio.current_task():
+                    del self._capacity_rechecks[campaign_id]
+
+        self._capacity_rechecks[campaign_id] = asyncio.create_task(recheck())
+        return True
+
     def _clear_campaign_state(self, campaign_id: int):
         """Clear all in-memory state for a campaign."""
+        self._calls_ended.discard(campaign_id)
+        recheck = self._capacity_rechecks.pop(campaign_id, None)
+        if recheck is not None:
+            recheck.cancel()
         if campaign_id in self._processing_locks:
             del self._processing_locks[campaign_id]
         if campaign_id in self._batch_in_progress:
@@ -504,6 +567,9 @@ class CampaignOrchestrator:
         """Clean shutdown of the orchestrator."""
         logger.info("Campaign Orchestrator shutting down...")
         self._running = False
+        for recheck in self._capacity_rechecks.values():
+            recheck.cancel()
+        self._capacity_rechecks.clear()
 
         if self._pubsub:
             try:

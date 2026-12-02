@@ -842,6 +842,13 @@ class WorkflowRunModel(Base):
         ),
         Index("idx_workflow_runs_workflow_id", "workflow_id"),
         Index("idx_workflow_runs_campaign_id", "campaign_id"),
+        # Campaign claim returns look runs up by queue row (see migration
+        # eac3f1de7658, which builds it concurrently).
+        Index(
+            "idx_workflow_runs_queued_run_id",
+            "queued_run_id",
+            postgresql_where=text("queued_run_id IS NOT NULL"),
+        ),
         Index(
             "idx_workflow_runs_pending_completion",
             "id",

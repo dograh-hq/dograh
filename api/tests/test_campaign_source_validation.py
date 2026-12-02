@@ -7,9 +7,14 @@ A PBX dials extensions, SIP URIs and dial strings naming a trunk, and demanding
 E.164 there rejects the only addresses its customer has.
 """
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
 
 from api.services.campaign.source_sync import CampaignSourceSyncService
+from api.services.campaign.sources import csv as csv_source
 from api.services.telephony.outbound_readiness import requires_e164_destinations
 
 HEADERS = ["phone_number", "name"]
@@ -80,6 +85,49 @@ def test_duplicate_rule_is_unchanged_by_the_policy():
 def test_blank_rows_are_skipped_not_rejected():
     """A trailing empty row drops out at sync time; it is not an error."""
     assert _validate([["1001", "a"], ["", ""]], require_e164=False).is_valid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "csv_content",
+    [
+        "phone_number,customer_name\r\n+14155550100,Jane\r\n",
+        "customer_name,phone_number\r\nJane,+14155550100\r\n",
+    ],
+    ids=["phone_number_first", "context_column_first"],
+)
+async def test_utf8_bom_is_ignored_in_campaign_csv(csv_content, monkeypatch):
+    file_key = "campaigns/contacts.csv"
+    signed_url = "https://storage.example.test/contacts.csv"
+    get_signed_url = AsyncMock(return_value=signed_url)
+    monkeypatch.setattr(csv_source.storage_fs, "aget_signed_url", get_signed_url)
+
+    async def serve_csv(request):
+        assert str(request.url) == signed_url
+        return httpx.Response(200, content=csv_content.encode("utf-8-sig"))
+
+    transport = httpx.MockTransport(serve_csv)
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        csv_source.httpx, "AsyncClient", lambda: real_async_client(transport=transport)
+    )
+    db = SimpleNamespace(
+        get_campaign_by_id=AsyncMock(return_value=SimpleNamespace(source_id=file_key)),
+        bulk_create_queued_runs=AsyncMock(),
+        update_campaign=AsyncMock(),
+    )
+    monkeypatch.setattr(csv_source, "db_client", db)
+    service = csv_source.CSVSyncService()
+
+    result = await service.validate_source(file_key)
+    assert result.is_valid, result.error
+    assert set(result.headers) == {"phone_number", "customer_name"}
+    assert await service.sync_source_data(42) == 1
+    queued_runs = db.bulk_create_queued_runs.await_args.args[0]
+    assert queued_runs[0]["context_variables"] == {
+        "phone_number": "+14155550100",
+        "customer_name": "Jane",
+    }
 
 
 # --------------------------------------------------------------------------

@@ -523,7 +523,6 @@ HOPPER_MODELS = [
 ]
 
 GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
     "openai/gpt-oss-120b",
 ]
 OPENROUTER_MODELS = [
@@ -653,7 +652,7 @@ class GroqLLMService(BaseChatLLMConfiguration):
     temperature: float | None = temperature_field("groq", 0.1)
     provider: Literal[ServiceProviders.GROQ] = ServiceProviders.GROQ
     model: str = Field(
-        default="llama-3.3-70b-versatile",
+        default="openai/gpt-oss-120b",
         description="Groq-hosted model identifier.",
         json_schema_extra={"examples": GROQ_MODELS, "allow_custom_input": True},
     )

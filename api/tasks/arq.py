@@ -62,6 +62,7 @@ REDIS_SETTINGS = RedisSettings(
     ssl_check_hostname=False if use_ssl else None,
 )
 
+from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
@@ -127,7 +128,11 @@ class WorkerSettings:
         run_integrations_post_workflow_run,
         func(process_workflow_completion, timeout=300),
         sync_campaign_source,
-        process_campaign_batch,
+        # Same deadline the dispatcher budgets its batch phases against.
+        func(
+            process_campaign_batch,
+            timeout=CampaignCallDispatcher.BATCH_JOB_TIMEOUT,
+        ),
         process_knowledge_base_document,
         deliver_webhook,
         complete_inactive_text_chat_session,

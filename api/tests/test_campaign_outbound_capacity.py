@@ -78,6 +78,7 @@ def setup_call():
         bind_workflow_run=AsyncMock(),
         release_workflow_run_slot=AsyncMock(),
         release_slot=AsyncMock(),
+        available_slots=AsyncMock(return_value=200),
     )
     limiter = SimpleNamespace(
         select_from_number=AsyncMock(return_value="cli-1"),
@@ -665,3 +666,150 @@ async def test_fast_batch_completion_schedules_next_batch_without_duplicate_jobs
             BatchCompletedEvent(campaign_id=48, processed_count=20)
         )
         assert enqueue.await_count == 2
+
+
+# ─── Batch sizing and bounded cleanup ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_batch_without_free_slots_claims_nothing_and_waits(setup_call):
+    s = setup_call
+    s.concurrency.available_slots.return_value = 0
+
+    result = await s.dispatcher.process_batch_result(48)
+
+    assert result.processed == 0 and result.waiting_for_capacity
+    s.db.claim_queued_runs_for_processing.assert_not_awaited()
+    s.concurrency.available_slots.assert_awaited_once_with(
+        206, scope_key="campaign:48", scope_max_concurrent=200
+    )
+
+
+@pytest.mark.asyncio
+async def test_batch_claims_only_as_many_rows_as_free_slots(setup_call):
+    s = setup_call
+    s.concurrency.available_slots.return_value = 3
+
+    await s.dispatcher.process_batch_result(48, batch_size=20)
+
+    assert s.db.claim_queued_runs_for_processing.await_args.kwargs["limit"] == 3
+
+
+@pytest.mark.asyncio
+async def test_uncapped_campaign_sizes_batch_by_org_capacity_only(setup_call):
+    s = setup_call
+    s.campaign.orchestrator_metadata = {}
+    s.concurrency.available_slots.return_value = 50
+
+    await s.dispatcher.process_batch_result(48, batch_size=20)
+
+    s.concurrency.available_slots.assert_awaited_once_with(
+        206, scope_key=None, scope_max_concurrent=None
+    )
+    assert s.db.claim_queued_runs_for_processing.await_args.kwargs["limit"] == 20
+
+
+@pytest.mark.asyncio
+async def test_unreadable_capacity_falls_back_to_a_full_batch(setup_call):
+    s = setup_call
+    s.concurrency.available_slots.side_effect = ConnectionError("redis down")
+
+    result = await s.dispatcher.process_batch_result(48, batch_size=20)
+
+    assert not result.waiting_for_capacity
+    assert s.db.claim_queued_runs_for_processing.await_args.kwargs["limit"] == 20
+
+
+@pytest.mark.asyncio
+async def test_slow_claim_return_cannot_overrun_the_batch(setup_call):
+    s = setup_call
+    s.dispatcher.acquire_concurrent_slot.side_effect = ConcurrentSlotAcquisitionError(
+        organization_id=206, campaign_id=48, wait_time=30
+    )
+
+    async def hang(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    s.db.return_processing_queued_runs_without_workflow.side_effect = hang
+    with patch.object(CampaignCallDispatcher, "CLAIM_RETURN_TIMEOUT", 0.05):
+        result = await asyncio.wait_for(s.dispatcher.process_batch_result(48), 2)
+
+    assert result.processed == 0
+
+
+@pytest.mark.asyncio
+async def test_setup_still_running_after_drain_bound_keeps_its_claim(setup_call):
+    """A setup that may still reach the provider must not have its claim
+    returned, or the contact could be dialed twice."""
+    s = setup_call
+    cancelled, release = asyncio.Event(), asyncio.Event()
+
+    async def outlive_cancellation(*args, **kwargs):
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+        raise ConcurrentSlotAcquisitionError(
+            organization_id=206, campaign_id=48, wait_time=0
+        )
+
+    s.dispatcher.acquire_concurrent_slot.side_effect = outlive_cancellation
+    try:
+        with (
+            patch.object(CampaignCallDispatcher, "BATCH_TIMEOUT", 0.05),
+            patch.object(CampaignCallDispatcher, "DRAIN_TIMEOUT", 0.05),
+        ):
+            result = await asyncio.wait_for(s.dispatcher.process_batch_result(48), 2)
+
+        assert cancelled.is_set() and result.processed == 0
+        s.db.return_processing_queued_runs_without_workflow.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_waits_for_capacity_instead_of_spinning():
+    from api.services.campaign.campaign_event_protocol import (
+        BatchCompletedEvent,
+        CallCompletedEvent,
+    )
+    from api.services.campaign.campaign_orchestrator import CampaignOrchestrator
+
+    orchestrator = CampaignOrchestrator(MagicMock())
+    campaign = SimpleNamespace(
+        id=48, organization_id=206, state="running", orchestrator_metadata={}
+    )
+    with (
+        patch("api.services.campaign.campaign_orchestrator.db_client") as db,
+        patch(
+            "api.services.campaign.campaign_orchestrator.enqueue_job", AsyncMock()
+        ) as enqueue,
+        patch("api.services.campaign.campaign_orchestrator.circuit_breaker") as breaker,
+        patch.object(orchestrator, "_complete_campaign", AsyncMock()),
+    ):
+        db.get_campaign_by_id = AsyncMock(return_value=campaign)
+        db.has_dispatchable_campaign_runs = AsyncMock(return_value=True)
+        db.update_campaign = AsyncMock()
+        breaker.is_circuit_open = AsyncMock(return_value=(False, None))
+        await orchestrator._schedule_next_batch(48)
+        assert enqueue.await_count == 1
+
+        await orchestrator._handle_event(
+            BatchCompletedEvent(campaign_id=48, metadata={"waiting_for_capacity": True})
+        )
+        assert enqueue.await_count == 1
+        assert 48 not in orchestrator._batch_in_progress
+
+        # A call of this campaign ending frees a slot: schedule right away.
+        await orchestrator._handle_event(
+            CallCompletedEvent(campaign_id=48, workflow_run_id=1)
+        )
+        assert enqueue.await_count == 2
+
+        # An interrupted batch still lets the next one start.
+        await orchestrator._handle_event(
+            BatchCompletedEvent(campaign_id=48, metadata={"interrupted": True})
+        )
+        assert enqueue.await_count == 3

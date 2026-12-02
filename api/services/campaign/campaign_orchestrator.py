@@ -139,6 +139,18 @@ class CampaignOrchestrator:
                 self._clear_campaign_state(campaign_id)
                 return
 
+            # No call slot was free, so the batch claimed nothing. Scheduling
+            # again now would only spin; the next batch starts when one of this
+            # campaign's calls ends (CallCompletedEvent) or, for capacity freed
+            # elsewhere in the org, at the periodic stale-campaign check.
+            if (event.metadata or {}).get("waiting_for_capacity"):
+                logger.info(
+                    f"campaign_id: {campaign_id} - Waiting for call capacity "
+                    "before the next batch"
+                )
+                await self._complete_campaign(campaign)
+                return
+
             # Immediately schedule next batch, or complete if all calls have ended.
             await self._schedule_next_batch(campaign_id)
             await self._complete_campaign(campaign)

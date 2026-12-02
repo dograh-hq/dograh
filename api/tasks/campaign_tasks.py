@@ -1,3 +1,4 @@
+import asyncio
 from typing import Dict
 
 from loguru import logger
@@ -98,7 +99,7 @@ async def process_campaign_batch(
     failed_count = 0
     try:
         # Process the batch
-        processed_count = await campaign_call_dispatcher.process_batch(
+        result = await campaign_call_dispatcher.process_batch_result(
             campaign_id=campaign_id, batch_size=batch_size
         )
 
@@ -106,15 +107,40 @@ async def process_campaign_batch(
         publisher = await get_campaign_event_publisher()
         await publisher.publish_batch_completed(
             campaign_id=campaign_id,
-            processed_count=processed_count,
+            processed_count=result.processed,
             failed_count=failed_count,
             batch_size=batch_size,
+            metadata=(
+                {"waiting_for_capacity": True} if result.waiting_for_capacity else None
+            ),
         )
 
         logger.info(
-            f"Campaign {campaign_id} batch completed: processed={processed_count}, "
-            f"failed={failed_count}"
+            f"Campaign {campaign_id} batch completed: processed={result.processed}, "
+            f"failed={failed_count}, "
+            f"waiting_for_capacity={result.waiting_for_capacity}"
         )
+
+    except asyncio.CancelledError:
+        # The job was cancelled (deadline or worker shutdown). Still report the
+        # batch as finished so the orchestrator schedules the next one now
+        # instead of waiting for its stuck-batch check.
+        logger.warning(f"Campaign {campaign_id} batch cancelled before finishing")
+        try:
+            publisher = await get_campaign_event_publisher()
+            await publisher.publish_batch_completed(
+                campaign_id=campaign_id,
+                processed_count=0,
+                failed_count=failed_count,
+                batch_size=batch_size,
+                metadata={"interrupted": True},
+            )
+        except Exception as publish_error:
+            logger.error(
+                f"Campaign {campaign_id}: could not report the cancelled batch: "
+                f"{publish_error}"
+            )
+        raise
 
     except Exception as e:
         logger.error(f"Error processing batch for campaign {campaign_id}: {e}")

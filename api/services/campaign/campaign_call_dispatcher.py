@@ -1,5 +1,6 @@
 import asyncio
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -33,6 +34,14 @@ if TYPE_CHECKING:
     # chain and create a circular import. Runtime calls below lazy-import the
     # factory helpers inside methods instead.
     from api.services.telephony.base import TelephonyProvider
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    processed: int
+    # No call slot was free, so nothing was claimed. The next batch should
+    # wait for capacity (a call ending) instead of being scheduled at once.
+    waiting_for_capacity: bool = False
 
 
 class CampaignCallDispatcher:
@@ -69,29 +78,84 @@ class CampaignCallDispatcher:
         """Get the concurrent call limit for an organization."""
         return await call_concurrency.get_org_concurrent_limit(organization_id)
 
-    # Leave time for cleanup inside ARQ's 300-second job deadline.
+    # ARQ cancels a batch job at BATCH_JOB_TIMEOUT. Setup, draining cancelled
+    # setups and returning claims each have their own bound, and together
+    # they finish inside it, so a batch always reports completion.
+    BATCH_JOB_TIMEOUT = 300
     BATCH_TIMEOUT = 240
+    DRAIN_TIMEOUT = 20
+    CLAIM_RETURN_TIMEOUT = 20
     SETUP_CONCURRENCY = 10
     CAPACITY_WAIT_TIMEOUT = 30
 
+    @staticmethod
+    def _campaign_max_concurrency(campaign) -> int | None:
+        if not campaign.orchestrator_metadata:
+            return None
+        return campaign.orchestrator_metadata.get("max_concurrency")
+
+    async def _free_slots(self, campaign) -> int | None:
+        """Call slots this campaign could use now, or None when unknown."""
+        max_concurrency = self._campaign_max_concurrency(campaign)
+        try:
+            return await call_concurrency.available_slots(
+                campaign.organization_id,
+                scope_key=(
+                    f"campaign:{campaign.id}" if max_concurrency is not None else None
+                ),
+                scope_max_concurrent=max_concurrency,
+            )
+        except Exception as e:
+            # Slot acquisition still enforces the limits; size the batch as if
+            # capacity were unknown.
+            logger.warning(
+                f"Campaign {campaign.id}: could not read free call slots ({e}); "
+                "claiming a full batch"
+            )
+            return None
+
     async def process_batch(self, campaign_id: int, batch_size: int = 20) -> int:
-        """Claim disjoint rows and set up calls with bounded parallelism."""
+        """Claim disjoint rows and set up calls with bounded parallelism.
+
+        Returns the number of calls dispatched.
+        """
+        return (await self.process_batch_result(campaign_id, batch_size)).processed
+
+    async def process_batch_result(
+        self, campaign_id: int, batch_size: int = 20
+    ) -> BatchResult:
+        """Like :meth:`process_batch`, also saying whether it waited for capacity."""
         campaign = await db_client.get_campaign_by_id(campaign_id)
         if not campaign:
             raise ValueError(f"Campaign {campaign_id} not found")
         if campaign.state != "running":
-            return 0
+            return BatchResult(processed=0)
 
         # Resolve legacy configurations once, and reject incomplete shared setup
         # before taking any claims or concurrency slots.
         await self.get_provider_for_campaign(campaign)
+
+        # Claim only what can dial now. A campaign capped below the batch size
+        # would otherwise claim rows that wait for a slot, give up and go back
+        # to the queue on every batch.
+        claim_limit = batch_size
+        free_slots = await self._free_slots(campaign)
+        if free_slots is not None:
+            if free_slots <= 0:
+                logger.info(
+                    f"Campaign {campaign_id}: no free call slots; waiting for "
+                    "capacity before claiming"
+                )
+                return BatchResult(processed=0, waiting_for_capacity=True)
+            claim_limit = min(batch_size, free_slots)
+
         queued_runs = await db_client.claim_queued_runs_for_processing(
             campaign_id=campaign_id,
             scheduled_before=datetime.now(UTC),
-            limit=batch_size,
+            limit=claim_limit,
         )
         if not queued_runs:
-            return 0
+            return BatchResult(processed=0)
 
         processed_run_ids: set[int] = set()
         semaphore = asyncio.Semaphore(self.SETUP_CONCURRENCY)
@@ -137,24 +201,43 @@ class CampaignCallDispatcher:
 
         tasks = [asyncio.create_task(process_one(row)) for row in queued_runs]
         try:
-            async with asyncio.timeout(self.BATCH_TIMEOUT):
-                await asyncio.gather(*tasks)
-        except TimeoutError:
-            logger.info(
-                f"Campaign {campaign_id} batch deadline reached; deferring remaining work"
-            )
+            # asyncio.wait returns at the deadline; a gather cancelled by a
+            # timeout would instead wait for every setup to finish cancelling.
+            _, pending = await asyncio.wait(tasks, timeout=self.BATCH_TIMEOUT)
+            if pending:
+                logger.info(
+                    f"Campaign {campaign_id} batch deadline reached; deferring "
+                    "remaining work"
+                )
         finally:
             # No claim can be returned while a sibling could still originate it.
             for task in tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await self._return_unprocessed_claims(
-                queued_runs,
-                processed_run_ids,
-                reason="batch_finished",
-            )
-        return len(processed_run_ids)
+            drained = await self._drain_setups(campaign_id, tasks)
+            if drained:
+                await self._return_unprocessed_claims(
+                    queued_runs,
+                    processed_run_ids,
+                    reason="batch_finished",
+                )
+        return BatchResult(processed=len(processed_run_ids))
+
+    async def _drain_setups(self, campaign_id: int, tasks: list[asyncio.Task]) -> bool:
+        """Wait for cancelled setups to stop. False if any is still running.
+
+        A setup still running past the bound may yet reach the provider, so its
+        claim must not be returned; stale-claim recovery settles it later.
+        """
+        _, pending = await asyncio.wait(tasks, timeout=self.DRAIN_TIMEOUT)
+        if not pending:
+            return True
+        logger.warning(
+            f"Campaign {campaign_id}: {len(pending)} call setups still running "
+            f"{self.DRAIN_TIMEOUT}s after the batch deadline; leaving their "
+            "claims to stale-claim recovery"
+        )
+        return False
 
     @staticmethod
     async def _await_cleanup(operation):
@@ -182,11 +265,14 @@ class CampaignCallDispatcher:
             return
 
         try:
-            returned_count = (
-                await db_client.return_processing_queued_runs_without_workflow(
-                    queued_run_ids
+            # Bounded so a slow database cannot push the batch past its job
+            # deadline; unreturned claims are recovered as stale later.
+            async with asyncio.timeout(self.CLAIM_RETURN_TIMEOUT):
+                returned_count = (
+                    await db_client.return_processing_queued_runs_without_workflow(
+                        queued_run_ids
+                    )
                 )
-            )
             logger.info(
                 f"Returned {returned_count}/{len(queued_run_ids)} claimed queued runs "
                 f"back to queued state; reason={reason}; "
@@ -195,7 +281,7 @@ class CampaignCallDispatcher:
         except Exception as revert_error:
             logger.error(
                 f"Failed to return claimed queued runs; reason={reason}; "
-                f"queued_run_ids={queued_run_ids}; error={revert_error}"
+                f"queued_run_ids={queued_run_ids}; error={revert_error!r}"
             )
 
     async def dispatch_call(
@@ -548,11 +634,7 @@ class CampaignCallDispatcher:
         # counter — the org-wide limit still applies on top, but calls from
         # other sources (WebRTC, inbound, other campaigns) don't count
         # against the campaign's cap.
-        campaign_max_concurrency = None
-        if campaign.orchestrator_metadata:
-            campaign_max_concurrency = campaign.orchestrator_metadata.get(
-                "max_concurrency"
-            )
+        campaign_max_concurrency = self._campaign_max_concurrency(campaign)
 
         try:
             return await call_concurrency.acquire_org_slot(

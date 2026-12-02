@@ -658,7 +658,9 @@ def create_stt_service(
                 "model": user_config.stt.model,
                 "eot_timeout_ms": getattr(user_config.stt, "eot_timeout_ms", 3000),
                 "eot_threshold": getattr(user_config.stt, "eot_threshold", 0.7),
-                "eager_eot_threshold": getattr(user_config.stt, "eager_eot_threshold", 0.5),
+                "eager_eot_threshold": getattr(
+                    user_config.stt, "eager_eot_threshold", 0.5
+                ),
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }
@@ -742,7 +744,9 @@ def create_stt_service(
                 "model": "flux-general-multi",
                 "eot_timeout_ms": getattr(user_config.stt, "eot_timeout_ms", 3000),
                 "eot_threshold": getattr(user_config.stt, "eot_threshold", 0.7),
-                "eager_eot_threshold": getattr(user_config.stt, "eager_eot_threshold", 0.5),
+                "eager_eot_threshold": getattr(
+                    user_config.stt, "eager_eot_threshold", 0.5
+                ),
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }

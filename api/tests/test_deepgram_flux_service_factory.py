@@ -1,14 +1,15 @@
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import pytest
 from pipecat.services.settings import NOT_GIVEN
 from pipecat.transcriptions.language import Language
-
 from pydantic import ValidationError
 
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
+    DograhSTTService,
     ServiceProviders,
 )
 from api.services.pipecat.audio_config import AudioConfig
@@ -130,7 +131,10 @@ def test_create_deepgram_flux_defaults_eot_params_when_unset():
     defaults = DeepgramSTTConfiguration.model_fields
     assert kwargs["settings"].eot_timeout_ms == defaults["eot_timeout_ms"].default
     assert kwargs["settings"].eot_threshold == defaults["eot_threshold"].default
-    assert kwargs["settings"].eager_eot_threshold == defaults["eager_eot_threshold"].default
+    assert (
+        kwargs["settings"].eager_eot_threshold
+        == defaults["eager_eot_threshold"].default
+    )
 
 
 def test_deepgram_stt_rejects_out_of_range_eot_threshold():
@@ -139,7 +143,7 @@ def test_deepgram_stt_rejects_out_of_range_eot_threshold():
             provider=ServiceProviders.DEEPGRAM,
             api_key="test-key",
             model="flux-general-en",
-            eot_threshold=0.95,
+            eot_threshold=1.01,
         )
 
 
@@ -190,7 +194,7 @@ def test_deepgram_stt_rejects_eot_timeout_ms_above_range():
             provider=ServiceProviders.DEEPGRAM,
             api_key="test-key",
             model="flux-general-en",
-            eot_timeout_ms=15000,
+            eot_timeout_ms=60001,
         )
 
 
@@ -242,3 +246,58 @@ def test_deepgram_stt_rejects_language_hints_flux_does_not_support():
             model="flux-general-multi",
             language_hints=["en", "ta"],
         )
+
+
+@pytest.mark.parametrize("config_class", [DeepgramSTTConfiguration, DograhSTTService])
+@pytest.mark.parametrize(
+    "threshold, timeout", [(0.5, 500), (0.95, 15000), (1.0, 60000)]
+)
+def test_flux_current_documented_limits(config_class, threshold, timeout):
+    config = config_class(
+        api_key="test-key", eot_threshold=threshold, eot_timeout_ms=timeout
+    )
+    assert config.eot_threshold == threshold
+    assert config.eot_timeout_ms == timeout
+
+
+@pytest.mark.parametrize("config_class", [DeepgramSTTConfiguration, DograhSTTService])
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"eot_threshold": 1.01},
+        {"eot_threshold": 0.49},
+        {"eot_timeout_ms": 499},
+        {"eot_timeout_ms": 60001},
+        {"eager_eot_threshold": 0.29},
+        {"eager_eot_threshold": 0.91, "eot_threshold": 1.0},
+        {"eager_eot_threshold": 0.8, "eot_threshold": 0.7},
+    ],
+)
+def test_flux_invalid_limits_on_both_providers(config_class, values):
+    with pytest.raises(ValidationError):
+        config_class(api_key="test-key", **values)
+
+
+@pytest.mark.parametrize(
+    "config_class, model",
+    [(DeepgramSTTConfiguration, "flux-general-en"), (DograhSTTService, "default")],
+)
+def test_saved_flux_turn_settings_reach_connection_query(config_class, model):
+    config = config_class(
+        api_key="test-key",
+        model=model,
+        language="en",
+        eot_threshold=0.95,
+        eager_eot_threshold=0.6,
+        eot_timeout_ms=15000,
+    )
+    restored = config_class.model_validate_json(config.model_dump_json())
+    service = create_stt_service(
+        SimpleNamespace(stt=restored),
+        AudioConfig(transport_in_sample_rate=16000, transport_out_sample_rate=16000),
+    )
+
+    query = parse_qs(service._build_query_string())
+    assert query["eot_threshold"] == ["0.95"]
+    assert query["eager_eot_threshold"] == ["0.6"]
+    assert query["eot_timeout_ms"] == ["15000"]

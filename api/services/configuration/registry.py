@@ -2117,10 +2117,11 @@ class FluxEOTConfigMixin(BaseModel):
     eot_threshold: float = Field(
         default=0.7,
         ge=0.5,
-        le=0.9,
+        le=1.0,
         description=(
             "Deepgram Flux end-of-turn probability threshold. Higher values "
-            "wait longer before ending a turn. Only applies to Flux models."
+            "wait longer before ending a turn; 1.0 disables confidence-based turn "
+            "endings. Only applies to Flux models."
         ),
     )
     eager_eot_threshold: float = Field(
@@ -2136,7 +2137,7 @@ class FluxEOTConfigMixin(BaseModel):
     eot_timeout_ms: int = Field(
         default=3000,
         ge=500,
-        le=10000,
+        le=60000,
         description=(
             "Deepgram Flux end-of-turn timeout backstop in milliseconds. "
             "Only applies to Flux models."

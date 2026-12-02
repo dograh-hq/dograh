@@ -172,15 +172,15 @@ def test_create_dograh_flux_uses_custom_eot_params_when_set():
     assert kwargs["settings"].eot_timeout_ms == 4000
     assert kwargs["settings"].eot_threshold == 0.8
     assert kwargs["settings"].eager_eot_threshold == 0.4
-    
-    
+
+
 def test_dograh_stt_schema_includes_eot_params():
     schema = DograhSTTService.model_json_schema()["properties"]
     assert "eot_threshold" in schema
     assert "eager_eot_threshold" in schema
     assert "eot_timeout_ms" in schema
-    
-    
+
+
 def test_create_dograh_flux_defaults_eot_params_when_unset():
     user_config = SimpleNamespace(
         stt=SimpleNamespace(
@@ -200,4 +200,7 @@ def test_create_dograh_flux_defaults_eot_params_when_unset():
     defaults = DograhSTTService.model_fields
     assert kwargs["settings"].eot_timeout_ms == defaults["eot_timeout_ms"].default
     assert kwargs["settings"].eot_threshold == defaults["eot_threshold"].default
-    assert kwargs["settings"].eager_eot_threshold == defaults["eager_eot_threshold"].default
+    assert (
+        kwargs["settings"].eager_eot_threshold
+        == defaults["eager_eot_threshold"].default
+    )

@@ -468,7 +468,7 @@ class StartCallNodeData(
     pre_call_fetch_credential_uuid: Optional[str] = spec_field(
         default=None, ui_type=PropertyType.credential_ref
     )
-    pre_call_fetch_method: Optional[str] = spec_field(
+    pre_call_fetch_method: Optional[Literal["POST", "GET"]] = spec_field(
         default=None, ui_type=PropertyType.options
     )
     pre_call_fetch_headers: Optional[list[CustomHeaderDTO]] = spec_field(default=None)

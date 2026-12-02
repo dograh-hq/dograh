@@ -283,7 +283,7 @@ def _render_string(
 
 
 # A string that is exactly one placeholder, e.g. "{{customer.age}}".
-_FULL_PLACEHOLDER = re.compile(r"^\{\{\s*([^|\s}]+)(?:\s*\|[^}]*)?\s*\}\}$")
+_FULL_PLACEHOLDER = re.compile(rf"^{TEMPLATE_VAR_PATTERN}$")
 
 
 def render_body_template(template: Any, context: Dict[str, Any]) -> Any:
@@ -306,7 +306,15 @@ def render_body_template(template: Any, context: Dict[str, Any]) -> Any:
 
     match = _FULL_PLACEHOLDER.fullmatch(template)
     if match:
-        value = get_nested_value(context, match.group(1))
+        # Same lookup as text rendering (including the `initial_context.`
+        # alias and fallbacks), so only the output type differs.
+        value = _resolve_template_value(
+            match.group(1).strip(),
+            match.group(2).strip() if match.group(2) else None,
+            match.group(3).strip() if match.group(3) else None,
+            context,
+            None,
+        )
         if value is not None and not isinstance(value, str):
             return value
     return render_template(template, context)
@@ -316,7 +324,7 @@ def render_url_template(
     url: str,
     context: Dict[str, Any],
     *,
-    allow_missing: bool = False,
+    allow_missing_in_query: bool = False,
 ) -> str:
     """Render URL placeholders with shared template semantics and URL safety.
 
@@ -324,9 +332,10 @@ def render_url_template(
     percent-encoded before substitution. Template variables may be used in the
     hostname and path, but the configured URL scheme must remain unchanged.
 
-    With ``allow_missing`` a variable without a value renders as an empty
-    string instead of raising, matching how missing variables render in
-    request bodies.
+    With ``allow_missing_in_query`` a variable without a value in the query
+    string or fragment renders as an empty string instead of raising. The
+    scheme, host and path still require every value, so a missing id can never
+    turn ``/accounts/{{id}}`` into a request to ``/accounts/``.
     """
 
     if url.count("{{") != url.count("}}"):
@@ -345,7 +354,7 @@ def render_url_template(
         value: Any,
         filter_name: Optional[str],
     ) -> str:
-        if value in (None, "") and allow_missing:
+        if value in (None, "") and lenient:
             return ""
         if value is None:
             raise ValueError(f"URL template variable '{variable_path}' has no value.")
@@ -361,12 +370,23 @@ def render_url_template(
         rendered_value = str(value).lower() if isinstance(value, bool) else str(value)
         return quote(rendered_value, safe="")
 
-    rendered_url = _render_string(
-        url,
-        context,
-        value_formatter=_format_url_value,
-        replace_escaped_newlines=False,
+    def _render(part: str) -> str:
+        return _render_string(
+            part,
+            context,
+            value_formatter=_format_url_value,
+            replace_escaped_newlines=False,
+        )
+
+    # Placeholders never contain "?" or "#", so the first one in the template
+    # marks where the query (or fragment) starts.
+    split_at = min(
+        (i for i in (url.find("?"), url.find("#")) if i != -1), default=len(url)
     )
+    lenient = False
+    rendered_url = _render(url[:split_at])
+    lenient = allow_missing_in_query
+    rendered_url += _render(url[split_at:])
 
     if "{{" in rendered_url or "}}" in rendered_url:
         raise ValueError("Malformed URL template: invalid placeholder syntax.")

@@ -980,9 +980,14 @@ export interface components {
             node_types: components["schemas"]["NodeSpec"][];
             /**
              * Platform Variables
-             * @description Template variables Dograh fills in itself (for example `caller_number` or `workflow_run_id`), so a workflow never needs a value for them.
+             * @description Template variables Dograh sets in every run, test calls included (for example `workflow_run_id`), so a workflow never needs a value for them.
              */
             platform_variables?: string[];
+            /**
+             * Pre Call Fetch Variables
+             * @description Template variables Dograh fills in when rendering the Start-node pre-call fetch request (`pre_call_fetch_*` fields).
+             */
+            pre_call_fetch_variables?: string[];
         };
         /**
          * NumberInputOptions

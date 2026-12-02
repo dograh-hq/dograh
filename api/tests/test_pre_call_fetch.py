@@ -2,14 +2,15 @@ import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from api.routes.node_types import list_node_types
 from api.services.pipecat import pre_call_fetch as service
 from api.services.pipecat.pre_call_fetch import _extract_initial_context
 from api.services.workflow.dto import CustomHeaderDTO, StartCallNodeData
 from api.services.workflow.template_variables import (
-    PLATFORM_TEMPLATE_VARIABLES,
     PRE_CALL_FETCH_VARIABLES,
+    RUN_CONTEXT_VARIABLES,
 )
 from api.utils.template_renderer import render_url_template
 
@@ -102,7 +103,7 @@ async def test_get_renders_url_query_and_sends_no_body(monkeypatch):
             "https://hook.example/bot/slot?id_zona={{id_zona}}"
             "&id_campagna={{id_campagna}}&missing={{not_in_row}}"
         ),
-        method="get",
+        method="GET",
         body_template={"ignored": "{{id_zona}}"},
         credential_uuid=None,
         call_context_vars=CAMPAIGN_ROW_CONTEXT,
@@ -180,31 +181,164 @@ async def test_url_that_cannot_render_skips_the_request(monkeypatch):
     assert result.outcome == "unavailable"
 
 
-def test_url_template_allow_missing_renders_empty_values():
-    url = "https://hook.example/slot?zone={{zone}}&campaign={{campaign}}"
+def test_url_template_allows_missing_values_only_in_the_query():
+    url = "https://hook.example/slot?zone={{zone}}&campaign={{campaign}}#{{tab}}"
 
     with pytest.raises(ValueError):
         render_url_template(url, {"campaign": ""})
     assert (
-        render_url_template(url, {"campaign": ""}, allow_missing=True)
-        == "https://hook.example/slot?zone=&campaign="
+        render_url_template(url, {"campaign": ""}, allow_missing_in_query=True)
+        == "https://hook.example/slot?zone=&campaign=#"
     )
-
-
-def test_render_context_adds_exactly_the_declared_pre_call_variables():
-    context = service._render_context({"id_zona": "Z"}, 7, 51)
-
-    assert set(context) - {"id_zona"} == PRE_CALL_FETCH_VARIABLES
+    # A missing path value never collapses the path to another endpoint.
+    with pytest.raises(ValueError):
+        render_url_template(
+            "https://hook.example/accounts/{{id}}?x={{x}}",
+            {},
+            allow_missing_in_query=True,
+        )
 
 
 @pytest.mark.asyncio
-async def test_node_types_serve_platform_variables():
+async def test_missing_path_variable_skips_the_request(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    result = await service.execute_pre_call_fetch_result(
+        url="https://hook.example/accounts/{{account_id}}",
+        credential_uuid=None,
+        call_context_vars={},
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    assert requests == []
+    assert result.outcome == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_body_that_cannot_render_skips_the_request(monkeypatch):
+    """A template error must not escape the fetch and block the call."""
+    requests = _capture_requests(monkeypatch)
+    result = await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        body_template={"when": "{{current_weekday}} {{current_time_Not/AZone}}"},
+        credential_uuid=None,
+        call_context_vars={},
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    assert requests == []
+    assert result.outcome == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_unsupported_method_skips_the_request(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    result = await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        method="DELETE",
+        credential_uuid=None,
+        call_context_vars={},
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    assert requests == []
+    assert result.outcome == "unavailable"
+
+
+def test_start_node_rejects_unsupported_methods():
+    with pytest.raises(ValidationError):
+        StartCallNodeData(name="Start", prompt="Hi", pre_call_fetch_method="PUT")
+
+
+@pytest.mark.asyncio
+async def test_protected_headers_win_regardless_of_case(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+
+    async def credential(uuid, organization_id):
+        return object()
+
+    monkeypatch.setattr(service.db_client, "get_credential_by_uuid", credential)
+    monkeypatch.setattr(
+        service, "build_auth_header", lambda c: {"Authorization": "Bearer real"}
+    )
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        custom_headers=[
+            {"key": "authorization", "value": "Bearer custom"},
+            {"key": "idempotency-key", "value": "client-chosen"},
+        ],
+        credential_uuid="cred-uuid",
+        call_context_vars={},
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    sent = requests[0].headers
+    assert sent.get_list("authorization") == ["Bearer real"]
+    assert sent.get_list("idempotency-key") == ["dograh-pre-call-51"]
+
+
+@pytest.mark.asyncio
+async def test_prefixed_placeholders_keep_their_types(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        body_template={
+            "campaign": "{{initial_context.id_campagna}}",
+            "flags": "{{initial_context.flags}}",
+            "zone": "{{initial_context.id_zona}}",
+        },
+        credential_uuid=None,
+        call_context_vars=CAMPAIGN_ROW_CONTEXT,
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    assert json.loads(requests[0].content) == {
+        "campaign": 77,
+        "flags": {"vip": True},
+        "zone": "Z 12",
+    }
+
+
+@pytest.mark.asyncio
+async def test_default_body_omits_the_run_id_when_there_is_none(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        credential_uuid=None,
+        call_context_vars=CAMPAIGN_ROW_CONTEXT,
+        workflow_id=7,
+        organization_id=1,
+    )
+
+    request = requests[0]
+    assert "workflow_run_id" not in json.loads(request.content)["call_inbound"]
+    assert "Idempotency-Key" not in request.headers
+
+
+def test_render_context_adds_only_declared_pre_call_variables():
+    context = service._render_context({"id_zona": "Z"}, 7, 51)
+
+    assert set(context) - {"id_zona"} <= PRE_CALL_FETCH_VARIABLES
+
+
+@pytest.mark.asyncio
+async def test_node_types_serve_scoped_platform_variables():
     response = await list_node_types(_user=None)
 
-    assert set(response.platform_variables) == PLATFORM_TEMPLATE_VARIABLES
-    assert {"agent_id", "workflow_run_id", "caller_number"} <= set(
-        response.platform_variables
-    )
+    assert set(response.platform_variables) == RUN_CONTEXT_VARIABLES
+    assert set(response.pre_call_fetch_variables) == PRE_CALL_FETCH_VARIABLES
+    # Browser test calls have no phone numbers, so prompts using them must
+    # still be flagged; only the pre-call request fills them.
+    assert "caller_number" not in response.platform_variables
 
 
 def test_start_node_defaults_keep_legacy_request_shape():

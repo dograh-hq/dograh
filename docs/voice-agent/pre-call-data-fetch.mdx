@@ -61,7 +61,7 @@ The endpoint URL, custom header values, and request body are rendered for each c
 - Any key in the call's [initial context](/core-concepts/context-and-variables#initial_context), such as `caller_number`, `called_number`, context passed through an API trigger, or the columns of the contact's row in a campaign CSV. `{{initial_context.key}}` works too.
 - `{{agent_id}}` (the workflow ID) and `{{workflow_run_id}}`.
 
-A variable that has no value renders as an empty string. In the URL, values are URL-encoded. In the body, a value that is exactly one placeholder keeps its type, so `"{{workflow_run_id}}"` is sent as a number and an object stays an object.
+A variable that has no value renders as an empty string in the body, header values, and URL query string. In the URL path or host, a missing value skips the request instead, so the call continues without fetched data rather than calling a different endpoint. Values in the URL are URL-encoded. In the body, a value that is exactly one placeholder keeps its type, so `"{{workflow_run_id}}"` is sent as a number and an object stays an object.
 
 For example, for a campaign CSV with `id_zona` and `id_campagna` columns, a GET request could use:
 

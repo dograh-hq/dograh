@@ -21,7 +21,10 @@ from api.services.workflow.node_specs import (
     all_specs,
     get_spec,
 )
-from api.services.workflow.template_variables import PLATFORM_TEMPLATE_VARIABLES
+from api.services.workflow.template_variables import (
+    PRE_CALL_FETCH_VARIABLES,
+    RUN_CONTEXT_VARIABLES,
+)
 
 router = APIRouter(prefix="/node-types")
 
@@ -32,9 +35,16 @@ class NodeTypesResponse(BaseModel):
     platform_variables: list[str] = Field(
         default_factory=list,
         description=(
-            "Template variables Dograh fills in itself (for example "
-            "`caller_number` or `workflow_run_id`), so a workflow never needs "
-            "a value for them."
+            "Template variables Dograh sets in every run, test calls included "
+            "(for example `workflow_run_id`), so a workflow never needs a "
+            "value for them."
+        ),
+    )
+    pre_call_fetch_variables: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Template variables Dograh fills in when rendering the Start-node "
+            "pre-call fetch request (`pre_call_fetch_*` fields)."
         ),
     )
 
@@ -58,7 +68,8 @@ async def list_node_types(
     return NodeTypesResponse(
         spec_version=SPEC_VERSION,
         node_types=all_specs(),
-        platform_variables=sorted(PLATFORM_TEMPLATE_VARIABLES),
+        platform_variables=sorted(RUN_CONTEXT_VARIABLES),
+        pre_call_fetch_variables=sorted(PRE_CALL_FETCH_VARIABLES),
     )
 
 

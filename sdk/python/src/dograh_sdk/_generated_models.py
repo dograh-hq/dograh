@@ -1303,7 +1303,13 @@ class NodeTypesResponse(BaseModel):
         list[str] | None, Field(title='Platform Variables')
     ] = None
     """
-    Template variables Dograh fills in itself (for example `caller_number` or `workflow_run_id`), so a workflow never needs a value for them.
+    Template variables Dograh sets in every run, test calls included (for example `workflow_run_id`), so a workflow never needs a value for them.
+    """
+    pre_call_fetch_variables: Annotated[
+        list[str] | None, Field(title='Pre Call Fetch Variables')
+    ] = None
+    """
+    Template variables Dograh fills in when rendering the Start-node pre-call fetch request (`pre_call_fetch_*` fields).
     """
 
 

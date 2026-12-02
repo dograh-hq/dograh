@@ -68,7 +68,8 @@ def test_runtime_supplied_variables_are_not_asked_of_source_data():
     file never needs columns for them."""
     required = extract_template_variables(
         "Hi {{customer_name}}, calling {{called_number}} from {{caller_number}} "
-        "for campaign {{campaign_id}} via {{provider}} ({{source_uuid}})"
+        "for campaign {{campaign_id}} via {{provider}} ({{source_uuid}}), "
+        "run {{workflow_run_id}}"
     )
 
     assert required == {"customer_name"}

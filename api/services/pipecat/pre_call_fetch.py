@@ -93,6 +93,58 @@ def _render_context(
     }
 
 
+def _default_body(workflow_run_id: Optional[int]) -> Dict[str, Any]:
+    """The default payload; it has no ``workflow_run_id`` when the run has none."""
+    if workflow_run_id is not None:
+        return DEFAULT_PRE_CALL_FETCH_BODY
+    call_inbound = {
+        key: value
+        for key, value in DEFAULT_PRE_CALL_FETCH_BODY["call_inbound"].items()
+        if key != "workflow_run_id"
+    }
+    return {**DEFAULT_PRE_CALL_FETCH_BODY, "call_inbound": call_inbound}
+
+
+def _build_request(
+    *,
+    url: str,
+    method: Optional[str],
+    custom_headers: Optional[Iterable[Any]],
+    body_template: Optional[dict],
+    render_context: Dict[str, Any],
+    workflow_run_id: Optional[int],
+) -> tuple[str, str, Optional[Any], httpx.Headers]:
+    """Render the request from the node's templates.
+
+    Raises ``ValueError`` (or the renderer's own error) when the configuration
+    cannot produce a request, such as an unsupported method or a URL whose path
+    or host is missing a value.
+    """
+    http_method = method or "POST"
+    if http_method not in ("GET", "POST"):
+        raise ValueError(f"Unsupported pre-call fetch method {http_method!r}")
+
+    request_url = render_url_template(url, render_context, allow_missing_in_query=True)
+
+    payload = None
+    if http_method == "POST":
+        payload = render_body_template(
+            body_template
+            if body_template is not None
+            else _default_body(workflow_run_id),
+            render_context,
+        )
+
+    # Header names are case-insensitive: httpx.Headers makes a later
+    # "Authorization" replace a custom "authorization" instead of sending both.
+    headers = httpx.Headers()
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    for key, value in _header_pairs(custom_headers):
+        headers[key] = str(render_template(value, render_context))
+    return http_method, request_url, payload, headers
+
+
 def _header_pairs(custom_headers: Optional[Iterable[Any]]) -> list[tuple[str, str]]:
     pairs = []
     for header in custom_headers or []:
@@ -140,29 +192,40 @@ async def execute_pre_call_fetch_result(
 
     The URL, custom header values and JSON body are templates rendered against
     the call's initial context plus ``agent_id`` and ``workflow_run_id``.
-    Missing variables render as empty strings. A node without a custom body
-    sends :data:`DEFAULT_PRE_CALL_FETCH_BODY`; GET requests send no body.
-    The response JSON is returned as a dict to be merged into initial_context.
+    Missing variables render as empty strings in the body, header values and
+    the URL query; a missing value in the URL path or host skips the fetch. A
+    node without a custom body sends :data:`DEFAULT_PRE_CALL_FETCH_BODY`; GET
+    requests send no body. The response JSON is returned as a dict to be merged
+    into initial_context.
 
     Returns:
         Context and the raw model-override envelope on success, an unavailable
-        outcome on network failure or an invalid URL template.
+        outcome on network failure or a configuration that cannot render.
     """
-    http_method = (method or "POST").upper()
-    if http_method not in ("GET", "POST"):
-        http_method = "POST"
     render_context = _render_context(call_context_vars, workflow_id, workflow_run_id)
 
+    # A configuration problem must not block the call: log it and continue
+    # without fetched data, as for any other fetch failure.
     try:
-        request_url = render_url_template(url, render_context, allow_missing=True)
-    except ValueError as e:
+        http_method, request_url, payload, headers = _build_request(
+            url=url,
+            method=method,
+            custom_headers=custom_headers,
+            body_template=body_template,
+            render_context=render_context,
+            workflow_run_id=workflow_run_id,
+        )
+    except Exception as e:
         log_failure(
             DograhFailure(
                 source=ErrorSource.INTEGRATION,
                 type=ErrorType.CONFIG_ERROR,
-                code="pre-call-fetch-invalid-url",
-                internal_message=f"Pre-call fetch URL template is invalid: {e}",
-                external_message="The pre-call fetch endpoint URL is invalid.",
+                code="pre-call-fetch-invalid-request",
+                internal_message=f"Pre-call fetch request could not be built: {e}",
+                external_message=(
+                    "The pre-call fetch request could not be built from its "
+                    "configuration."
+                ),
                 provider="pre-call-fetch",
                 error_owner="user",
                 retryable=False,
@@ -172,21 +235,8 @@ async def execute_pre_call_fetch_result(
         )
         return PreCallFetchResult()
 
-    payload = None
-    if http_method == "POST":
-        payload = render_body_template(
-            body_template if body_template is not None else DEFAULT_PRE_CALL_FETCH_BODY,
-            render_context,
-        )
-
-    # Configured headers first; the credential and the idempotency key are
-    # applied after them so a custom header cannot replace either.
-    headers: Dict[str, str] = {}
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-    for key, value in _header_pairs(custom_headers):
-        headers[key] = str(render_template(value, render_context))
-
+    # The credential and the idempotency key are applied after the custom
+    # headers so a custom header cannot replace either.
     if credential_uuid:
         try:
             credential = await db_client.get_credential_by_uuid(

@@ -1,9 +1,10 @@
 """Common filter utilities for database queries."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import Float, Text, and_, cast, func
+from sqlalchemy import Float, Numeric, Text, and_, case, cast, func
 from sqlalchemy.dialects.postgresql import JSONB
 
 from api.db.models import WorkflowRunModel
@@ -46,7 +47,7 @@ ATTRIBUTE_FIELD_MAPPING = {
     "dispositionCode": "gathered_context.mapped_call_disposition",
     "duration": "usage_info.call_duration_seconds",
     "status": "is_completed",
-    "tokenUsage": "cost_info.total_cost_usd",
+    "tokenUsage": "cost_info.dograh_token_usage",
     "runId": "id",
     "workflowId": "workflow_id",
     "campaignId": "campaign_id",
@@ -70,7 +71,7 @@ def apply_workflow_run_filters(
     - dispositionCode: Filter by gathered_context.mapped_call_disposition
     - duration: Filter by usage_info.call_duration_seconds range
     - status: Filter by is_completed status
-    - tokenUsage: Filter by cost_info.total_cost_usd range
+    - tokenUsage: Filter by stored Dograh token usage or its legacy USD equivalent
     - runId: Filter by workflow run ID (exact match)
     - workflowId: Filter by workflow ID (exact match)
     - callTags: Filter by gathered_context.call_tags (array of strings)
@@ -241,15 +242,26 @@ def apply_workflow_run_filters(
                     if max_val is not None:
                         filter_conditions.append(cast(duration_text, Float) <= max_val)
 
-                elif field == "cost_info.total_cost_usd":
-                    # Use ->> operator for compatibility with all PostgreSQL versions
-                    cost_text = cast(WorkflowRunModel.cost_info, JSONB).op("->>")(
-                        "total_cost_usd"
+                elif field == "cost_info.dograh_token_usage":
+                    cost_info = cast(WorkflowRunModel.cost_info, JSONB)
+                    explicit_tokens = cast(
+                        cost_info.op("->>")("dograh_token_usage"), Numeric
+                    )
+                    # Keep the legacy conversion in sync with format_public_cost_info.
+                    legacy_tokens = func.round(
+                        cast(cost_info.op("->>")("total_cost_usd"), Numeric) * 100, 2
+                    )
+                    token_usage = case(
+                        (
+                            cost_info.has_key("dograh_token_usage"),
+                            func.coalesce(explicit_tokens, 0),
+                        ),
+                        else_=legacy_tokens,
                     )
                     if min_val is not None:
-                        filter_conditions.append(cast(cost_text, Float) >= min_val)
+                        filter_conditions.append(token_usage >= Decimal(str(min_val)))
                     if max_val is not None:
-                        filter_conditions.append(cast(cost_text, Float) <= max_val)
+                        filter_conditions.append(token_usage <= Decimal(str(max_val)))
 
     if filter_conditions:
         base_query = base_query.where(and_(*filter_conditions))

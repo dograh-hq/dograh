@@ -226,9 +226,10 @@ export default function EditCampaignPage() {
         try {
             const accessToken = await getAccessToken();
 
+            const parsedMaxRetries = Number.parseInt(maxRetries, 10);
             const retryConfig = {
                 enabled: retryEnabled,
-                max_retries: parseInt(maxRetries) || 2,
+                max_retries: Number.isNaN(parsedMaxRetries) ? 2 : parsedMaxRetries,
                 retry_delay_seconds: parseInt(retryDelaySeconds) || 120,
                 retry_on_busy: retryOnBusy,
                 retry_on_no_answer: retryOnNoAnswer,

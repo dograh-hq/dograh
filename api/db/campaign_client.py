@@ -872,6 +872,35 @@ class CampaignClient(BaseDBClient):
             await session.refresh(campaign)
         return campaign
 
+    async def finish_campaign_source_sync(
+        self, campaign_id: int, organization_id: int, rows_synced: int
+    ) -> str:
+        """Record successful source sync without overriding an accepted pause."""
+        async with self.async_session() as session:
+            campaign = await session.scalar(
+                select(CampaignModel)
+                .where(
+                    CampaignModel.id == campaign_id,
+                    CampaignModel.organization_id == organization_id,
+                )
+                .with_for_update()
+            )
+            if campaign is None:
+                raise ValueError(f"Campaign {campaign_id} not found")
+
+            now = datetime.now(UTC)
+            campaign.source_sync_status = "completed"
+            campaign.source_last_synced_at = now
+            campaign.updated_at = now
+            if campaign.state in {"syncing", "running"}:
+                campaign.state = "running" if rows_synced else "completed"
+                if not rows_synced:
+                    campaign.completed_at = now
+
+            state = campaign.state
+            await session.commit()
+            return state
+
     async def update_campaign_settings(
         self,
         campaign_id: int,

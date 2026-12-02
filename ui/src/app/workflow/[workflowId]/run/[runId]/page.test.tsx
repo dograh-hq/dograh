@@ -84,6 +84,23 @@ it.each(['server error', 'rejected request'])('lets a user retry a %s loading a 
     expect(mocks.getRun).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+    '<html><body>Proxy upstream failed</body></html>',
+    'Proxy upstream failed',
+])('keeps an unstructured proxy error out of the alert: %s', async (body) => {
+    mocks.getRun.mockResolvedValueOnce({
+        error: body,
+        response: new Response(body, { status: 502 }),
+    });
+    render(<WorkflowRunPage />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Could not load run details');
+    fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+    await screen.findByText('Run Metrics');
+    expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('shows the API validation message and still offers a retry', async () => {
     mocks.params.runId = 'invalid';
     const message = 'Input should be a valid integer, unable to parse string as an integer';

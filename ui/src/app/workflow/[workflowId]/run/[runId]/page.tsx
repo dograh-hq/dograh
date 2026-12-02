@@ -775,9 +775,12 @@ export default function WorkflowRunPage() {
 
                 if (controller.signal.aborted) return;
                 if (runResponse.error || !runResponse.data) {
+                    const detail = runResponse.error !== null && typeof runResponse.error === 'object'
+                        ? detailFromError(runResponse.error, '')
+                        : undefined;
                     setLoadError(runResponse.response?.status === 404
                         ? { kind: 'not-found' }
-                        : { kind: 'request-failed', detail: detailFromError(runResponse.error, '') });
+                        : { kind: 'request-failed', detail });
                     return;
                 }
 
@@ -1037,7 +1040,7 @@ export default function WorkflowRunPage() {
                             {loadError ? loadErrorTitles[loadError.kind] : 'Run Details Unavailable'}
                         </CardTitle>
                         {loadError?.detail && (
-                            <p className="text-sm text-muted-foreground">{loadError.detail}</p>
+                            <p className="whitespace-pre-line text-sm text-muted-foreground">{loadError.detail}</p>
                         )}
                         {!loadError && (
                             <p className="text-sm text-muted-foreground">

@@ -46,8 +46,8 @@ beforeEach(() => {
   mocks.auth.isAuthenticated = true;
   mocks.auth.loading = false;
   mocks.report.mockReset();
-  mocks.preferences.mockResolvedValue({ data: {} });
-  mocks.workflows.mockResolvedValue({ data: [] });
+  mocks.preferences.mockReset().mockResolvedValue({ data: {} });
+  mocks.workflows.mockReset().mockResolvedValue({ data: [] });
 });
 
 it('keeps the selected date report when an older request finishes later', async () => {
@@ -116,4 +116,23 @@ it('shows loading only until unauthenticated startup finishes', () => {
   rerender(<ReportsPage />);
   expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
   expect(mocks.report).not.toHaveBeenCalled();
+});
+
+it('waits for auth readiness before loading preferences, workflows, or reports', async () => {
+  mocks.auth.loading = true;
+  mocks.report.mockResolvedValue(reportWithRuns(47));
+  const { container, rerender } = render(<ReportsPage />);
+  await act(async () => {});
+
+  expect(mocks.preferences).not.toHaveBeenCalled();
+  expect(mocks.workflows).not.toHaveBeenCalled();
+  expect(mocks.report).not.toHaveBeenCalled();
+  expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+
+  mocks.auth.loading = false;
+  rerender(<ReportsPage />);
+  expect(await screen.findByText('47')).toBeTruthy();
+  expect(mocks.preferences).toHaveBeenCalledTimes(1);
+  expect(mocks.workflows).toHaveBeenCalledTimes(1);
+  expect(mocks.report).toHaveBeenCalledTimes(1);
 });

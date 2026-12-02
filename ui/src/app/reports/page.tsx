@@ -85,7 +85,7 @@ export default function ReportsPage() {
   // Fetch workflows on mount
   useEffect(() => {
     const fetchWorkflows = async () => {
-      if (!auth.isAuthenticated) return;
+      if (auth.loading || !auth.isAuthenticated) return;
 
       try {
         const response = await getWorkflowOptionsApiV1OrganizationsReportsWorkflowsGet({
@@ -98,10 +98,10 @@ export default function ReportsPage() {
       }
     };
     fetchWorkflows();
-  }, [auth.isAuthenticated]);
+  }, [auth.isAuthenticated, auth.loading]);
 
   useEffect(() => {
-    if (!auth.isAuthenticated) {
+    if (auth.loading || !auth.isAuthenticated) {
       setCalendar(null);
       return;
     }
@@ -125,13 +125,13 @@ export default function ReportsPage() {
     };
     fetchPreferences();
     return () => controller.abort();
-  }, [auth.isAuthenticated]);
+  }, [auth.isAuthenticated, auth.loading]);
 
   // Fetch report data when date or workflow changes
   useEffect(() => {
     setError(null);
     setReport(null);
-    if (!auth.isAuthenticated) {
+    if (auth.loading || !auth.isAuthenticated) {
       setLoading(auth.loading);
       return;
     }

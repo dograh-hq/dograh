@@ -132,3 +132,23 @@ async def test_cancel_during_completion_publish_sends_no_second_event():
         with pytest.raises(asyncio.CancelledError):
             await process_campaign_batch({}, 48)
         assert get_pub.return_value.publish_batch_completed.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_getting_the_publisher_still_reports_the_batch():
+    """Nothing was published yet, so the orchestrator must still hear about it."""
+    with (
+        patch("api.tasks.campaign_tasks.campaign_call_dispatcher") as dispatcher,
+        patch("api.tasks.campaign_tasks.db_client"),
+        patch("api.tasks.campaign_tasks.get_campaign_event_publisher") as get_pub,
+    ):
+        dispatcher.process_batch_result = AsyncMock(
+            return_value=BatchResult(processed=3)
+        )
+        publisher = AsyncMock()
+        get_pub.side_effect = [asyncio.CancelledError(), publisher]
+        with pytest.raises(asyncio.CancelledError):
+            await process_campaign_batch({}, 48)
+        publisher.publish_batch_completed.assert_awaited_once()
+        kwargs = publisher.publish_batch_completed.await_args.kwargs
+        assert kwargs["metadata"] == {"interrupted": True}

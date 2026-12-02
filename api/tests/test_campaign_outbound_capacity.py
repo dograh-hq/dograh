@@ -887,3 +887,67 @@ async def test_call_ending_while_a_batch_waits_triggers_one_recheck():
         )
         assert 48 not in orchestrator._capacity_rechecks
         assert enqueue.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_recheck_meeting_another_batch_hands_the_call_end_back():
+    """A recheck that finds a batch already running must not lose the call
+    end: if that batch also finds no capacity, it rechecks again. A call end
+    seen while a recheck is pending is kept for the batch that recheck starts."""
+    from api.services.campaign.campaign_event_protocol import (
+        BatchCompletedEvent,
+        CallCompletedEvent,
+    )
+    from api.services.campaign.campaign_orchestrator import CampaignOrchestrator
+
+    orchestrator = CampaignOrchestrator(MagicMock())
+    campaign = SimpleNamespace(
+        id=48, organization_id=206, state="running", orchestrator_metadata={}
+    )
+    waiting = BatchCompletedEvent(
+        campaign_id=48, metadata={"waiting_for_capacity": True}
+    )
+    with (
+        patch("api.services.campaign.campaign_orchestrator.db_client") as db,
+        patch(
+            "api.services.campaign.campaign_orchestrator.enqueue_job", AsyncMock()
+        ) as enqueue,
+        patch("api.services.campaign.campaign_orchestrator.circuit_breaker") as breaker,
+        patch.object(orchestrator, "_complete_campaign", AsyncMock()),
+        patch.object(CampaignOrchestrator, "CAPACITY_RECHECK_DELAY_SECONDS", 0.05),
+    ):
+        db.get_campaign_by_id = AsyncMock(return_value=campaign)
+        db.has_dispatchable_campaign_runs = AsyncMock(return_value=True)
+        db.update_campaign = AsyncMock()
+        breaker.is_circuit_open = AsyncMock(return_value=(False, None))
+
+        await orchestrator._schedule_next_batch(48)
+        await orchestrator._handle_event(
+            CallCompletedEvent(campaign_id=48, workflow_run_id=1)
+        )
+        await orchestrator._handle_event(waiting)
+        first = orchestrator._capacity_rechecks[48]
+        assert 48 not in orchestrator._calls_ended
+
+        # Another call ends while the recheck is pending; it starts a batch
+        # and is remembered, since no second recheck can be armed yet.
+        await orchestrator._handle_event(
+            CallCompletedEvent(campaign_id=48, workflow_run_id=2)
+        )
+        assert enqueue.await_count == 2
+        assert 48 in orchestrator._calls_ended
+        await orchestrator._handle_event(waiting)
+        assert orchestrator._capacity_rechecks[48] is first
+        assert 48 in orchestrator._calls_ended
+
+        # Another batch is running when the recheck fires: it steps aside.
+        orchestrator._batch_in_progress[48] = datetime.now()
+        orchestrator._calls_ended.discard(48)
+        await asyncio.wait_for(first, 1)
+        assert enqueue.await_count == 2
+        assert 48 in orchestrator._calls_ended
+
+        # That batch finds no capacity either, so it arms a fresh recheck.
+        await orchestrator._handle_event(waiting)
+        await asyncio.wait_for(orchestrator._capacity_rechecks[48], 1)
+        assert enqueue.await_count == 3

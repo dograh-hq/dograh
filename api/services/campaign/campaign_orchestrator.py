@@ -159,9 +159,12 @@ class CampaignOrchestrator:
                     f"campaign_id: {campaign_id} - Waiting for call capacity "
                     "before the next batch"
                 )
-                if campaign_id in self._calls_ended:
+                # Keep the call end while an earlier recheck is still pending,
+                # so the batch that recheck starts can arm the next one.
+                if campaign_id in self._calls_ended and self._recheck_capacity_later(
+                    campaign_id
+                ):
                     self._calls_ended.discard(campaign_id)
-                    self._recheck_capacity_later(campaign_id)
                 await self._complete_campaign(campaign)
                 return
 
@@ -395,15 +398,23 @@ class CampaignOrchestrator:
             # lock would discard completion events for batches finishing in <5s.
             self._processing_locks.pop(campaign_id, None)
 
-    def _recheck_capacity_later(self, campaign_id: int) -> None:
-        """Schedule one delayed batch attempt, unless one is already pending."""
+    def _recheck_capacity_later(self, campaign_id: int) -> bool:
+        """Schedule one delayed batch attempt; False if one is already pending."""
         existing = self._capacity_rechecks.get(campaign_id)
         if existing is not None and not existing.done():
-            return
+            return False
 
         async def recheck():
             await asyncio.sleep(self.CAPACITY_RECHECK_DELAY_SECONDS)
             try:
+                if (
+                    campaign_id in self._batch_in_progress
+                    or campaign_id in self._processing_locks
+                ):
+                    # Another batch is already on its way. Hand the call end
+                    # back so that batch, if it too finds no capacity, rechecks.
+                    self._calls_ended.add(campaign_id)
+                    return
                 await self._schedule_next_batch(campaign_id)
             except Exception as e:
                 logger.error(
@@ -414,6 +425,7 @@ class CampaignOrchestrator:
                     del self._capacity_rechecks[campaign_id]
 
         self._capacity_rechecks[campaign_id] = asyncio.create_task(recheck())
+        return True
 
     def _clear_campaign_state(self, campaign_id: int):
         """Clear all in-memory state for a campaign."""

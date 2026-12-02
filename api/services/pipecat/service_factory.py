@@ -119,7 +119,13 @@ from pipecat.services.openai.stt import (
     OpenAISTTService,
     OpenAISTTSettings,
 )
-from pipecat.services.openai.tts import OpenAITTSService, OpenAITTSSettings
+from pipecat.services.openai.tts import (
+    VALID_VOICES as OPENAI_TTS_VALID_VOICES,
+)
+from pipecat.services.openai.tts import (
+    OpenAITTSService,
+    OpenAITTSSettings,
+)
 from pipecat.services.openrouter.llm import (
     OpenRouterLLMService as BaseOpenRouterLLMService,
 )
@@ -566,7 +572,9 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
             return {"language": Language.EN}
     if provider == ServiceProviders.ELEVENLABS:
         return {"language": _resolve_elevenlabs_stt_language(language)}
-    return {}  # OpenAI currently exposes no per-agent settings besides model.
+    if provider == ServiceProviders.OPENAI:
+        return {"language": language or "en"}
+    return {}
 
 
 def get_stt_settings_update(
@@ -699,7 +707,10 @@ def create_stt_service(
             kwargs["base_url"] = base_url
         return OpenAISTTService(
             api_key=user_config.stt.api_key,
-            settings=OpenAISTTSettings(model=user_config.stt.model),
+            settings=OpenAISTTSettings(
+                model=user_config.stt.model,
+                **configurable_settings,
+            ),
             should_interrupt=False,  # Let UserAggregator own interruption confirmation.
             **kwargs,
         )
@@ -957,10 +968,17 @@ def create_tts_service(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
+        voice = getattr(user_config.tts, "voice", None) or "alloy"
+        if voice not in OPENAI_TTS_VALID_VOICES:
+            # Pipecat rejects any other name, which would leave the call silent.
+            logger.warning(
+                f"OpenAI TTS voice {voice!r} is not supported, using 'alloy'"
+            )
+            voice = "alloy"
         return OpenAITTSService(
             api_key=user_config.tts.api_key,
             sample_rate=OPENAI_SAMPLE_RATE,
-            settings=OpenAITTSSettings(model=user_config.tts.model),
+            settings=OpenAITTSSettings(model=user_config.tts.model, voice=voice),
             skip_text_types=["recording_router", "recording"],
             silence_time_s=1.0,
             **kwargs,

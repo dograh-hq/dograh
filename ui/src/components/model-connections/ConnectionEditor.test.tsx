@@ -40,7 +40,7 @@ describe("provider connection credentials", () => {
     it("preserves configured credentials without round-tripping masked or empty values", async () => {
         editor();
         expect(screen.getByText("Configured")).toBeDefined();
-        expect(screen.queryByLabelText("API key")).toBeNull();
+        expect(screen.queryByLabelText("Service Key")).toBeNull();
         fireEvent.change(screen.getByLabelText("Connection name"), { target: { value: "Dograh renamed" } });
         fireEvent.click(screen.getByRole("button", { name: "Save Connection" }));
         await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledOnce());
@@ -50,7 +50,7 @@ describe("provider connection credentials", () => {
     it("sends only explicitly replaced credentials", async () => {
         editor();
         fireEvent.click(screen.getByRole("button", { name: "Replace" }));
-        fireEvent.change(screen.getByLabelText("API key"), { target: { value: "new-secret" } });
+        fireEvent.change(screen.getByLabelText("Service Key"), { target: { value: "new-secret" } });
         fireEvent.click(screen.getByRole("button", { name: "Save Connection" }));
         await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledOnce());
         expect(vi.mocked(updateProviderConnection).mock.calls[0][0]?.body?.credentials).toEqual({ api_key: "new-secret" });
@@ -59,24 +59,24 @@ describe("provider connection credentials", () => {
     it("discarding a replacement omits the credential update", async () => {
         editor();
         fireEvent.click(screen.getByRole("button", { name: "Replace" }));
-        fireEvent.change(screen.getByLabelText("API key"), { target: { value: "discarded" } });
+        fireEvent.change(screen.getByLabelText("Service Key"), { target: { value: "discarded" } });
         fireEvent.click(screen.getByRole("button", { name: "Keep existing credential" }));
         fireEvent.click(screen.getByRole("button", { name: "Save Connection" }));
         await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledOnce());
         expect(vi.mocked(updateProviderConnection).mock.calls[0][0]?.body?.credentials).toEqual({});
     });
 
-    it("adds and removes individual API key inputs and saves a credential pool", async () => {
+    it("adds and removes individual service key inputs and saves a credential pool", async () => {
         editor();
         fireEvent.click(screen.getByRole("button", { name: "Replace" }));
-        fireEvent.change(screen.getByLabelText("API key"), { target: { value: "first-secret" } });
-        fireEvent.click(screen.getByRole("button", { name: "Add API Key" }));
-        fireEvent.change(screen.getByLabelText("API key 2"), { target: { value: "second-secret" } });
-        fireEvent.click(screen.getByRole("button", { name: "Add API Key" }));
-        fireEvent.change(screen.getByLabelText("API key 3"), { target: { value: "remove-this" } });
-        fireEvent.click(screen.getByRole("button", { name: "Remove API key 3" }));
+        fireEvent.change(screen.getByLabelText("Service Key"), { target: { value: "first-secret" } });
+        fireEvent.click(screen.getByRole("button", { name: "Add Service Key" }));
+        fireEvent.change(screen.getByLabelText("Service Key 2"), { target: { value: "second-secret" } });
+        fireEvent.click(screen.getByRole("button", { name: "Add Service Key" }));
+        fireEvent.change(screen.getByLabelText("Service Key 3"), { target: { value: "remove-this" } });
+        fireEvent.click(screen.getByRole("button", { name: "Remove Service Key 3" }));
         expect(screen.queryByPlaceholderText("One key per line")).toBeNull();
-        expect(screen.getByLabelText("API key 2").getAttribute("type")).toBe("password");
+        expect(screen.getByLabelText("Service Key 2").getAttribute("type")).toBe("password");
         fireEvent.click(screen.getByRole("button", { name: "Save Connection" }));
         await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledOnce());
         expect(vi.mocked(updateProviderConnection).mock.calls[0][0]?.body?.credentials).toEqual({ api_key: ["first-secret", "second-secret"] });

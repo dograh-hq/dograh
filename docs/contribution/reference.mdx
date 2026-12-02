@@ -1,13 +1,198 @@
 ---
 title: Setup Reference
-description: Host-managed setup, devcontainer internals, the Dev Container CLI, and fork maintenance.
+description: How dev.py works, debugging, the devcontainer, manual setup, and fork maintenance.
 ---
 
-Everything on this page is optional reading — [Setup](/contribution/setup) covers the normal path.
+Everything on this page is optional reading. [Setup](/contribution/setup) covers the normal path.
 
-## Host-managed setup
+## How `dev.py` works
 
-Run everything directly on your host instead of inside the devcontainer. You need Git, Node.js 24, Python 3.13, and Docker (for Postgres, Redis, and MinIO).
+`scripts/dev.py` is a single Python file with no dependencies. `uv run` fetches a Python to run it with. Run `uv run scripts/dev.py --help` for every command and flag.
+
+### What `setup` does
+
+Each step is skipped when it is already done, which is why a rerun takes seconds:
+
+- Initializes the `pipecat` submodule if it is missing.
+- Creates `venv/` with the Python version in `.python-version`.
+- Installs `api/requirements*.txt` and an editable pipecat. It reinstalls only when those files change.
+- Runs `npm ci` in `ui/` and `api/mcp_server/ts_validator/` when their lockfiles change.
+- Starts Postgres, Redis, and MinIO from `docker-compose-local.yaml`. It picks other host ports if the defaults are taken.
+- Creates `api/.env`, `api/.env.test`, and `ui/.env` from their examples if they are missing, then points them at this checkout's database, Redis index, bucket, and ports.
+- Migrates the database and creates a dev login. The password is stored as `DOGRAH_DEV_PASSWORD` in `api/.env`. If the database already has that login with another password, `setup` says so and leaves the password out.
+- Generates `OSS_JWT_SECRET` if it is unset, so nobody can forge a login once the API is public. This signs you out once.
+
+`up` runs the same steps first, so it also applies changed dependencies and new migrations.
+
+### Shared containers, separate data
+
+All checkouts and worktrees on a machine share one set of containers, the compose project `dograh`. Each one gets its own:
+
+| | Main checkout | Each worktree |
+| --- | --- | --- |
+| Database | `postgres` | `dograh_<branch>` |
+| Test database | `test_db` | `test_db_<branch>` |
+| Redis index | 0 | 1, 2, … |
+| MinIO bucket | `voice-audio` | `voice-audio-<branch>` |
+| API / UI ports | 8000 / 3000 | the lowest free ports above those |
+
+Each database records the checkout that owns it. A small registry database, `dograh_dev_registry`, records which checkout holds each Redis index. So a second clone of the repo, which is not a worktree, also gets its own database, test database, Redis index, and bucket. `setup` will not adopt a database that holds data it did not create unless you pass `--adopt`. `gc` only drops databases, and releases Redis indexes, whose checkout no longer exists.
+
+`setup` writes three kinds of keys in `api/.env` and `ui/.env`:
+
+- **Always rewritten:** the ports (`UVICORN_PORT`, `UI_PORT`), `CLOUDFLARED_METRICS_URL`, its own `DOGRAH_WORKTREE_*` keys, and the localhost origins in `CORS_ALLOWED_ORIGINS`. Any other origins you add there are kept.
+- **Rewritten only while they point at the local stack:** `DATABASE_URL`, `REDIS_URL`, the MinIO endpoints, `MINIO_BUCKET`, `BACKEND_API_ENDPOINT`, `UI_APP_URL`, and the backend URLs in `ui/.env`. Point one of them somewhere else, for example a remote database or a stable public URL, and `setup` leaves it alone. It also doesn't migrate a database outside the local stack unless you pass `--adopt`.
+- **Generated only when empty or a `change-me` placeholder:** `DOGRAH_DEV_PASSWORD`, `OSS_JWT_SECRET`, and `DOGRAH_DEVOPS_SECRET`.
+
+`api/.env.test` follows the same rules, except that `UI_APP_URL` and `MINIO_PUBLIC_ENDPOINT` are always rewritten. Every other key is yours to edit.
+
+### Settings
+
+Set these in the environment. `DOGRAH_INFRA_PROJECT` is also remembered in `api/.env`.
+
+| Variable | Effect |
+| --- | --- |
+| `DOGRAH_INFRA_PROJECT` | Compose project for the containers (default `dograh`). Use another name for a separate set |
+| `DOGRAH_PG_PORT`, `DOGRAH_REDIS_PORT`, `DOGRAH_MINIO_PORT`, `DOGRAH_MINIO_CONSOLE_PORT` | Fix the host ports instead of picking free ones |
+| `DOGRAH_CONTAINER_CLI` | `docker` or `podman` (default: whichever works, Docker first) |
+| `DOGRAH_COMPOSE` | Compose command, for example `podman-compose` |
+| `CONDUCTOR_PORT` | Use this port for the API and the next one for the UI |
+
+### Public URLs
+
+`up --tunnel` opens a Cloudflare quick tunnel to the API, for telephony webhooks. The app stays on localhost. `up --public` also tunnels the app, for a browser on another machine or a phone. When MinIO is the local one, it also tunnels this checkout's files, so the browser can fetch recordings and upload. That tunnel only reaches objects in this checkout's bucket, for reading and uploading. It allows no listing or deletes, and it gives no access to other buckets or the MinIO admin API. `cloudflared` is downloaded to `~/.cache/dograh` if it is not installed. All tunnel URLs change on every run.
+
+## Debugging
+
+The repo ships debug configurations in `.vscode/launch.json` for every backend service and for pytest. To run under the debugger:
+
+1. Stop the processes `dev.py` started, so the ports are free (the containers keep running):
+
+```bash
+uv run scripts/dev.py down
+```
+
+2. In VS Code, run **Python: Select Interpreter** and pick `./venv/bin/python`. Then pick a configuration in the **Run and Debug** panel and press F5:
+
+| Configuration | What it runs |
+| --- | --- |
+| **API: Uvicorn + Arq (agent builder)** | Starts the API and background worker together; use this for agent builder development |
+| **API: Uvicorn (reload)** | The FastAPI backend, with auto-reload (port from `UVICORN_PORT` in `api/.env`, default 8000) |
+| **API: Arq worker (watch)** / **API: Campaign orchestrator** / **API: ARI manager** | The other backend services. Launch them alongside Uvicorn as needed |
+| **Tests: API (pytest, full suite)** / **Tests: API (pytest, current file)** | pytest under the debugger, against `api/.env.test` |
+| **Tests: Pipecat (pytest, current file)** / **Python: Current file** | Debug a pipecat test or any standalone script |
+
+3. Start the UI in a terminal with `cd ui && npm run dev`.
+
+All configurations load `api/.env`, except the two **Tests: API** configurations, which load `api/.env.test`. All of them set `justMyCode: false`, so you can step into FastAPI and pipecat code. Breakpoints in the `pipecat/` submodule work because it is installed editable.
+
+The in-app agent builder executes turns in the ARQ worker. Running Uvicorn alone accepts requests but leaves them queued. If Uvicorn is already running, start **API: Arq worker (watch)** separately instead of launching a second API process.
+
+## Devcontainer
+
+The checked-in `.devcontainer/` runs the backend and UI inside a container. You need VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) and Docker with BuildKit (buildx). The image is built locally, so it does not work on Podman. Use [`dev.py`](/contribution/setup#set-up) there.
+
+1. Open the folder in VS Code and run **Dev Containers: Reopen in Container**. The first build takes several minutes. Later opens are fast.
+2. Start the backend from a terminal inside the container. The script waits for the health check, so when it exits successfully the backend is up:
+
+```bash
+bash scripts/start_services_dev.sh
+```
+
+3. Start the UI from a second terminal inside the container, then open `http://localhost:3000`:
+
+```bash
+cd ui && npm run dev -- --hostname 0.0.0.0
+```
+
+| What | How |
+| --- | --- |
+| Restart the backend | Re-run `bash scripts/start_services_dev.sh`. It stops the old processes first |
+| Stop the backend | `bash scripts/stop_services.sh` |
+| Backend logs | `tail -f logs/latest/*.log` |
+| Code reload | Edits under `api/` auto-reload; `ari_manager`, `campaign_orchestrator`, and `arq` need a backend restart |
+
+The devcontainer follows the Dev Containers specification, so it should also work in Cursor, JetBrains IDEs, and other compatible editors. Only the VS Code path is actively tested. If something breaks elsewhere, please open a [GitHub issue](https://github.com/dograh-hq/dograh/issues).
+
+### What the bootstrap does
+
+While the container starts, the devcontainer will:
+
+- Initialize the `pipecat` git submodule on the host through `initializeCommand`
+- Bring up `postgres`, `redis`, and `minio` through Docker Compose and wait for them to be healthy
+- Seed the `venv` named volume from the image-baked Python 3.13 venv
+- Reinstall `pipecat` as editable from the bind-mounted submodule so source edits take effect
+- Create `api/.env`, `api/.env.test`, and `ui/.env` from their `*.example` templates if they do not already exist
+- Run `npm ci` for `ui/` and `api/mcp_server/ts_validator/`
+
+In the API env files, `localhost` for Postgres, Redis, and MinIO is rewritten to the docker network aliases `postgres`, `redis`, and `minio`. `MINIO_PUBLIC_ENDPOINT` deliberately stays on `localhost` because the browser on your host loads from it.
+
+<Note>
+If you already had an `api/.env` or `api/.env.test` from host-managed development with `localhost` hosts for Postgres, Redis, or MinIO, the bootstrap leaves it untouched. Edit those URLs to the docker network aliases before starting the backend inside the devcontainer, or delete the file and let the bootstrap recreate it on the next rebuild.
+</Note>
+
+### When to rebuild the container
+
+The workspace bind mount and the `venv` / `node_modules` named volumes persist across container restarts, so you rarely need to rebuild. Rebuild only when one of these changes:
+
+- `.devcontainer/Dockerfile` or `.devcontainer/devcontainer.json`
+- `api/requirements.txt` or `api/requirements.dev.txt`
+- The `pipecat/` submodule
+
+Plain source edits, `ui/package.json`, and the `.env.example` templates do **not** require a rebuild. After a `git pull`, a quick check:
+
+```bash
+git diff HEAD@{1} HEAD -- .devcontainer api/requirements.txt api/requirements.dev.txt pipecat
+```
+
+If the diff is empty, you can keep your current container.
+
+### Personal install hook
+
+Anything you install inside the container outside the named volumes, notably under `/home/vscode`, is wiped on rebuild. This includes `npm i -g` packages and tools like the Claude or Codex CLIs.
+
+To reinstall personal tooling automatically on every rebuild, drop an executable script at `.devcontainer/install.local.sh`. It is gitignored and runs at the tail of the post-create bootstrap. Example:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+command -v claude >/dev/null 2>&1 || curl -fsSL https://claude.ai/install.sh | bash
+command -v codex  >/dev/null 2>&1 || npm i -g @openai/codex
+```
+
+Keep entries idempotent with `command -v` or a marker file so re-runs are cheap and safe.
+
+### Dev Container CLI
+
+To use the devcontainer without VS Code, install the CLI once on your host (requires Node.js):
+
+```bash
+npm install -g @devcontainers/cli
+```
+
+Start or rebuild the container from the repository root:
+
+```bash
+devcontainer up --workspace-folder .
+```
+
+Open a shell in the running workspace container:
+
+```bash
+devcontainer exec --workspace-folder . bash
+```
+
+Run a one-off command from the host, e.g. starting the backend or the UI:
+
+```bash
+devcontainer exec --workspace-folder . bash scripts/start_services_dev.sh
+devcontainer exec --workspace-folder . bash -lc 'cd ui && npm run dev -- --hostname 0.0.0.0'
+```
+
+## Manual setup
+
+Run the host setup one step at a time instead of through `dev.py`. Use it on native Windows, or if you want to run each step yourself. All checkouts share one database this way. You need Git, Node.js 24, Python 3.13, and Docker (for Postgres, Redis, and MinIO).
 
 1. Run the contributor bootstrap. It configures `origin` as your fork and `upstream` as `dograh-hq/dograh`, initializes the pipecat submodule, creates the Python venv, and copies the `.env` templates:
 
@@ -69,86 +254,6 @@ bash scripts/start_services_dev.sh
 
 ```bash
 cd ui && npm run dev
-```
-
-## Devcontainer internals
-
-The checked-in `.devcontainer/` follows the Dev Containers specification, so it should also work in Cursor, JetBrains IDEs, and other compatible editors. Only the VS Code path is actively tested — if something breaks elsewhere, please open a [GitHub issue](https://github.com/dograh-hq/dograh/issues).
-
-### What the bootstrap does
-
-While the container starts, the devcontainer will:
-
-- Initialize the `pipecat` git submodule on the host through `initializeCommand`
-- Bring up `postgres`, `redis`, and `minio` through Docker Compose and wait for them to be healthy
-- Seed the `venv` named volume from the image-baked Python 3.13 venv
-- Reinstall `pipecat` as editable from the bind-mounted submodule so source edits take effect
-- Create `api/.env`, `api/.env.test`, and `ui/.env` from their `*.example` templates if they do not already exist
-- Run `npm ci` for `ui/` and `api/mcp_server/ts_validator/`
-
-In the API env files, `localhost` for Postgres, Redis, and MinIO is rewritten to the docker network aliases `postgres`, `redis`, and `minio`. `MINIO_PUBLIC_ENDPOINT` deliberately stays on `localhost` because the browser on your host loads from it.
-
-<Note>
-If you already had an `api/.env` or `api/.env.test` from host-managed development with `localhost` hosts for Postgres, Redis, or MinIO, the bootstrap leaves it untouched. Edit those URLs to the docker network aliases before starting the backend inside the devcontainer, or delete the file and let the bootstrap recreate it on the next rebuild.
-</Note>
-
-### When to rebuild the container
-
-The workspace bind mount and the `venv` / `node_modules` named volumes persist across container restarts, so you rarely need to rebuild. Rebuild only when one of these changes:
-
-- `.devcontainer/Dockerfile` or `.devcontainer/devcontainer.json`
-- `api/requirements.txt` or `api/requirements.dev.txt`
-- The `pipecat/` submodule
-
-Plain source edits, `ui/package.json`, and the `.env.example` templates do **not** require a rebuild. After a `git pull`, a quick check:
-
-```bash
-git diff HEAD@{1} HEAD -- .devcontainer api/requirements.txt api/requirements.dev.txt pipecat
-```
-
-If the diff is empty, you can keep your current container.
-
-### Personal install hook
-
-Anything you install inside the container outside the named volumes, notably under `/home/vscode`, is wiped on rebuild. This includes `npm i -g` packages and tools like the Claude or Codex CLIs.
-
-To reinstall personal tooling automatically on every rebuild, drop an executable script at `.devcontainer/install.local.sh`. It is gitignored and runs at the tail of the post-create bootstrap. Example:
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-command -v claude >/dev/null 2>&1 || curl -fsSL https://claude.ai/install.sh | bash
-command -v codex  >/dev/null 2>&1 || npm i -g @openai/codex
-```
-
-Keep entries idempotent with `command -v` or a marker file so re-runs are cheap and safe.
-
-## Dev Container CLI
-
-To use the devcontainer without VS Code, install the CLI once on your host (requires Node.js):
-
-```bash
-npm install -g @devcontainers/cli
-```
-
-Start or rebuild the container from the repository root:
-
-```bash
-devcontainer up --workspace-folder .
-```
-
-Open a shell in the running workspace container:
-
-```bash
-devcontainer exec --workspace-folder . bash
-```
-
-Run a one-off command from the host, e.g. starting the backend or the UI:
-
-```bash
-devcontainer exec --workspace-folder . bash scripts/start_services_dev.sh
-devcontainer exec --workspace-folder . bash -lc 'cd ui && npm run dev -- --hostname 0.0.0.0'
 ```
 
 ## Fork and upstream remotes

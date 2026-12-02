@@ -350,6 +350,22 @@
     {
       "source": "/contribution/fork-workflow",
       "destination": "/contribution/reference"
+    },
+    {
+      "source": "/troubleshooting",
+      "destination": "/getting-started/troubleshooting"
+    },
+    {
+      "source": "/api-reference/calls",
+      "destination": "/api-reference/runs"
+    },
+    {
+      "source": "/deployment/deployment/custom-domain",
+      "destination": "/deployment/custom-domain"
+    },
+    {
+      "source": "/getting-started/getting-started/troubleshooting",
+      "destination": "/getting-started/troubleshooting"
     }
   ]
 }

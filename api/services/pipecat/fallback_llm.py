@@ -168,7 +168,9 @@ class FallbackLLMProcessor(LLMService):
                 self._fallback_after_secs = route.condition.after_ms / 1000
         if not all(service._enable_direct_mode for service in services):
             raise ValueError("Fallback children must use enable_direct_mode=True")
-        super().__init__(settings=primary._settings)
+        # Extensions belong to the child that executes inference. The router
+        # needs its own settings and extension lifecycle.
+        super().__init__(settings=replace(primary._settings, extensions=[]))
         self.primary = primary
         self._services = services
         self._first_output_timeout_secs = first_output_timeout_secs

@@ -664,9 +664,11 @@ def create_stt_service(
         if user_config.stt.model in DEEPGRAM_FLUX_MODELS:
             settings_kwargs = {
                 "model": user_config.stt.model,
-                "eot_timeout_ms": 3000,
-                "eot_threshold": 0.7,
-                "eager_eot_threshold": 0.5,
+                "eot_timeout_ms": getattr(user_config.stt, "eot_timeout_ms", 3000),
+                "eot_threshold": getattr(user_config.stt, "eot_threshold", 0.7),
+                "eager_eot_threshold": getattr(
+                    user_config.stt, "eager_eot_threshold", 0.5
+                ),
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }

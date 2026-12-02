@@ -31,6 +31,7 @@ from api.services.configuration.options import (
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
     DEEPGRAM_DEFAULT_ENDPOINTING_MS,
+    DEEPGRAM_FLUX_MODELS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGE_OPTIONS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
     DEEPGRAM_LANGUAGES,
@@ -2170,6 +2171,39 @@ class DeepgramSTTConfiguration(BaseSTTConfiguration):
         json_schema_extra={"visible_for_models": list(DEEPGRAM_NOVA_MODELS)},
     )
 
+    eot_threshold: float = Field(
+        default=0.7,
+        ge=0.5,
+        le=1.0,
+        description=(
+            "Deepgram Flux end-of-turn probability threshold. Higher values "
+            "wait longer before ending a turn; 1.0 disables confidence-based turn "
+            "endings. Only applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+    eager_eot_threshold: float = Field(
+        default=0.5,
+        ge=0.3,
+        le=0.9,
+        description=(
+            "Deepgram Flux eager end-of-turn probability threshold, used for "
+            "early turn-end signaling. Must be <= eot_threshold. Only "
+            "applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+    eot_timeout_ms: int = Field(
+        default=3000,
+        ge=500,
+        le=60000,
+        description=(
+            "Deepgram Flux end-of-turn timeout backstop in milliseconds. "
+            "Only applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+
     base_url: str = Field(
         default=DEEPGRAM_DEFAULT_BASE_URL,
         description=(
@@ -2188,6 +2222,25 @@ class DeepgramSTTConfiguration(BaseSTTConfiguration):
     @classmethod
     def validate_language_hints(cls, hints: list[str]) -> list[str]:
         return _validate_flux_language_hints(hints)
+
+    @model_validator(mode="after")
+    def _validate_eager_eot_threshold(self):
+        if self.eager_eot_threshold > self.eot_threshold:
+            raise ValueError(
+                "eager_eot_threshold must be <= eot_threshold "
+                f"(got eager_eot_threshold={self.eager_eot_threshold}, "
+                f"eot_threshold={self.eot_threshold})"
+            )
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_flux_eot_settings(self, handler):
+        data = handler(self)
+        # UI visibility does not control server-generated settings or snapshots.
+        if self.model not in DEEPGRAM_FLUX_MODELS:
+            for field in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
+                data.pop(field, None)
+        return data
 
 
 @register_stt(provider=CARTESIA_PROVIDER)

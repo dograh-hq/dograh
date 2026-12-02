@@ -8,7 +8,14 @@ job's timeout, so claims stayed in "processing" and campaigns stalled.
 The index is built CONCURRENTLY so live calls keep writing workflow_runs
 while it builds. An existing valid index with this name (for example one an
 operator created by hand ahead of this migration) is kept as is; an invalid
-one, left by an interrupted concurrent build, is dropped and rebuilt.
+one, left by an interrupted concurrent build, is dropped and rebuilt. Only an
+index on the workflow_runs table the migration resolves counts; a same-named
+index in another schema does not.
+
+Downgrade drops the index even when upgrade adopted a hand-made one, so the
+schema matches the previous revision. Rolling back brings back the slow
+claim-return lookup; recreate the index by hand if you need to stay on the
+older revision.
 
 Revision ID: eac3f1de7658
 Revises: f3a9c21b7e40
@@ -26,12 +33,17 @@ INDEX_NAME = "idx_workflow_runs_queued_run_id"
 
 
 def _index_is_valid(bind) -> bool | None:
-    """True if the index exists and is valid, False if invalid, None if absent."""
+    """True if the index exists and is valid, False if invalid, None if absent.
+
+    Looks only at indexes on the workflow_runs table this connection resolves
+    (through its search_path), the one create_index below would build on.
+    """
     return bind.execute(
         sa.text(
             "SELECT i.indisvalid FROM pg_index i "
             "JOIN pg_class c ON c.oid = i.indexrelid "
-            "WHERE c.relname = :name"
+            "WHERE i.indrelid = to_regclass('workflow_runs') "
+            "AND c.relname = :name"
         ),
         {"name": INDEX_NAME},
     ).scalar()

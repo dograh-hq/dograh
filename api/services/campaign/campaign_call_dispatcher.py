@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -199,45 +200,52 @@ class CampaignCallDispatcher:
                         processed_at=datetime.now(UTC),
                     )
 
-        tasks = [asyncio.create_task(process_one(row)) for row in queued_runs]
+        tasks = {asyncio.create_task(process_one(row)): row for row in queued_runs}
         try:
             # asyncio.wait returns at the deadline; a gather cancelled by a
             # timeout would instead wait for every setup to finish cancelling.
-            _, pending = await asyncio.wait(tasks, timeout=self.BATCH_TIMEOUT)
+            done, pending = await asyncio.wait(tasks, timeout=self.BATCH_TIMEOUT)
             if pending:
                 logger.info(
                     f"Campaign {campaign_id} batch deadline reached; deferring "
                     "remaining work"
                 )
+            # process_one handles per-contact failures itself; anything that
+            # escapes it (e.g. failing to mark a contact failed) fails the
+            # batch, as it did before the deadline handling changed.
+            for task in done:
+                if not task.cancelled() and task.exception() is not None:
+                    raise task.exception()
         finally:
-            # No claim can be returned while a sibling could still originate it.
             for task in tasks:
                 if not task.done():
                     task.cancel()
-            drained = await self._drain_setups(campaign_id, tasks)
-            if drained:
-                await self._return_unprocessed_claims(
-                    queued_runs,
-                    processed_run_ids,
-                    reason="batch_finished",
-                )
+            still_running = await self._drain_setups(campaign_id, tasks)
+            # A setup can only dial its own contact, so return the claims of
+            # setups that have stopped and keep those that might still dial.
+            await self._return_unprocessed_claims(
+                [row for task, row in tasks.items() if task not in still_running],
+                processed_run_ids,
+                reason="batch_finished",
+            )
         return BatchResult(processed=len(processed_run_ids))
 
-    async def _drain_setups(self, campaign_id: int, tasks: list[asyncio.Task]) -> bool:
-        """Wait for cancelled setups to stop. False if any is still running.
+    async def _drain_setups(
+        self, campaign_id: int, tasks: Iterable[asyncio.Task]
+    ) -> set[asyncio.Task]:
+        """Wait for cancelled setups to stop; return those still running.
 
         A setup still running past the bound may yet reach the provider, so its
         claim must not be returned; stale-claim recovery settles it later.
         """
         _, pending = await asyncio.wait(tasks, timeout=self.DRAIN_TIMEOUT)
-        if not pending:
-            return True
-        logger.warning(
-            f"Campaign {campaign_id}: {len(pending)} call setups still running "
-            f"{self.DRAIN_TIMEOUT}s after the batch deadline; leaving their "
-            "claims to stale-claim recovery"
-        )
-        return False
+        if pending:
+            logger.warning(
+                f"Campaign {campaign_id}: {len(pending)} call setups still running "
+                f"{self.DRAIN_TIMEOUT}s after the batch deadline; leaving their "
+                "claims to stale-claim recovery"
+            )
+        return pending
 
     @staticmethod
     async def _await_cleanup(operation):

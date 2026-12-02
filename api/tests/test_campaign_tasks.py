@@ -110,3 +110,25 @@ def test_batch_phases_fit_inside_the_job_deadline():
     assert d.BATCH_TIMEOUT + d.DRAIN_TIMEOUT + d.CLAIM_RETURN_TIMEOUT < (
         d.BATCH_JOB_TIMEOUT
     )
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_completion_publish_sends_no_second_event():
+    """The first publish may already have reached Redis; a duplicate would
+    clear the orchestrator's in-progress flag for the next batch."""
+    with (
+        patch("api.tasks.campaign_tasks.campaign_call_dispatcher") as dispatcher,
+        patch("api.tasks.campaign_tasks.db_client"),
+        patch(
+            "api.tasks.campaign_tasks.get_campaign_event_publisher", AsyncMock()
+        ) as get_pub,
+    ):
+        dispatcher.process_batch_result = AsyncMock(
+            return_value=BatchResult(processed=3)
+        )
+        get_pub.return_value.publish_batch_completed.side_effect = (
+            asyncio.CancelledError()
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await process_campaign_batch({}, 48)
+        assert get_pub.return_value.publish_batch_completed.await_count == 1

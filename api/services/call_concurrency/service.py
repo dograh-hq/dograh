@@ -113,8 +113,9 @@ class CallConcurrencyService:
         The smaller of the org's free capacity and, when given, the scope's
         (e.g. ``campaign:<id>``). A snapshot for sizing work, not a
         reservation: ``acquire_org_slot`` still enforces both limits
-        atomically. Storage errors propagate so callers never read an
-        unavailable count as free capacity.
+        atomically. Counter read errors propagate, so callers never read an
+        unavailable count as free capacity. An unreadable org limit falls back
+        to the default, as in ``acquire_org_slot``.
         """
         max_concurrent = await self.get_org_concurrent_limit(organization_id)
         free = max_concurrent - await rate_limiter.get_concurrent_count(

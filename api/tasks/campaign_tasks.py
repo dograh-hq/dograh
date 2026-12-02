@@ -78,6 +78,25 @@ async def sync_campaign_source(ctx: Dict, campaign_id: int) -> None:
         raise
 
 
+async def _report_interrupted_batch(
+    campaign_id: int, batch_size: int, failed_count: int
+) -> None:
+    try:
+        publisher = await get_campaign_event_publisher()
+        await publisher.publish_batch_completed(
+            campaign_id=campaign_id,
+            processed_count=0,
+            failed_count=failed_count,
+            batch_size=batch_size,
+            metadata={"interrupted": True},
+        )
+    except Exception as publish_error:
+        logger.error(
+            f"Campaign {campaign_id}: could not report the cancelled batch: "
+            f"{publish_error}"
+        )
+
+
 async def process_campaign_batch(
     ctx: Dict, campaign_id: int, batch_size: int = 20
 ) -> None:
@@ -98,10 +117,19 @@ async def process_campaign_batch(
 
     failed_count = 0
     try:
-        # Process the batch
-        result = await campaign_call_dispatcher.process_batch_result(
-            campaign_id=campaign_id, batch_size=batch_size
-        )
+        try:
+            result = await campaign_call_dispatcher.process_batch_result(
+                campaign_id=campaign_id, batch_size=batch_size
+            )
+        except asyncio.CancelledError:
+            # The job was cancelled (deadline or worker shutdown) before the
+            # batch finished. Still report it so the orchestrator schedules
+            # the next one now instead of waiting for its stuck-batch check.
+            # Only here: a cancel during the normal publish below may come
+            # after that event reached Redis, and must not send a second one.
+            logger.warning(f"Campaign {campaign_id} batch cancelled before finishing")
+            await _report_interrupted_batch(campaign_id, batch_size, failed_count)
+            raise
 
         # Publish batch completed event - orchestrator will handle next batch scheduling
         publisher = await get_campaign_event_publisher()
@@ -120,27 +148,6 @@ async def process_campaign_batch(
             f"failed={failed_count}, "
             f"waiting_for_capacity={result.waiting_for_capacity}"
         )
-
-    except asyncio.CancelledError:
-        # The job was cancelled (deadline or worker shutdown). Still report the
-        # batch as finished so the orchestrator schedules the next one now
-        # instead of waiting for its stuck-batch check.
-        logger.warning(f"Campaign {campaign_id} batch cancelled before finishing")
-        try:
-            publisher = await get_campaign_event_publisher()
-            await publisher.publish_batch_completed(
-                campaign_id=campaign_id,
-                processed_count=0,
-                failed_count=failed_count,
-                batch_size=batch_size,
-                metadata={"interrupted": True},
-            )
-        except Exception as publish_error:
-            logger.error(
-                f"Campaign {campaign_id}: could not report the cancelled batch: "
-                f"{publish_error}"
-            )
-        raise
 
     except Exception as e:
         logger.error(f"Error processing batch for campaign {campaign_id}: {e}")

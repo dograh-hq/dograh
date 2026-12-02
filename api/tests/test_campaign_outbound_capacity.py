@@ -738,23 +738,32 @@ async def test_slow_claim_return_cannot_overrun_the_batch(setup_call):
 
 
 @pytest.mark.asyncio
-async def test_setup_still_running_after_drain_bound_keeps_its_claim(setup_call):
+async def test_setup_still_running_after_drain_bound_keeps_only_its_claim(setup_call):
     """A setup that may still reach the provider must not have its claim
-    returned, or the contact could be dialed twice."""
+    returned, or the contact could be dialed twice. Contacts whose setups
+    stopped go back to the queue as usual."""
     s = setup_call
+    stuck_row = SimpleNamespace(
+        id=2, source_uuid="test", context_variables={"phone_number": "+15550000002"}
+    )
+    s.db.claim_queued_runs_for_processing.return_value = [s.row, stuck_row]
     cancelled, release = asyncio.Event(), asyncio.Event()
+    calls = 0
 
-    async def outlive_cancellation(*args, **kwargs):
-        while not release.is_set():
-            try:
-                await release.wait()
-            except asyncio.CancelledError:
-                cancelled.set()
+    async def second_outlives_cancellation(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
         raise ConcurrentSlotAcquisitionError(
             organization_id=206, campaign_id=48, wait_time=0
         )
 
-    s.dispatcher.acquire_concurrent_slot.side_effect = outlive_cancellation
+    s.dispatcher.acquire_concurrent_slot.side_effect = second_outlives_cancellation
     try:
         with (
             patch.object(CampaignCallDispatcher, "BATCH_TIMEOUT", 0.05),
@@ -763,10 +772,24 @@ async def test_setup_still_running_after_drain_bound_keeps_its_claim(setup_call)
             result = await asyncio.wait_for(s.dispatcher.process_batch_result(48), 2)
 
         assert cancelled.is_set() and result.processed == 0
-        s.db.return_processing_queued_runs_without_workflow.assert_not_awaited()
+        s.db.return_processing_queued_runs_without_workflow.assert_awaited_once_with(
+            [s.row.id]
+        )
     finally:
         release.set()
         await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_error_escaping_a_setup_fails_the_batch_after_cleanup(setup_call):
+    s = setup_call
+    s.dispatcher.acquire_concurrent_slot.side_effect = RuntimeError("redis down")
+    s.db.update_queued_run.side_effect = RuntimeError("database unavailable")
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await s.dispatcher.process_batch_result(48)
+    s.db.return_processing_queued_runs_without_workflow.assert_awaited_once_with(
+        [s.row.id]
+    )
 
 
 @pytest.mark.asyncio
@@ -813,3 +836,54 @@ async def test_orchestrator_waits_for_capacity_instead_of_spinning():
             BatchCompletedEvent(campaign_id=48, metadata={"interrupted": True})
         )
         assert enqueue.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_call_ending_while_a_batch_waits_triggers_one_recheck():
+    """A call can report completion before its slot is released, or while a
+    batch is running; the waiting batch must not leave that capacity idle
+    until the periodic check."""
+    from api.services.campaign.campaign_event_protocol import (
+        BatchCompletedEvent,
+        CallCompletedEvent,
+    )
+    from api.services.campaign.campaign_orchestrator import CampaignOrchestrator
+
+    orchestrator = CampaignOrchestrator(MagicMock())
+    campaign = SimpleNamespace(
+        id=48, organization_id=206, state="running", orchestrator_metadata={}
+    )
+    with (
+        patch("api.services.campaign.campaign_orchestrator.db_client") as db,
+        patch(
+            "api.services.campaign.campaign_orchestrator.enqueue_job", AsyncMock()
+        ) as enqueue,
+        patch("api.services.campaign.campaign_orchestrator.circuit_breaker") as breaker,
+        patch.object(orchestrator, "_complete_campaign", AsyncMock()),
+        patch.object(CampaignOrchestrator, "CAPACITY_RECHECK_DELAY_SECONDS", 0),
+    ):
+        db.get_campaign_by_id = AsyncMock(return_value=campaign)
+        db.has_dispatchable_campaign_runs = AsyncMock(return_value=True)
+        db.update_campaign = AsyncMock()
+        breaker.is_circuit_open = AsyncMock(return_value=(False, None))
+        await orchestrator._schedule_next_batch(48)
+        assert enqueue.await_count == 1
+
+        # The call ends mid-batch; the batch in progress blocks scheduling.
+        await orchestrator._handle_event(
+            CallCompletedEvent(campaign_id=48, workflow_run_id=1)
+        )
+        assert enqueue.await_count == 1
+
+        await orchestrator._handle_event(
+            BatchCompletedEvent(campaign_id=48, metadata={"waiting_for_capacity": True})
+        )
+        await asyncio.wait_for(orchestrator._capacity_rechecks[48], 1)
+        assert enqueue.await_count == 2
+
+        # The call end is used up: the next wait does not recheck again.
+        await orchestrator._handle_event(
+            BatchCompletedEvent(campaign_id=48, metadata={"waiting_for_capacity": True})
+        )
+        assert 48 not in orchestrator._capacity_rechecks
+        assert enqueue.await_count == 2

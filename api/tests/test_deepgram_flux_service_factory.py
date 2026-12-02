@@ -9,7 +9,6 @@ from pydantic import ValidationError
 
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
-    DograhSTTService,
     ServiceProviders,
 )
 from api.services.pipecat.audio_config import AudioConfig
@@ -248,19 +247,20 @@ def test_deepgram_stt_rejects_language_hints_flux_does_not_support():
         )
 
 
-@pytest.mark.parametrize("config_class", [DeepgramSTTConfiguration, DograhSTTService])
 @pytest.mark.parametrize(
     "threshold, timeout", [(0.5, 500), (0.95, 15000), (1.0, 60000)]
 )
-def test_flux_current_documented_limits(config_class, threshold, timeout):
-    config = config_class(
-        api_key="test-key", eot_threshold=threshold, eot_timeout_ms=timeout
+def test_flux_current_documented_limits(threshold, timeout):
+    config = DeepgramSTTConfiguration(
+        api_key="test-key",
+        model="flux-general-multi",
+        eot_threshold=threshold,
+        eot_timeout_ms=timeout,
     )
     assert config.eot_threshold == threshold
     assert config.eot_timeout_ms == timeout
 
 
-@pytest.mark.parametrize("config_class", [DeepgramSTTConfiguration, DograhSTTService])
 @pytest.mark.parametrize(
     "values",
     [
@@ -273,17 +273,19 @@ def test_flux_current_documented_limits(config_class, threshold, timeout):
         {"eager_eot_threshold": 0.8, "eot_threshold": 0.7},
     ],
 )
-def test_flux_invalid_limits_on_both_providers(config_class, values):
+def test_flux_invalid_limits(values):
     with pytest.raises(ValidationError):
-        config_class(api_key="test-key", **values)
+        DeepgramSTTConfiguration(
+            api_key="test-key", model="flux-general-multi", **values
+        )
 
 
 @pytest.mark.parametrize(
-    "config_class, model",
-    [(DeepgramSTTConfiguration, "flux-general-en"), (DograhSTTService, "default")],
+    "model",
+    ["flux-general-en", "flux-general-multi"],
 )
-def test_saved_flux_turn_settings_reach_connection_query(config_class, model):
-    config = config_class(
+def test_saved_flux_turn_settings_reach_connection_query(model):
+    config = DeepgramSTTConfiguration(
         api_key="test-key",
         model=model,
         language="en",
@@ -291,7 +293,7 @@ def test_saved_flux_turn_settings_reach_connection_query(config_class, model):
         eager_eot_threshold=0.6,
         eot_timeout_ms=15000,
     )
-    restored = config_class.model_validate_json(config.model_dump_json())
+    restored = DeepgramSTTConfiguration.model_validate_json(config.model_dump_json())
     service = create_stt_service(
         SimpleNamespace(stt=restored),
         AudioConfig(transport_in_sample_rate=16000, transport_out_sample_rate=16000),
@@ -301,3 +303,16 @@ def test_saved_flux_turn_settings_reach_connection_query(config_class, model):
     assert query["eot_threshold"] == ["0.95"]
     assert query["eager_eot_threshold"] == ["0.6"]
     assert query["eot_timeout_ms"] == ["15000"]
+
+
+def test_flux_eot_fields_are_only_visible_for_flux_models():
+    from api.services.configuration.model_connections import model_connection_catalog
+
+    schema = model_connection_catalog()["services"]["stt"]["deepgram"][
+        "settings_schema"
+    ]
+    for field in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
+        assert schema["properties"][field]["visible_for_models"] == [
+            "flux-general-en",
+            "flux-general-multi",
+        ]

@@ -45,6 +45,31 @@ describe("provider field controls", () => {
         expect(onSave).toHaveBeenLastCalledWith({ model: "flux-general-en" });
     });
 
+    it("shows EOT settings only for Flux and omits them when saving Nova", () => {
+        const onSave = vi.fn();
+        const fluxModels = ["flux-general-en", "flux-general-multi"];
+        const schema: FieldSchema = { properties: {
+            model: { type: "string", title: "Model", examples: ["nova-3-general", ...fluxModels] },
+            eot_threshold: { type: "number", title: "EOT threshold", visible_for_models: fluxModels },
+            eager_eot_threshold: { type: "number", title: "Eager EOT threshold", visible_for_models: fluxModels },
+            eot_timeout_ms: { type: "integer", title: "EOT timeout", visible_for_models: fluxModels },
+        } };
+        const settings = { eot_threshold: 0.7, eager_eot_threshold: 0.5, eot_timeout_ms: 3000 };
+        render(<Editor schema={schema} initial={{ model: "nova-3-general", ...settings }} onSave={onSave} />);
+        expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
+        for (const model of fluxModels) {
+            selectOption("Model", model);
+            expect(screen.getAllByRole("spinbutton")).toHaveLength(3);
+            fireEvent.change(screen.getByLabelText("EOT threshold"), { target: { value: "0.9" } });
+            fireEvent.click(screen.getByRole("button", { name: "Save" }));
+            expect(onSave).toHaveBeenLastCalledWith({ model, ...settings, eot_threshold: 0.9 });
+        }
+        selectOption("Model", "nova-3-general");
+        expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(onSave).toHaveBeenLastCalledWith({ model: "nova-3-general" });
+    });
+
     it("uses styled model choices and preserves custom values until the user chooses a listed value", () => {
         const onSave = vi.fn();
         render(<Editor schema={{ properties: { model: { type: "string", title: "Model", examples: ["standard", "fast"], allow_custom_input: true } } }} initial={{ model: "my-custom-model" }} onSave={onSave} />);

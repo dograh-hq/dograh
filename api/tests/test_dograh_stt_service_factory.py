@@ -150,57 +150,28 @@ def test_create_dograh_unsupported_language_falls_back_to_standard_stt_service(
     assert kwargs["keyterms"] == ["Dograh"]
 
 
-def test_create_dograh_flux_uses_custom_eot_params_when_set():
-    user_config = SimpleNamespace(
-        stt=SimpleNamespace(
-            provider=ServiceProviders.DOGRAH.value,
-            api_key="mps-key",
-            model="default",
-            language="multi",
-            eot_timeout_ms=4000,
-            eot_threshold=0.8,
-            eager_eot_threshold=0.4,
-        )
-    )
-
-    with patch(
-        "api.services.pipecat.service_factory.DograhFluxSTTService"
-    ) as flux_service:
-        create_stt_service(user_config, _audio_config())
-
-    kwargs = flux_service.call_args.kwargs
-    assert kwargs["settings"].eot_timeout_ms == 4000
-    assert kwargs["settings"].eot_threshold == 0.8
-    assert kwargs["settings"].eager_eot_threshold == 0.4
+@pytest.mark.parametrize(
+    "extra_settings",
+    [{}, {"eot_timeout_ms": 15000, "eot_threshold": 0.95, "eager_eot_threshold": 0.6}],
+)
+def test_dograh_flux_keeps_fixed_turn_settings(extra_settings):
+    config = _dograh_config("multi")
+    # Even a stale snapshot or caller-supplied attribute cannot tune managed STT.
+    for name, value in extra_settings.items():
+        setattr(config.stt, name, value)
+    service = create_stt_service(config, _audio_config())
+    query = parse_qs(service._build_query_string())
+    assert query["eot_timeout_ms"] == ["3000"]
+    assert query["eot_threshold"] == ["0.7"]
+    assert query["eager_eot_threshold"] == ["0.5"]
 
 
-def test_dograh_stt_schema_includes_eot_params():
-    schema = DograhSTTService.model_json_schema()["properties"]
-    assert "eot_threshold" in schema
-    assert "eager_eot_threshold" in schema
-    assert "eot_timeout_ms" in schema
+def test_dograh_stt_does_not_expose_eot_settings():
+    from api.services.configuration.model_connections import model_connection_catalog
 
-
-def test_create_dograh_flux_defaults_eot_params_when_unset():
-    user_config = SimpleNamespace(
-        stt=SimpleNamespace(
-            provider=ServiceProviders.DOGRAH.value,
-            api_key="mps-key",
-            model="default",
-            language="multi",
-        )
-    )
-
-    with patch(
-        "api.services.pipecat.service_factory.DograhFluxSTTService"
-    ) as flux_service:
-        create_stt_service(user_config, _audio_config())
-
-    kwargs = flux_service.call_args.kwargs
-    defaults = DograhSTTService.model_fields
-    assert kwargs["settings"].eot_timeout_ms == defaults["eot_timeout_ms"].default
-    assert kwargs["settings"].eot_threshold == defaults["eot_threshold"].default
-    assert (
-        kwargs["settings"].eager_eot_threshold
-        == defaults["eager_eot_threshold"].default
-    )
+    fields = {"eot_threshold", "eager_eot_threshold", "eot_timeout_ms"}
+    catalog_schema = model_connection_catalog()["services"]["stt"]["dograh"][
+        "settings_schema"
+    ]
+    assert fields.isdisjoint(catalog_schema["properties"])
+    assert fields.isdisjoint(DograhSTTService.model_fields)

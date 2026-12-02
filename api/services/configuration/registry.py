@@ -31,6 +31,7 @@ from api.services.configuration.options import (
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
     DEEPGRAM_DEFAULT_ENDPOINTING_MS,
+    DEEPGRAM_FLUX_MODELS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGE_OPTIONS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
     DEEPGRAM_LANGUAGES,
@@ -2106,55 +2107,6 @@ TTSConfig = Annotated[
 ###################################################### STT ########################################################################
 
 
-class FluxEOTConfigMixin(BaseModel):
-    """Shared Deepgram Flux end-of-turn config fields.
-
-    Used by both the BYOK Deepgram path and Dograh's managed Flux proxy,
-    so the valid ranges and the cross-field invariant can't drift apart
-    between the two.
-    """
-
-    eot_threshold: float = Field(
-        default=0.7,
-        ge=0.5,
-        le=1.0,
-        description=(
-            "Deepgram Flux end-of-turn probability threshold. Higher values "
-            "wait longer before ending a turn; 1.0 disables confidence-based turn "
-            "endings. Only applies to Flux models."
-        ),
-    )
-    eager_eot_threshold: float = Field(
-        default=0.5,
-        ge=0.3,
-        le=0.9,
-        description=(
-            "Deepgram Flux eager end-of-turn probability threshold, used for "
-            "early turn-end signaling. Must be <= eot_threshold. Only "
-            "applies to Flux models."
-        ),
-    )
-    eot_timeout_ms: int = Field(
-        default=3000,
-        ge=500,
-        le=60000,
-        description=(
-            "Deepgram Flux end-of-turn timeout backstop in milliseconds. "
-            "Only applies to Flux models."
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _validate_eager_eot_threshold(self):
-        if self.eager_eot_threshold > self.eot_threshold:
-            raise ValueError(
-                "eager_eot_threshold must be <= eot_threshold "
-                f"(got eager_eot_threshold={self.eager_eot_threshold}, "
-                f"eot_threshold={self.eot_threshold})"
-            )
-        return self
-
-
 def _validate_flux_language_hints(hints: list[str]) -> list[str]:
     # An unsupported hint rejects the whole Flux stream, so validate at save time.
     unsupported = [
@@ -2170,7 +2122,7 @@ def _validate_flux_language_hints(hints: list[str]) -> list[str]:
 
 
 @register_stt(provider=DEEPGRAM_PROVIDER)
-class DeepgramSTTConfiguration(FluxEOTConfigMixin, BaseSTTConfiguration):
+class DeepgramSTTConfiguration(BaseSTTConfiguration):
     provider: Literal[ServiceProviders.DEEPGRAM] = ServiceProviders.DEEPGRAM
     model: str = Field(
         default="nova-3-general",
@@ -2219,6 +2171,39 @@ class DeepgramSTTConfiguration(FluxEOTConfigMixin, BaseSTTConfiguration):
         json_schema_extra={"visible_for_models": list(DEEPGRAM_NOVA_MODELS)},
     )
 
+    eot_threshold: float = Field(
+        default=0.7,
+        ge=0.5,
+        le=1.0,
+        description=(
+            "Deepgram Flux end-of-turn probability threshold. Higher values "
+            "wait longer before ending a turn; 1.0 disables confidence-based turn "
+            "endings. Only applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+    eager_eot_threshold: float = Field(
+        default=0.5,
+        ge=0.3,
+        le=0.9,
+        description=(
+            "Deepgram Flux eager end-of-turn probability threshold, used for "
+            "early turn-end signaling. Must be <= eot_threshold. Only "
+            "applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+    eot_timeout_ms: int = Field(
+        default=3000,
+        ge=500,
+        le=60000,
+        description=(
+            "Deepgram Flux end-of-turn timeout backstop in milliseconds. "
+            "Only applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+
     base_url: str = Field(
         default=DEEPGRAM_DEFAULT_BASE_URL,
         description=(
@@ -2237,6 +2222,16 @@ class DeepgramSTTConfiguration(FluxEOTConfigMixin, BaseSTTConfiguration):
     @classmethod
     def validate_language_hints(cls, hints: list[str]) -> list[str]:
         return _validate_flux_language_hints(hints)
+
+    @model_validator(mode="after")
+    def _validate_eager_eot_threshold(self):
+        if self.eager_eot_threshold > self.eot_threshold:
+            raise ValueError(
+                "eager_eot_threshold must be <= eot_threshold "
+                f"(got eager_eot_threshold={self.eager_eot_threshold}, "
+                f"eot_threshold={self.eot_threshold})"
+            )
+        return self
 
 
 @register_stt(provider=CARTESIA_PROVIDER)
@@ -2325,7 +2320,7 @@ DOGRAH_MULTILINGUAL_AUTODETECT_LANGUAGES = DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES
 
 
 @register_stt(provider=DOGRAH_PROVIDER)
-class DograhSTTService(FluxEOTConfigMixin, BaseSTTConfiguration):
+class DograhSTTService(BaseSTTConfiguration):
     provider: Literal[ServiceProviders.DOGRAH] = ServiceProviders.DOGRAH
     model: str = Field(
         default="default",

@@ -71,23 +71,9 @@ class ReportsClient(BaseDBClient):
                         ),
                         "",
                     ).label("phone_number"),
-                    func.coalesce(
-                        func.replace(
-                            func.replace(
-                                func.cast(
-                                    WorkflowRunModel.usage_info[
-                                        "call_duration_seconds"
-                                    ],
-                                    String,
-                                ),
-                                '"',
-                                "",
-                            ),
-                            "'",
-                            "",
-                        ),
-                        "0",
-                    ).label("call_duration_seconds"),
+                    WorkflowRunModel.usage_info["call_duration_seconds"]
+                    .as_string()
+                    .label("call_duration_seconds"),
                     WorkflowModel.name.label("workflow_name"),
                 )
                 .select_from(WorkflowRunModel)

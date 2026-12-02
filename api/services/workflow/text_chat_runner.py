@@ -629,6 +629,9 @@ async def execute_text_chat_pending_turn(
     ):
         fetched = await execute_pre_call_fetch_result(
             url=start_node.pre_call_fetch_url,
+            method=start_node.pre_call_fetch_method,
+            custom_headers=start_node.pre_call_fetch_headers,
+            body_template=start_node.pre_call_fetch_body,
             credential_uuid=start_node.pre_call_fetch_credential_uuid,
             call_context_vars=initial_context,
             workflow_id=workflow_id,

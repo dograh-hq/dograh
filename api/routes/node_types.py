@@ -10,7 +10,7 @@ Endpoints:
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.db.models import UserModel
 from api.sdk_expose import sdk_expose
@@ -21,6 +21,10 @@ from api.services.workflow.node_specs import (
     all_specs,
     get_spec,
 )
+from api.services.workflow.template_variables import (
+    PRE_CALL_FETCH_VARIABLES,
+    RUN_CONTEXT_VARIABLES,
+)
 
 router = APIRouter(prefix="/node-types")
 
@@ -28,6 +32,21 @@ router = APIRouter(prefix="/node-types")
 class NodeTypesResponse(BaseModel):
     spec_version: str
     node_types: list[NodeSpec]
+    platform_variables: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Template variables Dograh sets in every run, test calls included "
+            "(for example `workflow_run_id`), so a workflow never needs a "
+            "value for them."
+        ),
+    )
+    pre_call_fetch_variables: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Template variables Dograh fills in when rendering the Start-node "
+            "pre-call fetch request (`pre_call_fetch_*` fields)."
+        ),
+    )
 
 
 @router.get(
@@ -46,7 +65,12 @@ async def list_node_types(
     SDK clients should pin to `spec_version` and warn if the server reports
     a higher version than what they were generated against.
     """
-    return NodeTypesResponse(spec_version=SPEC_VERSION, node_types=all_specs())
+    return NodeTypesResponse(
+        spec_version=SPEC_VERSION,
+        node_types=all_specs(),
+        platform_variables=sorted(RUN_CONTEXT_VARIABLES),
+        pre_call_fetch_variables=sorted(PRE_CALL_FETCH_VARIABLES),
+    )
 
 
 @router.get(

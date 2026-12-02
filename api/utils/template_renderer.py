@@ -231,6 +231,7 @@ def _render_string(
     *,
     value_formatter: Optional[Callable[[str, Any, Optional[str]], str]] = None,
     replace_escaped_newlines: bool = True,
+    default_tz: Optional[str] = None,
 ) -> str:
     """
     Render a string template with variable substitution.
@@ -238,6 +239,8 @@ def _render_string(
     Args:
         template_str: String with {{variable}} placeholders
         context: Dict containing all available variables
+        default_tz: Timezone for ``{{current_weekday}}``; inferred from a
+            ``{{current_time_<TZ>}}`` in ``template_str`` when not given.
 
     Returns:
         Rendered string with variables replaced
@@ -247,7 +250,8 @@ def _render_string(
 
     # Pre-scan for a current_time_<TZ> variable so that {{current_weekday}}
     # can inherit the same timezone instead of defaulting to UTC.
-    default_tz = _extract_timezone_from_template(template_str)
+    if default_tz is None:
+        default_tz = _extract_timezone_from_template(template_str)
 
     def _replace(match: re.Match[str]) -> str:  # type: ignore[type-arg]
         variable_path = match.group(1).strip()
@@ -282,15 +286,60 @@ def _render_string(
     return result
 
 
+# A string that is exactly one placeholder, e.g. "{{customer.age}}".
+_FULL_PLACEHOLDER = re.compile(rf"^{TEMPLATE_VAR_PATTERN}$")
+
+
+def render_body_template(template: Any, context: Dict[str, Any]) -> Any:
+    """Render a JSON template while preserving whole-placeholder value types.
+
+    A string that is a single placeholder resolving to a non-string value
+    (number, boolean, object, list) keeps that type. Everything else renders
+    as text through :func:`render_template`, so missing variables render as
+    empty strings.
+    """
+    if isinstance(template, dict):
+        return {
+            render_template(str(key), context): render_body_template(value, context)
+            for key, value in template.items()
+        }
+    if isinstance(template, list):
+        return [render_body_template(value, context) for value in template]
+    if not isinstance(template, str):
+        return template
+
+    match = _FULL_PLACEHOLDER.fullmatch(template)
+    if match:
+        # Same lookup as text rendering (including the `initial_context.`
+        # alias and fallbacks), so only the output type differs.
+        value = _resolve_template_value(
+            match.group(1).strip(),
+            match.group(2).strip() if match.group(2) else None,
+            match.group(3).strip() if match.group(3) else None,
+            context,
+            None,
+        )
+        if value is not None and not isinstance(value, str):
+            return value
+    return render_template(template, context)
+
+
 def render_url_template(
     url: str,
     context: Dict[str, Any],
+    *,
+    allow_missing_in_query: bool = False,
 ) -> str:
     """Render URL placeholders with shared template semantics and URL safety.
 
     Values are resolved by the same logic used by :func:`render_template`, then
     percent-encoded before substitution. Template variables may be used in the
     hostname and path, but the configured URL scheme must remain unchanged.
+
+    With ``allow_missing_in_query`` a variable without a value in the query
+    string or fragment renders as an empty string instead of raising. The
+    scheme, host and path still require every value, so a missing id can never
+    turn ``/accounts/{{id}}`` into a request to ``/accounts/``.
     """
 
     if url.count("{{") != url.count("}}"):
@@ -309,6 +358,8 @@ def render_url_template(
         value: Any,
         filter_name: Optional[str],
     ) -> str:
+        if value in (None, "") and lenient:
+            return ""
         if value is None:
             raise ValueError(f"URL template variable '{variable_path}' has no value.")
         if value == "" and filter_name is None:
@@ -323,12 +374,31 @@ def render_url_template(
         rendered_value = str(value).lower() if isinstance(value, bool) else str(value)
         return quote(rendered_value, safe="")
 
-    rendered_url = _render_string(
-        url,
-        context,
-        value_formatter=_format_url_value,
-        replace_escaped_newlines=False,
+    # Both parts share the timezone a {{current_time_<TZ>}} anywhere in the
+    # URL sets, as they would in a single render pass.
+    url_tz = _extract_timezone_from_template(url)
+
+    def _render(part: str) -> str:
+        return _render_string(
+            part,
+            context,
+            value_formatter=_format_url_value,
+            replace_escaped_newlines=False,
+            default_tz=url_tz,
+        )
+
+    # The query (or fragment) starts at the first literal "?" or "#".
+    # Placeholder text such as a fallback may contain either, so mask
+    # placeholders before searching.
+    masked = re.sub(TEMPLATE_VAR_PATTERN, lambda m: "_" * len(m.group(0)), url)
+    split_at = min(
+        (i for i in (masked.find("?"), masked.find("#")) if i != -1),
+        default=len(url),
     )
+    lenient = False
+    rendered_url = _render(url[:split_at])
+    lenient = allow_missing_in_query
+    rendered_url += _render(url[split_at:])
 
     if "{{" in rendered_url or "}}" in rendered_url:
         raise ValueError("Malformed URL template: invalid placeholder syntax.")

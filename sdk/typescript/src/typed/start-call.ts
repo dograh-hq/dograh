@@ -21,11 +21,24 @@ export interface StartCallExtraction_variablesRow {
      */
     prompt?: string;
 }
+/**
+ * Additional HTTP headers sent with the pre-call request. Values support {{template_variables}}.
+ */
+export interface StartCallPre_call_fetch_headersRow {
+    /**
+     * HTTP header name (e.g., 'X-Source').
+     */
+    key: string;
+    /**
+     * Header value (supports {{template_variables}}).
+     */
+    value: string;
+}
 
 /**
  * Entry point of the workflow — plays a greeting and opens the conversation.
  *
- * LLM hint: The entry point of every workflow (exactly one required). Plays an optional greeting, can fetch context from an external API before the call begins, and executes the first conversational turn.
+ * LLM hint: The entry point of every workflow (exactly one required). Plays an optional greeting, can fetch context from an external API before the call begins, and executes the first conversational turn. The pre-call fetch URL, header values and JSON body accept {{template_variables}} from the call's initial context (including campaign CSV columns), plus `agent_id` and `workflow_run_id`; a missing variable renders as an empty string.
  */
 export interface StartCall {
     type: "startCall";
@@ -100,11 +113,15 @@ export interface StartCall {
      */
     document_uuids?: string[];
     /**
-     * Controls when a POST request is made to enrich the call context before the Start node opens.
+     * Controls when an HTTP request is made to enrich the call context before the Start node opens.
      */
     pre_call_fetch_mode?: "disabled" | "always" | "inbound" | "outbound";
     /**
-     * URL the pre-call POST request is sent to. The request body includes caller and called numbers.
+     * HTTP verb used for the pre-call request.
+     */
+    pre_call_fetch_method?: "POST" | "GET";
+    /**
+     * URL the pre-call request is sent to. Supports {{template_variables}}, e.g. `?zone={{zone_id}}`; values are URL-encoded and missing ones render empty.
      */
     pre_call_fetch_url?: string;
     /**
@@ -113,6 +130,14 @@ export interface StartCall {
      * LLM hint: Credential UUID from `list_credentials`.
      */
     pre_call_fetch_credential_uuid?: string;
+    /**
+     * Additional HTTP headers sent with the pre-call request. Values support {{template_variables}}.
+     */
+    pre_call_fetch_headers?: Array<StartCallPre_call_fetch_headersRow>;
+    /**
+     * JSON body of the POST request. Values support {{template_variables}} from the call's initial context, such as campaign CSV columns, plus `{{agent_id}}` and `{{workflow_run_id}}`. A value that is exactly one variable keeps its type; missing variables render as empty strings.
+     */
+    pre_call_fetch_body?: Record<string, unknown>;
 }
 
 /** Factory — sets `type` for you so you don't repeat the discriminator. */

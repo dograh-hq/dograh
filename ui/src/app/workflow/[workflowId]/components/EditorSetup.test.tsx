@@ -11,6 +11,7 @@ const model = { summary: "model-a / Alice", dirty: false, pendingSave: false };
 const sections = { dirty: false };
 vi.mock("@/components/workflow-builder/WorkflowBuilder", () => ({ WorkflowBuilder: ({ workflowId }: { workflowId: number }) => <input aria-label="Builder message" data-workflow={workflowId} /> }));
 vi.mock("@/components/model-connections/useWorkflowModelOverride", () => ({ useWorkflowModelOverride: () => model }));
+vi.mock("@/components/flow/renderer", () => ({ useNodeSpecs: () => ({ platformVariables: ["workflow_run_id"], preCallFetchVariables: ["agent_id", "workflow_run_id", "caller_number", "called_number"], loading: false, error: null }) }));
 vi.mock("@/components/model-connections/WorkflowModelPicker", () => ({ WorkflowModelPicker: () => <div>Model picker</div> }));
 vi.mock("../settings/WorkflowSettingsSections", async () => {
     const { useUnsavedChanges } = await import("@/context/UnsavedChangesContext");
@@ -72,6 +73,26 @@ describe("editor setup", () => {
         expect(describeVariables({}, [])).toEqual({ text: "No variables", missing: [] });
         // Only the agent's own variables count, not what every object inherits.
         expect(describeVariables({}, [{ ...nodes[0], data: { prompt: "{{toString}}" } }] as FlowNode[])).toEqual({ text: "0 set, 1 missing", missing: ["toString"] });
+    });
+
+    it("skips Dograh-supplied variables only where Dograh fills them in", () => {
+        const startNode = {
+            ...nodes[0],
+            data: {
+                name: "Start",
+                prompt: "Call {{caller_number}} about {{id_zona}} (run {{workflow_run_id}})",
+                pre_call_fetch_body: { event: "call_inbound", call_inbound: { agent_id: "{{agent_id}}", workflow_run_id: "{{workflow_run_id}}", from_number: "{{caller_number}}", to_number: "{{called_number}}", zone: "{{id_zona}}" } },
+            },
+        } as FlowNode;
+        const supplied = { everywhere: ["workflow_run_id"], preCallFetch: ["agent_id", "workflow_run_id", "caller_number", "called_number"] };
+        // The prompt's {{caller_number}} still needs a value in a test call;
+        // the default pre-call body's numbers and ids do not.
+        expect(referencedVariables([startNode], supplied)).toEqual(["caller_number", "id_zona"]);
+        expect(describeVariables({ caller_number: "+15550001111" }, [startNode], supplied)).toEqual({ text: "1 set, 1 missing", missing: ["id_zona"] });
+        // Until the catalog loads nothing is reported missing.
+        expect(describeVariables({}, [startNode], null)).toEqual({ text: "No variables", missing: [] });
+        // Without the lists every placeholder counts.
+        expect(referencedVariables([startNode])).toEqual(["agent_id", "called_number", "caller_number", "id_zona", "workflow_run_id"]);
     });
 
     it("offers all five views for every workflow and switches on click", () => {

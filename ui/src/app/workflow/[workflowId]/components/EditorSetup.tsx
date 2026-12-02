@@ -4,6 +4,7 @@ import { Braces, Brain, MessageSquare, Settings, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { useNodeSpecs } from "@/components/flow/renderer";
 import type { FlowNode } from "@/components/flow/types";
 import { useWorkflowModelOverride } from "@/components/model-connections/useWorkflowModelOverride";
 import { WorkflowModelPicker } from "@/components/model-connections/WorkflowModelPicker";
@@ -25,21 +26,47 @@ export function isEditorView(value: string | null | undefined): value is EditorV
 // paths are left alone: an undercount is better than a false warning.
 const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
-/** Template variable names referenced anywhere in the node definitions. */
-export function referencedVariables(nodes: FlowNode[]): string[] {
+/** Variables Dograh fills in itself, as served by the node-types API. */
+export interface SuppliedVariables {
+    /** Set in every run, so never missing anywhere. */
+    everywhere: readonly string[];
+    /** Filled in only when rendering the Start-node pre-call request. */
+    preCallFetch: readonly string[];
+}
+
+const NOTHING_SUPPLIED: SuppliedVariables = { everywhere: [], preCallFetch: [] };
+const PRE_CALL_FETCH_FIELD = "pre_call_fetch_";
+
+/**
+ * Template variable names referenced anywhere in the node definitions,
+ * except the ones Dograh fills in where they are used: `everywhere` in any
+ * field, `preCallFetch` only in the pre-call request fields.
+ */
+export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariables = NOTHING_SUPPLIED): string[] {
+    const everywhere = new Set(supplied.everywhere);
+    const inPreCallFetch = new Set([...supplied.everywhere, ...supplied.preCallFetch]);
     const names = new Set<string>();
     for (const node of nodes) {
-        const text = JSON.stringify(node.data ?? {});
-        for (const match of text.matchAll(VARIABLE_PATTERN)) names.add(match[1]);
+        for (const [field, value] of Object.entries(node.data ?? {})) {
+            const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
+            const text = JSON.stringify(value) ?? "";
+            for (const match of text.matchAll(VARIABLE_PATTERN)) {
+                if (!skip.has(match[1])) names.add(match[1]);
+            }
+        }
     }
     return [...names].sort();
 }
 
-export function describeVariables(variables: Record<string, string>, nodes: FlowNode[]): { text: string; missing: string[] } {
+/**
+ * `supplied` is null until the node-types catalog has loaded; no variable is
+ * reported missing before then, so Dograh's own variables are never flagged.
+ */
+export function describeVariables(variables: Record<string, string>, nodes: FlowNode[], supplied: SuppliedVariables | null = NOTHING_SUPPLIED): { text: string; missing: string[] } {
     // Values written through the API may not be strings.
     const hasValue = (value: unknown) => String(value ?? "").trim() !== "";
     const set = Object.values(variables).filter(hasValue).length;
-    const missing = referencedVariables(nodes).filter(name => !Object.hasOwn(variables, name) || !hasValue(variables[name]));
+    const missing = supplied === null ? [] : referencedVariables(nodes, supplied).filter(name => !Object.hasOwn(variables, name) || !hasValue(variables[name]));
     if (set === 0 && missing.length === 0) return { text: "No variables", missing };
     return { text: missing.length ? `${set} set, ${missing.length} missing` : `${set} set`, missing };
 }
@@ -95,7 +122,12 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
         onSavingChange?.(pendingSave);
         return () => onSavingChange?.(false);
     }, [pendingSave, onSavingChange]);
-    const variables = useMemo(() => describeVariables(templateContextVariables, nodes), [templateContextVariables, nodes]);
+    const { platformVariables, preCallFetchVariables, loading: specsLoading, error: specsError } = useNodeSpecs();
+    const supplied = useMemo(
+        () => (specsLoading || specsError ? null : { everywhere: platformVariables, preCallFetch: preCallFetchVariables }),
+        [specsLoading, specsError, platformVariables, preCallFetchVariables],
+    );
+    const variables = useMemo(() => describeVariables(templateContextVariables, nodes, supplied), [templateContextVariables, nodes, supplied]);
 
     const switchView = (next: EditorView) => {
         if (builderBusy && next !== "builder") return;

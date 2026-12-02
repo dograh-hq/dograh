@@ -3639,6 +3639,18 @@ export type NodeTypesResponse = {
      * Node Types
      */
     node_types: Array<NodeSpec>;
+    /**
+     * Platform Variables
+     *
+     * Template variables Dograh sets in every run, test calls included (for example `workflow_run_id`), so a workflow never needs a value for them.
+     */
+    platform_variables?: Array<string>;
+    /**
+     * Pre Call Fetch Variables
+     *
+     * Template variables Dograh fills in when rendering the Start-node pre-call fetch request (`pre_call_fetch_*` fields).
+     */
+    pre_call_fetch_variables?: Array<string>;
 };
 
 /**

@@ -2233,6 +2233,15 @@ class DeepgramSTTConfiguration(BaseSTTConfiguration):
             )
         return self
 
+    @model_serializer(mode="wrap")
+    def serialize_flux_eot_settings(self, handler):
+        data = handler(self)
+        # UI visibility does not control server-generated settings or snapshots.
+        if self.model not in DEEPGRAM_FLUX_MODELS:
+            for field in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
+                data.pop(field, None)
+        return data
+
 
 @register_stt(provider=CARTESIA_PROVIDER)
 class CartesiaSTTConfiguration(BaseSTTConfiguration):

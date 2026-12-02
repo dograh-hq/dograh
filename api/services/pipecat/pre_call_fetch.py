@@ -5,7 +5,7 @@ call context with data from external systems (CRM, ERP, etc.).
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 import httpx
 from loguru import logger
@@ -20,8 +20,14 @@ from api.errors.failure import (
     log_failure,
     redact_failure_message,
 )
+from api.services.workflow.dto import DEFAULT_PRE_CALL_FETCH_BODY
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.utils.credential_auth import build_auth_header
+from api.utils.template_renderer import (
+    render_body_template,
+    render_template,
+    render_url_template,
+)
 
 PRE_CALL_FETCH_TIMEOUT_SECONDS = 10
 
@@ -68,6 +74,36 @@ def _extract_initial_context(response_data: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+def _render_context(
+    call_context_vars: Dict[str, Any],
+    workflow_id: int,
+    workflow_run_id: Optional[int],
+) -> Dict[str, Any]:
+    """Variables available to the request templates.
+
+    The call's initial context (telephony numbers, API-trigger context,
+    campaign CSV columns) plus the agent and run ids, which always win so the
+    default body cannot be redirected by a context key of the same name.
+    """
+    return {
+        **call_context_vars,
+        "agent_id": workflow_id,
+        "workflow_run_id": workflow_run_id,
+    }
+
+
+def _header_pairs(custom_headers: Optional[Iterable[Any]]) -> list[tuple[str, str]]:
+    pairs = []
+    for header in custom_headers or []:
+        if isinstance(header, dict):
+            key, value = header.get("key"), header.get("value")
+        else:
+            key, value = getattr(header, "key", None), getattr(header, "value", None)
+        if key and value:
+            pairs.append((str(key), str(value)))
+    return pairs
+
+
 async def execute_pre_call_fetch(
     *,
     url: str,
@@ -95,31 +131,60 @@ async def execute_pre_call_fetch_result(
     workflow_id: int,
     organization_id: int,
     workflow_run_id: int | None = None,
+    method: Optional[str] = None,
+    custom_headers: Optional[Iterable[Any]] = None,
+    body_template: Optional[dict] = None,
 ) -> PreCallFetchResult:
-    """Execute a POST request to fetch data before a call starts.
+    """Execute the Start-node HTTP request that fetches data before a call.
 
-    Sends a standardized payload with call metadata (agent_id, from/to numbers).
+    The URL, custom header values and JSON body are templates rendered against
+    the call's initial context plus ``agent_id`` and ``workflow_run_id``.
+    Missing variables render as empty strings. A node without a custom body
+    sends :data:`DEFAULT_PRE_CALL_FETCH_BODY`; GET requests send no body.
     The response JSON is returned as a dict to be merged into initial_context.
 
     Returns:
         Context and the raw model-override envelope on success, an unavailable
-        outcome on network failure.
+        outcome on network failure or an invalid URL template.
     """
-    # Build standardized payload
-    payload = {
-        "event": "call_inbound",
-        "call_inbound": {
-            "agent_id": workflow_id,
-            "from_number": call_context_vars.get("caller_number", ""),
-            "to_number": call_context_vars.get("called_number", ""),
-        },
-    }
+    http_method = (method or "POST").upper()
+    if http_method not in ("GET", "POST"):
+        http_method = "POST"
+    render_context = _render_context(call_context_vars, workflow_id, workflow_run_id)
 
-    # Build headers
-    headers: Dict[str, str] = {"Content-Type": "application/json"}
-    if workflow_run_id is not None:
-        headers["Idempotency-Key"] = f"dograh-pre-call-{workflow_run_id}"
-        payload["call_inbound"]["workflow_run_id"] = workflow_run_id
+    try:
+        request_url = render_url_template(url, render_context, allow_missing=True)
+    except ValueError as e:
+        log_failure(
+            DograhFailure(
+                source=ErrorSource.INTEGRATION,
+                type=ErrorType.CONFIG_ERROR,
+                code="pre-call-fetch-invalid-url",
+                internal_message=f"Pre-call fetch URL template is invalid: {e}",
+                external_message="The pre-call fetch endpoint URL is invalid.",
+                provider="pre-call-fetch",
+                error_owner="user",
+                retryable=False,
+            ),
+            organization_id=organization_id,
+            workflow_id=workflow_id,
+        )
+        return PreCallFetchResult()
+
+    payload = None
+    if http_method == "POST":
+        payload = render_body_template(
+            body_template if body_template is not None else DEFAULT_PRE_CALL_FETCH_BODY,
+            render_context,
+        )
+
+    # Configured headers first; the credential and the idempotency key are
+    # applied after them so a custom header cannot replace either.
+    headers: Dict[str, str] = {}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    for key, value in _header_pairs(custom_headers):
+        headers[key] = str(render_template(value, render_context))
 
     if credential_uuid:
         try:
@@ -155,11 +220,18 @@ async def execute_pre_call_fetch_result(
                 workflow_id=workflow_id,
             )
 
-    logger.info(f"Pre-call fetch: POST {redact_failure_message(url)}")
+    if workflow_run_id is not None:
+        headers["Idempotency-Key"] = f"dograh-pre-call-{workflow_run_id}"
+
+    # Log the configured URL, not the rendered one: rendered query values
+    # can carry contact data from the campaign row.
+    logger.info(f"Pre-call fetch: {http_method} {redact_failure_message(url)}")
 
     try:
         async with httpx.AsyncClient(timeout=PRE_CALL_FETCH_TIMEOUT_SECONDS) as client:
-            response = await client.post(url, headers=headers, json=payload)
+            response = await client.request(
+                http_method, request_url, headers=headers, json=payload
+            )
 
             try:
                 response_data = response.json()

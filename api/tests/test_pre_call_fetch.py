@@ -1,8 +1,197 @@
+import json
+
 import httpx
 import pytest
 
 from api.services.pipecat import pre_call_fetch as service
 from api.services.pipecat.pre_call_fetch import _extract_initial_context
+from api.services.workflow.dto import CustomHeaderDTO, StartCallNodeData
+from api.utils.template_renderer import render_url_template
+
+
+def _capture_requests(monkeypatch, response_json=None):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=response_json or {})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(service.httpx, "AsyncClient", lambda **kwargs: client)
+    return requests
+
+
+CAMPAIGN_ROW_CONTEXT = {
+    "caller_number": "+390000000001",
+    "called_number": "+390000000002",
+    "id_zona": "Z 12",
+    "id_campagna": 77,
+    "flags": {"vip": True},
+}
+
+
+@pytest.mark.asyncio
+async def test_default_body_matches_the_legacy_payload(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        credential_uuid=None,
+        call_context_vars=CAMPAIGN_ROW_CONTEXT,
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    request = requests[0]
+    assert request.method == "POST"
+    assert request.headers["Content-Type"] == "application/json"
+    assert json.loads(request.content) == {
+        "event": "call_inbound",
+        "call_inbound": {
+            "agent_id": 7,
+            "workflow_run_id": 51,
+            "from_number": "+390000000001",
+            "to_number": "+390000000002",
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_custom_body_renders_row_variables_and_keeps_types(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        method="POST",
+        body_template={
+            "zone": "{{id_zona}}",
+            "campaign": "{{id_campagna}}",
+            "label": "campaign-{{id_campagna}}",
+            "flags": "{{flags}}",
+            "run": "{{workflow_run_id}}",
+            "missing": "{{not_in_row}}",
+            "nested": ["{{initial_context.id_zona}}", 3, None],
+        },
+        credential_uuid=None,
+        call_context_vars=CAMPAIGN_ROW_CONTEXT,
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    assert json.loads(requests[0].content) == {
+        "zone": "Z 12",
+        "campaign": 77,
+        "label": "campaign-77",
+        "flags": {"vip": True},
+        "run": 51,
+        "missing": "",
+        "nested": ["Z 12", 3, None],
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_renders_url_query_and_sends_no_body(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url=(
+            "https://hook.example/bot/slot?id_zona={{id_zona}}"
+            "&id_campagna={{id_campagna}}&missing={{not_in_row}}"
+        ),
+        method="get",
+        body_template={"ignored": "{{id_zona}}"},
+        credential_uuid=None,
+        call_context_vars=CAMPAIGN_ROW_CONTEXT,
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    request = requests[0]
+    assert request.method == "GET"
+    assert str(request.url) == (
+        "https://hook.example/bot/slot?id_zona=Z%2012&id_campagna=77&missing="
+    )
+    assert request.content == b""
+    assert "Content-Type" not in request.headers
+    assert request.headers["Idempotency-Key"] == "dograh-pre-call-51"
+
+
+@pytest.mark.asyncio
+async def test_custom_headers_render_but_cannot_replace_idempotency_key(
+    monkeypatch,
+):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        custom_headers=[
+            CustomHeaderDTO(key="X-Zone", value="{{id_zona}}"),
+            {"key": "X-Missing", "value": "pre-{{not_in_row}}"},
+            {"key": "Idempotency-Key", "value": "client-chosen"},
+            {"key": "", "value": "dropped"},
+        ],
+        credential_uuid=None,
+        call_context_vars=CAMPAIGN_ROW_CONTEXT,
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    headers = requests[0].headers
+    assert headers["X-Zone"] == "Z 12"
+    assert headers["X-Missing"] == "pre-"
+    assert headers["Idempotency-Key"] == "dograh-pre-call-51"
+
+
+@pytest.mark.asyncio
+async def test_context_cannot_override_agent_and_run_ids(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        credential_uuid=None,
+        call_context_vars={"agent_id": "spoofed", "workflow_run_id": "spoofed"},
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    body = json.loads(requests[0].content)["call_inbound"]
+    assert body["agent_id"] == 7
+    assert body["workflow_run_id"] == 51
+
+
+@pytest.mark.asyncio
+async def test_url_that_cannot_render_skips_the_request(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    result = await service.execute_pre_call_fetch_result(
+        url="{{endpoint}}/lookup",
+        credential_uuid=None,
+        call_context_vars={},
+        workflow_id=7,
+        workflow_run_id=51,
+        organization_id=1,
+    )
+
+    assert requests == []
+    assert result.outcome == "unavailable"
+
+
+def test_url_template_allow_missing_renders_empty_values():
+    url = "https://hook.example/slot?zone={{zone}}&campaign={{campaign}}"
+
+    with pytest.raises(ValueError):
+        render_url_template(url, {"campaign": ""})
+    assert (
+        render_url_template(url, {"campaign": ""}, allow_missing=True)
+        == "https://hook.example/slot?zone=&campaign="
+    )
+
+
+def test_start_node_defaults_keep_legacy_request_shape():
+    node = StartCallNodeData(name="Start", prompt="Hi")
+
+    assert node.pre_call_fetch_method is None
+    assert node.pre_call_fetch_headers is None
+    assert node.pre_call_fetch_body is None
 
 
 @pytest.mark.asyncio

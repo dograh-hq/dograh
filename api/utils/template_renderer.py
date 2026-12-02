@@ -282,15 +282,51 @@ def _render_string(
     return result
 
 
+# A string that is exactly one placeholder, e.g. "{{customer.age}}".
+_FULL_PLACEHOLDER = re.compile(r"^\{\{\s*([^|\s}]+)(?:\s*\|[^}]*)?\s*\}\}$")
+
+
+def render_body_template(template: Any, context: Dict[str, Any]) -> Any:
+    """Render a JSON template while preserving whole-placeholder value types.
+
+    A string that is a single placeholder resolving to a non-string value
+    (number, boolean, object, list) keeps that type. Everything else renders
+    as text through :func:`render_template`, so missing variables render as
+    empty strings.
+    """
+    if isinstance(template, dict):
+        return {
+            render_template(str(key), context): render_body_template(value, context)
+            for key, value in template.items()
+        }
+    if isinstance(template, list):
+        return [render_body_template(value, context) for value in template]
+    if not isinstance(template, str):
+        return template
+
+    match = _FULL_PLACEHOLDER.fullmatch(template)
+    if match:
+        value = get_nested_value(context, match.group(1))
+        if value is not None and not isinstance(value, str):
+            return value
+    return render_template(template, context)
+
+
 def render_url_template(
     url: str,
     context: Dict[str, Any],
+    *,
+    allow_missing: bool = False,
 ) -> str:
     """Render URL placeholders with shared template semantics and URL safety.
 
     Values are resolved by the same logic used by :func:`render_template`, then
     percent-encoded before substitution. Template variables may be used in the
     hostname and path, but the configured URL scheme must remain unchanged.
+
+    With ``allow_missing`` a variable without a value renders as an empty
+    string instead of raising, matching how missing variables render in
+    request bodies.
     """
 
     if url.count("{{") != url.count("}}"):
@@ -309,6 +345,8 @@ def render_url_template(
         value: Any,
         filter_name: Optional[str],
     ) -> str:
+        if value in (None, "") and allow_missing:
+            return ""
         if value is None:
             raise ValueError(f"URL template variable '{variable_path}' has no value.")
         if value == "" and filter_name is None:

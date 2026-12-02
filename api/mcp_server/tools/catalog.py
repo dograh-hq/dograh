@@ -58,7 +58,8 @@ async def list_documents() -> list[dict]:
 
 @traced_tool
 async def list_credentials() -> list[dict]:
-    """List external credentials available for webhook auth and pre-call fetch.
+    """List external credentials available for webhook auth and the Start-node
+    pre-call fetch.
 
     Returns each credential's `credential_uuid` (use this in node
     `credential_uuid` / `pre_call_fetch_credential_uuid` properties), `name`,

@@ -146,6 +146,9 @@ class Node:
         self.pre_call_fetch_credential_uuid = getattr(
             data, "pre_call_fetch_credential_uuid", None
         )
+        self.pre_call_fetch_method = getattr(data, "pre_call_fetch_method", None)
+        self.pre_call_fetch_headers = getattr(data, "pre_call_fetch_headers", None)
+        self.pre_call_fetch_body = getattr(data, "pre_call_fetch_body", None)
 
         self.data = data
 

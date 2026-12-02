@@ -85,7 +85,7 @@ export default function ReportsPage() {
   // Fetch workflows on mount
   useEffect(() => {
     const fetchWorkflows = async () => {
-      if (!auth.isAuthenticated) return;
+      if (auth.loading || !auth.isAuthenticated) return;
 
       try {
         const response = await getWorkflowOptionsApiV1OrganizationsReportsWorkflowsGet({
@@ -98,10 +98,10 @@ export default function ReportsPage() {
       }
     };
     fetchWorkflows();
-  }, [auth.isAuthenticated]);
+  }, [auth.isAuthenticated, auth.loading]);
 
   useEffect(() => {
-    if (!auth.isAuthenticated) {
+    if (auth.loading || !auth.isAuthenticated) {
       setCalendar(null);
       return;
     }
@@ -125,20 +125,27 @@ export default function ReportsPage() {
     };
     fetchPreferences();
     return () => controller.abort();
-  }, [auth.isAuthenticated]);
+  }, [auth.isAuthenticated, auth.loading]);
 
   // Fetch report data when date or workflow changes
   useEffect(() => {
+    setError(null);
+    setReport(null);
+    if (auth.loading || !auth.isAuthenticated) {
+      setLoading(auth.loading);
+      return;
+    }
+    setLoading(true);
+    if (!timezone) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
     const fetchReport = async () => {
-      if (!auth.isAuthenticated || !timezone) return;
-
-      setLoading(true);
-      setError(null);
-
       try {
         const workflowId = selectedWorkflow === 'all' ? undefined : parseInt(selectedWorkflow);
 
         const response = await getDailyReportApiV1OrganizationsReportsDailyGet({
+          signal,
           query: {
             date: dateStr,
             timezone,
@@ -146,19 +153,24 @@ export default function ReportsPage() {
           },
         });
 
-        if (response.data) {
-          setReport(response.data as DailyReport);
+        if (signal.aborted) return;
+        if (response.error || !response.data) {
+          setError(detailFromError(response.error, 'Failed to load report data'));
+          return;
         }
+        setReport(response.data as DailyReport);
       } catch (err) {
+        if (signal.aborted) return;
         console.error('Failed to fetch report:', err);
         setError('Failed to load report data');
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     fetchReport();
-  }, [dateStr, selectedWorkflow, timezone, auth.isAuthenticated]);
+    return () => controller.abort();
+  }, [dateStr, selectedWorkflow, timezone, auth.isAuthenticated, auth.loading]);
 
   const handlePreviousDay = () => {
     setSelectedDate(subDays(selectedDate, 1));

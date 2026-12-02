@@ -25,12 +25,27 @@ export function isEditorView(value: string | null | undefined): value is EditorV
 // paths are left alone: an undercount is better than a false warning.
 const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
+// Variables Dograh fills in itself, so they never need a value here: the
+// agent and run ids of the pre-call fetch, the telephony numbers, and the
+// campaign metadata the backend also treats as system-injected.
+const PLATFORM_VARIABLES = new Set([
+    "agent_id",
+    "workflow_run_id",
+    "caller_number",
+    "called_number",
+    "campaign_id",
+    "provider",
+    "source_uuid",
+]);
+
 /** Template variable names referenced anywhere in the node definitions. */
 export function referencedVariables(nodes: FlowNode[]): string[] {
     const names = new Set<string>();
     for (const node of nodes) {
         const text = JSON.stringify(node.data ?? {});
-        for (const match of text.matchAll(VARIABLE_PATTERN)) names.add(match[1]);
+        for (const match of text.matchAll(VARIABLE_PATTERN)) {
+            if (!PLATFORM_VARIABLES.has(match[1])) names.add(match[1]);
+        }
     }
     return [...names].sort();
 }

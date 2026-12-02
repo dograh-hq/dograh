@@ -74,6 +74,18 @@ describe("editor setup", () => {
         expect(describeVariables({}, [{ ...nodes[0], data: { prompt: "{{toString}}" } }] as FlowNode[])).toEqual({ text: "0 set, 1 missing", missing: ["toString"] });
     });
 
+    it("does not ask for variables Dograh fills in itself", () => {
+        const startNode = {
+            ...nodes[0],
+            data: {
+                name: "Start",
+                prompt: "Call {{caller_number}} about {{id_zona}}",
+                pre_call_fetch_body: { event: "call_inbound", call_inbound: { agent_id: "{{agent_id}}", workflow_run_id: "{{workflow_run_id}}", from_number: "{{caller_number}}", to_number: "{{called_number}}" } },
+            },
+        } as FlowNode;
+        expect(referencedVariables([startNode])).toEqual(["id_zona"]);
+    });
+
     it("offers all five views for every workflow and switches on click", () => {
         const { onViewChange } = renderSetup("canvas");
         expect(within(screen.getByRole("toolbar", { name: "Editor" })).getAllByRole("tab").map(item => item.textContent)).toEqual(["Builder", "Canvas", "Model", "Variables", "Settings"]);

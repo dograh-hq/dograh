@@ -51,7 +51,9 @@ from api.services.configuration.options import (
     GOOGLE_TTS_LANGUAGES,
     GOOGLE_TTS_MODELS,
     GOOGLE_TTS_VOICES,
+    GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
     GOOGLE_VERTEX_REALTIME_LANGUAGES,
+    GOOGLE_VERTEX_REALTIME_LOCATIONS,
     GOOGLE_VERTEX_REALTIME_MODELS,
     GOOGLE_VERTEX_REALTIME_VOICES,
     SARVAM_LANGUAGES,
@@ -1133,7 +1135,7 @@ class GoogleVertexRealtimeLLMConfiguration(BaseLLMConfiguration):
         ServiceProviders.GOOGLE_VERTEX_REALTIME
     )
     model: str = Field(
-        default="google/gemini-live-2.5-flash-native-audio",
+        default="google/gemini-3.8-live",
         description="Vertex AI publisher/model identifier.",
         json_schema_extra={
             "examples": GOOGLE_VERTEX_REALTIME_MODELS,
@@ -1158,16 +1160,16 @@ class GoogleVertexRealtimeLLMConfiguration(BaseLLMConfiguration):
     )
     project_id: str = Field(description="Google Cloud project ID for Vertex AI.")
     location: str = Field(
-        default=GOOGLE_VERTEX_DEFAULT_LOCATION,
+        default=GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
         description=(
             "Vertex AI location, which decides where requests are processed. "
             "'eu' and 'us' are multi-regions that keep processing inside that "
-            "geography; a single region such as 'europe-west4' pins it further; "
-            "'global' routes anywhere in the world and carries no data "
-            "residency guarantee. Model availability varies by location."
+            "geography; the default 'us-central1' processes requests in the US. "
+            "Gemini Live does not support 'global'. Choose a supported location "
+            "that meets your data residency requirements."
         ),
         json_schema_extra={
-            "examples": list(GOOGLE_VERTEX_LOCATIONS),
+            "examples": list(GOOGLE_VERTEX_REALTIME_LOCATIONS),
             "allow_custom_input": True,
         },
     )

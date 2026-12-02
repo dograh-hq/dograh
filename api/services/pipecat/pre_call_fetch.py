@@ -82,8 +82,9 @@ def _render_context(
     """Variables available to the request templates.
 
     The call's initial context (telephony numbers, API-trigger context,
-    campaign CSV columns) plus the agent and run ids, which always win so the
-    default body cannot be redirected by a context key of the same name.
+    campaign CSV columns) plus the agent and run ids
+    (``PRE_CALL_FETCH_VARIABLES``), which always win so the default body
+    cannot be redirected by a context key of the same name.
     """
     return {
         **call_context_vars,

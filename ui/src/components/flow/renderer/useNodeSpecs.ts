@@ -9,6 +9,8 @@ import { useAuth } from "@/lib/auth";
 interface State {
     specs: NodeSpec[];
     specVersion: string | null;
+    /** Template variables Dograh fills in itself; never "missing". */
+    platformVariables: string[];
     loading: boolean;
     error: string | null;
 }
@@ -30,6 +32,7 @@ export function useNodeSpecs(): State & {
     const [state, setState] = useState<State>(() => ({
         specs: _cache?.node_types ?? [],
         specVersion: _cache?.spec_version ?? null,
+        platformVariables: _cache?.platform_variables ?? [],
         loading: !_cache,
         error: null,
     }));
@@ -44,6 +47,7 @@ export function useNodeSpecs(): State & {
                 setState({
                     specs: data?.node_types ?? [],
                     specVersion: data?.spec_version ?? null,
+                    platformVariables: data?.platform_variables ?? [],
                     loading: false,
                     error: null,
                 });

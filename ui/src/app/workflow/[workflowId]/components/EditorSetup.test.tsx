@@ -11,6 +11,7 @@ const model = { summary: "model-a / Alice", dirty: false, pendingSave: false };
 const sections = { dirty: false };
 vi.mock("@/components/workflow-builder/WorkflowBuilder", () => ({ WorkflowBuilder: ({ workflowId }: { workflowId: number }) => <input aria-label="Builder message" data-workflow={workflowId} /> }));
 vi.mock("@/components/model-connections/useWorkflowModelOverride", () => ({ useWorkflowModelOverride: () => model }));
+vi.mock("@/components/flow/renderer", () => ({ useNodeSpecs: () => ({ platformVariables: ["caller_number"] }) }));
 vi.mock("@/components/model-connections/WorkflowModelPicker", () => ({ WorkflowModelPicker: () => <div>Model picker</div> }));
 vi.mock("../settings/WorkflowSettingsSections", async () => {
     const { useUnsavedChanges } = await import("@/context/UnsavedChangesContext");
@@ -74,7 +75,7 @@ describe("editor setup", () => {
         expect(describeVariables({}, [{ ...nodes[0], data: { prompt: "{{toString}}" } }] as FlowNode[])).toEqual({ text: "0 set, 1 missing", missing: ["toString"] });
     });
 
-    it("does not ask for variables Dograh fills in itself", () => {
+    it("does not ask for the platform variables the API lists", () => {
         const startNode = {
             ...nodes[0],
             data: {
@@ -83,7 +84,11 @@ describe("editor setup", () => {
                 pre_call_fetch_body: { event: "call_inbound", call_inbound: { agent_id: "{{agent_id}}", workflow_run_id: "{{workflow_run_id}}", from_number: "{{caller_number}}", to_number: "{{called_number}}" } },
             },
         } as FlowNode;
-        expect(referencedVariables([startNode])).toEqual(["id_zona"]);
+        const platformVariables = ["agent_id", "called_number", "caller_number", "workflow_run_id"];
+        expect(referencedVariables([startNode], platformVariables)).toEqual(["id_zona"]);
+        expect(describeVariables({}, [startNode], platformVariables)).toEqual({ text: "0 set, 1 missing", missing: ["id_zona"] });
+        // Without the list every placeholder counts.
+        expect(referencedVariables([startNode])).toEqual(["agent_id", "called_number", "caller_number", "id_zona", "workflow_run_id"]);
     });
 
     it("offers all five views for every workflow and switches on click", () => {

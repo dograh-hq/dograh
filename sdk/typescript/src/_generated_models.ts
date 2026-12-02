@@ -978,6 +978,11 @@ export interface components {
             spec_version: string;
             /** Node Types */
             node_types: components["schemas"]["NodeSpec"][];
+            /**
+             * Platform Variables
+             * @description Template variables Dograh fills in itself (for example `caller_number` or `workflow_run_id`), so a workflow never needs a value for them.
+             */
+            platform_variables?: string[];
         };
         /**
          * NumberInputOptions

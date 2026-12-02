@@ -11,10 +11,10 @@ from api.services.workflow.dto import (
 from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.node_data import BaseNodeData
 from api.services.workflow.node_specs import all_specs, get_spec
+from api.services.workflow.template_variables import SYSTEM_CONTEXT_VARIABLES
 from api.utils.template_renderer import TEMPLATE_VAR_PATTERN, is_builtin_variable
 
 # Variables injected by the system at runtime, not from source data.
-_SYSTEM_VARIABLES = {"campaign_id", "provider", "source_uuid"}
 
 
 def transition_tool_name(label: str) -> str:
@@ -71,7 +71,7 @@ def extract_template_variables(text: str) -> Set[str]:
         if filter_name is not None:
             continue
         # Skip system-injected variables
-        if var_name in _SYSTEM_VARIABLES:
+        if var_name in SYSTEM_CONTEXT_VARIABLES:
             continue
         # Skip variables the renderer computes itself, such as
         # current_time_<TZ>. No source data could supply them, so asking a

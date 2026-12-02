@@ -4,6 +4,7 @@ import { Braces, Brain, MessageSquare, Settings, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { useNodeSpecs } from "@/components/flow/renderer";
 import type { FlowNode } from "@/components/flow/types";
 import { useWorkflowModelOverride } from "@/components/model-connections/useWorkflowModelOverride";
 import { WorkflowModelPicker } from "@/components/model-connections/WorkflowModelPicker";
@@ -25,36 +26,28 @@ export function isEditorView(value: string | null | undefined): value is EditorV
 // paths are left alone: an undercount is better than a false warning.
 const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
-// Variables Dograh fills in itself, so they never need a value here: the
-// agent and run ids of the pre-call fetch, the telephony numbers, and the
-// campaign metadata the backend also treats as system-injected.
-const PLATFORM_VARIABLES = new Set([
-    "agent_id",
-    "workflow_run_id",
-    "caller_number",
-    "called_number",
-    "campaign_id",
-    "provider",
-    "source_uuid",
-]);
-
-/** Template variable names referenced anywhere in the node definitions. */
-export function referencedVariables(nodes: FlowNode[]): string[] {
+/**
+ * Template variable names referenced anywhere in the node definitions,
+ * except `platformVariables`: the ones Dograh fills in itself, as served by
+ * the node-types API.
+ */
+export function referencedVariables(nodes: FlowNode[], platformVariables: readonly string[] = []): string[] {
+    const supplied = new Set(platformVariables);
     const names = new Set<string>();
     for (const node of nodes) {
         const text = JSON.stringify(node.data ?? {});
         for (const match of text.matchAll(VARIABLE_PATTERN)) {
-            if (!PLATFORM_VARIABLES.has(match[1])) names.add(match[1]);
+            if (!supplied.has(match[1])) names.add(match[1]);
         }
     }
     return [...names].sort();
 }
 
-export function describeVariables(variables: Record<string, string>, nodes: FlowNode[]): { text: string; missing: string[] } {
+export function describeVariables(variables: Record<string, string>, nodes: FlowNode[], platformVariables: readonly string[] = []): { text: string; missing: string[] } {
     // Values written through the API may not be strings.
     const hasValue = (value: unknown) => String(value ?? "").trim() !== "";
     const set = Object.values(variables).filter(hasValue).length;
-    const missing = referencedVariables(nodes).filter(name => !Object.hasOwn(variables, name) || !hasValue(variables[name]));
+    const missing = referencedVariables(nodes, platformVariables).filter(name => !Object.hasOwn(variables, name) || !hasValue(variables[name]));
     if (set === 0 && missing.length === 0) return { text: "No variables", missing };
     return { text: missing.length ? `${set} set, ${missing.length} missing` : `${set} set`, missing };
 }
@@ -110,7 +103,8 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
         onSavingChange?.(pendingSave);
         return () => onSavingChange?.(false);
     }, [pendingSave, onSavingChange]);
-    const variables = useMemo(() => describeVariables(templateContextVariables, nodes), [templateContextVariables, nodes]);
+    const { platformVariables } = useNodeSpecs();
+    const variables = useMemo(() => describeVariables(templateContextVariables, nodes, platformVariables), [templateContextVariables, nodes, platformVariables]);
 
     const switchView = (next: EditorView) => {
         if (builderBusy && next !== "builder") return;

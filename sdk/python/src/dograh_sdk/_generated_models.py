@@ -1299,6 +1299,12 @@ class NodeSpec(BaseModel):
 class NodeTypesResponse(BaseModel):
     spec_version: Annotated[str, Field(title='Spec Version')]
     node_types: Annotated[list[NodeSpec], Field(title='Node Types')]
+    platform_variables: Annotated[
+        list[str] | None, Field(title='Platform Variables')
+    ] = None
+    """
+    Template variables Dograh fills in itself (for example `caller_number` or `workflow_run_id`), so a workflow never needs a value for them.
+    """
 
 
 class WorkflowConfigurationDefaults(BaseModel):

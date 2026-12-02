@@ -10,7 +10,7 @@ Endpoints:
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.db.models import UserModel
 from api.sdk_expose import sdk_expose
@@ -21,6 +21,7 @@ from api.services.workflow.node_specs import (
     all_specs,
     get_spec,
 )
+from api.services.workflow.template_variables import PLATFORM_TEMPLATE_VARIABLES
 
 router = APIRouter(prefix="/node-types")
 
@@ -28,6 +29,14 @@ router = APIRouter(prefix="/node-types")
 class NodeTypesResponse(BaseModel):
     spec_version: str
     node_types: list[NodeSpec]
+    platform_variables: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Template variables Dograh fills in itself (for example "
+            "`caller_number` or `workflow_run_id`), so a workflow never needs "
+            "a value for them."
+        ),
+    )
 
 
 @router.get(
@@ -46,7 +55,11 @@ async def list_node_types(
     SDK clients should pin to `spec_version` and warn if the server reports
     a higher version than what they were generated against.
     """
-    return NodeTypesResponse(spec_version=SPEC_VERSION, node_types=all_specs())
+    return NodeTypesResponse(
+        spec_version=SPEC_VERSION,
+        node_types=all_specs(),
+        platform_variables=sorted(PLATFORM_TEMPLATE_VARIABLES),
+    )
 
 
 @router.get(

@@ -3,9 +3,14 @@ import json
 import httpx
 import pytest
 
+from api.routes.node_types import list_node_types
 from api.services.pipecat import pre_call_fetch as service
 from api.services.pipecat.pre_call_fetch import _extract_initial_context
 from api.services.workflow.dto import CustomHeaderDTO, StartCallNodeData
+from api.services.workflow.template_variables import (
+    PLATFORM_TEMPLATE_VARIABLES,
+    PRE_CALL_FETCH_VARIABLES,
+)
 from api.utils.template_renderer import render_url_template
 
 
@@ -183,6 +188,22 @@ def test_url_template_allow_missing_renders_empty_values():
     assert (
         render_url_template(url, {"campaign": ""}, allow_missing=True)
         == "https://hook.example/slot?zone=&campaign="
+    )
+
+
+def test_render_context_adds_exactly_the_declared_pre_call_variables():
+    context = service._render_context({"id_zona": "Z"}, 7, 51)
+
+    assert set(context) - {"id_zona"} == PRE_CALL_FETCH_VARIABLES
+
+
+@pytest.mark.asyncio
+async def test_node_types_serve_platform_variables():
+    response = await list_node_types(_user=None)
+
+    assert set(response.platform_variables) == PLATFORM_TEMPLATE_VARIABLES
+    assert {"agent_id", "workflow_run_id", "caller_number"} <= set(
+        response.platform_variables
     )
 
 

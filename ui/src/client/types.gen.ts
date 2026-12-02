@@ -3639,6 +3639,12 @@ export type NodeTypesResponse = {
      * Node Types
      */
     node_types: Array<NodeSpec>;
+    /**
+     * Platform Variables
+     *
+     * Template variables Dograh fills in itself (for example `caller_number` or `workflow_run_id`), so a workflow never needs a value for them.
+     */
+    platform_variables?: Array<string>;
 };
 
 /**

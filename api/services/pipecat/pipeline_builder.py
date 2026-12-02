@@ -45,6 +45,7 @@ def build_pipeline(
     termination_funnel,
     answer_supervisor=None,
     opening_input=None,
+    backchannel=None,
 ):
     """Build the call pipeline: everything that lives for the whole call.
 
@@ -81,6 +82,8 @@ def build_pipeline(
     if opening_input is not None:
         processors.append(opening_input)
 
+    if backchannel is not None:
+        processors.append(backchannel)
     processors.append(user_context_aggregator)
 
     if answer_supervisor is not None:

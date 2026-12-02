@@ -220,3 +220,146 @@ async def test_call_stays_registered_for_drain_until_artifacts_uploaded(
     assert observed["count_during_upload"] == 1
     assert observed["run_task_done_during_upload"] is False
     assert active_calls.active_call_count() == 0
+
+
+async def test_flux_backchannel_keeps_provider_turns_and_plays_only_acknowledgment(
+    workflow_run_setup, async_session, monkeypatch
+):
+    import importlib
+    from unittest.mock import AsyncMock
+
+    from pipecat.frames.frames import (
+        InterimTranscriptionFrame,
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
+    from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+    from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+
+    from api.db.models import WorkflowDefinitionModel
+    from api.services.pipecat.backchannel_mixer import ListeningClip
+    from api.services.pipecat.backchannel_processor import BackchannelProcessor
+    from pipecat.tests import MockLLMService
+
+    module = importlib.import_module("api.services.pipecat.run_pipeline")
+    monkeypatch.setattr(
+        "api.services.pipecat.event_handlers.upload_workflow_run_artifacts", AsyncMock()
+    )
+    workflow_run, user, workflow = workflow_run_setup
+    definition = await async_session.get(
+        WorkflowDefinitionModel, workflow_run.definition_id
+    )
+    definition.workflow_configurations = {
+        "turn_start_min_words": 1,
+        "turn_stop_strategy": "transcription",  # Flux remains authoritative regardless.
+        "backchannel": {
+            "enabled": True,
+            "mode": "audio",
+            "languages": [{"language": "en"}],
+        },
+    }
+    await async_session.flush()
+    flux = DeepgramFluxSTTService(api_key="test")
+    monkeypatch.setattr(flux, "_connect", AsyncMock())
+    monkeypatch.setattr(flux, "_disconnect", AsyncMock())
+    llm = MockLLMService(api_key="test")
+    monkeypatch.setattr(
+        llm, "run_inference", AsyncMock(return_value='{"acknowledge": true}')
+    )
+    listeners = []
+
+    async def prepare(proc):
+        listeners.append(proc)
+        proc.clips = [ListeningClip("en", "Mm-hm.", b"\xe8\x03" * 3200)]
+
+    monkeypatch.setattr(BackchannelProcessor, "_prepare", prepare)
+    strategies = []
+    original_strategies = module._create_non_realtime_user_turn_stop_strategies
+
+    def capture_strategies(*args, **kwargs):
+        result = original_strategies(*args, **kwargs)
+        strategies.extend(result)
+        return result
+
+    monkeypatch.setattr(
+        module, "_create_non_realtime_user_turn_stop_strategies", capture_strategies
+    )
+    transport = MockTransport(
+        TransportParams(audio_out_enabled=True, audio_out_end_silence_secs=0)
+    )
+    tasks = []
+    with patch_run_pipeline_externals(tasks, llm=llm):
+        monkeypatch.setattr(
+            module, "create_stt_service", lambda *_args, **_kwargs: flux
+        )
+        monkeypatch.setattr(module, "stt_uses_external_turns", lambda _config: True)
+        run = asyncio.create_task(
+            _run_pipeline(
+                transport=transport,
+                workflow_id=workflow.id,
+                workflow_run_id=workflow_run.id,
+                user_id=user.id,
+                user_provider_id=user.provider_id,
+                audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
+            )
+        )
+        try:
+            async with asyncio.timeout(5):
+                while not tasks:
+                    if run.done():
+                        run.result()
+                    await asyncio.sleep(0.02)
+            worker = tasks[0]
+            await wait_for_pipeline_worker_started(worker, timeout=3, run_task=run)
+            assert len(strategies) == 1 and isinstance(
+                strategies[0], ExternalUserTurnStopStrategy
+            )
+            async with asyncio.timeout(3):
+                while (
+                    not listeners
+                    or listeners[0].engine.speech_playback.greeting_pending
+                ):
+                    await asyncio.sleep(0.02)
+            proc = listeners[0]
+            await asyncio.sleep(0.1)
+            context_before = list(proc.context.messages)
+            await worker.queue_frame(VADUserStartedSpeakingFrame())
+            await flux._handle_turn_info(
+                {"event": "StartOfTurn", "transcript": "I was thinking about"}
+            )
+            for _ in range(6):
+                await worker.queue_frame(
+                    InterimTranscriptionFrame(
+                        "I was thinking about", "u", "", language="en"
+                    )
+                )
+                await asyncio.sleep(0.2)
+            await worker.queue_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2))
+            async with asyncio.timeout(3):
+                while not proc.history or proc.history[-1]["status"] != "completed":
+                    await asyncio.sleep(0.02)
+            assert proc.count == 1 and proc.turn_open
+            assert not proc.bot_speaking
+            assert proc.context.messages == context_before
+            await flux._handle_turn_info(
+                {
+                    "event": "EndOfTurn",
+                    "transcript": "I was thinking about moving.",
+                    "languages": ["en"],
+                }
+            )
+            async with asyncio.timeout(2):
+                while proc.turn_open:
+                    await asyncio.sleep(0.02)
+            assert any(
+                m.get("role") == "user"
+                and m.get("content") == "I was thinking about moving."
+                for m in proc.context.messages
+            )
+            assert not any(m.get("content") == "Mm-hm." for m in proc.context.messages)
+        finally:
+            if tasks:
+                await tasks[0].cancel()
+            await asyncio.wait_for(run, 5)
+    for event, handler in proc._flux_handlers.items():
+        assert handler not in flux._event_handlers[event].handlers

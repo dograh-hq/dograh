@@ -98,6 +98,39 @@ export const DEFAULT_TRANSCRIPT_CONFIGURATION: TranscriptConfiguration = {
     include_end_timestamps: false,
 };
 
+export interface BackchannelConfiguration {
+    enabled: boolean;
+    mode: "audio" | "workflow_llm";
+    languages: { language: string; phrases: string[] }[];
+    pause_ms: number;
+    cooldown_seconds: number;
+    volume: number;
+    disabled_node_ids: string[];
+}
+
+export const DEFAULT_BACKCHANNEL: BackchannelConfiguration = {
+    enabled: false, mode: "audio", languages: [], pause_ms: 700,
+    cooldown_seconds: 8, volume: 0.6, disabled_node_ids: [],
+};
+
+export function normalizeBackchannel(value: BackchannelConfiguration): BackchannelConfiguration {
+    return { ...value,
+        languages: value.languages.map((entry) => ({ language: entry.language.trim(), phrases: entry.phrases.map((p) => p.trim()).filter(Boolean) })),
+        disabled_node_ids: value.disabled_node_ids.map((id) => id.trim()).filter(Boolean),
+    };
+}
+
+export function isBackchannelValid(value: BackchannelConfiguration): boolean {
+    const clean = normalizeBackchannel(value);
+    return (!clean.enabled || clean.languages.length > 0)
+        && clean.languages.length <= 5
+        && new Set(clean.languages.map((l) => l.language.toLowerCase())).size === clean.languages.length
+        && clean.languages.every((entry) => /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(entry.language)
+            && entry.phrases.length <= 5 && entry.phrases.every((p) => p.length <= 60))
+        && clean.pause_ms >= 400 && clean.pause_ms <= 1500
+        && clean.cooldown_seconds >= 5 && clean.cooldown_seconds <= 60;
+}
+
 type WorkflowConfigurationBase = Omit<
     GeneratedWorkflowConfigurationDefaults,
     | "ambient_noise_configuration"
@@ -110,6 +143,7 @@ type WorkflowConfigurationBase = Omit<
     | "dictionary"
     | "context_compaction_enabled"
     | "tts_cache_enabled"
+    | "backchannel"
     | "call_dispositions"
     | "text_chat_inactivity_timeout_seconds"
     | "external_pbx_field_mappings"
@@ -130,6 +164,7 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     transcript_configuration: TranscriptConfiguration;
     context_compaction_enabled: boolean;  // Summarize context on node transitions to remove stale tool calls
     tts_cache_enabled: boolean;
+    backchannel?: BackchannelConfiguration;
     prompt_variables?: PromptVariablesConfiguration;
     call_dispositions: CallDispositionOption[];  // Allowed terminal business outcomes
     text_chat_inactivity_timeout_seconds?: number;  // End inactive text chats after this many seconds
@@ -154,6 +189,7 @@ const FALLBACK_WORKFLOW_CONFIGURATIONS: WorkflowConfigurations = {
     transcript_configuration: DEFAULT_TRANSCRIPT_CONFIGURATION,
     context_compaction_enabled: false,
     tts_cache_enabled: false,
+    backchannel: DEFAULT_BACKCHANNEL,
     call_dispositions: [],
     external_pbx_field_mappings: [],
     external_pbx_lead_headers: [],
@@ -205,6 +241,11 @@ export function resolveWorkflowConfigurations(
             configurations?.context_compaction_enabled
             ?? defaults?.context_compaction_enabled
             ?? FALLBACK_WORKFLOW_CONFIGURATIONS.context_compaction_enabled,
+        backchannel: {
+            ...DEFAULT_BACKCHANNEL, ...defaults?.backchannel, ...configurations?.backchannel,
+            languages: (configurations?.backchannel?.languages ?? defaults?.backchannel?.languages ?? [])
+                .map((entry) => ({ language: entry.language, phrases: entry.phrases ?? [] })),
+        },
         tts_cache_enabled:
             configurations?.tts_cache_enabled
             ?? defaults?.tts_cache_enabled

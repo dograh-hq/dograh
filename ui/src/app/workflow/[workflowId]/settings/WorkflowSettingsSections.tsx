@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { BackchannelSettings } from "@/components/workflow-builder/BackchannelSettings";
 import { SETTINGS_DOCUMENTATION_URLS } from "@/constants/documentation";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
@@ -30,9 +31,12 @@ import logger from "@/lib/logger";
 import {
     type AmbientNoiseConfiguration,
     type CallDispositionOption,
+    DEFAULT_BACKCHANNEL,
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
     type ExternalPBXFieldMapping,
+    isBackchannelValid,
+    normalizeBackchannel,
     resolveWorkflowConfigurations,
     TURN_START_STRATEGY_OPTIONS,
     type TurnStartStrategy,
@@ -268,6 +272,7 @@ function GeneralSection({
     const [contextCompactionEnabled, setContextCompactionEnabled] = useState(
         workflowConfigurations.context_compaction_enabled,
     );
+    const [backchannel, setBackchannel] = useState(workflowConfigurations.backchannel ?? DEFAULT_BACKCHANNEL);
     const [ttsCacheEnabled, setTtsCacheEnabled] = useState(
         workflowConfigurations.tts_cache_enabled,
     );
@@ -323,6 +328,7 @@ function GeneralSection({
             turnStopStrategy !== workflowConfigurations.turn_stop_strategy ||
             contextCompactionEnabled !== workflowConfigurations.context_compaction_enabled ||
             ttsCacheEnabled !== workflowConfigurations.tts_cache_enabled ||
+            JSON.stringify(backchannel) !== JSON.stringify(workflowConfigurations.backchannel ?? DEFAULT_BACKCHANNEL) ||
             JSON.stringify(normalizedCallDispositions) !==
                 JSON.stringify(workflowConfigurations.call_dispositions) ||
             includeTranscriptEndTimestamps !==
@@ -332,7 +338,7 @@ function GeneralSection({
             JSON.stringify(externalPbxLeadHeaders) !==
             JSON.stringify(workflowConfigurations.external_pbx_lead_headers)
         );
-    }, [name, workflowName, ambientNoiseConfig, maxCallDuration, maxUserIdleTimeout, smartTurnStopSecs, turnStartStrategy, turnStartMinWords, turnStopStrategy, contextCompactionEnabled, ttsCacheEnabled, normalizedCallDispositions, includeTranscriptEndTimestamps, externalPbxFieldMappings, externalPbxLeadHeaders, workflowConfigurations]);
+    }, [name, workflowName, ambientNoiseConfig, maxCallDuration, maxUserIdleTimeout, smartTurnStopSecs, turnStartStrategy, turnStartMinWords, turnStopStrategy, contextCompactionEnabled, ttsCacheEnabled, backchannel, normalizedCallDispositions, includeTranscriptEndTimestamps, externalPbxFieldMappings, externalPbxLeadHeaders, workflowConfigurations]);
 
     useUnsavedChanges("general", isDirty);
 
@@ -407,9 +413,10 @@ function GeneralSection({
                     smart_turn_stop_secs: smartTurnStopSecs,
                     turn_start_strategy: turnStartStrategy,
                     turn_start_min_words: turnStartMinWords,
-                    turn_stop_strategy: turnStopStrategy,
+                    turn_stop_strategy: backchannel.enabled ? "turn_analyzer" : turnStopStrategy,
                     context_compaction_enabled: contextCompactionEnabled,
                     tts_cache_enabled: ttsCacheEnabled,
+                    backchannel: normalizeBackchannel(backchannel),
                     call_dispositions: normalizedCallDispositions,
                     transcript_configuration: {
                         ...(workflowConfigurations.transcript_configuration ?? {}),
@@ -600,6 +607,7 @@ function GeneralSection({
                         <Label htmlFor="turn_stop_strategy" className="text-xs">Detection Strategy</Label>
                         <Select
                             value={turnStopStrategy}
+                            disabled={backchannel.enabled}
                             onValueChange={(value: TurnStopStrategy) => setTurnStopStrategy(value)}
                         >
                             <SelectTrigger id="turn_stop_strategy">
@@ -640,6 +648,9 @@ function GeneralSection({
                     )}
                 </div>
 
+                <Separator />
+
+                <BackchannelSettings value={backchannel} onChange={(value) => { setBackchannel(value); if (value.enabled) setTurnStopStrategy("turn_analyzer"); }} />
                 <Separator />
 
                 {/* Interruption */}
@@ -968,6 +979,7 @@ function GeneralSection({
                         isSaving
                         || !isDirty
                         || !callDispositionsValid
+                        || !isBackchannelValid(backchannel)
                         || (externalPbxIntegrationsEnabled && !externalPbxSettingsValid)
                     }
                 >

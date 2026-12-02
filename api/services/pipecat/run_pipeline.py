@@ -11,6 +11,7 @@ from api.schemas.answer_supervisor import (
     resolve_answer_supervisor_config,
     resolve_listening_window_ms,
 )
+from api.schemas.backchannel import BackchannelConfiguration
 from api.schemas.workflow_configurations import (
     DEFAULT_MAX_CALL_DURATION_SECONDS,
     DEFAULT_MAX_USER_IDLE_TIMEOUT_SECONDS,
@@ -39,6 +40,11 @@ from api.services.pipecat.agent_runtime_factory import (
     AgentRuntimeFactory,
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
+from api.services.pipecat.backchannel_mixer import BackchannelMixer
+from api.services.pipecat.backchannel_processor import (
+    BackchannelProcessor,
+    ListeningTurnAnalyzer,
+)
 from api.services.pipecat.call_opening import OpeningInputGate
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
@@ -103,6 +109,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.services.deepgram.flux.stt_base import DeepgramFluxSTTBase
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.turns.user_mute import (
     CallbackUserMuteStrategy,
@@ -990,6 +997,45 @@ async def _run_pipeline_impl(
         engine.opening.input_gate = _create_opening_input_gate(start_node, audio_buffer)
     user_vad_analyzer = SileroVADAnalyzer(params=VADParams(stop_secs=0.2))
 
+    backchannel = None
+    backchannel_config = BackchannelConfiguration.model_validate(
+        run_configs.get("backchannel") or {}
+    )
+    if backchannel_config.enabled:
+        flux_stt = stt if isinstance(stt, DeepgramFluxSTTBase) else None
+        supported = not is_realtime and (
+            flux_stt is not None
+            or (
+                not stt_uses_external_turns(user_config)
+                and run_configs.get("turn_stop_strategy") == "turn_analyzer"
+            )
+        )
+        if supported:
+            output_params = transport.output()._params
+            mixer = BackchannelMixer(
+                output_params.audio_out_mixer, volume=backchannel_config.volume
+            )
+            output_params.audio_out_mixer = mixer
+            backchannel = BackchannelProcessor(
+                config=backchannel_config,
+                mixer=mixer,
+                engine=engine,
+                context=context,
+                audio_config=audio_config,
+                organization_id=workflow.organization_id,
+                correlation_id=mps_correlation_id,
+                flux_stt=flux_stt,
+            )
+            logger.info(
+                "Backchannels enabled: turn_source={} suitability={}",
+                "flux" if flux_stt is not None else "smart_turn",
+                "workflow_llm" if backchannel.needs_model else "audio",
+            )
+        else:
+            logger.warning(
+                "Backchannels require a cascade with Flux or local Smart Turn; disabled for this call"
+            )
+
     # Configure turn strategies based on STT provider, model, and workflow configuration
     if is_realtime:
         uses_external_turns = False
@@ -1017,10 +1063,24 @@ async def _run_pipeline_impl(
             f"uses_external_turns={uses_external_turns}"
         )
 
-        user_turn_stop_strategies = _create_non_realtime_user_turn_stop_strategies(
-            run_configs,
-            uses_external_turns=uses_external_turns,
-        )
+        if backchannel is None or uses_external_turns:
+            user_turn_stop_strategies = _create_non_realtime_user_turn_stop_strategies(
+                run_configs,
+                uses_external_turns=uses_external_turns,
+            )
+        else:
+            user_turn_stop_strategies = [
+                TurnAnalyzerUserTurnStopStrategy(
+                    turn_analyzer=ListeningTurnAnalyzer(
+                        listener=backchannel,
+                        params=SmartTurnParams(
+                            stop_secs=run_configs.get(
+                                "smart_turn_stop_secs", DEFAULT_SMART_TURN_STOP_SECS
+                            )
+                        ),
+                    )
+                )
+            ]
         user_turn_strategies = UserTurnStrategies(
             start=user_turn_start_strategies,
             stop=user_turn_stop_strategies,
@@ -1159,6 +1219,7 @@ async def _run_pipeline_impl(
             termination_funnel,
             answer_supervisor=answer_supervisor,
             opening_input=engine.opening.input_gate,
+            backchannel=backchannel,
         )
 
     # Create pipeline task with audio configuration

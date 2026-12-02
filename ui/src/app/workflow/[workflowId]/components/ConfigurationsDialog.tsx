@@ -7,11 +7,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { BackchannelSettings } from "@/components/workflow-builder/BackchannelSettings";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import {
     AmbientNoiseConfiguration,
+    DEFAULT_BACKCHANNEL,
     DEFAULT_TURN_START_MIN_WORDS,
     ExternalPBXFieldMapping,
+    isBackchannelValid,
+    normalizeBackchannel,
     resolveWorkflowConfigurations,
     TURN_START_STRATEGY_OPTIONS,
     TurnStartStrategy,
@@ -61,6 +65,7 @@ export const ConfigurationsDialog = ({
     const [contextCompactionEnabled, setContextCompactionEnabled] = useState<boolean>(
         resolvedWorkflowConfigurations.context_compaction_enabled
     );
+    const [backchannel, setBackchannel] = useState(resolvedWorkflowConfigurations.backchannel ?? DEFAULT_BACKCHANNEL);
     const [ttsCacheEnabled, setTtsCacheEnabled] = useState<boolean>(
         resolvedWorkflowConfigurations.tts_cache_enabled
     );
@@ -88,10 +93,11 @@ export const ConfigurationsDialog = ({
                 smart_turn_stop_secs: smartTurnStopSecs,
                 turn_start_strategy: turnStartStrategy,
                 turn_start_min_words: turnStartMinWords,
-                turn_stop_strategy: turnStopStrategy,
+                turn_stop_strategy: backchannel.enabled ? "turn_analyzer" : turnStopStrategy,
                 transcript_configuration: resolvedWorkflowConfigurations.transcript_configuration,
                 context_compaction_enabled: contextCompactionEnabled,
                 tts_cache_enabled: ttsCacheEnabled,
+                backchannel: normalizeBackchannel(backchannel),
                 external_pbx_field_mappings: externalPbxFieldMappings,
             }, name);
             onOpenChange(false);
@@ -116,6 +122,7 @@ export const ConfigurationsDialog = ({
             setTurnStopStrategy(nextWorkflowConfigurations.turn_stop_strategy);
             setContextCompactionEnabled(nextWorkflowConfigurations.context_compaction_enabled);
             setTtsCacheEnabled(nextWorkflowConfigurations.tts_cache_enabled);
+            setBackchannel(nextWorkflowConfigurations.backchannel ?? DEFAULT_BACKCHANNEL);
             setExternalPbxFieldMappings(nextWorkflowConfigurations.external_pbx_field_mappings);
         }
     }, [open, workflowName, workflowConfigurations]);
@@ -212,6 +219,7 @@ export const ConfigurationsDialog = ({
                             </Label>
                             <Select
                                 value={turnStopStrategy}
+                                disabled={backchannel.enabled}
                                 onValueChange={(value: TurnStopStrategy) => setTurnStopStrategy(value)}
                             >
                                 <SelectTrigger id="turn_stop_strategy">
@@ -258,6 +266,8 @@ export const ConfigurationsDialog = ({
                             </div>
                         )}
                     </div>
+
+                    <BackchannelSettings value={backchannel} onChange={(value) => { setBackchannel(value); if (value.enabled) setTurnStopStrategy("turn_analyzer"); }} />
 
                     {/* Interruption Section */}
                     <div className="space-y-4">
@@ -494,7 +504,7 @@ export const ConfigurationsDialog = ({
                     </Button>
                     <Button
                         onClick={handleSave}
-                        disabled={isSaving || (externalPbxIntegrationsEnabled && !externalPbxFieldMappingsValid)}
+                        disabled={isSaving || !isBackchannelValid(backchannel) || (externalPbxIntegrationsEnabled && !externalPbxFieldMappingsValid)}
                     >
                         {isSaving ? "Saving..." : "Save"}
                     </Button>

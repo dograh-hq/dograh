@@ -18,6 +18,7 @@ import { Card } from '@/components/ui/card';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 
 import { DispositionChart } from './components/DispositionChart';
@@ -108,9 +109,13 @@ export default function ReportsPage() {
     const fetchPreferences = async () => {
       try {
         const response = await getPreferencesApiV1OrganizationsPreferencesGet({ signal: controller.signal });
-        if (!controller.signal.aborted) {
-          setCalendar(response.data?.timezone ? reportCalendar(response.data.timezone) : defaultReportCalendar);
+        if (controller.signal.aborted) return;
+        if (response.error) {
+          console.error('Failed to fetch organization preferences:', detailFromError(response.error, 'Preferences unavailable'));
+          setCalendar(defaultReportCalendar);
+          return;
         }
+        setCalendar(response.data?.timezone ? reportCalendar(response.data.timezone) : defaultReportCalendar);
       } catch (err) {
         if (!controller.signal.aborted) {
           console.error('Failed to fetch organization preferences:', err);

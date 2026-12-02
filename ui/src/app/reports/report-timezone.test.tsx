@@ -65,6 +65,7 @@ it('uses the organization calendar day for the first report and the latest navig
 });
 
 it('uses the fallback timezone calendar day when preferences are unavailable', async () => {
+  const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
   mocks.preferences.mockResolvedValue({ error: { detail: 'Preferences unavailable' } });
   render(<ReportsPage />);
 
@@ -72,6 +73,7 @@ it('uses the fallback timezone calendar day when preferences are unavailable', a
     query: { date: '2026-12-01', timezone: 'America/New_York' },
   })));
   expect(mocks.report).toHaveBeenCalledTimes(1);
+  expect(logError).toHaveBeenCalledWith('Failed to fetch organization preferences:', 'Preferences unavailable');
 });
 
 it('allows the latest report day when the organization calendar is ahead of the browser', async () => {

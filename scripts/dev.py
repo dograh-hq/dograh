@@ -2065,16 +2065,59 @@ def cmd_logs(args) -> int:
             for line in f.read_text(errors="replace").splitlines()[-args.lines :]:
                 say(f"{f.stem} │ {line}")
         return 0
-    pos = {f: max(0, f.stat().st_size - 4000) for f in files}
+    cursors: dict[Path, tuple[tuple[int, int] | None, int]] = {}
+    for f in files:
+        try:
+            info = f.stat()
+            cursors[f] = ((info.st_dev, info.st_ino), max(0, info.st_size - 4000))
+        except FileNotFoundError:
+            # A path observed by glob may already be in the rotation gap.
+            cursors[f] = (None, 0)
+
+    def emit(f: Path, chunk: bytes) -> None:
+        for line in chunk.decode("utf-8", "replace").splitlines():
+            say(f"{f.stem} │ {line}")
+
+    def drain_rotated(f: Path) -> None:
+        identity, offset = cursors[f]
+        if identity is None:
+            return
+        # Proc.start keeps the previous log at .log.1. Reopen it briefly rather
+        # than retaining a handle that could block the next rename on Windows.
+        try:
+            fh = f.with_suffix(".log.1").open("rb")
+        except FileNotFoundError:
+            return
+        with fh:
+            info = os.fstat(fh.fileno())
+            if (info.st_dev, info.st_ino) != identity:
+                return
+            fh.seek(offset)
+            chunk = fh.read()
+            cursors[f] = (identity, fh.tell())
+        emit(f, chunk)
+
     try:
         while True:
             for f in files:
-                with open(f, "rb") as fh:
-                    fh.seek(pos[f])
+                try:
+                    fh = f.open("rb")
+                except FileNotFoundError:
+                    drain_rotated(f)
+                    continue
+                with fh:
+                    info = os.fstat(fh.fileno())
+                    identity = (info.st_dev, info.st_ino)
+                    previous_identity, offset = cursors[f]
+                    if identity != previous_identity:
+                        drain_rotated(f)
+                        offset = 0
+                    elif info.st_size < offset:
+                        offset = 0
+                    fh.seek(offset)
                     chunk = fh.read()
-                    pos[f] = fh.tell()
-                for line in chunk.decode("utf-8", "replace").splitlines():
-                    say(f"{f.stem} │ {line}")
+                    cursors[f] = (identity, fh.tell())
+                emit(f, chunk)
             time.sleep(0.5)
     except KeyboardInterrupt:
         return 0

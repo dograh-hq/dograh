@@ -1,0 +1,27 @@
+{
+  "scripts": [
+    {
+      "id": "dograh-setup",
+      "name": "Set up",
+      "command": "uv run scripts/dev.py setup",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": true
+    },
+    {
+      "id": "dograh-up",
+      "name": "Run Dograh",
+      "command": "uv run scripts/dev.py up -d",
+      "icon": "play",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "id": "dograh-down",
+      "name": "Stop Dograh",
+      "command": "uv run scripts/dev.py down",
+      "icon": "configure",
+      "runOnWorktreeCreate": false,
+      "runOnSettle": true
+    }
+  ]
+}

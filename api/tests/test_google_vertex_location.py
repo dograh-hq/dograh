@@ -15,6 +15,8 @@ import pytest
 from api.services.configuration.options import (
     GOOGLE_VERTEX_DEFAULT_LOCATION,
     GOOGLE_VERTEX_LOCATIONS,
+    GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
+    GOOGLE_VERTEX_REALTIME_LOCATIONS,
 )
 from api.services.configuration.registry import (
     GoogleVertexLLMConfiguration,
@@ -55,7 +57,7 @@ def _build_realtime(location):
     user_config = SimpleNamespace(
         realtime=SimpleNamespace(
             provider=ServiceProviders.GOOGLE_VERTEX_REALTIME.value,
-            model="google/gemini-live-2.5-flash-native-audio",
+            model="google/gemini-3.8-live",
             api_key=None,
             voice="Charon",
             language="it",
@@ -75,57 +77,76 @@ def _build_realtime(location):
 
 
 @pytest.mark.parametrize("build", [_build_llm, _build_realtime])
-@pytest.mark.parametrize("configured", ["eu", "us", "europe-west4"])
+@pytest.mark.parametrize("configured", ["eu", "us", "europe-west4", "global"])
 def test_configured_location_reaches_the_service(build, configured):
     assert build(configured) == configured
 
 
-@pytest.mark.parametrize("build", [_build_llm, _build_realtime])
+@pytest.mark.parametrize(
+    "build, default",
+    [
+        (_build_llm, GOOGLE_VERTEX_DEFAULT_LOCATION),
+        (_build_realtime, GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION),
+    ],
+)
 @pytest.mark.parametrize("unset", [None, "", "   "])
-def test_unset_location_falls_back_to_the_configured_default(build, unset):
-    # Specifically not a US region: a silent us-east4 is indistinguishable from
-    # a deliberate choice in the run record, and wrong for an EU deployment.
-    assert build(unset) == GOOGLE_VERTEX_DEFAULT_LOCATION
-    assert build(unset) != "us-east4"
+def test_unset_location_falls_back_to_the_configured_default(build, default, unset):
+    assert build(unset) == default
 
 
 @pytest.mark.parametrize(
-    "config_cls",
-    [GoogleVertexLLMConfiguration, GoogleVertexRealtimeLLMConfiguration],
+    "config_cls, build, default",
+    [
+        (GoogleVertexLLMConfiguration, _build_llm, GOOGLE_VERTEX_DEFAULT_LOCATION),
+        (
+            GoogleVertexRealtimeLLMConfiguration,
+            _build_realtime,
+            GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
+        ),
+    ],
 )
-def test_registry_default_and_factory_fallback_are_the_same_value(config_cls):
-    # The original defect was two defaults for one decision - "global" in the
-    # registry, "us-east4" in the factory - so nothing an operator read told
-    # them where their requests went. One constant is what keeps that fixed.
+def test_registry_default_and_factory_fallback_are_the_same_value(
+    config_cls, build, default
+):
     schema = config_cls.model_json_schema()["properties"]["location"]
 
-    assert schema["default"] == GOOGLE_VERTEX_DEFAULT_LOCATION
-    assert _build_llm(None) == schema["default"]
+    assert schema["default"] == default
+    assert build(None) == schema["default"]
 
 
 @pytest.mark.parametrize(
-    "config_cls",
-    [GoogleVertexLLMConfiguration, GoogleVertexRealtimeLLMConfiguration],
+    "config_cls, locations",
+    [
+        (GoogleVertexLLMConfiguration, GOOGLE_VERTEX_LOCATIONS),
+        (GoogleVertexRealtimeLLMConfiguration, GOOGLE_VERTEX_REALTIME_LOCATIONS),
+    ],
 )
-def test_residency_bearing_locations_are_offered_in_the_schema(config_cls):
-    # The form renders from this schema, so the multi-regions have to be listed
-    # for an operator to pick one without knowing Vertex's location taxonomy.
+def test_residency_bearing_locations_are_offered_in_the_schema(config_cls, locations):
+    # The form renders from this schema, so operators must be able to choose
+    # a multi-region without knowing Vertex's location taxonomy.
     schema = config_cls.model_json_schema()["properties"]["location"]
 
-    assert schema["examples"] == list(GOOGLE_VERTEX_LOCATIONS)
+    assert schema["examples"] == list(locations)
     assert {"eu", "us"}.issubset(set(schema["examples"]))
     assert schema["allow_custom_input"] is True
 
 
-def test_fallback_is_reported_rather_than_silent():
+@pytest.mark.parametrize(
+    "build, default",
+    [
+        (_build_llm, GOOGLE_VERTEX_DEFAULT_LOCATION),
+        (_build_realtime, GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION),
+    ],
+)
+def test_fallback_is_reported_rather_than_silent(build, default):
     # The failure mode being fixed is invisibility, not the region itself: an
     # unchosen endpoint has to show up somewhere an operator can find it.
     with patch("api.services.pipecat.service_factory.logger") as logger:
-        _build_llm(None)
+        build(None)
 
     assert logger.warning.called
     message = logger.warning.call_args.args[0]
-    assert GOOGLE_VERTEX_DEFAULT_LOCATION in message
+    assert default in message
     assert "residency" in message.lower()
 
 

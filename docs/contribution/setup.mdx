@@ -3,15 +3,15 @@ title: Setup
 description: Get a Dograh dev environment running and learn the daily commands.
 ---
 
-Dograh is a Next.js UI (`ui/`), a FastAPI backend (`api/`), and a [Pipecat](https://github.com/pipecat-ai/pipecat)-based voice pipeline (`pipecat/`, a git submodule), backed by Postgres, Redis, and MinIO.
+Dograh is a Next.js UI (`ui/`), a FastAPI backend (`api/`), and a [Pipecat](https://github.com/pipecat-ai/pipecat)-based voice pipeline (`pipecat/`, a git submodule), backed by Postgres, Redis, and MinIO. In development the UI and backend run on your machine, and only Postgres, Redis, and MinIO run in containers.
 
 <Tip>
-**Using Claude Code or Codex?** Install the [Dograh setup skill](https://github.com/dograh-hq/dograh-plugins) (`/plugin marketplace add dograh-hq/dograh-plugins`, then `/plugin install dograh@dograh`) and ask your agent to *"set up Dograh for development"* — it runs the steps below for you and verifies the stack is healthy.
+**Using Claude Code or Codex?** Install the [Dograh setup skill](https://github.com/dograh-hq/dograh-plugins) (`/plugin marketplace add dograh-hq/dograh-plugins`, then `/plugin install dograh@dograh`) and ask your agent to *"set up Dograh for development"*. It runs the steps below for you and checks that the stack is healthy.
 </Tip>
 
 ## Set up
 
-You need Git, a local Docker engine (such as Docker Desktop), and VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers).
+You need Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 24, ffmpeg, and Docker or Podman (Docker Desktop, OrbStack, Rancher Desktop, or Podman all work). uv installs the right Python for you. On Windows, run everything inside WSL2.
 
 1. Fork [dograh-hq/dograh](https://github.com/dograh-hq/dograh) and clone **your fork**:
 
@@ -20,67 +20,60 @@ git clone https://github.com/<YOUR_HANDLE>/dograh
 cd dograh
 ```
 
-2. Open the folder in VS Code and run **Dev Containers: Reopen in Container**. The first build takes several minutes — it starts Postgres, Redis, and MinIO, seeds the Python venv, creates the `.env` files, and installs UI dependencies. Later opens are fast.
-
-3. Start the backend from a terminal inside the container. The script waits for the health check and prints a status summary, so when it exits successfully the backend is up:
+2. Set up. This fetches the pipecat submodule, installs Python and UI dependencies, starts Postgres, Redis, and MinIO, writes the `.env` files, and migrates the database. It never prompts and is safe to rerun:
 
 ```bash
-bash scripts/start_services_dev.sh
+uv run scripts/dev.py setup
 ```
 
-4. Start the UI from a second terminal inside the container:
+3. Start Dograh:
 
 ```bash
-cd ui && npm run dev -- --hostname 0.0.0.0
+uv run scripts/dev.py up
 ```
 
-5. Open the app at `http://localhost:3000`.
+When everything is healthy, `up` prints the app URL (normally `http://localhost:3000`) and a dev login. Open the URL and sign in. Press Ctrl-C to stop.
 
-If these steps do not work for you, please open an issue on [GitHub](https://github.com/dograh-hq/dograh/issues).
+If these steps do not work for you, run `uv run scripts/dev.py doctor` and open an issue on [GitHub](https://github.com/dograh-hq/dograh/issues) with its output.
 
 <AccordionGroup>
 <Accordion title="Cloned dograh-hq/dograh directly instead of your fork?">
 Run `bash scripts/setup_fork.sh` once. It prompts for your fork URL, points `origin` at it, and adds `upstream` as `dograh-hq/dograh`. See [Fork and upstream remotes](/contribution/reference#fork-and-upstream-remotes).
 </Accordion>
-<Accordion title="No VS Code? No devcontainer at all?">
-The devcontainer also runs headless via the [Dev Container CLI](/contribution/reference#dev-container-cli), or you can run everything [directly on your host](/contribution/reference#host-managed-setup).
+<Accordion title="Setup stopped with 'already holds data'?">
+You have a database from an earlier Dograh setup. Run `uv run scripts/dev.py setup --adopt` to keep using it from this checkout. To leave it untouched instead, set `DOGRAH_INFRA_PROJECT=<any name>` to give this checkout its own Postgres, Redis, and MinIO.
+</Accordion>
+<Accordion title="Prefer a devcontainer?">
+The VS Code devcontainer still works. See [Devcontainer](/contribution/reference#devcontainer).
 </Accordion>
 </AccordionGroup>
 
 ## Daily workflow
 
+Every command is `uv run scripts/dev.py <command>`.
+
 | What | How |
 | --- | --- |
-| Restart the backend | Re-run `bash scripts/start_services_dev.sh` — it stops the old processes first |
-| Stop the backend | `bash scripts/stop_services.sh` |
-| Backend logs | `tail -f logs/latest/*.log` |
-| Code reload | Edits under `api/` auto-reload; `ari_manager`, `campaign_orchestrator`, and `arq` need a backend restart |
-| Rebuild the container | Only when `.devcontainer/`, `api/requirements*.txt`, or `pipecat/` change — plain source edits never need it |
-| Sync the pipecat submodule | `git submodule update --init --recursive` after pulling a submodule bump |
+| Start / stop | `up`, then Ctrl-C. Or `up -d` to run in the background and `down` to stop |
+| See what's running | `status`, or `status --json` for scripts and agents. It shows URLs, the dev login, and database and Redis URLs |
+| Logs | `up` shows every process's output with a name prefix, INFO and above. `logs api -f` follows one process. `logs --run <run id>` shows one call. All levels are kept in `logs/dev/<name>.log` |
+| Code reload | Saving a file under `api/` or `pipecat/src` restarts the API, ARQ worker, campaign orchestrator, and ARI manager. The UI hot-reloads |
+| After a `git pull` | Run `up` again. It installs changed dependencies and runs new migrations first |
+| Pipecat submodule bump | `git submodule update --init --recursive` |
+| Something's wrong | `doctor` checks tools, containers, and the running stack |
+| Debugger | `down`, then launch from VS Code's **Run and Debug** panel. See [Debugging](/contribution/reference#debugging) |
 
-## Debugging
+## Worktrees and coding agents
 
-The repo ships debug configurations in `.vscode/launch.json` for every backend service and for pytest. To run under the debugger instead of the start script:
+Each git worktree, whether made by VS Code, T3 Code, Conductor, Codex, Claude Code, or `git worktree add`, gets its own database, Redis index, MinIO bucket, and ports. All worktrees share one set of containers. Run `setup` in a new worktree, then `up`. In VS Code, the repo's folder-open task runs `setup` for you once you allow automatic tasks for the folder (VS Code asks the first time). `gc` drops the databases of worktrees you have deleted.
 
-1. Stop the script-managed backend if it is running, so the ports are free:
+The commands never prompt, so agents can run them as-is. The repo's `AGENTS.md` lists them, and `t3.json` wires them into T3 Code.
 
-```bash
-bash scripts/stop_services.sh
-```
+## Test calls
 
-2. In VS Code's **Run and Debug** panel, pick a configuration and press F5:
-
-| Configuration | What it runs |
-| --- | --- |
-| **API: Uvicorn + Arq (agent builder)** | Starts the API and background worker together; use this for agent builder development |
-| **API: Uvicorn (reload)** | The FastAPI backend, with auto-reload (port from `UVICORN_PORT` in `api/.env`, default 8000) |
-| **API: Arq worker (watch)** / **API: Campaign orchestrator** / **API: ARI manager** | The other backend services — launch them alongside Uvicorn as needed |
-| **Tests: API (pytest, full suite / current file)** | pytest under the debugger, against `api/.env.test` |
-| **Tests: Pipecat (pytest, current file)** / **Python: Current file** | Debug a pipecat test or any standalone script |
-
-All configurations load `api/.env` (test configs use `api/.env.test`) and set `justMyCode: false`, so you can step into FastAPI and pipecat code — breakpoints in the `pipecat/` submodule work because it is installed editable. Inside the devcontainer the Python interpreter is preselected; on a host-managed setup, pick `./venv/bin/python` via **Python: Select Interpreter** first.
-
-The in-app agent builder executes turns in the ARQ worker. Running Uvicorn alone accepts requests but leaves them queued. If Uvicorn is already running, start **API: Arq worker (watch)** separately instead of launching a second API process.
+- **Models:** a call needs AI models. Open **Models** in the app and add your own provider keys, or connect a Dograh account.
+- **On a remote machine:** browsers only allow the microphone on `https://` or `localhost`. Either forward the app and API ports with the **same** port numbers (for example `ssh -L 3000:localhost:3000 -L 8000:localhost:8000`), or run `up --public` for public HTTPS URLs. The call audio itself also needs inbound UDP 32768–60999 to the machine, or a TURN server (`TURN_*` in `api/.env`).
+- **Telephony:** carriers need a public HTTPS and WSS URL for the API. `up --tunnel` creates one, but it changes on every run. For a number with inbound calls, point your own stable tunnel (for example an ngrok static domain) at the API port and set `BACKEND_API_ENDPOINT` in `api/.env` to it.
 
 ## Repository layout
 

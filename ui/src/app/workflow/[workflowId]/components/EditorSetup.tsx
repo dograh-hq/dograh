@@ -4,6 +4,7 @@ import { Braces, Brain, MessageSquare, Settings, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { useNodeSpecs } from "@/components/flow/renderer";
 import type { FlowNode } from "@/components/flow/types";
 import { useWorkflowModelOverride } from "@/components/model-connections/useWorkflowModelOverride";
 import { WorkflowModelPicker } from "@/components/model-connections/WorkflowModelPicker";
@@ -43,40 +44,45 @@ function isCandidateVariable(name: string, localVars: Set<string>): boolean {
     );
 }
 
-function extractTemplateStrings(node: FlowNode): string[] {
-    const list: string[] = [];
-    const data = node.data;
-    if (!data || typeof data !== "object") return list;
-
-    for (const key of ["prompt", "greeting", "extraction_prompt"]) {
-        const val = (data as Record<string, unknown>)[key];
-        if (typeof val === "string" && (val.includes("{{") || val.includes("{%"))) {
-            list.push(val);
+function* templateStrings(value: unknown): Generator<string> {
+    if (typeof value === "string") yield value;
+    else if (value && typeof value === "object") {
+        for (const [key, entry] of Object.entries(value)) {
+            yield key;
+            yield* templateStrings(entry);
         }
     }
-    const evs = (data as Record<string, unknown>).extraction_variables;
-    if (Array.isArray(evs)) {
-        for (const ev of evs) {
-            if (ev && typeof ev === "object" && typeof (ev as Record<string, unknown>).prompt === "string") {
-                const prompt = (ev as Record<string, unknown>).prompt as string;
-                if (prompt.includes("{{") || prompt.includes("{%")) {
-                    list.push(prompt);
-                }
-            }
-        }
-    }
-    return list;
 }
 
-/** Template variable names referenced anywhere in the node definitions (both {{ var }} and Jinja blocks). */
-export function referencedVariables(nodes: FlowNode[]): string[] {
+/** Variables Dograh fills in itself, as served by the node-types API. */
+export interface SuppliedVariables {
+    /** Set in every run, so never missing anywhere. */
+    everywhere: readonly string[];
+    /** Filled in only when rendering the Start-node pre-call request. */
+    preCallFetch: readonly string[];
+}
+
+const NOTHING_SUPPLIED: SuppliedVariables = { everywhere: [], preCallFetch: [] };
+const PRE_CALL_FETCH_FIELD = "pre_call_fetch_";
+
+/**
+ * Template variable names referenced anywhere in the node definitions,
+ * except the ones Dograh fills in where they are used: `everywhere` in any
+ * field, `preCallFetch` only in the pre-call request fields.
+ */
+export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariables = NOTHING_SUPPLIED): string[] {
+    const everywhere = new Set(supplied.everywhere);
+    const inPreCallFetch = new Set([...supplied.everywhere, ...supplied.preCallFetch]);
     const names = new Set<string>();
 
     for (const node of nodes) {
-        const templates = extractTemplateStrings(node);
+        const entries = Object.entries(node.data ?? {});
+        for (const [field, value] of entries) {
+            const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
+            for (const text of templateStrings(value)) {
 
-        for (const text of templates) {
-            const localVars = new Set<string>();
+
+            const localVars = new Set<string>(skip);
 
             // 1. Register loop iteration variables first: {% for (k, v) in items %}
             for (const match of text.matchAll(/\{%-?\s*for\s+([^%]+?)\s+in\s+([^%]+?)-?%\}/g)) {
@@ -136,16 +142,21 @@ export function referencedVariables(nodes: FlowNode[]): string[] {
                     if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
                 }
             }
+            }
         }
     }
     return [...names].sort();
 }
 
-export function describeVariables(variables: Record<string, string>, nodes: FlowNode[]): { text: string; missing: string[] } {
+/**
+ * `supplied` is null until the node-types catalog has loaded; no variable is
+ * reported missing before then, so Dograh's own variables are never flagged.
+ */
+export function describeVariables(variables: Record<string, string>, nodes: FlowNode[], supplied: SuppliedVariables | null = NOTHING_SUPPLIED): { text: string; missing: string[] } {
     // Values written through the API may not be strings.
     const hasValue = (value: unknown) => String(value ?? "").trim() !== "";
     const set = Object.values(variables).filter(hasValue).length;
-    const missing = referencedVariables(nodes).filter(name => !Object.hasOwn(variables, name) || !hasValue(variables[name]));
+    const missing = supplied === null ? [] : referencedVariables(nodes, supplied).filter(name => !Object.hasOwn(variables, name) || !hasValue(variables[name]));
     if (set === 0 && missing.length === 0) return { text: "No variables", missing };
     return { text: missing.length ? `${set} set, ${missing.length} missing` : `${set} set`, missing };
 }
@@ -201,7 +212,12 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
         onSavingChange?.(pendingSave);
         return () => onSavingChange?.(false);
     }, [pendingSave, onSavingChange]);
-    const variables = useMemo(() => describeVariables(templateContextVariables, nodes), [templateContextVariables, nodes]);
+    const { platformVariables, preCallFetchVariables, loading: specsLoading, error: specsError } = useNodeSpecs();
+    const supplied = useMemo(
+        () => (specsLoading || specsError ? null : { everywhere: platformVariables, preCallFetch: preCallFetchVariables }),
+        [specsLoading, specsError, platformVariables, preCallFetchVariables],
+    );
+    const variables = useMemo(() => describeVariables(templateContextVariables, nodes, supplied), [templateContextVariables, nodes, supplied]);
 
     const switchView = (next: EditorView) => {
         if (builderBusy && next !== "builder") return;

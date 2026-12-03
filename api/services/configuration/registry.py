@@ -30,9 +30,12 @@ from api.services.configuration.options import (
     CARTESIA_STT_MODELS,
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_DEFAULT_ENDPOINTING_MS,
+    DEEPGRAM_FLUX_MODELS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGE_OPTIONS,
     DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
     DEEPGRAM_LANGUAGES,
+    DEEPGRAM_NOVA_MODELS,
     DEEPGRAM_STT_MODELS,
     DEEPGRAM_TTS_DEFAULT_VOICES,
     ELEVENLABS_STT_LANGUAGES,
@@ -48,7 +51,9 @@ from api.services.configuration.options import (
     GOOGLE_TTS_LANGUAGES,
     GOOGLE_TTS_MODELS,
     GOOGLE_TTS_VOICES,
+    GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
     GOOGLE_VERTEX_REALTIME_LANGUAGES,
+    GOOGLE_VERTEX_REALTIME_LOCATIONS,
     GOOGLE_VERTEX_REALTIME_MODELS,
     GOOGLE_VERTEX_REALTIME_VOICES,
     SARVAM_LANGUAGES,
@@ -518,7 +523,6 @@ HOPPER_MODELS = [
 ]
 
 GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
     "openai/gpt-oss-120b",
 ]
 OPENROUTER_MODELS = [
@@ -648,7 +652,7 @@ class GroqLLMService(BaseChatLLMConfiguration):
     temperature: float | None = temperature_field("groq", 0.1)
     provider: Literal[ServiceProviders.GROQ] = ServiceProviders.GROQ
     model: str = Field(
-        default="llama-3.3-70b-versatile",
+        default="openai/gpt-oss-120b",
         description="Groq-hosted model identifier.",
         json_schema_extra={"examples": GROQ_MODELS, "allow_custom_input": True},
     )
@@ -1130,7 +1134,7 @@ class GoogleVertexRealtimeLLMConfiguration(BaseLLMConfiguration):
         ServiceProviders.GOOGLE_VERTEX_REALTIME
     )
     model: str = Field(
-        default="google/gemini-live-2.5-flash-native-audio",
+        default="google/gemini-3.8-live",
         description="Vertex AI publisher/model identifier.",
         json_schema_extra={
             "examples": GOOGLE_VERTEX_REALTIME_MODELS,
@@ -1155,16 +1159,16 @@ class GoogleVertexRealtimeLLMConfiguration(BaseLLMConfiguration):
     )
     project_id: str = Field(description="Google Cloud project ID for Vertex AI.")
     location: str = Field(
-        default=GOOGLE_VERTEX_DEFAULT_LOCATION,
+        default=GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
         description=(
             "Vertex AI location, which decides where requests are processed. "
             "'eu' and 'us' are multi-regions that keep processing inside that "
-            "geography; a single region such as 'europe-west4' pins it further; "
-            "'global' routes anywhere in the world and carries no data "
-            "residency guarantee. Model availability varies by location."
+            "geography; the default 'us-central1' processes requests in the US. "
+            "Gemini Live does not support 'global'. Choose a supported location "
+            "that meets your data residency requirements."
         ),
         json_schema_extra={
-            "examples": list(GOOGLE_VERTEX_LOCATIONS),
+            "examples": list(GOOGLE_VERTEX_REALTIME_LOCATIONS),
             "allow_custom_input": True,
         },
     )
@@ -1834,9 +1838,40 @@ class MiniMaxTTSConfiguration(BaseTTSConfiguration):
             "1.0 is normal volume."
         ),
     )
+    text_normalization_mode: Literal["basic", "quality"] | None = Field(
+        default=None,
+        description=(
+            "How MiniMax rewrites numbers, dates, times and symbols as words before "
+            "speaking them. 'basic' is rule-based. MiniMax treats 'quality' as "
+            "'basic' over the streaming WebSocket connection Dograh uses. Leave "
+            "blank to send the text as written."
+        ),
+        json_schema_extra={"examples": ["basic", "quality"]},
+    )
+    pronunciation_dict: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Pronunciation replacements MiniMax applies to every reply, one per "
+            "entry as 'original/replacement'. The replacement is plain text "
+            "('ASAP/as soon as possible') or IPA in parentheses "
+            "('Dograh/(ˈdoʊɡrɑː)')."
+        ),
+    )
     group_id: str = Field(
         description="MiniMax Group ID (found in your MiniMax dashboard under Account → Group).",
     )
+
+    @field_validator("pronunciation_dict")
+    @classmethod
+    def validate_pronunciation_dict(cls, entries: list[str]) -> list[str]:
+        cleaned = [entry.strip() for entry in entries if entry.strip()]
+        for entry in cleaned:
+            original, separator, replacement = entry.partition("/")
+            if not separator or not original.strip() or not replacement.strip():
+                raise ValueError(
+                    f"Pronunciation entry {entry!r} must look like 'original/replacement'"
+                )
+        return cleaned
 
 
 @register_tts(provider=AZURE_SPEECH_PROVIDER)
@@ -2124,6 +2159,51 @@ class DeepgramSTTConfiguration(BaseSTTConfiguration):
             "visible_for_models": ["flux-general-multi"],
         },
     )
+    endpointing_ms: int | None = Field(
+        default=None,
+        ge=10,
+        le=2000,
+        description=(
+            "Silence, in milliseconds, after which Nova finalizes what the "
+            "caller said. Lower ends turns sooner but can split a pause into "
+            "two turns; higher waits out pauses. Leave empty for "
+            f"{DEEPGRAM_DEFAULT_ENDPOINTING_MS} ms."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_NOVA_MODELS)},
+    )
+
+    eot_threshold: float = Field(
+        default=0.7,
+        ge=0.5,
+        le=1.0,
+        description=(
+            "Deepgram Flux end-of-turn probability threshold. Higher values "
+            "wait longer before ending a turn; 1.0 disables confidence-based turn "
+            "endings. Only applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+    eager_eot_threshold: float = Field(
+        default=0.5,
+        ge=0.3,
+        le=0.9,
+        description=(
+            "Deepgram Flux eager end-of-turn probability threshold, used for "
+            "early turn-end signaling. Must be <= eot_threshold. Only "
+            "applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
+    eot_timeout_ms: int = Field(
+        default=3000,
+        ge=500,
+        le=60000,
+        description=(
+            "Deepgram Flux end-of-turn timeout backstop in milliseconds. "
+            "Only applies to Flux models."
+        ),
+        json_schema_extra={"visible_for_models": list(DEEPGRAM_FLUX_MODELS)},
+    )
 
     base_url: str = Field(
         default=DEEPGRAM_DEFAULT_BASE_URL,
@@ -2143,6 +2223,25 @@ class DeepgramSTTConfiguration(BaseSTTConfiguration):
     @classmethod
     def validate_language_hints(cls, hints: list[str]) -> list[str]:
         return _validate_flux_language_hints(hints)
+
+    @model_validator(mode="after")
+    def _validate_eager_eot_threshold(self):
+        if self.eager_eot_threshold > self.eot_threshold:
+            raise ValueError(
+                "eager_eot_threshold must be <= eot_threshold "
+                f"(got eager_eot_threshold={self.eager_eot_threshold}, "
+                f"eot_threshold={self.eot_threshold})"
+            )
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_flux_eot_settings(self, handler):
+        data = handler(self)
+        # UI visibility does not control server-generated settings or snapshots.
+        if self.model not in DEEPGRAM_FLUX_MODELS:
+            for field in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
+                data.pop(field, None)
+        return data
 
 
 @register_stt(provider=CARTESIA_PROVIDER)
@@ -2176,6 +2275,14 @@ class OpenAISTTConfiguration(BaseSTTConfiguration):
         default="gpt-4o-transcribe",
         description="OpenAI transcription model.",
         json_schema_extra={"examples": OPENAI_STT_MODELS},
+    )
+    language: str = Field(
+        default="en",
+        description="ISO 639-1 language code for transcription.",
+        json_schema_extra={
+            "examples": OPENAI_REALTIME_LANGUAGES,
+            "allow_custom_input": True,
+        },
     )
     base_url: str = Field(
         default="https://api.openai.com/v1",
@@ -2409,7 +2516,7 @@ class GladiaSTTConfiguration(BaseSTTConfiguration):
 class SonioxSTTConfiguration(BaseSTTConfiguration):
     provider: Literal[ServiceProviders.SONIOX] = ServiceProviders.SONIOX
     model: str = Field(
-        default="stt-rt-v5",
+        default="stt-rt-v6",
         description="Soniox real-time STT model.",
         json_schema_extra={"examples": SONIOX_STT_MODELS, "allow_custom_input": True},
     )

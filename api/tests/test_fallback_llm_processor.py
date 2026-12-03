@@ -9,6 +9,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from google.genai import Client
+from google.genai.errors import ClientError
 from google.genai.types import (
     Candidate,
     Content,
@@ -353,6 +354,111 @@ async def test_empty_stream_fails_over(harness, monkeypatch, fallback_logs):
         interrupted=False,
         outcomes=[(True, False), (False, False)],
     )
+
+
+def rate_limited(message="Resource exhausted. Please try again later."):
+    return ClientError(
+        429,
+        {"error": {"code": 429, "message": message, "status": "RESOURCE_EXHAUSTED"}},
+    )
+
+
+def logged_attempts(message):
+    return ast.literal_eval(message.split("attempts=", 1)[1])
+
+
+@pytest.mark.asyncio
+async def test_absorbed_primary_error_is_logged_with_its_status(
+    harness, monkeypatch, fallback_logs
+):
+    install_streams(
+        harness, monkeypatch, Stream(rate_limited()), Stream(chunk("backup"))
+    )
+    assert await generate(harness) == ["backup"]
+    assert not any(isinstance(f, ErrorFrame) for f in harness.upstream.frames)
+    assert_fallback_log(
+        fallback_logs,
+        winner=1,
+        interrupted=False,
+        outcomes=[(True, False), (False, False)],
+    )
+    primary, backup = logged_attempts(fallback_logs[0])
+    assert primary["error"].startswith("google-429: ")
+    assert "RESOURCE_EXHAUSTED" in primary["error"]
+    assert "error" not in backup
+
+
+@pytest.mark.asyncio
+async def test_logged_error_is_redacted_and_bounded(
+    harness, monkeypatch, fallback_logs
+):
+    install_streams(
+        harness,
+        monkeypatch,
+        Stream(rate_limited("api_key=sk-live-hidden " + "x" * 1000)),
+        Stream(chunk("backup")),
+    )
+    assert await generate(harness) == ["backup"]
+    error = logged_attempts(fallback_logs[0])[0]["error"]
+    assert "sk-live-hidden" not in error
+    assert len(error) < 400
+
+
+@pytest.mark.asyncio
+async def test_inference_logs_why_the_primary_failed(harness, monkeypatch):
+    prefix = "LLM fallback (inference): winner=1, attempts="
+    messages = []
+    sink = logger.add(
+        lambda message: messages.append(message.record["message"]), level="INFO"
+    )
+    monkeypatch.setattr(
+        harness.llm.primary, "run_inference", AsyncMock(side_effect=rate_limited())
+    )
+    monkeypatch.setattr(
+        harness.llm._services[1], "run_inference", AsyncMock(return_value="backup")
+    )
+    try:
+        assert await harness.llm.run_inference(LLMContext()) == "backup"
+    finally:
+        logger.remove(sink)
+    (message,) = [m for m in messages if m.startswith("LLM fallback (inference):")]
+    assert message.startswith(prefix)
+    primary, backup = logged_attempts(message)
+    assert (primary["failed"], backup["failed"]) == (True, False)
+    assert primary["error"].startswith("google-429: ")
+    assert "error" not in backup
+
+
+@pytest.mark.asyncio
+async def test_inference_logs_a_backup_that_failed_as_the_primary_won(
+    harness, monkeypatch
+):
+    settled = asyncio.Event()
+
+    async def primary(*args, **kwargs):
+        await settled.wait()
+        return "primary"
+
+    async def backup(*args, **kwargs):
+        # Both settle before the race looks again; it returns on the primary.
+        settled.set()
+        raise rate_limited()
+
+    monkeypatch.setattr(harness.llm.primary, "run_inference", primary)
+    monkeypatch.setattr(harness.llm._services[1], "run_inference", backup)
+    messages = []
+    sink = logger.add(
+        lambda message: messages.append(message.record["message"]), level="INFO"
+    )
+    try:
+        assert await harness.llm.run_inference(LLMContext()) == "primary"
+    finally:
+        logger.remove(sink)
+    (message,) = [m for m in messages if m.startswith("LLM fallback (inference):")]
+    assert message.startswith("LLM fallback (inference): winner=0, attempts=")
+    primary_attempt, backup_attempt = logged_attempts(message)
+    assert (primary_attempt["failed"], backup_attempt["failed"]) == (False, True)
+    assert backup_attempt["error"].startswith("google-429: ")
 
 
 @pytest.mark.asyncio
@@ -902,3 +1008,16 @@ async def test_only_winner_is_accepted_by_dograh_tool_owner(
     await engine.active_agent.finish_tool_calls()
     assert len(saved) == 1
     assert len(engine._gathered_context["tool_results"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_fallback_keeps_child_extensions_owned_by_each_service(harness):
+    router = harness.llm
+    assert router._settings is not router.primary._settings
+    extensions = []
+    for service in (router, *router._services):
+        assert service._settings.extensions
+        for extension in service._settings.extensions:
+            assert extension.attached_service is service
+            assert all(extension is not other for other in extensions)
+            extensions.append(extension)

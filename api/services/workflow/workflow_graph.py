@@ -11,17 +11,11 @@ from api.services.workflow.dto import (
 from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.node_data import BaseNodeData
 from api.services.workflow.node_specs import all_specs, get_spec
+from api.services.workflow.template_variables import CAMPAIGN_SUPPLIED_VARIABLES
 from api.utils.template_renderer import TEMPLATE_VAR_PATTERN, is_builtin_variable
 
 # Variables injected by the system at runtime, not from source data.
-_SYSTEM_VARIABLES = {
-    "campaign_id",
-    "provider",
-    "source_uuid",
-    "initial_context",
-    "gathered_context",
-    "range",
-}
+_SYSTEM_VARIABLES = CAMPAIGN_SUPPLIED_VARIABLES | {"initial_context", "gathered_context", "range"}
 
 
 def transition_tool_name(label: str) -> str:
@@ -224,6 +218,9 @@ class Node:
         self.pre_call_fetch_credential_uuid = getattr(
             data, "pre_call_fetch_credential_uuid", None
         )
+        self.pre_call_fetch_method = getattr(data, "pre_call_fetch_method", None)
+        self.pre_call_fetch_headers = getattr(data, "pre_call_fetch_headers", None)
+        self.pre_call_fetch_body = getattr(data, "pre_call_fetch_body", None)
 
         self.data = data
 

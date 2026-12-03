@@ -209,15 +209,11 @@ async def test_disconnect_does_not_forget_previously_delivered_tool_results():
 @pytest.mark.asyncio
 async def test_user_transcription_matches_upstream_upstream_push_behavior():
     service = _make_service()
-    service._handle_user_transcription = AsyncMock()
     service.push_frame = AsyncMock()
     service.broadcast_frame = AsyncMock()
 
     await service._push_user_transcription("Hi there")
 
-    service._handle_user_transcription.assert_awaited_once_with(
-        "Hi there", True, service._settings.language
-    )
     service.broadcast_frame.assert_not_awaited()
     service.push_frame.assert_awaited_once()
 

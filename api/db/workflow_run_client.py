@@ -33,6 +33,23 @@ def append_unique_tags(existing_tags: object, new_tags: object) -> list:
     return tags
 
 
+def merge_run_extra(stored_extra: dict | None, extra: dict) -> dict:
+    """Merge ``extra`` keys into a run's stored ``extra``.
+
+    A pending ``workflow_completion`` only initializes the completion record:
+    repeating it must not reset a worker's progress on a record already there.
+    """
+    stored_extra = stored_extra or {}
+    updates = dict(extra)
+    completion_update = updates.get("workflow_completion") or {}
+    if (
+        stored_extra.get("workflow_completion")
+        and completion_update.get("status") == "pending"
+    ):
+        updates.pop("workflow_completion")
+    return {**stored_extra, **updates}
+
+
 class WorkflowRunClient(BaseDBClient):
     async def create_workflow_run(
         self,
@@ -268,6 +285,25 @@ class WorkflowRunClient(BaseDBClient):
 
             return formatted_runs, total_count
 
+    async def get_prompt_replay_runs(
+        self, workflow_id: int, organization_id: int, limit: int = 10
+    ):
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowModel.organization_id == organization_id,
+                    WorkflowRunModel.workflow_id == workflow_id,
+                    WorkflowRunModel.is_completed.is_(True),
+                )
+                .order_by(
+                    WorkflowRunModel.created_at.desc(), WorkflowRunModel.id.desc()
+                )
+                .limit(min(max(limit, 1), 500))
+            )
+            return list(result.scalars().all())
+
     async def get_workflow_run(
         self, run_id: int, user_id: int = None, organization_id: int = None
     ) -> WorkflowRunModel | None:
@@ -493,17 +529,7 @@ class WorkflowRunClient(BaseDBClient):
             if annotations:
                 run.annotations = {**run.annotations, **annotations}
             if extra:
-                stored_extra = run.extra or {}
-                completion_exists = bool(stored_extra.get("workflow_completion"))
-                completion_update = extra.get("workflow_completion") or {}
-                initializes_completion = completion_update.get("status") == "pending"
-
-                extra_updates = extra.copy()
-                # Repeated initialization must preserve the worker's progress.
-                if completion_exists and initializes_completion:
-                    extra_updates.pop("workflow_completion")
-
-                run.extra = {**stored_extra, **extra_updates}
+                run.extra = merge_run_extra(run.extra, extra)
             if is_completed:
                 run.is_completed = is_completed
             if state:

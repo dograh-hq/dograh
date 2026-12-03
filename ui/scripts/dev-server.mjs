@@ -3,8 +3,8 @@
 //
 // Next reads its port from argv/process.env at CLI-parse time, BEFORE it loads
 // .env files, so a UI_PORT line in ui/.env cannot reach it on its own -- this
-// shim bridges the two. scripts/worktree-sync-env.sh assigns a unique UI_PORT
-// per git worktree and derives CORS_ALLOWED_ORIGINS + UI_APP_URL in api/.env
+// shim bridges the two. `uv run scripts/dev.py setup` assigns a unique UI_PORT
+// per checkout and git worktree and derives CORS_ALLOWED_ORIGINS + UI_APP_URL in api/.env
 // from it, so the backend's origin allowlist matches the port this UI binds.
 //
 // With UI_PORT unset -- the default for a plain clone -- no -p is passed and

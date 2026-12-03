@@ -178,9 +178,11 @@ async def run_per_node_qa_analysis(
     parent_ctx = setup_langfuse_parent_context(workflow_run)
 
     node_results: dict[str, Any] = {}
-    prior_conversation: list[dict] = []  # Running accumulation of all prior nodes
+    first_event_by_node: dict[str | None, int] = {}
+    for event_index, event in enumerate(rtf_events):
+        first_event_by_node.setdefault(event.get("node_id"), event_index)
 
-    for idx, (node_id, node_name, node_events) in enumerate(node_splits):
+    for node_id, node_name, node_events in node_splits:
         # Build this node's conversation and transcript
         node_conversation = build_conversation_structure(node_events)
         node_transcript = format_transcript(node_conversation)
@@ -193,17 +195,22 @@ async def run_per_node_qa_analysis(
         # Get node summary
         node_summary = get_node_summary_text(node_summaries, node_id)
 
-        # Generate conversation summary from prior nodes (if not first)
+        # Use the original timeline, including earlier nodes that only called tools.
         previous_conversation_summary = ""
-        if idx > 0 and prior_conversation:
-            prior_transcript = format_transcript(prior_conversation)
-            previous_conversation_summary = await _generate_conversation_summary(
-                llm,
-                model,
-                prior_transcript,
-                parent_ctx,
-                node_name,
+        first_event_index = first_event_by_node[node_id]
+        if first_event_index > 0:
+            prior_events = rtf_events[:first_event_index]
+            prior_transcript = format_transcript(
+                build_conversation_structure(prior_events)
             )
+            if prior_transcript:
+                previous_conversation_summary = await _generate_conversation_summary(
+                    llm,
+                    model,
+                    prior_transcript,
+                    parent_ctx,
+                    node_name,
+                )
 
         # Substitute placeholders in the user's system prompt
         template_context = {
@@ -234,7 +241,6 @@ async def run_per_node_qa_analysis(
                 "summary": "",
                 "score": None,
             }
-            prior_conversation.extend(node_conversation)
             continue
 
         # Trace
@@ -270,9 +276,6 @@ async def run_per_node_qa_analysis(
             node_result["score"] = None
 
         node_results[node_id] = node_result
-
-        # Append this node's conversation to running total
-        prior_conversation.extend(node_conversation)
 
     return {
         "node_results": node_results,

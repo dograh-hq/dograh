@@ -148,3 +148,30 @@ def test_create_dograh_unsupported_language_falls_back_to_standard_stt_service(
     assert kwargs["settings"].model == "default"
     assert kwargs["settings"].language == language
     assert kwargs["keyterms"] == ["Dograh"]
+
+
+@pytest.mark.parametrize(
+    "extra_settings",
+    [{}, {"eot_timeout_ms": 15000, "eot_threshold": 0.95, "eager_eot_threshold": 0.6}],
+)
+def test_dograh_flux_keeps_fixed_turn_settings(extra_settings):
+    config = _dograh_config("multi")
+    # Even a stale snapshot or caller-supplied attribute cannot tune managed STT.
+    for name, value in extra_settings.items():
+        setattr(config.stt, name, value)
+    service = create_stt_service(config, _audio_config())
+    query = parse_qs(service._build_query_string())
+    assert query["eot_timeout_ms"] == ["3000"]
+    assert query["eot_threshold"] == ["0.7"]
+    assert query["eager_eot_threshold"] == ["0.5"]
+
+
+def test_dograh_stt_does_not_expose_eot_settings():
+    from api.services.configuration.model_connections import model_connection_catalog
+
+    fields = {"eot_threshold", "eager_eot_threshold", "eot_timeout_ms"}
+    catalog_schema = model_connection_catalog()["services"]["stt"]["dograh"][
+        "settings_schema"
+    ]
+    assert fields.isdisjoint(catalog_schema["properties"])
+    assert fields.isdisjoint(DograhSTTService.model_fields)

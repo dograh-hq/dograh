@@ -15,8 +15,10 @@ setup_logging()
 from arq import create_pool, cron
 from arq.connections import ArqRedis, RedisSettings
 from arq.worker import func
+from loguru import logger
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
+from redis.connection import parse_url
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -47,6 +49,8 @@ REDIS_SETTINGS = RedisSettings(
     host=parsed_url.hostname or "localhost",
     port=parsed_url.port or 6379,
     password=parsed_url.password,
+    # Resolve the DB index exactly as redis.from_url does (?db= query, then path).
+    database=parse_url(REDIS_URL).get("db", 0),
     conn_timeout=10,
     retry=_REDIS_RETRY,
     retry_on_timeout=True,
@@ -58,6 +62,13 @@ REDIS_SETTINGS = RedisSettings(
     ssl_check_hostname=False if use_ssl else None,
 )
 
+from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
+from api.services.pipecat.tracing_config import (
+    handle_langfuse_sync,
+    load_all_org_langfuse_credentials,
+)
+from api.services.worker_sync.manager import WorkerSyncManager
+from api.services.worker_sync.protocol import WorkerSyncEventType
 from api.tasks.campaign_tasks import (
     process_campaign_batch,
     sync_campaign_source,
@@ -77,13 +88,51 @@ from api.tasks.workflow_completion import (
 )
 
 
+async def startup(ctx: dict) -> None:
+    """Route post-call spans to each org's own Langfuse project, as the API does.
+
+    Without the org exporters, spans from an org that connected its own
+    Langfuse export to Dograh's project under that org's trace ids. It
+    subscribes to credential changes before loading them, so a change made
+    during startup is not missed. Failures are logged rather than raised:
+    tracing must never stop the worker.
+    """
+    sync_manager = WorkerSyncManager(REDIS_URL)
+    sync_manager.register(
+        WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
+    )
+    try:
+        await sync_manager.start()
+        ctx["worker_sync_manager"] = sync_manager
+    except Exception:
+        logger.exception(
+            "Failed to start worker sync; Langfuse credential changes apply on restart"
+        )
+    try:
+        await load_all_org_langfuse_credentials()
+    except Exception:
+        logger.exception("Failed to load org Langfuse credentials")
+
+
+async def shutdown(ctx: dict) -> None:
+    sync_manager = ctx.get("worker_sync_manager")
+    if sync_manager:
+        await sync_manager.stop()
+
+
 class WorkerSettings:
+    on_startup = startup
+    on_shutdown = shutdown
     functions = [
         func(process_builder_run, timeout=900),
         run_integrations_post_workflow_run,
         func(process_workflow_completion, timeout=300),
         sync_campaign_source,
-        process_campaign_batch,
+        # Same deadline the dispatcher budgets its batch phases against.
+        func(
+            process_campaign_batch,
+            timeout=CampaignCallDispatcher.BATCH_JOB_TIMEOUT,
+        ),
         process_knowledge_base_document,
         deliver_webhook,
         complete_inactive_text_chat_session,

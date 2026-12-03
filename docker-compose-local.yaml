@@ -1,6 +1,11 @@
+# Shared dev infra. `uv run scripts/dev.py up` starts it (project "dograh") and
+# picks free host ports via the DOGRAH_*_PORT variables. Ports bind to
+# 127.0.0.1 so a dev box on a public network never exposes these well-known
+# passwords. Images are fully qualified so Podman resolves them without a
+# short-name prompt.
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: docker.io/pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -11,7 +16,7 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DOGRAH_PG_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -23,11 +28,12 @@ services:
       - app-network
 
   redis:
-    image: redis:7
+    image: docker.io/library/redis:7
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${DOGRAH_REDIS_PORT:-6379}:6379"
+    # One Redis database index per git worktree (scripts/dev.py assigns them).
     command: >
-      --requirepass redissecret
+      --requirepass redissecret --databases 64
     volumes:
       - redis_data:/data
     healthcheck:
@@ -41,15 +47,15 @@ services:
   minio:
     # Built from the community MinIO fork by github.com/dograh-hq/minio; upstream
     # MinIO no longer publishes images.
-    image: dograhai/minio:2026.09.22
+    image: docker.io/dograhai/minio:2026.09.22
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
       MINIO_API_CORS_ALLOW_ORIGIN: "*"
     ports:
-      - "127.0.0.1:9000:9000" # Bind to localhost explicitly
-      - "127.0.0.1:9001:9001"
+      - "127.0.0.1:${DOGRAH_MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${DOGRAH_MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
     healthcheck:

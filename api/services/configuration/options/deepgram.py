@@ -12,6 +12,10 @@ DEEPGRAM_BASE_URLS = (
 )
 
 DEEPGRAM_FLUX_MODELS = ("flux-general-en", "flux-general-multi")
+DEEPGRAM_NOVA_MODELS = ("nova-3-general", "nova-3-medical")
+# Silence after speech before Nova finalizes a transcript. Flux detects turns
+# itself and has no endpointing parameter.
+DEEPGRAM_DEFAULT_ENDPOINTING_MS = 100
 
 # Deepgram has no separate TTS model parameter: a voice id carries its family
 # as a prefix, and the family decides the endpoint. Aura voices are served from
@@ -53,7 +57,7 @@ DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGE_OPTIONS = (
     "multi",
     *DEEPGRAM_FLUX_MULTILINGUAL_LANGUAGES,
 )
-DEEPGRAM_STT_MODELS = ("nova-3-general", "nova-3-medical", *DEEPGRAM_FLUX_MODELS)
+DEEPGRAM_STT_MODELS = (*DEEPGRAM_NOVA_MODELS, *DEEPGRAM_FLUX_MODELS)
 DEEPGRAM_LANGUAGES = (
     "multi",
     "ar",

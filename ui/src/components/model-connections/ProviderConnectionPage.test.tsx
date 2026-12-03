@@ -35,20 +35,20 @@ describe("provider connection pages", () => {
         expect(screen.queryByRole("dialog")).toBeNull();
         expect(screen.getByRole("link", { name: "All provider connections" }).getAttribute("href")).toBe("/provider-connections");
         expect(screen.getByText("Configured")).toBeDefined();
-        expect(screen.queryByLabelText("API key")).toBeNull();
+        expect(screen.queryByLabelText("Service Key")).toBeNull();
         fireEvent.change(screen.getByLabelText("Connection name"), { target: { value: "Renamed" } });
         fireEvent.click(screen.getByRole("button", { name: "Save Connection" }));
         await waitFor(() => expect(refreshConfig).toHaveBeenCalledOnce());
         expect(updateProviderConnection).toHaveBeenCalledWith({ path: { connection_uuid: "existing" }, body: { name: "Renamed", revision: 3, credentials: {}, connection_settings: {} } });
     });
 
-    it("creates multiple API keys on a page and opens the saved connection route", async () => {
+    it("creates multiple service keys on a page and opens the saved connection route", async () => {
         render(<ProviderConnectionPage />);
         expect(screen.queryByRole("dialog")).toBeNull();
         fireEvent.change(screen.getByLabelText("Connection name"), { target: { value: "Second account" } });
-        fireEvent.change(screen.getByLabelText("API key"), { target: { value: "first" } });
-        fireEvent.click(screen.getByRole("button", { name: "Add API Key" }));
-        fireEvent.change(screen.getByLabelText("API key 2"), { target: { value: "second" } });
+        fireEvent.change(screen.getByLabelText("Service Key"), { target: { value: "first" } });
+        fireEvent.click(screen.getByRole("button", { name: "Add Service Key" }));
+        fireEvent.change(screen.getByLabelText("Service Key 2"), { target: { value: "second" } });
         fireEvent.click(screen.getByRole("button", { name: "Save Connection" }));
         await waitFor(() => expect(replace).toHaveBeenCalledWith("/provider-connections/created"));
         expect(createProviderConnection).toHaveBeenCalledWith({ body: { provider: "dograh", name: "Second account", credentials: { api_key: ["first", "second"] }, connection_settings: {} } });

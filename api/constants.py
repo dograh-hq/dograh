@@ -56,10 +56,23 @@ SERVER_IP = os.getenv("SERVER_IP", "")
 BACKEND_API_ENDPOINT = (
     os.getenv("BACKEND_API_ENDPOINT") or PUBLIC_BASE_URL or "http://localhost:8000"
 )
+# Where to read a Cloudflare quick tunnel's public URL when BACKEND_API_ENDPOINT
+# is not publicly reachable. The default is the compose service; an API running
+# on the host points this at a local metrics port, or sets it empty to skip the
+# lookup when no tunnel runs.
+CLOUDFLARED_METRICS_URL = os.getenv(
+    "CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/metrics"
+)
 UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3010")
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 REDIS_URL = os.environ["REDIS_URL"]
+
+
+def is_prompt_cache_disabled() -> bool:
+    """Global kill switch, checked before cache creation or attachment."""
+    return os.getenv("DOGRAH_PROMPT_CACHE_DISABLED", "").lower() in {"1", "true"}
+
 
 DEPLOYMENT_MODE = os.getenv("DEPLOYMENT_MODE", "oss")
 CORS_ALLOWED_ORIGINS = [

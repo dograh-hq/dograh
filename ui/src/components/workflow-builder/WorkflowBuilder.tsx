@@ -18,7 +18,6 @@ import { QuestionCards } from '@/components/workflow-builder/QuestionCards';
 import { ToolApprovalCard } from '@/components/workflow-builder/ToolApprovalCard';
 import { useBuilderExecution } from '@/components/workflow-builder/useBuilderExecution';
 import { PostHogEvent } from '@/constants/posthog-events';
-import { useFeatureFlagEnabled } from '@/hooks/useFeatureFlag';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { createUuid } from '@/lib/uuid';
@@ -47,7 +46,6 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     const composer = useRef<HTMLTextAreaElement>(null);
     const openedTracked = useRef(false);
     const hasTyped = useRef(false);
-    const animatedPlaceholder = useFeatureFlagEnabled('builder-animated-placeholder');
     const shownInterrupts = useRef<Set<string>>(new Set());
     // OSS users can compose a request before connecting their Dograh account.
     const { dograh, selfHosted, checking: checkingDograh, ensureSetup, setupModal } = useModelSetup('builder');
@@ -146,7 +144,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     const isStarting = !restoring && !session?.messages?.length && !awaitingUser && !session?.proposal && !busy && !optimisticMessage && !session?.can_continue;
     // Animated starter prompts: only on the empty first screen of a *new* agent,
     // and only until the user types (never re-animate once they've engaged).
-    const showAnimatedPlaceholder = animatedPlaceholder && isStarting && !workflowId && !hasTyped.current && input === '';
+    const showAnimatedPlaceholder = isStarting && !workflowId && !hasTyped.current && input === '';
     useEffect(() => { if (isStarting) composer.current?.focus(); }, [isStarting]);
     const newConversation = () => {
         posthog.capture(PostHogEvent.BUILDER_NEW_CONVERSATION, { session_id: sessionId });

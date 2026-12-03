@@ -361,6 +361,31 @@ class OpenRouterLLMService(OpenAISpokenToolCallMixin, BaseOpenRouterLLMService):
 class SarvamLLMService(OpenAISpokenToolCallMixin, BaseSarvamLLMService):
     """Sarvam streaming service with spoken-tool recovery."""
 
+    def build_chat_completion_params(self, params_from_context) -> dict:
+        params = super().build_chat_completion_params(params_from_context)
+        # Sarvam rejects tool calls and results in the history of a request
+        # that offers no tools (e.g. the end node), so drop them there.
+        if not params.get("tools"):
+            params["messages"] = _strip_tool_history(params.get("messages") or [])
+        return params
+
+
+def _strip_tool_history(messages: list) -> list:
+    """Remove tool results and tool calls, keeping any spoken assistant text."""
+    stripped = []
+    for message in messages:
+        if not isinstance(message, dict):
+            stripped.append(message)
+            continue
+        if message.get("role") == "tool":
+            continue
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            if not message.get("content"):
+                continue
+            message = {k: v for k, v in message.items() if k != "tool_calls"}
+        stripped.append(message)
+    return stripped
+
 
 class SpeachesLLMService(OpenAISpokenToolCallMixin, BaseSpeachesLLMService):
     """Speaches streaming service with spoken-tool recovery."""

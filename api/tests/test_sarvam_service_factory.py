@@ -317,3 +317,60 @@ class TestSarvamTTSServiceFactory:
         kwargs = mock_service.call_args.kwargs
         assert kwargs["settings"].model == "bulbul:v3"
         assert kwargs["settings"].voice == "shubh"
+
+
+SARVAM_TOOL_HISTORY = (
+    {"role": "system", "content": "Say goodbye."},
+    {"role": "user", "content": "That's all, thanks."},
+    {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "transition_to_end", "arguments": "{}"},
+            }
+        ],
+    },
+    {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    {
+        "role": "assistant",
+        "content": "Let me wrap up.",
+        "tool_calls": [
+            {
+                "id": "call_2",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": "{}"},
+            }
+        ],
+    },
+    {"role": "tool", "tool_call_id": "call_2", "content": "done"},
+)
+
+
+def _sarvam_llm():
+    return create_llm_service_from_provider(
+        provider=ServiceProviders.SARVAM.value,
+        model="sarvam-105b-conversations",
+        api_key="test-key",
+    )
+
+
+class TestSarvamToolHistoryStripping:
+    def test_strips_tool_history_when_no_tools_offered(self):
+        params = _sarvam_llm().build_chat_completion_params(
+            {"messages": list(SARVAM_TOOL_HISTORY)}
+        )
+        assert params["messages"] == [
+            {"role": "system", "content": "Say goodbye."},
+            {"role": "user", "content": "That's all, thanks."},
+            {"role": "assistant", "content": "Let me wrap up."},
+        ]
+
+    def test_keeps_tool_history_when_tools_offered(self):
+        tools = [{"type": "function", "function": {"name": "lookup"}}]
+        params = _sarvam_llm().build_chat_completion_params(
+            {"messages": list(SARVAM_TOOL_HISTORY), "tools": tools}
+        )
+        assert params["messages"] == list(SARVAM_TOOL_HISTORY)

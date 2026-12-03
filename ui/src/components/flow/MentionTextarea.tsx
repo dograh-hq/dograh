@@ -43,7 +43,7 @@ interface JinjaToken {
 function tokenizeJinjaTags(text: string): JinjaToken[] {
     if (!text) return [];
     return text
-        .split(/(\{%.*?%\}|\{\{.*?\}\})/s)
+        .split(/(\{%[\s\S]*?%\}|\{\{[\s\S]*?\}\})/)
         .filter(Boolean)
         .map((part) => ({
             type: part.startsWith("{%") ? "block" : part.startsWith("{{") ? "var" : "text",

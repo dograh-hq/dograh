@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from jinja2.exceptions import SecurityError
 from loguru import logger
 
-from api.utils.jinja_engine import render_jinja_string
+from api.utils.jinja_engine import JINJA_PREFIX, render_jinja_string
 
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
@@ -251,7 +251,8 @@ def _render_string(
     if not template_str:
         return template_str
 
-    if value_formatter is None:
+    if value_formatter is None and template_str.startswith(JINJA_PREFIX):
+        template_str = template_str.removeprefix(JINJA_PREFIX)
         try:
             return render_jinja_string(
                 template_str,

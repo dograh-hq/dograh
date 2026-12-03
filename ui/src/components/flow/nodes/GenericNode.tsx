@@ -19,7 +19,7 @@ import { NODE_DOCUMENTATION_URLS } from "@/constants/documentation";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { copyTextToClipboard } from "@/lib/clipboard";
-import { validateJinjaSyntax } from "@/lib/jinjaValidator";
+import { validatePromptSyntax } from "@/lib/jinjaValidator";
 import { cn } from "@/lib/utils";
 import { createUuid } from "@/lib/uuid";
 import { resolveWebhookBaseUrl } from "@/lib/webhookUrl";
@@ -562,7 +562,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
         for (const key of ["prompt", "greeting", "extraction_prompt"]) {
             const val = values[key];
             if (typeof val === "string") {
-                const res = validateJinjaSyntax(val);
+                const res = validatePromptSyntax(val);
                 if (!res.isValid) return res.error;
             }
         }

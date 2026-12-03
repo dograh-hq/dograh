@@ -57,7 +57,6 @@ export function getCaretCoordinates(
         const computed = window.getComputedStyle(element);
 
         for (const prop of PROPERTIES) {
-            // @ts-expect-error indexing CSSStyleDeclaration with string
             style[prop] = computed[prop];
         }
 

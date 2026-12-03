@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { validateJinjaSyntax } from "@/lib/jinjaValidator";
+import { JINJA_PREFIX, validatePromptSyntax } from "@/lib/jinjaValidator";
 import { cn } from "@/lib/utils";
 
 import { evaluateDisplayOptions } from "./displayOptions";
@@ -161,7 +161,7 @@ function StringWidget({ spec, value, onChange }: WidgetProps) {
     const isMultiline = spec.editor === "textarea";
     const error = useMemo(() => {
         if (isMultiline && typeof value === "string") {
-            const res = validateJinjaSyntax(value);
+            const res = validatePromptSyntax(value);
             if (!res.isValid) return res.error;
         }
         return null;
@@ -424,15 +424,15 @@ function MentionWidget({
 
     const error = useMemo(() => {
         if (typeof value === "string") {
-            const res = validateJinjaSyntax(value);
+            const res = validatePromptSyntax(value);
             if (!res.isValid) return res.error;
         }
         return null;
     }, [value]);
 
-    const hasJinja = useMemo(() => {
-        return typeof value === "string" && (value.includes("{%") || value.includes("{{"));
-    }, [value]);
+    const stored = typeof value === "string" ? value : "";
+    const hasJinja = stored.startsWith(JINJA_PREFIX);
+    const prompt = hasJinja ? stored.slice(JINJA_PREFIX.length) : stored;
 
     return (
         <div className="grid gap-2">
@@ -445,12 +445,11 @@ function MentionWidget({
                     </Label>
 
                     <div className="flex items-center gap-2 shrink-0">
-                        {hasJinja && (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 text-[10px] font-mono font-medium text-purple-600 dark:text-purple-400">
-                                <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse" />
-                                Jinja
-                            </span>
-                        )}
+                        <label className="flex items-center gap-1 text-xs">
+                            <input type="checkbox" checked={hasJinja}
+                                onChange={(event) => onChange(event.target.checked ? JINJA_PREFIX + prompt : prompt)} />
+                            Use Jinja
+                        </label>
 
                         {/* Segmented Write / Preview Toggle */}
                         <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
@@ -487,15 +486,15 @@ function MentionWidget({
                 {/* Subheading / Description stacked cleanly under label */}
                 <p className="text-xs text-muted-foreground leading-normal">
                     {spec.description}
-                    {" "}Supports Jinja logic (type <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code> to start).
+                    {" "}Enable Use Jinja to write logic (type <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code> to start).
                 </p>
             </div>
 
             {viewMode === "write" ? (
                 <>
                     <MentionTextarea
-                        value={(value as string | undefined) ?? ""}
-                        onChange={onChange}
+                        value={prompt}
+                        onChange={(text) => onChange(hasJinja ? JINJA_PREFIX + text : text)}
                         placeholder={spec.placeholder ?? undefined}
                         className="min-h-[120px] max-h-[300px] resize-none overflow-y-auto"
                         recordings={recordings}
@@ -518,7 +517,7 @@ function MentionWidget({
                 </>
             ) : (
                 <PromptPreview
-                    value={(value as string | undefined) ?? ""}
+                    value={prompt}
                     className="min-h-[120px] max-h-[300px]"
                     onSwitchToWrite={() => setViewMode("write")}
                 />

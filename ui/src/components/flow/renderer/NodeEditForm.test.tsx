@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { NodeSpec } from "@/client/types.gen";
 
@@ -74,4 +74,24 @@ describe("greeting interruption controls", () => {
         fireEvent.click(screen.getByRole("switch"));
         expect((screen.getByRole("spinbutton") as HTMLInputElement).value).toBe("4");
     });
+});
+
+
+it("opts a saved prompt into Jinja and restores its original text when disabled", () => {
+    const prompt = "Hello {{ name | title }}";
+    const save = vi.fn();
+    const promptSpec: NodeSpec = {
+        ...spec,
+        properties: [{ name: "prompt", display_name: "Prompt", description: "Node instructions", type: "mention_textarea" }],
+    };
+    const form = (value: string) => <NodeEditForm spec={promptSpec} values={{ prompt: value }}
+        onChange={save} context={{ tools: [], documents: [], recordings: [] }} />;
+    const view = render(form(prompt));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Use Jinja" }));
+    const stored = "{# dograh:jinja #}" + prompt;
+    expect(save).toHaveBeenLastCalledWith({ prompt: stored });
+    view.rerender(form(stored));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(prompt);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Use Jinja" }));
+    expect(save).toHaveBeenLastCalledWith({ prompt });
 });

@@ -12,10 +12,15 @@ from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.node_data import BaseNodeData
 from api.services.workflow.node_specs import all_specs, get_spec
 from api.services.workflow.template_variables import CAMPAIGN_SUPPLIED_VARIABLES
+from api.utils.jinja_engine import JINJA_PREFIX
 from api.utils.template_renderer import TEMPLATE_VAR_PATTERN, is_builtin_variable
 
 # Variables injected by the system at runtime, not from source data.
-_SYSTEM_VARIABLES = CAMPAIGN_SUPPLIED_VARIABLES | {"initial_context", "gathered_context", "range"}
+_SYSTEM_VARIABLES = CAMPAIGN_SUPPLIED_VARIABLES | {
+    "initial_context",
+    "gathered_context",
+    "range",
+}
 
 
 def transition_tool_name(label: str) -> str:
@@ -63,6 +68,10 @@ def extract_template_variables(text: str) -> Set[str]:
     """
     if not text or ("{{" not in text and "{%" not in text):
         return set()
+
+    if not text.startswith(JINJA_PREFIX):
+        return _legacy_variables(text)
+    text = text.removeprefix(JINJA_PREFIX)
 
     # Attempt Jinja AST parsing to accurately exclude local loop/set variables
     try:
@@ -142,18 +151,22 @@ def extract_template_variables(text: str) -> Set[str]:
         return {alias_to_original.get(v, v) for v in required}
     except Exception:  # noqa: BLE001
         # Fallback to legacy regex extraction if template is malformed or in legacy syntax
-        variables: Set[str] = set()
-        for match in re.finditer(TEMPLATE_VAR_PATTERN, text):
-            var_name = match.group(1).strip()
-            filter_name = match.group(2).strip() if match.group(2) else None
+        return _legacy_variables(text)
 
-            if "." in var_name or filter_name is not None:
-                continue
-            if var_name in _SYSTEM_VARIABLES or is_builtin_variable(var_name):
-                continue
 
-            variables.add(var_name)
-        return variables
+def _legacy_variables(text: str) -> Set[str]:
+    variables: Set[str] = set()
+    for match in re.finditer(TEMPLATE_VAR_PATTERN, text):
+        var_name = match.group(1).strip()
+        filter_name = match.group(2).strip() if match.group(2) else None
+
+        if "." in var_name or filter_name is not None:
+            continue
+        if var_name in CAMPAIGN_SUPPLIED_VARIABLES or is_builtin_variable(var_name):
+            continue
+
+        variables.add(var_name)
+    return variables
 
 
 class Edge:

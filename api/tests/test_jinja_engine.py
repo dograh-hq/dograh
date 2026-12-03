@@ -151,7 +151,7 @@ def test_format_prompt_dynamic_context(monkeypatch):
     engine = PipecatEngine.__new__(PipecatEngine)
     engine._call_context_vars = {"user_name": "InitialUser", "is_vip": False}
 
-    template = "Hello {{ user_name }}! {% if is_vip %}VIP{% else %}Standard{% endif %}"
+    template = "{# dograh:jinja #}Hello {{ user_name }}! {% if is_vip %}VIP{% else %}Standard{% endif %}"
     rendered = engine._format_prompt(template)
     assert rendered == "Hello InitialUser! Standard"
 
@@ -498,29 +498,37 @@ def test_extract_template_variables_literal_hyphen_marker():
     from api.services.workflow.workflow_graph import extract_template_variables
 
     # 1. Hyphenated legacy variable
-    vars1 = extract_template_variables("Hello {{ customer-name }}")
+    vars1 = extract_template_variables("{# dograh:jinja #}Hello {{ customer-name }}")
     assert vars1 == {"customer-name"}
 
     # 2. Literal variable with __hyphen__ in its actual name
-    vars2 = extract_template_variables("Hello {{ customer__hyphen__name }}")
+    vars2 = extract_template_variables(
+        "{# dograh:jinja #}Hello {{ customer__hyphen__name }}"
+    )
     assert vars2 == {"customer__hyphen__name"}
 
     # 3. Prompt label containing customer__hyphen__name prose while referencing {{ customer-name }}
-    vars3 = extract_template_variables("customer__hyphen__name: {{ customer-name }}")
+    vars3 = extract_template_variables(
+        "{# dograh:jinja #}customer__hyphen__name: {{ customer-name }}"
+    )
     assert vars3 == {"customer-name"}
 
     # 4. Prompt label containing customer-name prose while referencing {{ customer__hyphen__name }}
-    vars4 = extract_template_variables("customer-name: {{ customer__hyphen__name }}")
+    vars4 = extract_template_variables(
+        "{# dograh:jinja #}customer-name: {{ customer__hyphen__name }}"
+    )
     assert vars4 == {"customer__hyphen__name"}
 
     # 5. Nested field with hyphens does not pollute root symbol map
     vars5 = extract_template_variables(
-        "{{ customer__hyphen__name }} {{ crm.customer-name }}"
+        "{# dograh:jinja #}{{ customer__hyphen__name }} {{ crm.customer-name }}"
     )
     assert vars5 == {"customer__hyphen__name"}
 
     # 6. Numeric hyphenated keys (e.g. customer-123, phone-1) are preserved
-    vars6 = extract_template_variables("Call {{ customer-123 }} at {{ phone-1 }}")
+    vars6 = extract_template_variables(
+        "{# dograh:jinja #}Call {{ customer-123 }} at {{ phone-1 }}"
+    )
     assert vars6 == {"customer-123", "phone-1"}
 
 
@@ -550,14 +558,16 @@ def test_arithmetic_precedence_and_chained_subtraction():
     # 1. Multiplication precedence in math expression: total - (1 * 2) = 8
     res_mult = render_jinja_string("{{ total-1*2 }}", {"total": 10})
     assert res_mult == "8"
-    assert extract_template_variables("{{ total-1*2 }}") == {"total"}
+    assert extract_template_variables("{# dograh:jinja #}{{ total-1*2 }}") == {"total"}
 
     # 2. Chained subtraction: (total - 1) - 2 = 7
     res_chain = render_jinja_string("{{ total-1-2 }}", {"total": 10})
     assert res_chain == "7"
-    assert extract_template_variables("{{ total-1-2 }}") == {"total"}
+    assert extract_template_variables("{# dograh:jinja #}{{ total-1-2 }}") == {"total"}
 
     # 3. Numeric hyphenated variable still preserved
     res_cust = render_jinja_string("{{ customer-123 }}", {"customer-123": "Alice"})
     assert res_cust == "Alice"
-    assert extract_template_variables("{{ customer-123 }}") == {"customer-123"}
+    assert extract_template_variables("{# dograh:jinja #}{{ customer-123 }}") == {
+        "customer-123"
+    }

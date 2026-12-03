@@ -11,6 +11,7 @@ import { WorkflowModelPicker } from "@/components/model-connections/WorkflowMode
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkflowBuilder } from "@/components/workflow-builder/WorkflowBuilder";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
+import { JINJA_PREFIX } from "@/lib/jinjaValidator";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { TemplateVariablesSection, WorkflowSettingsSections, type WorkflowSettingsState } from "../settings/WorkflowSettingsSections";
@@ -80,68 +81,72 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
         for (const [field, value] of entries) {
             const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
             for (const text of templateStrings(value)) {
-
-
-            const localVars = new Set<string>(skip);
-
-            // 1. Register loop iteration variables first: {% for (k, v) in items %}
-            for (const match of text.matchAll(/\{%-?\s*for\s+([^%]+?)\s+in\s+([^%]+?)-?%\}/g)) {
-                const rawTargets = match[1].replace(/[()]/g, "");
-                for (const t of rawTargets.split(",")) {
-                    const cleaned = t.trim();
-                    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleaned)) {
-                        localVars.add(cleaned);
+                if (!text.startsWith(JINJA_PREFIX)) {
+                    for (const match of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)) {
+                        if (!skip.has(match[1])) names.add(match[1]);
                     }
+                    continue;
                 }
-                const iterExpr = match[2]
-                    .replace(/\bif\b/g, "")
-                    .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
-                    .replace(/"(?:[^"\\]|\\.)*"/g, "")
-                    .replace(/'(?:[^'\\]|\\.)*'/g, "")
-                    .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
-                    .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
-                for (const idMatch of iterExpr.matchAll(IDENT_PATTERN)) {
-                    if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
-                }
-            }
+                const localVars = new Set<string>(skip);
 
-            // 2. Locally defined variables in {% set var = expr %}
-            for (const match of text.matchAll(/\{%-?\s*set\s+([^%=]+?)(?:\s*=\s*([\s\S]+?))?-?%\}/g)) {
-                const varTarget = match[1].trim().split(".")[0];
-                const expr = match[2];
-                if (expr) {
-                    const strippedExpr = expr
+                // 1. Register loop iteration variables first: {% for (k, v) in items %}
+                for (const match of text.matchAll(/\{%-?\s*for\s+([^%]+?)\s+in\s+([^%]+?)-?%\}/g)) {
+                    const rawTargets = match[1].replace(/[()]/g, "");
+                    for (const t of rawTargets.split(",")) {
+                        const cleaned = t.trim();
+                        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleaned)) {
+                            localVars.add(cleaned);
+                        }
+                    }
+                    const iterExpr = match[2]
+                        .replace(/\bif\b/g, "")
                         .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
                         .replace(/"(?:[^"\\]|\\.)*"/g, "")
                         .replace(/'(?:[^'\\]|\\.)*'/g, "")
                         .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
                         .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
-                    for (const idMatch of strippedExpr.matchAll(IDENT_PATTERN)) {
+                    for (const idMatch of iterExpr.matchAll(IDENT_PATTERN)) {
                         if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
                     }
                 }
-                if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(varTarget)) {
-                    localVars.add(varTarget);
-                }
-            }
 
-            // 3. {{ var }} references
-            for (const match of text.matchAll(VARIABLE_PATTERN)) {
-                if (isCandidateVariable(match[1], localVars)) names.add(match[1]);
-            }
-
-            // 4. Jinja condition references {% if expr %} and {% elif expr %}
-            for (const match of text.matchAll(/\{%-?\s*(?:if|elif)\s+([\s\S]+?)-?%\}/g)) {
-                const strippedCond = match[1]
-                    .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
-                    .replace(/"(?:[^"\\]|\\.)*"/g, "")
-                    .replace(/'(?:[^'\\]|\\.)*'/g, "")
-                    .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
-                    .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
-                for (const idMatch of strippedCond.matchAll(IDENT_PATTERN)) {
-                    if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
+                // 2. Locally defined variables in {% set var = expr %}
+                for (const match of text.matchAll(/\{%-?\s*set\s+([^%=]+?)(?:\s*=\s*([\s\S]+?))?-?%\}/g)) {
+                    const varTarget = match[1].trim().split(".")[0];
+                    const expr = match[2];
+                    if (expr) {
+                        const strippedExpr = expr
+                            .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
+                            .replace(/"(?:[^"\\]|\\.)*"/g, "")
+                            .replace(/'(?:[^'\\]|\\.)*'/g, "")
+                            .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
+                            .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
+                        for (const idMatch of strippedExpr.matchAll(IDENT_PATTERN)) {
+                            if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
+                        }
+                    }
+                    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(varTarget)) {
+                        localVars.add(varTarget);
+                    }
                 }
-            }
+
+                // 3. {{ var }} references
+                for (const match of text.matchAll(VARIABLE_PATTERN)) {
+                    if (isCandidateVariable(match[1], localVars)) names.add(match[1]);
+                }
+
+                // 4. Jinja condition references {% if expr %} and {% elif expr %}
+                for (const match of text.matchAll(/\{%-?\s*(?:if|elif)\s+([\s\S]+?)-?%\}/g)) {
+                    const strippedCond = match[1]
+                        .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
+                        .replace(/"(?:[^"\\]|\\.)*"/g, "")
+                        .replace(/'(?:[^'\\]|\\.)*'/g, "")
+                        .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
+                        .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
+                    for (const idMatch of strippedCond.matchAll(IDENT_PATTERN)) {
+                        if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
+                    }
+                }
             }
         }
     }

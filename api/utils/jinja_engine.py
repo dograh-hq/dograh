@@ -19,6 +19,8 @@ from jinja2.exceptions import SecurityError, TemplateError, TemplateSyntaxError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from loguru import logger
 
+JINJA_PREFIX = "{# dograh:jinja #}"
+
 _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"
 _AVAILABLE_ZONES: frozenset[str] = frozenset(zoneinfo.available_timezones())
@@ -578,17 +580,14 @@ def preprocess_legacy_template_with_symbols(
     def _replace_hyphenated_identifiers(match: re.Match[str]) -> str:
         tag_content = match.group(1)
 
-        # If tag_content contains arithmetic operators (*, +, /, %, //, **) outside quotes,
-        # or chained numeric subtractions like total-1-2, it is a math expression,
-        # not a legacy hyphenated variable. Preserve Jinja arithmetic.
+        # Numeric suffixes in compound expressions preserve subtraction precedence.
         stripped_expr = re.sub(
             r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')', "", tag_content
         )
         expr_before_pipe = stripped_expr.split("|")[0]
-        if any(op in expr_before_pipe for op in ("*", "+", "/", "%", "**", "//")):
-            return match.group(0)
-        if re.search(r"-\s*\d+\s*-\s*\d+", expr_before_pipe):
-            return match.group(0)
+        compound = any(op in expr_before_pipe for op in ("*", "+", "/", "%")) or bool(
+            re.search(r"-\s*\d+\s*-\s*\d+", expr_before_pipe)
+        )
 
         def _replace_token(token_match: re.Match[str]) -> str:
             token = token_match.group(0)
@@ -599,6 +598,8 @@ def preprocess_legacy_template_with_symbols(
 
             is_nested = token_match.group(2) == "."
             raw_identifier = token_match.group(3)
+            if compound and re.search(r"-\d+(?:-|$)", raw_identifier):
+                return token
             alias = raw_identifier.replace("-", "__hyphen__")
 
             if not is_nested and not raw_identifier.startswith(

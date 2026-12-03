@@ -81,7 +81,7 @@ describe("editor setup", () => {
                 type: "agent",
                 position: { x: 0, y: 0 },
                 data: {
-                    prompt: "{% if loan_amount > 500000 and is_vip %}VIP{% endif %}\n{% for item in cart_items %}{{ item }}{% endfor %}",
+                    prompt: "{# dograh:jinja #}{% if loan_amount > 500000 and is_vip %}VIP{% endif %}\n{% for item in cart_items %}{{ item }}{% endfor %}",
                 },
             },
         ] as FlowNode[];
@@ -98,7 +98,7 @@ describe("editor setup", () => {
                 type: "agent",
                 position: { x: 0, y: 0 },
                 data: {
-                    prompt: '{% set interest_rate = "8.5%" %}\nRate is {{ interest_rate }} for {{ custom_customer.id }}.\n{% set total = base_amount + fee %}',
+                    prompt: '{# dograh:jinja #}{% set interest_rate = "8.5%" %}\nRate is {{ interest_rate }} for {{ custom_customer.id }}.\n{% set total = base_amount + fee %}',
                 },
             },
         ] as FlowNode[];
@@ -111,7 +111,7 @@ describe("editor setup", () => {
                 type: "agent",
                 position: { x: 0, y: 0 },
                 data: {
-                    prompt: '{% for (k, v) in pairs %}{{ k }}: {{ v }}{% endfor %}\n{% if plan == "pro" and user.is_active and items|length > 0 %}Yes{% endif %}\n{% set local_token = "abc" %}',
+                    prompt: '{# dograh:jinja #}{% for (k, v) in pairs %}{{ k }}: {{ v }}{% endfor %}\n{% if plan == "pro" and user.is_active and items|length > 0 %}Yes{% endif %}\n{% set local_token = "abc" %}',
                     greeting: "Hello {{ local_token }}",
                 },
             },
@@ -127,7 +127,7 @@ describe("editor setup", () => {
                 type: "agent",
                 position: { x: 0, y: 0 },
                 data: {
-                    prompt: "{% for item in inventory if item.in_stock %}{{ item.name }}{% endfor %}\n{% for i in range(5) %}{{ i }}{% endfor %}",
+                    prompt: "{# dograh:jinja #}{% for item in inventory if item.in_stock %}{{ item.name }}{% endfor %}\n{% for i in range(5) %}{{ i }}{% endfor %}",
                 },
             },
         ] as FlowNode[];

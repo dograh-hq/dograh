@@ -265,3 +265,12 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
 
     return { isValid: true, error: null };
 }
+
+
+export const JINJA_PREFIX = "{# dograh:jinja #}";
+
+export function validatePromptSyntax(value: string): JinjaValidationResult {
+    return value.startsWith(JINJA_PREFIX)
+        ? validateJinjaSyntax(value.slice(JINJA_PREFIX.length))
+        : { isValid: true, error: null };
+}

@@ -55,24 +55,30 @@ def test_validate_workflow_jinja_templates_rejects_unsafe_and_invalid():
             {
                 "id": "node-1",
                 "data": {
-                    "prompt": "{{ [].__class__.__mro__ }}",
-                    "greeting": "{% if %}Missing condition{% endif %}",
-                    "extraction_prompt": "{{ ().__class__ }}",
+                    "prompt": "{# dograh:jinja #}{{ [].__class__.__mro__ }}",
+                    "greeting": "{# dograh:jinja #}{% if %}Missing condition{% endif %}",
+                    "extraction_prompt": "{# dograh:jinja #}{{ ().__class__ }}",
                     "extraction_variables": [
                         {
                             "name": "bad_var",
-                            "prompt": "{% for i in range(10) %}{% for j in range(10) %}{{ i }}{% endfor %}{% endfor %}",
+                            "prompt": "{# dograh:jinja #}{% for i in range(10) %}{% for j in range(10) %}{{ i }}{% endfor %}{% endfor %}",
                         }
                     ],
                     "custom_tools": [
                         {
                             "messages": [
-                                {"type": "text", "text": "{{ [].__class__ }}"}
+                                {
+                                    "type": "text",
+                                    "text": "{# dograh:jinja #}{{ [].__class__ }}",
+                                }
                             ],
                         }
                     ],
                     "disposition_options": [
-                        {"code": "bad", "description": "{{ [].__subclasses__() }}"}
+                        {
+                            "code": "bad",
+                            "description": "{# dograh:jinja #}{{ [].__subclasses__() }}",
+                        }
                     ],
                 },
             }
@@ -80,7 +86,7 @@ def test_validate_workflow_jinja_templates_rejects_unsafe_and_invalid():
         "edges": [
             {
                 "id": "edge-1",
-                "transition_speech": "{% unclosed_tag",
+                "transition_speech": "{# dograh:jinja #}{% unclosed_tag",
             }
         ],
     }

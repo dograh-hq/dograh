@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 import jinja2
+from jinja2.compiler import CodeGenerator, Frame
 from jinja2.exceptions import SecurityError, TemplateError, TemplateSyntaxError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from loguru import logger
@@ -25,48 +26,68 @@ _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"
 _AVAILABLE_ZONES: frozenset[str] = frozenset(zoneinfo.available_timezones())
 
-# Standard Jinja filters to not mistake for legacy default values
-_STANDARD_JINJA_FILTERS = {
-    "default",
-    "d",
-    "fallback",
-    "lower",
-    "upper",
-    "title",
-    "capitalize",
-    "trim",
-    "round",
-    "int",
-    "float",
-    "string",
-    "tojson",
-    "abs",
-    "attr",
-    "batch",
-    "first",
-    "last",
-    "length",
-    "count",
-    "list",
-    "max",
-    "min",
-    "random",
-    "reverse",
-    "sort",
-    "sum",
-    "unique",
-    "urlencode",
-    "wordcount",
-    "replace",
-    "format",
-    "safe",
-}
+# Allowlisted Jinja filters permitted in prompt templates (also used so
+# legacy fallback rewriting does not treat standard filters as default values).
+_ALLOWED_JINJA_FILTERS: frozenset[str] = frozenset(
+    {
+        "abs",
+        "attr",
+        "capitalize",
+        "count",
+        "d",
+        "default",
+        "dictsort",
+        "e",
+        "escape",
+        "fallback",
+        "filesizeformat",
+        "first",
+        "float",
+        "forceescape",
+        "groupby",
+        "int",
+        "items",
+        "join",
+        "last",
+        "length",
+        "list",
+        "lower",
+        "map",
+        "max",
+        "min",
+        "random",
+        "reject",
+        "rejectattr",
+        "replace",
+        "reverse",
+        "round",
+        "safe",
+        "select",
+        "selectattr",
+        "sort",
+        "string",
+        "striptags",
+        "sum",
+        "title",
+        "tojson",
+        "trim",
+        "truncate",
+        "unique",
+        "upper",
+        "urlencode",
+        "wordcount",
+    }
+)
+_STANDARD_JINJA_FILTERS = _ALLOWED_JINJA_FILTERS
 
 
 class DograhContext(jinja2.runtime.Context):
     """Dynamic Jinja context resolving clock variables and missing keys."""
 
     def resolve_or_missing(self, key: str) -> Any:
+        if key in ("_alias_map", "_default_tz"):
+            return jinja2.utils.missing
+
         # Resolve built-in clock variables: current_time[_<TZ>]
         if key == _CURRENT_TIME_PREFIX:
             tz_name = self.parent.get("_default_tz") or "UTC"
@@ -107,8 +128,9 @@ class DograhContext(jinja2.runtime.Context):
             except Exception:  # noqa: BLE001
                 return ""
 
-        if "__hyphen__" in key:
-            raw_key = key.replace("__hyphen__", "-")
+        alias_map = self.parent.get("_alias_map")
+        if isinstance(alias_map, dict) and key in alias_map:
+            raw_key = alias_map[key]
             if raw_key in self.parent:
                 return self.parent[raw_key]
 
@@ -124,6 +146,7 @@ class DograhContext(jinja2.runtime.Context):
                     right_val = self.parent.get(right_str)
                     if isinstance(right_val, (int, float)):
                         return left_val - right_val
+            return self.environment.undefined(name=raw_key)
 
         return super().resolve_or_missing(key)
 
@@ -165,19 +188,73 @@ def _disallow_pow(a: Any, b: Any) -> Any:
     raise SecurityError("Exponentiation ('**') is not permitted in prompt templates.")
 
 
+def _safe_mod(a: Any, b: Any) -> Any:
+    """Allow numeric modulo while blocking printf-style string formatting (memory DoS defense)."""
+    if isinstance(a, (str, bytes)):
+        raise SecurityError(
+            "String '%' formatting is not permitted in prompt templates."
+        )
+    return a % b
+
+
+class DograhCodeGenerator(CodeGenerator):
+    """Code generator that blocks recursive loops and wraps every loop iterable in an iteration budget."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._pending_loop_iter: tuple[jinja2.nodes.Node, Frame] | None = None
+
+    def visit(self, node: jinja2.nodes.Node, *args: Any, **kwargs: Any) -> Any:
+        if (
+            self._pending_loop_iter is not None
+            and args
+            and node is self._pending_loop_iter[0]
+            and args[0] is self._pending_loop_iter[1]
+        ):
+            self._pending_loop_iter = None
+            self.write("environment._bound_loop_iterable(context, ")
+            rv = super().visit(node, *args, **kwargs)
+            self.write(")")
+            return rv
+        return super().visit(node, *args, **kwargs)
+
+    def visit_For(self, node: jinja2.nodes.For, frame: Frame) -> None:
+        if node.recursive:
+            raise SecurityError("Recursive loops are not permitted in prompt templates.")
+        self._pending_loop_iter = (node.iter, frame)
+        try:
+            super().visit_For(node, frame)
+        finally:
+            self._pending_loop_iter = None
+
+
 class DograhSandboxedEnvironment(ImmutableSandboxedEnvironment):
     """Hardened sandboxed environment disallowing attribute/method traversal exploits and unbounded loops."""
 
     context_class = DograhContext
+    code_generator_class = DograhCodeGenerator
     MAX_RANGE = 50
+    MAX_TOTAL_LOOP_ITERATIONS = 500
 
-    # Intercept binops to neutralize memory bombs (*) and CPU hangs (**)
-    intercepted_binops: ClassVar[frozenset[str]] = frozenset(["*", "**"])
+    # Intercept binops to neutralize memory bombs (*, str %) and CPU hangs (**)
+    intercepted_binops: ClassVar[frozenset[str]] = frozenset(["*", "**", "%"])
     default_binop_table: ClassVar[dict[str, Any]] = dict(
         ImmutableSandboxedEnvironment.default_binop_table
     )
     default_binop_table["*"] = _safe_mul
     default_binop_table["**"] = _disallow_pow
+    default_binop_table["%"] = _safe_mod
+
+    def _bound_loop_iterable(self, context: Any, iterable: Any) -> Any:
+        """Enforce a per-render total loop iteration ceiling across all loops."""
+        for item in iterable:
+            count = getattr(context, "_dograh_loop_iterations", 0) + 1
+            if count > self.MAX_TOTAL_LOOP_ITERATIONS:
+                raise OverflowError(
+                    f"Total loop iterations exceed maximum allowable limit ({self.MAX_TOTAL_LOOP_ITERATIONS})."
+                )
+            context._dograh_loop_iterations = count
+            yield item
 
     def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
         if attr.startswith("_") or attr in (
@@ -200,6 +277,8 @@ class DograhSandboxedEnvironment(ImmutableSandboxedEnvironment):
 
     def getattr(self, obj: Any, attribute: str) -> Any:
         if isinstance(attribute, str) and "__hyphen__" in attribute:
+            if isinstance(obj, dict) and attribute in obj:
+                return super().getattr(obj, attribute)
             raw_attr = attribute.replace("__hyphen__", "-")
             if isinstance(obj, dict):
                 if raw_attr in obj:
@@ -210,6 +289,8 @@ class DograhSandboxedEnvironment(ImmutableSandboxedEnvironment):
 
     def getitem(self, obj: Any, argument: Any) -> Any:
         if isinstance(argument, str) and "__hyphen__" in argument:
+            if isinstance(obj, dict) and argument in obj:
+                return super().getitem(obj, argument)
             raw_arg = argument.replace("__hyphen__", "-")
             if isinstance(obj, dict):
                 if raw_arg in obj:
@@ -475,8 +556,14 @@ def create_jinja_environment() -> DograhSandboxedEnvironment:
     # Clear default Jinja reflection helpers (lipsum, cycler, joiner, namespace)
     env.globals.clear()
 
+    # Restrict available filters strictly to the safe allowlist (drops format,
+    # center, indent, batch, slice, wordwrap, pprint, xmlattr, urlize, etc.)
+    env.filters = {
+        name: fn for name, fn in env.filters.items() if name in _ALLOWED_JINJA_FILTERS
+    }
     env.filters["fallback"] = _custom_fallback_filter
     env.filters["default"] = _custom_default_filter
+    env.filters["d"] = _custom_default_filter
     env.filters["replace"] = _safe_replace_filter
     env.filters["tojson"] = _safe_tojson_filter
     return env
@@ -506,6 +593,7 @@ def _extract_tz_from_str(template_str: str) -> str | None:
 def _prepare_context(
     context: dict[str, Any] | None,
     template_str: str = "",
+    alias_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Prepare context dict so flat and nested initial_context access works symmetrically."""
     enriched = dict(context or {})
@@ -521,6 +609,9 @@ def _prepare_context(
     else:
         # Context is flat: alias initial_context to the dictionary itself
         enriched["initial_context"] = dict(enriched)
+
+    if alias_map:
+        enriched["_alias_map"] = alias_map
 
     return enriched
 
@@ -576,6 +667,20 @@ def preprocess_legacy_template_with_symbols(
     # Maintain an explicit symbol table mapping {alias: original} for root-level variables,
     # keeping nested field renames (.customer-name) separate from top-level variables.
     alias_to_original: dict[str, str] = {}
+    original_to_alias: dict[str, str] = {}
+    alias_counter = 0
+
+    def _allocate_root_alias(original: str) -> str:
+        nonlocal alias_counter
+        if original in original_to_alias:
+            return original_to_alias[original]
+        while True:
+            candidate = f"dograh_h_{alias_counter}_"
+            alias_counter += 1
+            if candidate not in result and candidate not in alias_to_original:
+                original_to_alias[original] = candidate
+                alias_to_original[candidate] = original
+                return candidate
 
     def _replace_hyphenated_identifiers(match: re.Match[str]) -> str:
         tag_content = match.group(1)
@@ -600,14 +705,12 @@ def preprocess_legacy_template_with_symbols(
             raw_identifier = token_match.group(3)
             if compound and re.search(r"-\d+(?:-|$)", raw_identifier):
                 return token
-            alias = raw_identifier.replace("-", "__hyphen__")
 
-            if not is_nested and not raw_identifier.startswith(
-                ("current_time_", "current_weekday_")
-            ):
-                alias_to_original[alias] = raw_identifier
-
-            return f".{alias}" if is_nested else alias
+            if is_nested:
+                return f".{raw_identifier.replace('-', '__hyphen__')}"
+            if raw_identifier.startswith(("current_time_", "current_weekday_")):
+                return raw_identifier.replace("-", "__hyphen__")
+            return _allocate_root_alias(raw_identifier)
 
         pattern = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|(\.)?([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+))'
         rewritten = re.sub(pattern, _replace_token, tag_content)
@@ -646,14 +749,26 @@ def validate_jinja_syntax(template_str: str) -> tuple[bool, str | None]:
     try:
         parsed = env.parse(preprocessed)
 
-        # 1. Block nested loops (CPU denial-of-service defense)
+        # 1. Block recursive and nested loops recursively (including inside if/else blocks)
         for for_node in parsed.find_all(jinja2.nodes.For):
-            if any(isinstance(child, jinja2.nodes.For) for child in for_node.body):
+            if for_node.recursive:
+                return False, "Recursive loops are not permitted in prompt templates."
+            if any(for_node.find_all(jinja2.nodes.For)):
                 return False, "Nested loops are not permitted in prompt templates."
 
         # 2. Block exponentiation (** operator) to prevent BigInt CPU-hangs
         if any(parsed.find_all(jinja2.nodes.Pow)):
             return False, "Exponentiation ('**') is not permitted in prompt templates."
+
+        # 2b. Block printf-style string '%' formatting (prevents width-based memory bombs)
+        for mod_node in parsed.find_all(jinja2.nodes.Mod):
+            if isinstance(mod_node.left, jinja2.nodes.Const) and isinstance(
+                mod_node.left.value, (str, bytes)
+            ):
+                return (
+                    False,
+                    "String '%' formatting is not permitted in prompt templates.",
+                )
 
         # 3. Block template inclusion and inheritance tags (prevents file/module traversal)
         if any(
@@ -779,8 +894,13 @@ def validate_jinja_syntax(template_str: str) -> tuple[bool, str | None]:
                     f"Accessing system attribute '{attr_name}' is not permitted.",
                 )
 
-        # 7. Block indirect attribute access via attr filter or dictionary subscript
+        # 7. Enforce filter allowlist and block indirect attribute access via attr filter or subscript
         for filter_node in parsed.find_all(jinja2.nodes.Filter):
+            if filter_node.name not in _ALLOWED_JINJA_FILTERS:
+                return (
+                    False,
+                    f"Filter '{filter_node.name}' is not permitted in prompt templates.",
+                )
             if filter_node.name == "attr" and filter_node.args:
                 arg = filter_node.args[0]
                 if (
@@ -918,8 +1038,10 @@ def render_jinja_string(
         return template_str or ""
 
     env = get_jinja_env()
-    preprocessed = preprocess_legacy_template(template_str)
-    enriched_context = _prepare_context(context, template_str=template_str)
+    preprocessed, alias_map = preprocess_legacy_template_with_symbols(template_str)
+    enriched_context = _prepare_context(
+        context, template_str=template_str, alias_map=alias_map
+    )
 
     try:
         template = env.from_string(preprocessed)

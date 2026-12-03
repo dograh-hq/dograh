@@ -22,3 +22,19 @@ Hints only help within the languages Flux multilingual supports. They do not add
 In **Dograh** mode, language hints are also available when you select auto-detect (`multi`) or a Flux-supported language. For bilingual English/Spanish calls, choose auto-detect and check **English** and **Spanish** under **Language hints**. These hints bias recognition toward both languages; they do not guarantee that other languages will be excluded.
 
 Selecting a specific Flux-supported language combines that language with your hints. Hints are hidden and unused when you select a language that Dograh routes to its standard transcriber.
+
+## Deepgram turn detection
+
+A Deepgram transcriber configuration lets you tune when the caller's turn ends. The settings shown depend on the selected model. Leaving them at their defaults keeps the standard behavior.
+
+With a Flux model (`flux-general-en` or `flux-general-multi`), Flux detects the end of a turn itself:
+
+| Setting | Default | Range | What it does |
+|---------|---------|-------|--------------|
+| **Eot threshold** | `0.7` | `0.5` to `1.0` | Confidence Flux needs before it ends a turn. Higher values wait longer. `1.0` turns off confidence-based turn endings. |
+| **Eager eot threshold** | `0.5` | `0.3` to `0.9` | Lower confidence at which Flux sends an early end-of-turn signal. It must not exceed **Eot threshold**. |
+| **Eot timeout ms** | `3000` | `500` to `60000` | Milliseconds after which Flux ends the turn even if the confidence threshold is not reached. |
+
+With a Nova model (`nova-3-general` or `nova-3-medical`), **Endpointing ms** sets how many milliseconds of silence pass before Nova finalizes what the caller said. It accepts `10` to `2000`; leave it empty to use `100`. Lower values end turns sooner but can split a pause into two turns. Higher values wait out pauses, which helps on noisy phone lines. The value is fixed for the whole call.
+
+These settings apply only to direct Deepgram connections, not to the **Dograh** transcriber.

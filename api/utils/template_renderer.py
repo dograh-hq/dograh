@@ -2,6 +2,7 @@
 
 import json
 import re
+from functools import lru_cache
 from typing import Any, Callable, Dict, Optional, Union
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
@@ -213,6 +214,12 @@ def _resolve_template_value(
     return value
 
 
+@lru_cache(maxsize=256)
+def _warn_legacy_fallback(template_str: str) -> None:
+    """Warn once per template: prompts re-render on every turn of a call."""
+    logger.warning("Template is not valid Jinja; rendering legacy placeholders")
+
+
 def _render_string(
     template_str: str,
     context: Dict[str, Any],
@@ -248,7 +255,7 @@ def _render_string(
                 context,
                 replace_escaped_newlines=replace_escaped_newlines,
             )
-        logger.warning("Template is not valid Jinja; rendering legacy placeholders")
+        _warn_legacy_fallback(template_str)
 
     # Pre-scan for a current_time_<TZ> variable so that {{current_weekday}}
     # can inherit the same timezone instead of defaulting to UTC.

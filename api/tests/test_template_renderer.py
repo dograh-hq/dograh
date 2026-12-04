@@ -312,7 +312,7 @@ def test_text_that_is_not_valid_jinja_keeps_its_legacy_rendering():
     )
     # A filter the sandbox does not allow renders as it did before Jinja.
     legacy = "{{items | default([]) | tojson}}"
-    assert render_template({"v": legacy}, context)["v"] != ""
+    assert render_template({"v": legacy}, context) == {"v": '["a", "b"]'}
 
 
 def test_opted_in_jinja_that_fails_still_renders_empty():

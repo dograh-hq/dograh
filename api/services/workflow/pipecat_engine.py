@@ -96,6 +96,7 @@ from api.services.workflow.pipecat_engine_variable_extractor import (
 )
 from api.services.workflow.prompt_variables import (
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
     update_call_context,
@@ -507,7 +508,11 @@ class PipecatEngine:
                         recording_pk=int(transition_speech_recording_id), mute_user=True
                     )
                 elif transition_speech:
-                    await self.queue_text_message(transition_speech, mute_user=True)
+                    text = await asyncio.to_thread(
+                        self._format_prompt, transition_speech
+                    )
+                    if text:
+                        await self.queue_text_message(text, mute_user=True)
 
                 # Set context for the new node, so that when the function call result
                 # frame is received by LLMContextAggregator and an LLM generation
@@ -1054,7 +1059,10 @@ class PipecatEngine:
         agent.system_prompt = prompt.text
         configure_cache = getattr(agent.llm, "configure_prompt_cache", None)
         try:
-            cache_enabled = agent.prompt_variables.mode == "call_context"
+            cache_enabled = (
+                agent.prompt_variables.mode == "call_context"
+                and not node_has_jinja_prompt(node, agent.workflow)
+            )
             if configure_cache and not cache_enabled:
                 configure_cache(
                     organization_id=0,
@@ -1094,7 +1102,9 @@ class PipecatEngine:
 
     async def _prewarm_reachable_prompts(self, agent, node, manager) -> None:
         for target in node.out.values():
-            if target.id in agent.prompt_prewarm_nodes:
+            if target.id in agent.prompt_prewarm_nodes or node_has_jinja_prompt(
+                target, agent.workflow
+            ):
                 continue
             agent.prompt_prewarm_nodes.add(target.id)
             try:

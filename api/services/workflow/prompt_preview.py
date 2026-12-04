@@ -23,6 +23,7 @@ from api.services.workflow.prompt_variables import (
     DEFAULT_CALL_CONTEXT_NOTE,
     CallContextMessage,
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
 )
@@ -186,6 +187,9 @@ async def build_prompt_preview(
                     )
                 if missing_by_placeholder[placeholder]:
                     unresolved.add(name)
+            static = config.mode == "call_context" and not node_has_jinja_prompt(
+                node, graph
+            )
             nodes.append(
                 NodePromptPreview(
                     node_id=node.id,
@@ -197,16 +201,18 @@ async def build_prompt_preview(
                     static_tokens_estimate=token_estimate(
                         prompt.text + json.dumps(tools)
                     )
-                    if config.mode == "call_context"
+                    if static
                     else 0,
                     per_call_tokens_estimate=token_estimate(
-                        call_context or prompt.text + json.dumps(tools)
+                        call_context
+                        if static and call_context
+                        else (call_context or "") + prompt.text + json.dumps(tools)
                     ),
                 )
             )
-            if cache_service and node.id in live_tool_nodes:
+            if static and cache_service and node.id in live_tool_nodes:
                 nodes[-1].cache_status = "requires_live_tools"
-            elif cache_service:
+            elif static and cache_service:
                 from api.services.pipecat.prompt_cache import get_prompt_cache_registry
 
                 cache_service.configure_prompt_cache(
@@ -286,6 +292,7 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
             if (
                 node.id == graph.global_node_id
                 or node.prompt is None
+                or node_has_jinja_prompt(node, graph)
                 or node.id in live_tool_nodes
             ):
                 continue

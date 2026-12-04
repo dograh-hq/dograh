@@ -45,6 +45,7 @@ from api.services.workflow.prompt_preview import preview_node_functions
 from api.services.workflow.prompt_variables import (
     CallContextMessage,
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
 )
@@ -386,7 +387,11 @@ async def compare_recent_prompts(
                     LLMSettings(system_instruction=prompt.text, max_tokens=2048)
                 )
                 tools = ToolsSchema(standard_tools=functions[node.id])
-                if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
+                if (
+                    mode == "call_context"
+                    and not node_has_jinja_prompt(node, graph)
+                    and hasattr(llm, "configure_prompt_cache")
+                ):
                     llm.configure_prompt_cache(
                         organization_id=organization_id,
                         workflow_id=workflow_id,

@@ -286,13 +286,13 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
     load_tools = AsyncMock(return_value=[])
     monkeypatch.setattr(pipecat_engine, "compose_functions_for_node", load_tools)
     agent = SimpleNamespace(
-        workflow=object(),
+        workflow=SimpleNamespace(global_node_id=None),
         prompt_variables=PromptVariablesConfiguration(mode="call_context"),
         prompt_prewarm_nodes=set(),
         llm=SimpleNamespace(prewarm_prompt_cache=Mock(return_value=[])),
     )
     node = SimpleNamespace(
-        out={key: SimpleNamespace(id=key) for key in ("bad", "good")}
+        out={key: SimpleNamespace(id=key, prompt="Static") for key in ("bad", "good")}
     )
     engine = SimpleNamespace(_format_prompt=lambda value: value, _has_recordings=False)
     await PipecatEngine._prewarm_reachable_prompts(engine, agent, node, None)
@@ -300,3 +300,28 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
     load_tools.assert_awaited_once()
     assert agent.prompt_prewarm_nodes == {"good"}
     assert agent.llm.prewarm_prompt_cache.call_args.kwargs["node_id"] == "good"
+
+
+@pytest.mark.asyncio
+async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
+    three_node_workflow,
+):
+    from pipecat.tests import MockLLMService
+
+    node = three_node_workflow.nodes[three_node_workflow.start_node_id]
+    node.prompt = "{% if vip %}Priority{% else %}Standard{% endif %}"
+    llm = MockLLMService(mock_chunks=[])
+    llm.configure_prompt_cache = Mock()
+    llm.prewarm_prompt_cache = Mock()
+    engine = PipecatEngine(
+        llm=llm,
+        context=LLMContext(),
+        workflow=three_node_workflow,
+        call_context_vars={"vip": True},
+        workflow_run_id=1,
+        prompt_variables=PromptVariablesConfiguration(mode="call_context"),
+    )
+    await engine._setup_llm_context(node)
+    assert engine.active_agent.system_prompt == "Priority"
+    assert llm.configure_prompt_cache.call_args.kwargs["enabled"] is False
+    llm.prewarm_prompt_cache.assert_not_called()

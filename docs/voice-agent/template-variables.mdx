@@ -40,7 +40,7 @@ Variables extracted during the call (`gathered_context`) are **not** available i
 
 #### Conditional greetings and prompts
 
-Use Jinja blocks to choose text based on call data.
+Use Jinja blocks to choose text based on call data. When a node prompt or its included global prompt uses Jinja, Dograh renders the instructions for each call and skips explicit prompt caching for that node. Text spoken during transitions also supports Jinja.
 
 ```jinja
 {% if first_name %}Hello {{ first_name }}!{% else %}Hello there!{% endif %}

@@ -189,6 +189,14 @@ describe("parsePromptToPreviewBlocks", () => {
 });
 
 describe("PromptPreview Component", () => {
+    it("shows each inline branch and the prompt text after it", () => {
+        const prompt = "Before {% if first_name == 'Abhishek' %}Hey there!{% elif first_name == 'Deepa' %}Good to see you.{% else %}Welcome.{% endif %} After";
+        render(<PromptPreview value={prompt} />);
+        for (const text of ["Before", "Hey there!", "Good to see you.", "Welcome.", "After"]) {
+            expect(screen.getByText(text)).toBeDefined();
+        }
+    });
+
     it("renders empty state placeholder", () => {
         render(<PromptPreview value="" />);
         expect(screen.getByText("No prompt content to preview.")).toBeDefined();

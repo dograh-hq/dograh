@@ -53,7 +53,12 @@ export type PreviewBlock =
  */
 export function parsePromptToPreviewBlocks(text: string): PreviewBlock[] {
     if (!text) return [];
-    const lines = text.split("\n");
+    // A statement can share a line with its body, other tags, or trailing prose.
+    // Keep quoted delimiters inside their tag and retain ordinary Markdown lines.
+    const statement = /(\{%(?:[^'"%]|%(?!\})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*%\})/g;
+    const lines = text.split("\n").flatMap((line) =>
+        line.includes("{%") ? line.split(statement).filter((part) => part.trim()) : [line]
+    );
     const blocks: PreviewBlock[] = [];
     let currentMarkdown: string[] = [];
     let i = 0;
@@ -72,6 +77,7 @@ export function parsePromptToPreviewBlocks(text: string): PreviewBlock[] {
         const ifMatch = trimmedLine.match(/^\{%-?\s*if\s+(.+?)\s*-?%\}$/);
         const forMatch = trimmedLine.match(/^\{%-?\s*for\s+([^%]+?)\s+in\s+(.+?)\s*-?%\}$/);
 
+        const blockStart = i;
         if (ifMatch) {
             flushMarkdown();
 
@@ -142,6 +148,11 @@ export function parsePromptToPreviewBlocks(text: string): PreviewBlock[] {
                 i++;
             }
 
+            if (blockStack.length) {
+                currentMarkdown.push(...lines.slice(blockStart, i));
+                continue;
+            }
+
             const ifBranch = branches.find((b) => b.kind === "if");
             const elseBranch = branches.find((b) => b.kind === "else");
 
@@ -205,6 +216,11 @@ export function parsePromptToPreviewBlocks(text: string): PreviewBlock[] {
                     }
                 }
                 i++;
+            }
+
+            if (blockStack.length) {
+                currentMarkdown.push(...lines.slice(blockStart, i));
+                continue;
             }
 
             blocks.push({

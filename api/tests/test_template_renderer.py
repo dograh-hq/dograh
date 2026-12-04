@@ -201,3 +201,17 @@ def test_hyphenated_keys_in_jinja_expressions():
         == "24 Sam!"
     )
     assert extract_template_variables(prompt) == {"customer-name"}
+
+
+def test_unmarked_greeting_selects_one_branch():
+    greeting = (
+        "{% if first_name == 'Abhishek' %}Hey there {{first_name}}."
+        "{% elif first_name == 'Deepa' %}Hi {{first_name}}."
+        "{% else %}Hey {{first_name | default('there')}}!{% endif %}"
+    )
+    assert (
+        render_template(greeting, {"first_name": "Abhishek"}) == "Hey there Abhishek."
+    )
+    assert render_template(greeting, {"first_name": "Deepa"}) == "Hi Deepa."
+    assert render_template(greeting, {}) == "Hey there!"
+    assert render_template("{{ name | title() }}", {"name": "sam lee"}) == "Sam Lee"

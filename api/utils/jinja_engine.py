@@ -21,6 +21,17 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from loguru import logger
 
 JINJA_PREFIX = "{# dograh:jinja #}"
+# A plain path with an optional bare fallback has always been a Dograh placeholder.
+_LEGACY_PLACEHOLDER = re.compile(
+    r"\{\{\s*[\w./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[\w ./-]+))?\s*\}\}"
+)
+
+
+def uses_jinja(text: str) -> bool:
+    if text.startswith(JINJA_PREFIX) or "{%" in text:
+        return True
+    return "{{" in text and "{{" in _LEGACY_PLACEHOLDER.sub("", text)
+
 
 _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"
@@ -220,7 +231,9 @@ class DograhCodeGenerator(CodeGenerator):
 
     def visit_For(self, node: jinja2.nodes.For, frame: Frame) -> None:
         if node.recursive:
-            raise SecurityError("Recursive loops are not permitted in prompt templates.")
+            raise SecurityError(
+                "Recursive loops are not permitted in prompt templates."
+            )
         self._pending_loop_iter = (node.iter, frame)
         try:
             super().visit_For(node, frame)

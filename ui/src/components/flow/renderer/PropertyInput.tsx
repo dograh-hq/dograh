@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { JINJA_PREFIX, validatePromptSyntax } from "@/lib/jinjaValidator";
+import { JINJA_PREFIX, usesJinja, validatePromptSyntax } from "@/lib/jinjaValidator";
 import { cn } from "@/lib/utils";
 
 import { evaluateDisplayOptions } from "./displayOptions";
@@ -431,8 +431,9 @@ function MentionWidget({
     }, [value]);
 
     const stored = typeof value === "string" ? value : "";
-    const hasJinja = stored.startsWith(JINJA_PREFIX);
-    const prompt = hasJinja ? stored.slice(JINJA_PREFIX.length) : stored;
+    const explicit = stored.startsWith(JINJA_PREFIX);
+    const hasJinja = usesJinja(stored);
+    const prompt = explicit ? stored.slice(JINJA_PREFIX.length) : stored;
 
     return (
         <div className="grid gap-2">
@@ -445,12 +446,6 @@ function MentionWidget({
                     </Label>
 
                     <div className="flex items-center gap-2 shrink-0">
-                        <label className="flex items-center gap-1 text-xs">
-                            <input type="checkbox" checked={hasJinja}
-                                onChange={(event) => onChange(event.target.checked ? JINJA_PREFIX + prompt : prompt)} />
-                            Use Jinja
-                        </label>
-
                         {/* Segmented Write / Preview Toggle */}
                         <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
                             <button
@@ -486,7 +481,7 @@ function MentionWidget({
                 {/* Subheading / Description stacked cleanly under label */}
                 <p className="text-xs text-muted-foreground leading-normal">
                     {spec.description}
-                    {" "}Enable Use Jinja to write logic (type <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code> to start).
+                    {" "}Write Jinja logic here (type <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code> to start).
                 </p>
             </div>
 
@@ -494,7 +489,7 @@ function MentionWidget({
                 <>
                     <MentionTextarea
                         value={prompt}
-                        onChange={(text) => onChange(hasJinja ? JINJA_PREFIX + text : text)}
+                        onChange={(text) => onChange(explicit ? JINJA_PREFIX + text : text)}
                         placeholder={spec.placeholder ?? undefined}
                         className="min-h-[120px] max-h-[300px] resize-none overflow-y-auto"
                         recordings={recordings}

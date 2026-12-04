@@ -77,21 +77,13 @@ describe("greeting interruption controls", () => {
 });
 
 
-it("opts a saved prompt into Jinja and restores its original text when disabled", () => {
-    const prompt = "Hello {{ name | title }}";
+it("enables Jinja for a conditional prompt without adding a marker", () => {
+    const prompt = "{% if vip %}Welcome back!{% endif %}";
     const save = vi.fn();
-    const promptSpec: NodeSpec = {
-        ...spec,
-        properties: [{ name: "prompt", display_name: "Prompt", description: "Node instructions", type: "mention_textarea" }],
-    };
-    const form = (value: string) => <NodeEditForm spec={promptSpec} values={{ prompt: value }}
-        onChange={save} context={{ tools: [], documents: [], recordings: [] }} />;
-    const view = render(form(prompt));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Use Jinja" }));
-    const stored = "{# dograh:jinja #}" + prompt;
-    expect(save).toHaveBeenLastCalledWith({ prompt: stored });
-    view.rerender(form(stored));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(prompt);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Use Jinja" }));
-    expect(save).toHaveBeenLastCalledWith({ prompt });
+    render(<NodeEditForm spec={{ ...spec, properties: [
+        { name: "prompt", display_name: "Prompt", description: "Node instructions", type: "mention_textarea" },
+    ] }} values={{ prompt }} onChange={save} context={{ tools: [], documents: [], recordings: [] }} />);
+    expect(screen.getByText(/Jinja template active/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: prompt + " Hello" } });
+    expect(save).toHaveBeenLastCalledWith({ prompt: prompt + " Hello" });
 });

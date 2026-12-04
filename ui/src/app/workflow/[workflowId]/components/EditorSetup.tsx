@@ -11,7 +11,7 @@ import { WorkflowModelPicker } from "@/components/model-connections/WorkflowMode
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkflowBuilder } from "@/components/workflow-builder/WorkflowBuilder";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
-import { JINJA_PREFIX } from "@/lib/jinjaValidator";
+import { usesJinja } from "@/lib/jinjaValidator";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { TemplateVariablesSection, WorkflowSettingsSections, type WorkflowSettingsState } from "../settings/WorkflowSettingsSections";
@@ -81,7 +81,7 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
         for (const [field, value] of entries) {
             const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
             for (const text of templateStrings(value)) {
-                if (!text.startsWith(JINJA_PREFIX)) {
+                if (!usesJinja(text)) {
                     for (const match of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)) {
                         if (!skip.has(match[1])) names.add(match[1]);
                     }

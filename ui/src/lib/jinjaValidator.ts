@@ -269,8 +269,14 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
 
 export const JINJA_PREFIX = "{# dograh:jinja #}";
 
+export function usesJinja(value: string): boolean {
+    if (value.startsWith(JINJA_PREFIX) || value.includes("{%")) return true;
+    const legacy = /\{\{\s*[\w./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[\w ./-]+))?\s*\}\}/gu;
+    return value.includes("{{") && value.replace(legacy, "").includes("{{");
+}
+
 export function validatePromptSyntax(value: string): JinjaValidationResult {
-    return value.startsWith(JINJA_PREFIX)
-        ? validateJinjaSyntax(value.slice(JINJA_PREFIX.length))
+    return usesJinja(value)
+        ? validateJinjaSyntax(value.startsWith(JINJA_PREFIX) ? value.slice(JINJA_PREFIX.length) : value)
         : { isValid: true, error: null };
 }

@@ -5,6 +5,7 @@ not execute HTTP, telephony, retrieval, MCP or workflow persistence operations.
 Audio timing, extraction, transfers and executable nodes need runtime tests.
 """
 
+import asyncio
 import json
 import time
 from collections import Counter
@@ -126,7 +127,9 @@ async def run_workflow_scenario(
             transcript.append({"role": "assistant", "node": node.name, "text": text})
 
     if node.greeting:
-        greeting = render_template(node.greeting, scenario.initial_context)
+        greeting = await asyncio.to_thread(
+            render_template, node.greeting, scenario.initial_context
+        )
         messages.append(AIMessage(content=greeting))
         spoken(greeting)
     for caller in scenario.caller_messages:
@@ -166,15 +169,16 @@ async def run_workflow_scenario(
             by_name = {
                 schema["function"]["name"]: schema["function"] for schema in schemas
             }
-            prompt = compose_system_prompt_for_node(
+            prompt = await asyncio.to_thread(
+                compose_system_prompt_for_node,
                 node=node,
                 workflow=graph,
                 format_prompt=lambda value: render_template(
                     value or "", scenario.initial_context
                 ),
                 has_recordings=False,
-            ).text
-            history = [SystemMessage(content=prompt), *messages]
+            )
+            history = [SystemMessage(content=prompt.text), *messages]
             if sum(len(str(message.content)) for message in history) > 60000:
                 failures.append("Scenario context limit reached.")
                 ended = True
@@ -218,8 +222,10 @@ async def run_workflow_scenario(
                     edge = transitions[name]
                     if edge.transition_speech:
                         spoken(
-                            render_template(
-                                edge.transition_speech, scenario.initial_context
+                            await asyncio.to_thread(
+                                render_template,
+                                edge.transition_speech,
+                                scenario.initial_context,
                             )
                         )
                     node = graph.nodes[edge.target]

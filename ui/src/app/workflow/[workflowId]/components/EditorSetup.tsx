@@ -32,8 +32,8 @@ const JINJA_KEYWORDS = new Set([
     "if", "elif", "else",
 ]);
 
-// `{{name}}` references in prompts and other node text.
-const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][\w-]*)(?=\s*(?:\||\}\}|\.|[+*/%-]))/g;
+// Keep quoted delimiters inside their output tag.
+const OUTPUT_PATTERN = /\{\{-?((?:[^"'{}]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{(?!\{)|\}(?!\}))*?)-?\}\}/g;
 const IDENT_PATTERN = /\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
 
 function isCandidateVariable(name: string, localVars: Set<string>): boolean {
@@ -131,12 +131,20 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
                 }
 
                 // 3. {{ var }} references
-                for (const match of text.matchAll(VARIABLE_PATTERN)) {
-                    const rest = text.slice(match.index! + match[0].length).split("}}", 1)[0];
-                    const name = /[+*/%]/.test(rest) || /-\d+-\d+/.test(match[1])
-                        ? match[1].replace(/-\d+(?:-\d+)*$/, "")
-                        : match[1];
-                    if (isCandidateVariable(name, localVars)) names.add(name);
+                for (const match of text.matchAll(OUTPUT_PATTERN)) {
+                    const expression = match[1]
+                        .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ")
+                        .replace(/\|\s*fallback\s*:[^|]*/g, " ")
+                        .replace(/\b[A-Za-z_]\w*\s*(?=\(|=(?!=))/g, " ")
+                        .replace(/(?:\.|\||\bis\s+(?:not\s+)?)\s*[A-Za-z_]\w*/g, " ");
+                    const beforeFilter = expression.split("|", 1)[0];
+                    const compound = /[+*/%]|-\s*\d+\s*-\s*\d+/.test(beforeFilter);
+                    const identifiers = compound
+                        ? /\b[A-Za-z_]\w*(?:-[A-Za-z_]\w*)*/g
+                        : /\b[A-Za-z_]\w*(?:-\w+)*/g;
+                    for (const token of expression.matchAll(identifiers)) {
+                        if (isCandidateVariable(token[0], localVars)) names.add(token[0]);
+                    }
                 }
 
                 // 4. Jinja condition references {% if expr %} and {% elif expr %}

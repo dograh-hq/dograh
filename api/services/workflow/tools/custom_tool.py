@@ -1,5 +1,6 @@
 """Custom tool execution for user-defined HTTP API tools."""
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -384,8 +385,11 @@ async def execute_http_tool(
 
     if preset_params is None:
         try:
-            preset_arguments = _resolve_preset_parameters(
-                config, call_context_vars, gathered_context_vars
+            preset_arguments = await asyncio.to_thread(
+                _resolve_preset_parameters,
+                config,
+                call_context_vars,
+                gathered_context_vars,
             )
         except ValueError as e:
             log_failure(
@@ -424,7 +428,8 @@ async def execute_http_tool(
     }
 
     try:
-        url = render_url_template(
+        url = await asyncio.to_thread(
+            render_url_template,
             url=url,
             context=url_render_context,
         )
@@ -451,7 +456,8 @@ async def execute_http_tool(
         if body_template is None:
             body = resolved_arguments
         else:
-            body = render_body_template(
+            body = await asyncio.to_thread(
+                render_body_template,
                 body_template,
                 {
                     **resolved_arguments,

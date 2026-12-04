@@ -362,7 +362,8 @@ async def compare_recent_prompts(
                 node = graph.nodes[item["node_id"]]
                 layout = config.model_copy(update={"mode": mode})
                 with template_clock(item["clock"]):
-                    prompt = compose_system_prompt_for_node(
+                    prompt = await asyncio.to_thread(
+                        compose_system_prompt_for_node,
                         node=node,
                         workflow=graph,
                         format_prompt=lambda text: render_template(

@@ -286,3 +286,19 @@ def test_each_render_uses_only_its_call_context():
     prompt = "{% if account %}{{ account }}{% else %}none{% endif %}"
     assert render_template(prompt, {"account": "sample-A"}) == "sample-A"
     assert render_template(prompt, {}) == "none"
+
+
+def test_long_legacy_prompt_keeps_surrounding_text():
+    prefix = "x" * 70000
+    assert render_template(prefix + "{{ name }}", {"name": "Ada"}) == prefix + "Ada"
+
+
+def test_campaign_dependencies_include_filter_keywords_and_respect_block_scope():
+    assert extract_template_variables(
+        "{{ value | round(precision=digits) | default(0) }}"
+    ) == {"digits"}
+    template = (
+        "{% with temporary=source %}{% set label %}{{ temporary }} {{ suffix }}"
+        "{% endset %}{{ label }}{% endwith %}{{ temporary }}"
+    )
+    assert extract_template_variables(template) == {"source", "suffix", "temporary"}

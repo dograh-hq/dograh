@@ -688,7 +688,9 @@ class PipecatEngine:
         # before creating the background task.
         parent_context = self._get_otel_context()
 
-        extraction_prompt = self._format_prompt(node.extraction_prompt)
+        extraction_prompt = await asyncio.to_thread(
+            self._format_prompt, node.extraction_prompt
+        )
         node_variables = [
             variable
             for variable in node.extraction_variables
@@ -702,7 +704,11 @@ class PipecatEngine:
             return None
         extraction_variables = [
             (
-                v.model_copy(update={"prompt": self._format_prompt(v.prompt)})
+                v.model_copy(
+                    update={
+                        "prompt": await asyncio.to_thread(self._format_prompt, v.prompt)
+                    }
+                )
                 if v.prompt
                 else v
             )
@@ -779,15 +785,19 @@ class PipecatEngine:
             logger.debug(
                 f"Scheduling background variable extraction for node: {node.name}"
             )
+            request = None
+            if self._defer_final_extraction:
+                request = await asyncio.to_thread(
+                    self._snapshot_extraction_request, node
+                )
+                request["conversation_history"] = build_conversation_history(
+                    self.context
+                )
             task = asyncio.create_task(
                 _do_extraction(), name=f"variable-extraction:{node.name}"
             )
             self._pending_extraction_tasks.add(task)
-            if self._defer_final_extraction:
-                request = self._snapshot_extraction_request(node)
-                request["conversation_history"] = build_conversation_history(
-                    self.context
-                )
+            if request is not None:
                 self._pending_extraction_requests[task] = request
                 task.add_done_callback(
                     lambda done: self._pending_extraction_requests.pop(done, None)
@@ -921,7 +931,9 @@ class PipecatEngine:
             *ANSWER_TERMINAL_REASONS,
         )
         requests = [request for _, request in pending] if not skipped else []
-        current = self._snapshot_extraction_request(self.active_agent.current_node)
+        current = await asyncio.to_thread(
+            self._snapshot_extraction_request, self.active_agent.current_node
+        )
         if current and not skipped:
             # A transition may still be extracting the active node. Its final
             # request uses the latest conversation and replaces that older work.
@@ -936,7 +948,11 @@ class PipecatEngine:
         options = (
             [
                 option.model_copy(
-                    update={"description": self._format_prompt(option.description)}
+                    update={
+                        "description": await asyncio.to_thread(
+                            self._format_prompt, option.description
+                        )
+                    }
                 ).model_dump(mode="json")
                 for option in self._call_dispositions
             ]
@@ -1023,7 +1039,8 @@ class PipecatEngine:
             await self._register_knowledge_base_function(
                 node.document_uuids, agent=agent
             )
-        prompt = compose_system_prompt_for_node(
+        prompt = await asyncio.to_thread(
+            compose_system_prompt_for_node,
             node=node,
             workflow=agent.workflow,
             format_prompt=self._format_prompt,
@@ -1081,7 +1098,8 @@ class PipecatEngine:
                 continue
             agent.prompt_prewarm_nodes.add(target.id)
             try:
-                prompt = compose_system_prompt_for_node(
+                prompt = await asyncio.to_thread(
+                    compose_system_prompt_for_node,
                     node=target,
                     workflow=agent.workflow,
                     format_prompt=self._format_prompt,
@@ -1305,7 +1323,9 @@ class PipecatEngine:
             return NodeOpeningResult("none")
 
         if previous_node_id != node_id:
-            greeting_info = self.get_node_greeting(node_id)
+            greeting_info = await asyncio.to_thread(self.get_node_greeting, node_id)
+            if self._active_agent is not agent:
+                return NodeOpeningResult("none")
             if greeting_info:
                 greeting_type, greeting_value = greeting_info
                 if (

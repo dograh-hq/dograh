@@ -244,3 +244,10 @@ it("tracks hyphenated field names and the root of numeric subtraction", () => {
     } } as FlowNode;
     expect(referencedVariables([node])).toEqual(["customer-name", "plan-name", "total", "vip"]);
 });
+
+it("lists operands and filter arguments in inline expressions", () => {
+    const node = { ...nodes[0], data: {
+        prompt: '{{ total - fee }} {{ customer.balance | round(precision=digits) }} {{ "literal" }}',
+    } } as FlowNode;
+    expect(referencedVariables([node])).toEqual(["customer", "digits", "fee", "total"]);
+});

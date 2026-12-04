@@ -127,6 +127,22 @@ def extract_template_variables(text: str) -> Set[str]:
                     visit(branch.test, local)
                 local.update(set.intersection(*paths))
                 return
+            if isinstance(node, nodes.With):
+                inner = local.copy()
+                for target, value in zip(node.targets, node.values):
+                    visit(value, local)
+                    inner.update(bound_names(target))
+                for child in node.body:
+                    visit(child, inner)
+                return
+            if isinstance(node, nodes.AssignBlock):
+                inner = local.copy()
+                for child in node.body:
+                    visit(child, inner)
+                if node.filter is not None:
+                    visit(node.filter, inner)
+                local.update(bound_names(node.target))
+                return
             if isinstance(node, nodes.Assign):
                 visit(node.node, local)
                 local.update(bound_names(node.target))
@@ -147,10 +163,17 @@ def extract_template_variables(text: str) -> Set[str]:
             ):
                 target = node.node
                 while isinstance(target, nodes.Filter):
-                    for arg in target.args:
+                    for arg in (
+                        *target.args,
+                        *target.kwargs,
+                        target.dyn_args,
+                        target.dyn_kwargs,
+                    ):
+                        if arg is None:
+                            continue
                         visit(arg, local)
                     target = target.node
-                if not isinstance(target, nodes.Name):
+                if target is not None and not isinstance(target, nodes.Name):
                     visit(target, local)
                 for arg in (*node.args, *node.kwargs):
                     visit(arg, local)

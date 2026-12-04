@@ -153,7 +153,8 @@ async def build_prompt_preview(
         for node in graph.nodes.values():
             if node.id == graph.global_node_id or node.prompt is None:
                 continue
-            prompt = compose_system_prompt_for_node(
+            prompt = await asyncio.to_thread(
+                compose_system_prompt_for_node,
                 node=node,
                 workflow=graph,
                 format_prompt=lambda text: render_template(text, initial),

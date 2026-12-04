@@ -24,16 +24,14 @@ from api.utils.template_clock import template_now
 JINJA_PREFIX = "{# dograh:jinja #}"
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
-    r"\{\{\s*[\w./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[^{}|()]+))?\s*\}\}"
+    r"\{\{\s*[\w./-]+\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
 )
 
 
 def uses_jinja(text: str) -> bool:
     if text.startswith(JINJA_PREFIX) or "{%" in text:
         return True
-    return "{{" in text and (
-        len(text) > MAX_TEMPLATE_CHARS or "{{" in _LEGACY_PLACEHOLDER.sub("", text)
-    )
+    return "{{" in text and "{{" in _LEGACY_PLACEHOLDER.sub("", text)
 
 
 _CURRENT_TIME_PREFIX = "current_time"

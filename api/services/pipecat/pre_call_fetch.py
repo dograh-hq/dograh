@@ -4,6 +4,7 @@ Executes an HTTP request before a voice call starts to enrich the
 call context with data from external systems (CRM, ERP, etc.).
 """
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Optional
 
@@ -208,7 +209,8 @@ async def execute_pre_call_fetch_result(
     # A configuration problem must not block the call: log it and continue
     # without fetched data, as for any other fetch failure.
     try:
-        http_method, request_url, payload, headers = _build_request(
+        http_method, request_url, payload, headers = await asyncio.to_thread(
+            _build_request,
             url=url,
             method=method,
             custom_headers=custom_headers,

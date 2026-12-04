@@ -43,7 +43,7 @@ thank them for their time and let them know they can call back to
 discuss options. Always close professionally.
 ```
 
-The Prompt cannot reference `gathered_context` - variables extracted by this or earlier nodes are not available in any node's Prompt. To act on extracted data, send it out via a [Webhook node](./webhook) instead.
+With prompt variables set to `call_context`, an End Call Jinja prompt can use values extracted by earlier nodes, such as `{% if gathered_context.vip %}Thank the caller for their membership.{% endif %}`. The End Call node’s own extraction runs later.
 
 **Add Global Prompt**
 

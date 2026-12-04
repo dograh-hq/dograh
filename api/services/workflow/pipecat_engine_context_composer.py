@@ -18,6 +18,7 @@ from api.services.workflow.prompt_variables import (
     call_context_prompt,
     call_variable_names,
     clock_source_labels,
+    node_has_jinja_prompt,
     prompt_templates,
 )
 from api.services.workflow.tools.knowledge_base import get_knowledge_base_tool
@@ -83,6 +84,12 @@ def compose_system_prompt_for_node(
     Returns:
         The composed text and whether this node uses recording response mode.
     """
+    if (
+        prompt_variables
+        and prompt_variables.mode == "call_context"
+        and node_has_jinja_prompt(node, workflow)
+    ):
+        prompt_variables = None
     source_labels = {}
     if prompt_variables and prompt_variables.mode == "call_context":
         templates = prompt_templates(workflow)

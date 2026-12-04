@@ -219,7 +219,9 @@ async def run_per_node_qa_analysis(
             "transcript": node_transcript,
             "metrics": json.dumps(node_metrics, indent=2),
         }
-        system_content = render_template(system_prompt, template_context)
+        system_content = await asyncio.to_thread(
+            render_template, system_prompt, template_context
+        )
 
         messages = [
             {"role": "user", "content": f"## Transcript\n{node_transcript}"},
@@ -330,7 +332,9 @@ async def _run_whole_call_qa_analysis(
         "transcript": transcript,
         "metrics": json.dumps(metrics, indent=2),
     }
-    system_content = render_template(system_prompt, template_context)
+    system_content = await asyncio.to_thread(
+        render_template, system_prompt, template_context
+    )
     messages = [
         {"role": "user", "content": f"## Transcript\n{transcript}"},
     ]

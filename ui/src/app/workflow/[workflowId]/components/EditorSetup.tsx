@@ -11,6 +11,7 @@ import { WorkflowModelPicker } from "@/components/model-connections/WorkflowMode
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkflowBuilder } from "@/components/workflow-builder/WorkflowBuilder";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
+import { usesJinja } from "@/lib/jinjaValidator";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { TemplateVariablesSection, WorkflowSettingsSections, type WorkflowSettingsState } from "../settings/WorkflowSettingsSections";
@@ -22,9 +23,46 @@ export function isEditorView(value: string | null | undefined): value is EditorV
     return (EDITOR_VIEWS as readonly string[]).includes(value ?? "");
 }
 
-// `{{name}}` references in prompts and other node text. Filters and dotted
-// paths are left alone: an undercount is better than a false warning.
-const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+// Keywords and built-in identifiers that should not be treated as user template variables
+const JINJA_KEYWORDS = new Set([
+    "and", "or", "not", "in", "is", "defined", "undefined",
+    "none", "null", "true", "false", "loop", "int", "float",
+    "str", "string", "lower", "upper", "default", "fallback",
+    "initial_context", "gathered_context", "call",
+    "if", "elif", "else",
+]);
+
+// Keep quoted delimiters inside their output tag.
+const OUTPUT_PATTERN = /\{\{-?((?:[^"'{}]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{(?!\{)|\}(?!\}))*?)-?\}\}/g;
+const IDENT = String.raw`[\p{ID_Start}_]\p{ID_Continue}*`;
+const WORD_START = String.raw`(?<!\p{ID_Continue})`;
+const IDENT_PATTERN = new RegExp(`${WORD_START}(${IDENT})`, "gu");
+const LOCAL_NAME = new RegExp(`^${IDENT}$`, "u");
+const LEGACY_OUTPUT = new RegExp(String.raw`\{\{\s*(${IDENT}(?:-[\p{ID_Continue}-]*)?)\s*\}\}`, "gu");
+const ATTRIBUTE_OR_FILTER = new RegExp(String.raw`[.|]\s*${IDENT}`, "gu");
+const FILTER_ATTRIBUTE_OR_TEST = new RegExp(String.raw`(?:[.|]|\bis\s+(?:not\s+)?)\s*${IDENT}`, "gu");
+const FUNCTION_OR_KEYWORD_ARG = new RegExp(String.raw`${WORD_START}${IDENT}\s*(?=\(|=(?!=))`, "gu");
+const COMPOUND_NAME = new RegExp(`${WORD_START}${IDENT}(?:-${IDENT})*`, "gu");
+const FIELD_NAME = new RegExp(String.raw`${WORD_START}${IDENT}(?:-\p{ID_Continue}+)*`, "gu");
+
+function isCandidateVariable(name: string, localVars: Set<string>): boolean {
+    return (
+        !name.startsWith("current_time") &&
+        !name.startsWith("current_weekday") &&
+        !JINJA_KEYWORDS.has(name) &&
+        !localVars.has(name)
+    );
+}
+
+function* templateStrings(value: unknown): Generator<string> {
+    if (typeof value === "string") yield value;
+    else if (value && typeof value === "object") {
+        for (const [key, entry] of Object.entries(value)) {
+            yield key;
+            yield* templateStrings(entry);
+        }
+    }
+}
 
 /** Variables Dograh fills in itself, as served by the node-types API. */
 export interface SuppliedVariables {
@@ -46,12 +84,85 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
     const everywhere = new Set(supplied.everywhere);
     const inPreCallFetch = new Set([...supplied.everywhere, ...supplied.preCallFetch]);
     const names = new Set<string>();
+
     for (const node of nodes) {
-        for (const [field, value] of Object.entries(node.data ?? {})) {
+        const entries = Object.entries(node.data ?? {});
+        for (const [field, value] of entries) {
             const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
-            const text = JSON.stringify(value) ?? "";
-            for (const match of text.matchAll(VARIABLE_PATTERN)) {
-                if (!skip.has(match[1])) names.add(match[1]);
+            for (const text of templateStrings(value)) {
+                if (!usesJinja(text)) {
+                    for (const match of text.matchAll(LEGACY_OUTPUT)) {
+                        if (!skip.has(match[1])) names.add(match[1]);
+                    }
+                    continue;
+                }
+                const localVars = new Set<string>(skip);
+
+                // 1. Register loop iteration variables first: {% for (k, v) in items %}
+                for (const match of text.matchAll(/\{%-?\s*for\s+([^%]+?)\s+in\s+([^%]+?)-?%\}/g)) {
+                    const rawTargets = match[1].replace(/[()]/g, "");
+                    for (const t of rawTargets.split(",")) {
+                        const cleaned = t.trim();
+                        if (LOCAL_NAME.test(cleaned)) {
+                            localVars.add(cleaned);
+                        }
+                    }
+                    const iterExpr = match[2]
+                        .replace(/\bif\b/g, "")
+                        .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
+                        .replace(/"(?:[^"\\]|\\.)*"/g, "")
+                        .replace(/'(?:[^'\\]|\\.)*'/g, "")
+                        .replace(ATTRIBUTE_OR_FILTER, " ");
+                    for (const idMatch of iterExpr.matchAll(IDENT_PATTERN)) {
+                        if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
+                    }
+                }
+
+                // 2. Locally defined variables in {% set var = expr %}
+                for (const match of text.matchAll(/\{%-?\s*set\s+([^%=]+?)(?:\s*=\s*([\s\S]+?))?-?%\}/g)) {
+                    const varTarget = match[1].trim().split(".")[0];
+                    const expr = match[2];
+                    if (expr) {
+                        const strippedExpr = expr
+                            .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
+                            .replace(/"(?:[^"\\]|\\.)*"/g, "")
+                            .replace(/'(?:[^'\\]|\\.)*'/g, "")
+                            .replace(ATTRIBUTE_OR_FILTER, " ");
+                        for (const idMatch of strippedExpr.matchAll(IDENT_PATTERN)) {
+                            if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
+                        }
+                    }
+                    if (LOCAL_NAME.test(varTarget)) {
+                        localVars.add(varTarget);
+                    }
+                }
+
+                // 3. {{ var }} references
+                for (const match of text.matchAll(OUTPUT_PATTERN)) {
+                    const expression = match[1]
+                        .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ")
+                        .replace(/\|\s*fallback\s*:[^|]*/g, " ")
+                        .replace(FUNCTION_OR_KEYWORD_ARG, " ")
+                        .replace(FILTER_ATTRIBUTE_OR_TEST, " ");
+                    const beforeFilter = expression.split("|", 1)[0];
+                    const compound = /[+*/%]|-\s*\d+\s*-\s*\d+/.test(beforeFilter);
+                    const identifiers = compound ? COMPOUND_NAME : FIELD_NAME;
+                    for (const token of expression.matchAll(identifiers)) {
+                        if (isCandidateVariable(token[0], localVars)) names.add(token[0]);
+                    }
+                }
+
+                // 4. Jinja condition references {% if expr %} and {% elif expr %}
+                for (const match of text.matchAll(/\{%-?\s*(?:if|elif)\s+([\s\S]+?)-?%\}/g)) {
+                    const strippedCond = match[1]
+                        .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
+                        .replace(/"(?:[^"\\]|\\.)*"/g, "")
+                        .replace(/'(?:[^'\\]|\\.)*'/g, "")
+                        .replace(ATTRIBUTE_OR_FILTER, " ");
+                    for (const idMatch of strippedCond.matchAll(IDENT_PATTERN)) {
+                        if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
+                    }
+                }
             }
         }
     }

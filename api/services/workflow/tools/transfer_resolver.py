@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -412,8 +413,11 @@ async def resolve_transfer_config(
 
     destination_source = config.get("destination_source", "static")
     if destination_source == "context_mapping":
-        resolved = _resolve_context_mapping_transfer(
-            config, call_context_vars, gathered_context_vars
+        resolved = await asyncio.to_thread(
+            _resolve_context_mapping_transfer,
+            config,
+            call_context_vars,
+            gathered_context_vars,
         )
         logger.info(
             "Transfer destination resolved from context mapping "
@@ -429,8 +433,8 @@ async def resolve_transfer_config(
     if config.get("destination_source", "static") != "dynamic" or not isinstance(
         resolver, dict
     ):
-        resolved = _resolve_static_transfer(
-            config, call_context_vars, gathered_context_vars
+        resolved = await asyncio.to_thread(
+            _resolve_static_transfer, config, call_context_vars, gathered_context_vars
         )
         logger.info(
             "Transfer destination resolved "
@@ -448,7 +452,8 @@ async def resolve_transfer_config(
         f"timeout_ms={resolver.get('timeout_ms', 3000)}"
     )
 
-    resolved_arguments = _resolver_arguments(
+    resolved_arguments = await asyncio.to_thread(
+        _resolver_arguments,
         resolver=resolver,
         arguments=arguments,
         call_context_vars=call_context_vars,

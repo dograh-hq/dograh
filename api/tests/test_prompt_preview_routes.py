@@ -51,6 +51,7 @@ async def test_preview_rejects_sample_run_from_another_workflow(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch):
+    from copy import deepcopy
     from unittest.mock import Mock
 
     from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -81,15 +82,20 @@ async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch
     monkeypatch.setattr(
         "api.services.pipecat.prompt_cache.get_prompt_cache_registry", lambda: registry
     )
+    workflow = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    workflow["nodes"][1]["data"]["prompt"] = (
+        "{% if vip and gathered_context.vip and not initial_context.vip %}Priority{% endif %}"
+    )
     definition = SimpleNamespace(
         workflow_id=12,
-        workflow_json=DEFAULT_WORKFLOW_DEFINITION,
+        workflow_json=workflow,
         workflow_configurations={},
-        template_context_variables={},
+        template_context_variables={"vip": False},
     )
     result = await prompt_preview.build_prompt_preview(
         definition=definition,
         organization_id=7,
+        gathered_values={"vip": True},
         config=PromptVariablesConfiguration(mode="call_context"),
     )
     assert result.explicit_cache_available
@@ -101,6 +107,10 @@ async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch
         call.args[0].organization_id == 7 and call.args[0].workflow_id == 12
         for call in registry.status.call_args_list
     )
+    assert result.nodes[1].system_prompt == "Priority"
+    assert result.nodes[1].cache_status is None
+    assert result.nodes[1].static_tokens_estimate == 0
+    registry.status.assert_awaited_once()
     registry.prewarm.assert_not_called()
 
 
@@ -193,3 +203,47 @@ async def test_preview_only_translates_graph_errors_to_422(monkeypatch):
         await routes.preview_workflow_prompts(
             12, PromptPreviewRequest(), SimpleNamespace(selected_organization_id=7)
         )
+
+
+@pytest.mark.asyncio
+async def test_preview_checks_repeated_jinja_reference_once(monkeypatch):
+    from copy import deepcopy
+
+    from api.schemas.workflow_configurations import PromptVariablesConfiguration
+    from api.services.workflow import prompt_preview
+    from api.tests.conftest import DEFAULT_WORKFLOW_DEFINITION
+
+    workflow = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    workflow["nodes"][0]["data"]["prompt"] = "Hello {{ items[0] }}"
+    workflow["nodes"][1]["data"]["prompt"] = "Bye {{ items[0] }} {{ items[0] }}"
+    definition = SimpleNamespace(
+        workflow_json=workflow,
+        workflow_id=12,
+        workflow_configurations={},
+        template_context_variables={"items": ["Ada"]},
+    )
+    seen = []
+    render = prompt_preview.render_template
+
+    def capture(template, values):
+        if template == "{{ items[0] }}":
+            seen.append(template)
+        return render(template, values)
+
+    monkeypatch.setattr(prompt_preview, "render_template", capture)
+    monkeypatch.setattr(
+        prompt_preview.db_client, "has_active_recordings", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        prompt_preview, "resolve_model_configuration", AsyncMock(side_effect=ValueError)
+    )
+    result = await prompt_preview.build_prompt_preview(
+        definition=definition,
+        organization_id=7,
+        config=PromptVariablesConfiguration(mode="inline"),
+    )
+    assert result.nodes[0].system_prompt == "Hello Ada"
+    assert result.nodes[0].unresolved_variables == []
+    assert result.nodes[1].system_prompt == "Bye Ada Ada"
+    assert result.nodes[1].unresolved_variables == []
+    assert seen == ["{{ items[0] }}"]

@@ -2,14 +2,15 @@
 
 import json
 import re
-from contextlib import contextmanager
-from contextvars import ContextVar
-from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Union
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
 from loguru import logger
+
+from api.utils.jinja_engine import JINJA_PREFIX, render_jinja_string, uses_jinja
+from api.utils.template_clock import template_clock as template_clock
+from api.utils.template_clock import template_now
 
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
@@ -18,24 +19,6 @@ TEMPLATE_VAR_PATTERN = r"\{\{\s*([^|\s}]+)(?:\s*\|\s*([^:}]+)(?::([^}]+))?)?\s*\
 _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"
 _INITIAL_CONTEXT_PREFIX = "initial_context."
-_TEMPLATE_TIME: ContextVar[datetime | None] = ContextVar("template_time", default=None)
-
-
-@contextmanager
-def template_clock(now: datetime):
-    """Freeze built-ins for an offline replay without changing other requests."""
-    if now.tzinfo is None:
-        raise ValueError("Template clock requires a timezone-aware timestamp")
-    token = _TEMPLATE_TIME.set(now)
-    try:
-        yield
-    finally:
-        _TEMPLATE_TIME.reset(token)
-
-
-def _template_now(tz: ZoneInfo) -> datetime:
-    frozen = _TEMPLATE_TIME.get()
-    return frozen.astimezone(tz) if frozen else datetime.now(tz)
 
 
 def get_nested_value(obj: Any, path: str) -> Any:
@@ -171,24 +154,24 @@ def _resolve_builtin_variable(
     """
     if variable_path == _CURRENT_TIME_PREFIX:
         tz = ZoneInfo(default_tz) if default_tz else ZoneInfo("UTC")
-        return _template_now(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
+        return template_now(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
 
     if variable_path.startswith(_CURRENT_TIME_PREFIX + "_"):
         timezone = variable_path[len(_CURRENT_TIME_PREFIX) + 1 :]
         try:
-            return _template_now(ZoneInfo(timezone)).strftime("%Y-%m-%d %H:%M:%S %Z")
+            return template_now(ZoneInfo(timezone)).strftime("%Y-%m-%d %H:%M:%S %Z")
         except Exception:
             logger.warning(f"Invalid timezone in template variable: {timezone}")
             return None
 
     if variable_path == _CURRENT_WEEKDAY_PREFIX:
         tz = ZoneInfo(default_tz) if default_tz else ZoneInfo("UTC")
-        return _template_now(tz).strftime("%A")
+        return template_now(tz).strftime("%A")
 
     if variable_path.startswith(_CURRENT_WEEKDAY_PREFIX + "_"):
         timezone = variable_path[len(_CURRENT_WEEKDAY_PREFIX) + 1 :]
         try:
-            return _template_now(ZoneInfo(timezone)).strftime("%A")
+            return template_now(ZoneInfo(timezone)).strftime("%A")
         except Exception:
             logger.warning(f"Invalid timezone in template variable: {timezone}")
             return None
@@ -247,6 +230,12 @@ def _render_string(
     """
     if not template_str:
         return template_str
+
+    if value_formatter is None and uses_jinja(template_str):
+        template_str = template_str.removeprefix(JINJA_PREFIX)
+        return render_jinja_string(
+            template_str, context, replace_escaped_newlines=replace_escaped_newlines
+        )
 
     # Pre-scan for a current_time_<TZ> variable so that {{current_weekday}}
     # can inherit the same timezone instead of defaulting to UTC.

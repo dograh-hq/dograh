@@ -545,3 +545,17 @@ class TestExtractInitialContext:
     def test_non_dict_vars_yield_empty(self):
         """A non-dict value under a known key yields an empty dict."""
         assert _extract_initial_context({"initial_context": "nope"}) == {}
+
+
+@pytest.mark.asyncio
+async def test_jinja_pre_call_body_renders(monkeypatch):
+    requests = _capture_requests(monkeypatch)
+    await service.execute_pre_call_fetch_result(
+        url="https://hook.example/lookup",
+        credential_uuid=None,
+        call_context_vars={"amount": 5},
+        workflow_id=7,
+        organization_id=1,
+        body_template={"value": "{% if amount %}total {{ amount }}{% endif %}"},
+    )
+    assert json.loads(requests[0].content) == {"value": "total 5"}

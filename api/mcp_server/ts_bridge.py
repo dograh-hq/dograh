@@ -41,7 +41,7 @@ class TsBridgeError(Exception):
 
     `str()` is the full detail, for logs. `cause` is a short account of what
     went wrong and, when known, how to fix it, for callers that report the
-    failure to whoever is using the builder.
+    failure to whoever is using the builder. It names no server directories.
     """
 
     def __init__(self, message: str, *, cause: str | None = None) -> None:
@@ -49,14 +49,27 @@ class TsBridgeError(Exception):
         self.cause = cause or message
 
 
+def _without_directories(text: str) -> str:
+    """Reduce absolute paths to their file name, hiding where the server is installed."""
+    return re.sub(r"(?:[A-Za-z]:)?[/\\](?:[^\s/\\:'\"]+[/\\])+", "", text)
+
+
 def _exit_cause(returncode: int | None, stderr: str) -> str:
     """Node's own error line and version from `stderr`, plus the fix if known."""
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    lines = [
+        _without_directories(line.strip())
+        for line in stderr.splitlines()
+        if line.strip()
+    ]
     error = next((line for line in lines if re.match(r"\w*Error\b", line)), None)
     if error is None:
         if returncode is not None and returncode < 0:
-            return f"Node.js was killed by signal {-returncode}."
-        return f"Node.js exited with code {returncode}."
+            how = f"was killed by signal {-returncode}"
+        else:
+            how = f"exited with code {returncode}"
+        # No recognizable error line: report whatever Node did print.
+        detail = " ".join(lines)[:300].rstrip(".")
+        return f"Node.js {how}: {detail}." if detail else f"Node.js {how}."
     version = next((line for line in lines if re.fullmatch(r"Node\.js v\S+", line)), "")
     cause = f"{error[:300]} ({version})." if version else f"{error[:300]}."
     fix = next((fix for sign, fix in _SETUP_FIXES.items() if sign in error), None)

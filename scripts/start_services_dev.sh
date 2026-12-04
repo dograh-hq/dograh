@@ -69,6 +69,21 @@ else
 fi
 
 ###############################################################################
+### 3b) Install the workflow validator's npm packages
+###############################################################################
+
+# The API runs api/mcp_server/ts_validator with Node to validate workflows
+# (agent builder, MCP tools). Without its packages every validation fails, so
+# install them whenever they are missing, e.g. after a pull adds a dependency.
+# Done before anything is stopped, so a failed install leaves the running
+# services alone.
+TS_VALIDATOR_DIR="$BASE_DIR/api/mcp_server/ts_validator"
+if ! npm ls --all --prefix "$TS_VALIDATOR_DIR" >/dev/null 2>&1; then
+  echo "Installing ts_validator npm dependencies"
+  npm ci --prefix "$TS_VALIDATOR_DIR" --no-audit --no-fund
+fi
+
+###############################################################################
 ### 4) Stop old services
 ###############################################################################
 
@@ -157,19 +172,6 @@ rm -f "$RUN_DIR/uvicorn.port" "$RUN_DIR/uvicorn_new.port" "$RUN_DIR/uvicorn_old.
 ###############################################################################
 
 alembic -c "$BASE_DIR/api/alembic.ini" upgrade head
-
-###############################################################################
-### 5b) Install the workflow validator's npm packages
-###############################################################################
-
-# The API runs api/mcp_server/ts_validator with Node to validate workflows
-# (agent builder, MCP tools). Without its packages every validation fails, so
-# install them whenever they are missing, e.g. after a pull adds a dependency.
-TS_VALIDATOR_DIR="$BASE_DIR/api/mcp_server/ts_validator"
-if ! npm ls --all --prefix "$TS_VALIDATOR_DIR" >/dev/null 2>&1; then
-  echo "Installing ts_validator npm dependencies"
-  npm ci --prefix "$TS_VALIDATOR_DIR" --no-audit --no-fund
-fi
 
 ###############################################################################
 ### 6) Prepare logs

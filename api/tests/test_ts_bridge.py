@@ -6,6 +6,7 @@ that code → JSON and JSON → code round-trip losslessly.
 
 from __future__ import annotations
 
+import re
 import shutil
 from types import NoneType
 from typing import Any, get_args
@@ -533,8 +534,11 @@ async def test_missing_validator_packages_name_the_package_and_the_fix(
     monkeypatch.setattr(ts_bridge, "_VALIDATOR_ENTRY", tmp_path / "src" / "index.ts")
     with pytest.raises(TsBridgeError) as failure:
         await parse_code("x")
-    assert "Cannot find package" in failure.value.cause
+    assert re.search(r"Cannot find package '[^']+'", failure.value.cause)
     assert "npm ci" in failure.value.cause
+    # The full detail keeps the path for the log; the cause must not expose it.
+    assert str(tmp_path) in str(failure.value)
+    assert str(tmp_path) not in failure.value.cause
 
 
 # What Node 22.17 prints when asked to run a `.ts` file.
@@ -551,7 +555,7 @@ Node.js v22.17.1
 """
 _OLD_NODE_CAUSE = (
     'TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts"'
-    " for /app/index.ts (Node.js v22.17.1). Node 22.18 or newer is required."
+    " for index.ts (Node.js v22.17.1). Node 22.18 or newer is required."
 )
 
 
@@ -560,6 +564,12 @@ _OLD_NODE_CAUSE = (
     [
         (1, _OLD_NODE_STDERR, _OLD_NODE_CAUSE),
         (-9, "", "Node.js was killed by signal 9."),
+        # No "...Error" line to pick out: whatever Node printed is kept.
+        (
+            9,
+            "node: --bogus is not allowed in NODE_OPTIONS\n",
+            "Node.js exited with code 9: node: --bogus is not allowed in NODE_OPTIONS.",
+        ),
     ],
 )
 async def test_validator_exit_reports_what_node_said(

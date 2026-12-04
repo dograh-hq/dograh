@@ -82,6 +82,27 @@ if (Test-Path $VenvActivateScript) {
 }
 
 ###############################################################################
+### 3b) Install the workflow validator's npm packages
+###############################################################################
+
+# The API runs api/mcp_server/ts_validator with Node to validate workflows
+# (agent builder, MCP tools). Without its packages every validation fails, so
+# install them whenever they are missing, e.g. after a pull adds a dependency.
+# Done before anything is stopped, so a failed install leaves the running
+# services alone.
+$TsValidatorDir = Join-Path $BaseDir 'api/mcp_server/ts_validator'
+$prev = $ErrorActionPreference; $ErrorActionPreference = 'SilentlyContinue'
+$global:LASTEXITCODE = 1
+& npm ls --all --prefix $TsValidatorDir 2>&1 | Out-Null
+$validatorReady = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $prev
+if (-not $validatorReady) {
+    Write-Host "Installing ts_validator npm dependencies"
+    & npm ci --prefix $TsValidatorDir --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed for api/mcp_server/ts_validator" }
+}
+
+###############################################################################
 ### 4) Stop old services
 ###############################################################################
 
@@ -106,25 +127,6 @@ foreach ($spec in $serviceSpecs) {
 
 if (-not $NoMigrations) {
     alembic -c (Join-Path $BaseDir 'api/alembic.ini') upgrade head
-}
-
-###############################################################################
-### 5b) Install the workflow validator's npm packages
-###############################################################################
-
-# The API runs api/mcp_server/ts_validator with Node to validate workflows
-# (agent builder, MCP tools). Without its packages every validation fails, so
-# install them whenever they are missing, e.g. after a pull adds a dependency.
-$TsValidatorDir = Join-Path $BaseDir 'api/mcp_server/ts_validator'
-$prev = $ErrorActionPreference; $ErrorActionPreference = 'SilentlyContinue'
-$global:LASTEXITCODE = 1
-& npm ls --all --prefix $TsValidatorDir 2>&1 | Out-Null
-$validatorReady = ($LASTEXITCODE -eq 0)
-$ErrorActionPreference = $prev
-if (-not $validatorReady) {
-    Write-Host "Installing ts_validator npm dependencies"
-    & npm ci --prefix $TsValidatorDir --no-audit --no-fund
-    if ($LASTEXITCODE -ne 0) { throw "npm ci failed for api/mcp_server/ts_validator" }
 }
 
 ###############################################################################

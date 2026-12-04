@@ -31,11 +31,23 @@ cd "$ROOT"
 PYVER="${PYVER:-3.13}"
 SENTINEL="$ROOT/venv/.worktree-setup-complete"
 
+# The API runs this Node package to validate workflows (agent builder, MCP
+# tools). It has its own packages, separate from the UI's. Installs only when
+# something is missing, so it is cheap to call on every run.
+ensure_validator_packages() {
+  if ! npm ls --all --prefix api/mcp_server/ts_validator >/dev/null 2>&1; then
+    npm ci --prefix api/mcp_server/ts_validator --no-audit --no-fund
+  fi
+}
+
 # Run-once guard: skip instantly when already provisioned. Checked BEFORE the log
 # is (re)written so a skip never clobbers the previous run's log. The sentinel
 # lives inside venv/, so deleting venv/ (or the worktree) forces a redo; an
 # interrupted run never writes it, so the next open self-heals.
 if [ "$IF_NEEDED" -eq 1 ] && [ -f "$SENTINEL" ]; then
+  # Worktrees provisioned before the validator step existed have the sentinel
+  # but not the validator's packages, so check those even when skipping.
+  ensure_validator_packages
   echo "[setup-worktree] already provisioned ($SENTINEL) — skipping."
   exit 0
 fi
@@ -70,10 +82,8 @@ echo "==> [3/5] Python deps (--dev; submodule already inited)..."
 echo "==> [4/5] UI node_modules..."
 ( cd ui && npm install )
 
-# The API runs this Node package to validate workflows (agent builder, MCP
-# tools). It has its own packages, separate from the UI's.
 echo "==> [5/5] Workflow validator node_modules..."
-npm ci --prefix api/mcp_server/ts_validator --no-audit --no-fund
+ensure_validator_packages
 
 # Mark success LAST, so an interrupted run re-provisions on the next open.
 touch "$SENTINEL"

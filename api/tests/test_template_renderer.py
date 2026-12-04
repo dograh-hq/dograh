@@ -302,3 +302,11 @@ def test_campaign_dependencies_include_filter_keywords_and_respect_block_scope()
         "{% endset %}{{ label }}{% endwith %}{{ temporary }}"
     )
     assert extract_template_variables(template) == {"source", "suffix", "temporary"}
+
+
+def test_oversize_unused_crm_data_does_not_blank_a_prompt():
+    initial = {"first_name": "Ada", "notes": "x" * 300000}
+    template = "{% if first_name %}Hello {{ initial_context.first_name }}{% endif %}"
+    for context in (initial, {"initial_context": initial}):
+        assert render_template(template, context) == "Hello Ada"
+    assert render_template("{% if true %}{{ notes }}{% endif %}", initial) == ""

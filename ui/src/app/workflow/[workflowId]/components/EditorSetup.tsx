@@ -34,7 +34,16 @@ const JINJA_KEYWORDS = new Set([
 
 // Keep quoted delimiters inside their output tag.
 const OUTPUT_PATTERN = /\{\{-?((?:[^"'{}]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{(?!\{)|\}(?!\}))*?)-?\}\}/g;
-const IDENT_PATTERN = /\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+const IDENT = String.raw`[\p{ID_Start}_]\p{ID_Continue}*`;
+const WORD_START = String.raw`(?<!\p{ID_Continue})`;
+const IDENT_PATTERN = new RegExp(`${WORD_START}(${IDENT})`, "gu");
+const LOCAL_NAME = new RegExp(`^${IDENT}$`, "u");
+const LEGACY_OUTPUT = new RegExp(String.raw`\{\{\s*(${IDENT}(?:-[\p{ID_Continue}-]*)?)\s*\}\}`, "gu");
+const ATTRIBUTE_OR_FILTER = new RegExp(String.raw`[.|]\s*${IDENT}`, "gu");
+const FILTER_ATTRIBUTE_OR_TEST = new RegExp(String.raw`(?:[.|]|\bis\s+(?:not\s+)?)\s*${IDENT}`, "gu");
+const FUNCTION_OR_KEYWORD_ARG = new RegExp(String.raw`${WORD_START}${IDENT}\s*(?=\(|=(?!=))`, "gu");
+const COMPOUND_NAME = new RegExp(`${WORD_START}${IDENT}(?:-${IDENT})*`, "gu");
+const FIELD_NAME = new RegExp(String.raw`${WORD_START}${IDENT}(?:-\p{ID_Continue}+)*`, "gu");
 
 function isCandidateVariable(name: string, localVars: Set<string>): boolean {
     return (
@@ -82,7 +91,7 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
             const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
             for (const text of templateStrings(value)) {
                 if (!usesJinja(text)) {
-                    for (const match of text.matchAll(/\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g)) {
+                    for (const match of text.matchAll(LEGACY_OUTPUT)) {
                         if (!skip.has(match[1])) names.add(match[1]);
                     }
                     continue;
@@ -94,7 +103,7 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
                     const rawTargets = match[1].replace(/[()]/g, "");
                     for (const t of rawTargets.split(",")) {
                         const cleaned = t.trim();
-                        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleaned)) {
+                        if (LOCAL_NAME.test(cleaned)) {
                             localVars.add(cleaned);
                         }
                     }
@@ -103,8 +112,7 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
                         .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
                         .replace(/"(?:[^"\\]|\\.)*"/g, "")
                         .replace(/'(?:[^'\\]|\\.)*'/g, "")
-                        .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
-                        .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
+                        .replace(ATTRIBUTE_OR_FILTER, " ");
                     for (const idMatch of iterExpr.matchAll(IDENT_PATTERN)) {
                         if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
                     }
@@ -119,13 +127,12 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
                             .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
                             .replace(/"(?:[^"\\]|\\.)*"/g, "")
                             .replace(/'(?:[^'\\]|\\.)*'/g, "")
-                            .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
-                            .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
+                            .replace(ATTRIBUTE_OR_FILTER, " ");
                         for (const idMatch of strippedExpr.matchAll(IDENT_PATTERN)) {
                             if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
                         }
                     }
-                    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(varTarget)) {
+                    if (LOCAL_NAME.test(varTarget)) {
                         localVars.add(varTarget);
                     }
                 }
@@ -135,13 +142,11 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
                     const expression = match[1]
                         .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ")
                         .replace(/\|\s*fallback\s*:[^|]*/g, " ")
-                        .replace(/\b[A-Za-z_]\w*\s*(?=\(|=(?!=))/g, " ")
-                        .replace(/(?:\.|\||\bis\s+(?:not\s+)?)\s*[A-Za-z_]\w*/g, " ");
+                        .replace(FUNCTION_OR_KEYWORD_ARG, " ")
+                        .replace(FILTER_ATTRIBUTE_OR_TEST, " ");
                     const beforeFilter = expression.split("|", 1)[0];
                     const compound = /[+*/%]|-\s*\d+\s*-\s*\d+/.test(beforeFilter);
-                    const identifiers = compound
-                        ? /\b[A-Za-z_]\w*(?:-[A-Za-z_]\w*)*/g
-                        : /\b[A-Za-z_]\w*(?:-\w+)*/g;
+                    const identifiers = compound ? COMPOUND_NAME : FIELD_NAME;
                     for (const token of expression.matchAll(identifiers)) {
                         if (isCandidateVariable(token[0], localVars)) names.add(token[0]);
                     }
@@ -153,8 +158,7 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
                         .replace(/\b(?:range|len|length|int|float|str)\s*\(/g, "(")
                         .replace(/"(?:[^"\\]|\\.)*"/g, "")
                         .replace(/'(?:[^'\\]|\\.)*'/g, "")
-                        .replace(/\.\s*[A-Za-z_][A-Za-z0-9_]*/g, "")
-                        .replace(/\|\s*[A-Za-z_][A-Za-z0-9_]*/g, "");
+                        .replace(ATTRIBUTE_OR_FILTER, " ");
                     for (const idMatch of strippedCond.matchAll(IDENT_PATTERN)) {
                         if (isCandidateVariable(idMatch[1], localVars)) names.add(idMatch[1]);
                     }

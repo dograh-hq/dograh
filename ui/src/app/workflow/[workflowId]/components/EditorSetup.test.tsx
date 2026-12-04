@@ -251,3 +251,11 @@ it("lists operands and filter arguments in inline expressions", () => {
     } } as FlowNode;
     expect(referencedVariables([node])).toEqual(["customer", "digits", "fee", "total"]);
 });
+
+it("recognizes Unicode identifiers in legacy and Jinja expressions", () => {
+    const node = { ...nodes[0], data: {
+        greeting: "{{ café }}",
+        prompt: "{% if 名字 %}{{ 数量 - 税 }}{% endif %}",
+    } } as FlowNode;
+    expect(referencedVariables([node])).toEqual(["café", "名字", "数量", "税"]);
+});

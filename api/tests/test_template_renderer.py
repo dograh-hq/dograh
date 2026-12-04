@@ -259,7 +259,9 @@ def test_jinja_source_limit_is_enforced_before_render_or_save():
 
     prompt = "{% if true %}" + "a" * MAX_TEMPLATE_CHARS + "{% endif %}"
     assert not validate_jinja_syntax(prompt)[0]
-    assert render_template(prompt, {}) == ""
+    assert render_template("{# dograh:jinja #}" + prompt, {}) == ""
+    # Without the opt-in it is not Jinja, so it is never evaluated.
+    assert render_template(prompt, {}) == prompt
 
 
 def test_each_render_uses_only_its_call_context():
@@ -290,3 +292,28 @@ def test_oversize_unused_crm_data_does_not_blank_a_prompt():
     for context in (initial, {"initial_context": initial}):
         assert render_template(template, context) == "Hello Ada"
     assert render_template("{% if true %}{{ notes }}{% endif %}", initial) == ""
+
+
+def test_text_that_is_not_valid_jinja_keeps_its_legacy_rendering():
+    """Prompts saved before Jinja support must not render blank."""
+    context = {"name": "Ada", "items": ["a", "b"]}
+    # A typo'd closing brace stays literal; the placeholders around it render.
+    assert (
+        render_template(
+            "Reply in {{language | detected from the first message}.\nHello {{name}}.",
+            context,
+        )
+        == "Reply in {{language | detected from the first message}.\nHello Ada."
+    )
+    # A legacy fallback with parentheses.
+    assert (
+        render_template("Hi {{name | (none)}} and {{other | (none)}}", context)
+        == "Hi Ada and (none)"
+    )
+    # A filter the sandbox does not allow renders as it did before Jinja.
+    legacy = "{{items | default([]) | tojson}}"
+    assert render_template({"v": legacy}, context)["v"] != ""
+
+
+def test_opted_in_jinja_that_fails_still_renders_empty():
+    assert render_template("{# dograh:jinja #}{{ name | (none) }}", {"name": "A"}) == ""

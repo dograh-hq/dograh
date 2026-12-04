@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +25,42 @@ from api.services.workflow.node_specs import all_specs
 
 _VALIDATOR_ENTRY = Path(__file__).resolve().parent / "ts_validator" / "src" / "index.ts"
 
+# `node index.ts` runs TypeScript directly, which Node only does unflagged
+# from 22.18. Older versions exit with ERR_UNKNOWN_FILE_EXTENSION.
+_NODE_REQUIREMENT = "Node 22.18 or newer is required."
+
+# Node errors that mean this install is broken, and what fixes each.
+_SETUP_FIXES = {
+    "Cannot find package": "Run `npm ci` in api/mcp_server/ts_validator.",
+    "ERR_UNKNOWN_FILE_EXTENSION": _NODE_REQUIREMENT,
+}
+
 
 class TsBridgeError(Exception):
-    """The Node subprocess failed before producing a JSON response."""
+    """The Node subprocess failed before producing a JSON response.
+
+    `str()` is the full detail, for logs. `cause` is a short account of what
+    went wrong and, when known, how to fix it, for callers that report the
+    failure to whoever is using the builder.
+    """
+
+    def __init__(self, message: str, *, cause: str | None = None) -> None:
+        super().__init__(message)
+        self.cause = cause or message
+
+
+def _exit_cause(returncode: int | None, stderr: str) -> str:
+    """Node's own error line and version from `stderr`, plus the fix if known."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    error = next((line for line in lines if re.match(r"\w*Error\b", line)), None)
+    if error is None:
+        if returncode is not None and returncode < 0:
+            return f"Node.js was killed by signal {-returncode}."
+        return f"Node.js exited with code {returncode}."
+    version = next((line for line in lines if re.fullmatch(r"Node\.js v\S+", line)), "")
+    cause = f"{error[:300]} ({version})." if version else f"{error[:300]}."
+    fix = next((fix for sign, fix in _SETUP_FIXES.items() if sign in error), None)
+    return f"{cause} {fix}" if fix else cause
 
 
 def _specs_payload() -> list[dict[str, Any]]:
@@ -47,18 +81,27 @@ async def _invoke(request: dict[str, Any]) -> dict[str, Any]:
             stderr=asyncio.subprocess.PIPE,
         )
     except OSError as exc:
-        raise TsBridgeError("Workflow validator could not be started") from exc
+        raise TsBridgeError(
+            f"Workflow validator could not be started: {exc}",
+            cause=(
+                f"Node.js (`node`) was not found on the server's PATH. {_NODE_REQUIREMENT}"
+                if isinstance(exc, FileNotFoundError)
+                else f"Node.js could not be started ({exc})."
+            ),
+        ) from exc
     stdout, stderr = await proc.communicate(json.dumps(request).encode("utf-8"))
     if proc.returncode != 0 and not stdout:
+        detail = stderr.decode("utf-8", errors="replace")
         raise TsBridgeError(
-            f"ts_validator exited {proc.returncode}: "
-            f"{stderr.decode('utf-8', errors='replace')}"
+            f"ts_validator exited {proc.returncode}: {detail}",
+            cause=_exit_cause(proc.returncode, detail),
         )
     try:
         return json.loads(stdout.decode("utf-8"))
     except json.JSONDecodeError as e:
         raise TsBridgeError(
-            f"ts_validator emitted non-JSON: {stdout!r} (stderr: {stderr!r})"
+            f"ts_validator emitted non-JSON: {stdout!r} (stderr: {stderr!r})",
+            cause="It returned a response that is not valid JSON.",
         ) from e
 
 

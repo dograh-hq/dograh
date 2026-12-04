@@ -14,6 +14,7 @@ from api.errors.failure import ErrorSource, classify_exception
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE
 from api.mcp_server.auth import builder_mcp_operation, builder_mcp_user
 from api.mcp_server.server import mcp
+from api.mcp_server.ts_bridge import TsBridgeError
 from api.schemas.workflow_builder import BuilderTurnRequest
 from api.services.workflow.builder import (
     builder_turn,
@@ -56,6 +57,25 @@ async def test_preview_uses_real_parser_and_does_not_save():
     assert len(result["workflow"]["nodes"]) == 3
     assert result["name"] == "Receptionist"
     create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_preview_says_why_the_validator_could_not_run():
+    failure = TsBridgeError(
+        "ts_validator exited 1: <full stderr>",
+        cause="Cannot find package '@dagrejs/dagre'. Run `npm ci`.",
+    )
+    with patch(
+        "api.services.workflow.builder_validation.parse_code",
+        AsyncMock(side_effect=failure),
+    ):
+        result = await preview_workflow_code(VALID_CODE, 17)
+    assert result == {
+        "valid": False,
+        "error": "Workflow validator could not run. Cannot find package"
+        " '@dagrejs/dagre'. Run `npm ci`. This is a server problem, not an"
+        " error in the workflow code.",
+    }
 
 
 @pytest.mark.asyncio

@@ -2,13 +2,18 @@
 
 import json
 import re
+from functools import lru_cache
 from typing import Any, Callable, Dict, Optional, Union
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from api.utils.jinja_engine import JINJA_PREFIX, render_jinja_string, uses_jinja
+from api.utils.jinja_engine import (
+    render_jinja_string,
+    uses_jinja,
+    validate_jinja_syntax,
+)
 from api.utils.template_clock import template_clock as template_clock
 from api.utils.template_clock import template_now
 
@@ -208,6 +213,12 @@ def _resolve_template_value(
     return value
 
 
+@lru_cache(maxsize=256)
+def _warn_legacy_fallback(template_str: str) -> None:
+    """Warn once per template: prompts re-render on every turn of a call."""
+    logger.warning("Template is not valid Jinja; rendering legacy placeholders")
+
+
 def _render_string(
     template_str: str,
     context: Dict[str, Any],
@@ -232,10 +243,16 @@ def _render_string(
         return template_str
 
     if value_formatter is None and uses_jinja(template_str):
-        template_str = template_str.removeprefix(JINJA_PREFIX)
-        return render_jinja_string(
-            template_str, context, replace_escaped_newlines=replace_escaped_newlines
-        )
+        # Text saved before Jinja support can look like Jinja (a typo'd brace,
+        # a fallback with parentheses) without being valid Jinja. Keep rendering
+        # it as it always rendered, rather than blanking the whole prompt.
+        if validate_jinja_syntax(template_str)[0]:
+            return render_jinja_string(
+                template_str,
+                context,
+                replace_escaped_newlines=replace_escaped_newlines,
+            )
+        _warn_legacy_fallback(template_str)
 
     # Pre-scan for a current_time_<TZ> variable so that {{current_weekday}}
     # can inherit the same timezone instead of defaulting to UTC.

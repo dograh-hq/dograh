@@ -64,10 +64,11 @@ def test_clock_variables_still_render():
 
 
 def test_template_renderer_security_error_blocks_exploit():
-    """Verify that SecurityError does not fall back to legacy regex and returns empty string."""
-    template = "{# dograh:jinja #}{{ [].__class__.__mro__ }}"
+    """A template the sandbox rejects never reaches Python internals."""
+    template = "{% if true %}{% endif %}{{ [].__class__.__mro__ }}"
     rendered = render_template(template, {})
-    assert rendered == ""
+    assert "<class" not in rendered
+    assert "object" not in rendered
 
 
 def test_extract_template_variables_excludes_jinja_locals():
@@ -75,56 +76,58 @@ def test_extract_template_variables_excludes_jinja_locals():
     # Loop over range has no source data requirements
     assert (
         extract_template_variables(
-            "{# dograh:jinja #}{% for i in range(3) %}{{ i }}{% endfor %}"
+            "{% if true %}{% endif %}{% for i in range(3) %}{{ i }}{% endfor %}"
         )
         == set()
     )
 
     # Local set assignment is not required from contact CSV
     assert (
-        extract_template_variables("{# dograh:jinja #}{% set x = 123 %}{{ x }}")
+        extract_template_variables("{% if true %}{% endif %}{% set x = 123 %}{{ x }}")
         == set()
     )
 
     # Loop with parenthesized and unparenthesized tuple unpack targets
     assert extract_template_variables(
-        "{# dograh:jinja #}{% for (k, v) in pairs %}{{ k }}: {{ v }}{% endfor %}"
+        "{% if true %}{% endif %}{% for (k, v) in pairs %}{{ k }}: {{ v }}{% endfor %}"
     ) == {"pairs"}
     assert extract_template_variables(
-        "{# dograh:jinja #}{% for k, v in pairs %}{{ k }}: {{ v }}{% endfor %}"
+        "{% if true %}{% endif %}{% for k, v in pairs %}{{ k }}: {{ v }}{% endfor %}"
     ) == {"pairs"}
 
     # Loop target is local, but iterable is required
     assert extract_template_variables(
-        "{# dograh:jinja #}{% for item in items %}{{ item }}{% endfor %}"
+        "{% if true %}{% endif %}{% for item in items %}{{ item }}{% endfor %}"
     ) == {"items"}
 
     # Conditions require their test variables
     assert extract_template_variables(
-        "{# dograh:jinja #}{% if is_vip %}VIP{% else %}Standard{% endif %}"
+        "{% if true %}{% endif %}{% if is_vip %}VIP{% else %}Standard{% endif %}"
     ) == {"is_vip"}
 
     # Variables with fallback/default are optional
     assert (
-        extract_template_variables("{# dograh:jinja #}Hi {{ name | default('there') }}")
+        extract_template_variables(
+            "{% if true %}{% endif %}Hi {{ name | default('there') }}"
+        )
         == set()
     )
     assert (
         extract_template_variables(
-            "{# dograh:jinja #}Hi {{ name | fallback('there') }}"
+            "{% if true %}{% endif %}Hi {{ name | fallback('there') }}"
         )
         == set()
     )
 
     # Variable used bare without fallback is required even if elsewhere used with fallback
     assert extract_template_variables(
-        "{# dograh:jinja #}Hi {{ name | default('there') }}. Your name is {{ name }}."
+        "{% if true %}{% endif %}Hi {{ name | default('there') }}. Your name is {{ name }}."
     ) == {"name"}
 
     # Nested attributes are runtime-resolved and skipped
     assert (
         extract_template_variables(
-            "{# dograh:jinja #}{{ user.address }} {{ gathered_context.city }}"
+            "{% if true %}{% endif %}{{ user.address }} {{ gathered_context.city }}"
         )
         == set()
     )
@@ -132,34 +135,34 @@ def test_extract_template_variables_excludes_jinja_locals():
     # Chained filters with default/fallback are optional
     assert (
         extract_template_variables(
-            "{# dograh:jinja #}{{ name | upper | default('there') }}"
+            "{% if true %}{% endif %}{{ name | upper | default('there') }}"
         )
         == set()
     )
     assert (
         extract_template_variables(
-            "{# dograh:jinja #}{{ name | trim | lower | default('there') }}"
+            "{% if true %}{% endif %}{{ name | trim | lower | default('there') }}"
         )
         == set()
     )
 
     # Loop-local reference shadowing external defaulted name does not leak into required variables
     assert extract_template_variables(
-        "{# dograh:jinja #}{% for name in names %}{{ name }}{% endfor %}Hi {{ name | default('there') }}"
+        "{% if true %}{% endif %}{% for name in names %}{{ name }}{% endfor %}Hi {{ name | default('there') }}"
     ) == {"names"}
 
     # Legacy hyphenated variables are preserved as required contact fields without prose or quoted-string collisions
     assert extract_template_variables(
-        "{# dograh:jinja #}Hello {{ customer-name }}"
+        "{% if true %}{% endif %}Hello {{ customer-name }}"
     ) == {"customer-name"}
     assert extract_template_variables(
-        "{# dograh:jinja #}Hello {{ customer }} and {{ customer-name }}"
+        "{% if true %}{% endif %}Hello {{ customer }} and {{ customer-name }}"
     ) == {"customer", "customer-name"}
     assert extract_template_variables(
-        "{# dograh:jinja #}{{ name }}: {{ 'follow-up' }}"
+        "{% if true %}{% endif %}{{ name }}: {{ 'follow-up' }}"
     ) == {"name"}
     assert extract_template_variables(
-        "{# dograh:jinja #}Your customer: {{ customer-name }}"
+        "{% if true %}{% endif %}Your customer: {{ customer-name }}"
     ) == {"customer-name"}
 
 
@@ -180,14 +183,14 @@ def test_jinja_is_opt_in_for_ambiguous_filter_names():
     assert render_template(prompt, {}) == "Hello title"
     assert render_template(prompt, {"name": "sam lee"}) == "Hello sam lee"
     assert (
-        render_template("{# dograh:jinja #}" + prompt, {"name": "sam lee"})
+        render_template("{% if true %}{% endif %}" + prompt, {"name": "sam lee"})
         == "Hello Sam Lee"
     )
     assert extract_template_variables(prompt) == set()
 
 
 def test_hyphenated_keys_in_jinja_expressions():
-    prompt = "{# dograh:jinja #}{{ crm.order-total }} {{ customer-name }}!"
+    prompt = "{% if true %}{% endif %}{{ crm.order-total }} {{ customer-name }}!"
     assert (
         render_template(prompt, {"crm": {"order-total": 12}, "customer-name": "Sam"})
         == "12 Sam!"
@@ -259,7 +262,8 @@ def test_jinja_source_limit_is_enforced_before_render_or_save():
 
     prompt = "{% if true %}" + "a" * MAX_TEMPLATE_CHARS + "{% endif %}"
     assert not validate_jinja_syntax(prompt)[0]
-    assert render_template(prompt, {}) == ""
+    # Too large to evaluate as Jinja, so it renders as legacy text.
+    assert render_template(prompt, {}) == prompt
 
 
 def test_each_render_uses_only_its_call_context():
@@ -290,3 +294,24 @@ def test_oversize_unused_crm_data_does_not_blank_a_prompt():
     for context in (initial, {"initial_context": initial}):
         assert render_template(template, context) == "Hello Ada"
     assert render_template("{% if true %}{{ notes }}{% endif %}", initial) == ""
+
+
+def test_text_that_is_not_valid_jinja_keeps_its_legacy_rendering():
+    """Prompts saved before Jinja support must not render blank."""
+    context = {"name": "Ada", "items": ["a", "b"]}
+    # A typo'd closing brace stays literal; the placeholders around it render.
+    assert (
+        render_template(
+            "Reply in {{language | detected from the first message}.\nHello {{name}}.",
+            context,
+        )
+        == "Reply in {{language | detected from the first message}.\nHello Ada."
+    )
+    # A legacy fallback with parentheses.
+    assert (
+        render_template("Hi {{name | (none)}} and {{other | (none)}}", context)
+        == "Hi Ada and (none)"
+    )
+    # A filter the sandbox does not allow renders as it did before Jinja.
+    legacy = "{{items | default([]) | tojson}}"
+    assert render_template({"v": legacy}, context) == {"v": '["a", "b"]'}

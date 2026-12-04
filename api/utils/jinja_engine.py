@@ -12,7 +12,6 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from jinja2.visitor import NodeTransformer
 from loguru import logger
 
-JINJA_PREFIX = "{# dograh:jinja #}"
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
     r"\{\{\s*[\w./-]+\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
@@ -20,7 +19,7 @@ _LEGACY_PLACEHOLDER = re.compile(
 
 
 def uses_jinja(text: str) -> bool:
-    if text.startswith(JINJA_PREFIX) or "{%" in text:
+    if "{%" in text:
         return True
     return "{{" in text and "{{" in _LEGACY_PLACEHOLDER.sub("", text)
 

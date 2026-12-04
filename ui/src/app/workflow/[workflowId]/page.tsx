@@ -113,7 +113,7 @@ export default function WorkflowDetailPage() {
 
     if (authLoading || loading || (!error && loaded?.key !== requestKey)) {
         return (
-            <SpinLoader />
+            <SpinLoader label="Opening workflow…" />
         );
     }
     else if (error || !workflow) {

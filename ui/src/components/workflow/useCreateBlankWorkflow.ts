@@ -1,5 +1,5 @@
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
 import { createWorkflowApiV1WorkflowCreateDefinitionPost } from '@/client/sdk.gen';
@@ -41,11 +41,12 @@ export function useCreateBlankWorkflow() {
     const router = useRouter();
     const { user, loading: authLoading, getAccessToken } = useAuth();
     const [isCreating, setIsCreating] = useState(false);
+    const [isOpening, startOpening] = useTransition();
     // Creating needs a signed-in user; callers disable the action until then.
     const ready = !authLoading && Boolean(user);
 
     const createBlankWorkflow = async () => {
-        if (isCreating || !ready) return;
+        if (isCreating || isOpening || !ready) return;
         setIsCreating(true);
 
         try {
@@ -65,7 +66,8 @@ export function useCreateBlankWorkflow() {
                 toast.error(detailFromError(response.error, 'Failed to create workflow'));
                 return;
             }
-            router.push(`/workflow/${response.data.id}`);
+            const workflowId = response.data.id;
+            startOpening(() => router.push(`/workflow/${workflowId}`));
         } catch (err) {
             logger.error(`Error creating blank workflow: ${err}`);
             toast.error('Failed to create workflow');
@@ -74,5 +76,6 @@ export function useCreateBlankWorkflow() {
         }
     };
 
-    return { createBlankWorkflow, isCreating, ready };
+    const pendingLabel = isCreating ? 'Creating workflow…' : isOpening ? 'Opening workflow…' : null;
+    return { createBlankWorkflow, pendingLabel, ready };
 }

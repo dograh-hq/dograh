@@ -55,56 +55,47 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
         return { isValid: true, error: null };
     }
 
-    // Match complete expressions first so comment markers inside strings stay literal.
-    template = template.replace(
-        /\{#[\s\S]*?#\}|\{\{(?:[^'"}]|}(?!})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*\}\}|\{%(?:[^'"%]|%(?!\})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*%\}/g,
-        (token) => token.startsWith("{#") ? " " : token,
-    );
-
-    // Fast check: if no Jinja delimiters exist, template is valid
-    if (!template.includes("{%") && !template.includes("{{")) {
-        return { isValid: true, error: null };
-    }
-
-    // 1. Check for unclosed tag delimiters: {% without %}
-    let inBlock = false;
-    let inVar = false;
-    const len = template.length;
-
-    for (let i = 0; i < len - 1; i++) {
-        const pair = template.slice(i, i + 2);
-        if (pair === "{%" && !inBlock && !inVar) {
-            inBlock = true;
-            i++;
-        } else if (pair === "%}" && inBlock) {
-            inBlock = false;
-            i++;
-        } else if (pair === "{{" && !inVar && !inBlock) {
-            inVar = true;
-            i++;
-        } else if (pair === "}}" && inVar) {
-            inVar = false;
+    const tags: string[] = [];
+    let start = 0;
+    let closer = "";
+    let quote = "";
+    for (let i = 0; i < template.length; i++) {
+        const char = template[i];
+        if (closer) {
+            if (quote) {
+                if (char === "\\") i++;
+                else if (char === quote) quote = "";
+            } else if (char === '"' || char === "'") {
+                quote = char;
+            } else if (template.startsWith(closer, i)) {
+                tags.push(template.slice(start, i + 2));
+                closer = "";
+                i++;
+            }
+        } else if (template.startsWith("{#", i)) {
+            const end = template.indexOf("#}", i + 2);
+            if (end === -1) return { isValid: false, error: "Unclosed Jinja comment — missing closing '#}'" };
+            i = end + 1;
+        } else if (template.startsWith("{%", i) || template.startsWith("{{", i)) {
+            start = i;
+            closer = template[i + 1] === "%" ? "%}" : "}}";
             i++;
         }
     }
-
-    if (inBlock) {
-        return {
-            isValid: false,
-            error: "Unclosed Jinja block delimiter '{%' — missing closing '%}'",
-        };
+    if (closer) {
+        // Report expression errors (such as an unterminated quote) on a closed block.
+        if (quote && closer === "%}") {
+            return { isValid: false, error: "Unterminated string quote in Jinja block" };
+        }
+        return { isValid: false, error: closer === "%}"
+            ? "Unclosed Jinja block delimiter '{%' — missing closing '%}'"
+            : "Unclosed variable delimiter '{{' — missing closing '}}'" };
     }
-
-    if (inVar) {
-        return {
-            isValid: false,
-            error: "Unclosed variable delimiter '{{' — missing closing '}}'",
-        };
-    }
+    if (!tags.length) return { isValid: true, error: null };
+    template = tags.join("\n");
 
     // 2. Security & Policy: Block system attributes, reflection functions, file inclusion, and CPU hangs
-    const jinjaSegments = template.match(/(\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\})/g) || [];
-    for (const seg of jinjaSegments) {
+    for (const seg of tags) {
         if (seg.includes("**")) {
             return {
                 isValid: false,

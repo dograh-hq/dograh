@@ -183,3 +183,10 @@ it("ignores commented tags and checks the next live tag", () => {
     expect(validateJinjaSyntax("{# example #}{%+ for x in xs +%}").isValid).toBe(false);
     expect(validateJinjaSyntax("{%+ if vip +%}Hello{%+ endif +%}").isValid).toBe(true);
 });
+
+it("stops at an unfinished comment and skips complete comment bodies", () => {
+    const unfinished = "{% if vip %}{% endif %}" + "{#".repeat(30_000);
+    expect(validateJinjaSyntax(unfinished).error).toContain("Unclosed Jinja comment");
+    expect(validateJinjaSyntax(unfinished + "#}").isValid).toBe(true);
+    expect(validateJinjaSyntax('{{ "{#" }}{% if vip %}Hi{% endif %}').isValid).toBe(true);
+});

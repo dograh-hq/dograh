@@ -12,7 +12,7 @@ from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.node_data import BaseNodeData
 from api.services.workflow.node_specs import all_specs, get_spec
 from api.services.workflow.template_variables import CAMPAIGN_SUPPLIED_VARIABLES
-from api.utils.jinja_engine import JINJA_PREFIX, uses_jinja
+from api.utils.jinja_engine import uses_jinja
 from api.utils.template_renderer import TEMPLATE_VAR_PATTERN, is_builtin_variable
 
 # Variables injected by the system at runtime, not from source data.
@@ -71,7 +71,6 @@ def extract_template_variables(text: str) -> Set[str]:
 
     if not uses_jinja(text):
         return _legacy_variables(text)
-    text = text.removeprefix(JINJA_PREFIX)
 
     # Attempt Jinja AST parsing to accurately exclude local loop/set variables
     try:

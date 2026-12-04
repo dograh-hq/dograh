@@ -161,16 +161,14 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
 }
 
 
-export const JINJA_PREFIX = "{# dograh:jinja #}";
-
 export function usesJinja(value: string): boolean {
-    if (value.startsWith(JINJA_PREFIX) || value.includes("{%")) return true;
+    if (value.includes("{%")) return true;
     const legacy = new RegExp(String.raw`\{\{\s*[\p{L}\p{N}_./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[^{}|()]+))?\s*\}\}`, "gu");
     return value.includes("{{") && value.replace(legacy, "").includes("{{");
 }
 
 export function validatePromptSyntax(value: string): JinjaValidationResult {
     return usesJinja(value)
-        ? validateJinjaSyntax(value.startsWith(JINJA_PREFIX) ? value.slice(JINJA_PREFIX.length) : value)
+        ? validateJinjaSyntax(value)
         : { isValid: true, error: null };
 }

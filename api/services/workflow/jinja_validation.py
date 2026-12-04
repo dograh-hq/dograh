@@ -1,14 +1,14 @@
 from typing import Any
 
 from api.services.workflow.errors import ItemKind, WorkflowError
-from api.utils.jinja_engine import JINJA_PREFIX, uses_jinja, validate_jinja_syntax
+from api.utils.jinja_engine import uses_jinja, validate_jinja_syntax
 
 
 def _check_jinja(
     text: Any, kind: ItemKind, item_id: str, field: str, label: str
 ) -> WorkflowError | None:
     if isinstance(text, str) and uses_jinja(text):
-        is_valid, err_msg = validate_jinja_syntax(text.removeprefix(JINJA_PREFIX))
+        is_valid, err_msg = validate_jinja_syntax(text)
         if not is_valid:
             return WorkflowError(
                 kind=kind,

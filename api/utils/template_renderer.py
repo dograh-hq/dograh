@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from api.utils.jinja_engine import (
-    JINJA_PREFIX,
     render_jinja_string,
     uses_jinja,
     validate_jinja_syntax,
@@ -244,12 +243,10 @@ def _render_string(
         return template_str
 
     if value_formatter is None and uses_jinja(template_str):
-        opted_in = template_str.startswith(JINJA_PREFIX)
-        template_str = template_str.removeprefix(JINJA_PREFIX)
         # Text saved before Jinja support can look like Jinja (a typo'd brace,
         # a fallback with parentheses) without being valid Jinja. Keep rendering
         # it as it always rendered, rather than blanking the whole prompt.
-        if opted_in or validate_jinja_syntax(template_str)[0]:
+        if validate_jinja_syntax(template_str)[0]:
             return render_jinja_string(
                 template_str,
                 context,

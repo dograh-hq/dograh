@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { JINJA_PREFIX, usesJinja, validatePromptSyntax } from "@/lib/jinjaValidator";
+import { usesJinja, validatePromptSyntax } from "@/lib/jinjaValidator";
 import { cn } from "@/lib/utils";
 
 import { evaluateDisplayOptions } from "./displayOptions";
@@ -430,10 +430,8 @@ function MentionWidget({
         return null;
     }, [value]);
 
-    const stored = typeof value === "string" ? value : "";
-    const explicit = stored.startsWith(JINJA_PREFIX);
-    const hasJinja = usesJinja(stored);
-    const prompt = explicit ? stored.slice(JINJA_PREFIX.length) : stored;
+    const prompt = typeof value === "string" ? value : "";
+    const hasJinja = usesJinja(prompt);
 
     return (
         <div className="grid gap-2">
@@ -489,7 +487,7 @@ function MentionWidget({
                 <>
                     <MentionTextarea
                         value={prompt}
-                        onChange={(text) => onChange(explicit ? JINJA_PREFIX + text : text)}
+                        onChange={onChange}
                         placeholder={spec.placeholder ?? undefined}
                         className="min-h-[120px] max-h-[300px] resize-none overflow-y-auto"
                         recordings={recordings}

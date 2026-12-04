@@ -51,6 +51,7 @@ async def test_preview_rejects_sample_run_from_another_workflow(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch):
+    from copy import deepcopy
     from unittest.mock import Mock
 
     from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -81,15 +82,20 @@ async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch
     monkeypatch.setattr(
         "api.services.pipecat.prompt_cache.get_prompt_cache_registry", lambda: registry
     )
+    workflow = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    workflow["nodes"][1]["data"]["prompt"] = (
+        "{% if vip and gathered_context.vip and not initial_context.vip %}Priority{% endif %}"
+    )
     definition = SimpleNamespace(
         workflow_id=12,
-        workflow_json=DEFAULT_WORKFLOW_DEFINITION,
+        workflow_json=workflow,
         workflow_configurations={},
-        template_context_variables={},
+        template_context_variables={"vip": False},
     )
     result = await prompt_preview.build_prompt_preview(
         definition=definition,
         organization_id=7,
+        gathered_values={"vip": True},
         config=PromptVariablesConfiguration(mode="call_context"),
     )
     assert result.explicit_cache_available
@@ -101,6 +107,10 @@ async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch
         call.args[0].organization_id == 7 and call.args[0].workflow_id == 12
         for call in registry.status.call_args_list
     )
+    assert result.nodes[1].system_prompt == "Priority"
+    assert result.nodes[1].cache_status is None
+    assert result.nodes[1].static_tokens_estimate == 0
+    registry.status.assert_awaited_once()
     registry.prewarm.assert_not_called()
 
 

@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
 import asyncio
 import time
+from functools import partial
 
 from loguru import logger
 
@@ -1044,11 +1045,19 @@ class PipecatEngine:
             await self._register_knowledge_base_function(
                 node.document_uuids, agent=agent
             )
+        cache_enabled = agent.prompt_variables.mode == "call_context"
+        format_prompt = self._format_prompt
+        if cache_enabled and node_has_jinja_prompt(node, agent.workflow):
+            cache_enabled = False
+            context = call_variable_context(
+                self._call_context_vars, self._gathered_context
+            )
+            format_prompt = partial(render_template, context=context)
         prompt = await asyncio.to_thread(
             compose_system_prompt_for_node,
             node=node,
             workflow=agent.workflow,
-            format_prompt=self._format_prompt,
+            format_prompt=format_prompt,
             has_recordings=self._has_recordings,
             prompt_variables=agent.prompt_variables,
         )
@@ -1059,10 +1068,6 @@ class PipecatEngine:
         agent.system_prompt = prompt.text
         configure_cache = getattr(agent.llm, "configure_prompt_cache", None)
         try:
-            cache_enabled = (
-                agent.prompt_variables.mode == "call_context"
-                and not node_has_jinja_prompt(node, agent.workflow)
-            )
             if configure_cache and not cache_enabled:
                 configure_cache(
                     organization_id=0,

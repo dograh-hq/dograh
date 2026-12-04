@@ -362,13 +362,18 @@ async def compare_recent_prompts(
             try:
                 node = graph.nodes[item["node_id"]]
                 layout = config.model_copy(update={"mode": mode})
+                render_context = (
+                    call_variable_context(item["initial"], {})
+                    if mode == "call_context"
+                    else item["initial"]
+                )
                 with template_clock(item["clock"]):
                     prompt = await asyncio.to_thread(
                         compose_system_prompt_for_node,
                         node=node,
                         workflow=graph,
                         format_prompt=lambda text: render_template(
-                            text, item["initial"]
+                            text, render_context
                         ),
                         has_recordings=has_recordings,
                         prompt_variables=layout,
@@ -377,7 +382,7 @@ async def compare_recent_prompts(
                     if mode == "call_context":
                         values = resolve_call_variables(
                             prompt_templates(graph),
-                            call_variable_context(item["initial"], {}),
+                            render_context,
                             include_weekday=layout.include_weekday,
                         )
                         if values:

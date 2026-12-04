@@ -94,6 +94,7 @@ async def build_prompt_preview(
         else definition.template_context_variables or {}
     )
     context = call_variable_context(initial, gathered_values or {})
+    render_context = context if config.mode == "call_context" else initial
     values = resolve_call_variables(
         prompt_templates(graph), context, include_weekday=config.include_weekday
     )
@@ -159,7 +160,7 @@ async def build_prompt_preview(
                 compose_system_prompt_for_node,
                 node=node,
                 workflow=graph,
-                format_prompt=lambda text: render_template(text, initial),
+                format_prompt=lambda text: render_template(text, render_context),
                 has_recordings=has_recordings,
                 prompt_variables=config,
             )

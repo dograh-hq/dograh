@@ -72,9 +72,9 @@ async def test_node_setup_automatically_selects_cache_policy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["inline", "call_context"])
-@pytest.mark.parametrize("has_mcp", [False, True])
+@pytest.mark.parametrize("node_kind", ["static", "mcp", "jinja"])
 async def test_publish_uses_layout_without_a_separate_cache_flag(
-    monkeypatch, mode, has_mcp
+    monkeypatch, mode, node_kind
 ):
     from api.services.workflow import prompt_preview
 
@@ -104,6 +104,9 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
         lambda: SimpleNamespace(tasks={"other-workflow": unrelated}),
     )
     graph = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    has_mcp = node_kind == "mcp"
+    if node_kind == "jinja":
+        graph["nodes"][0]["data"]["prompt"] = "{% if vip %}Priority{% endif %}"
     if has_mcp:
         graph["nodes"][0]["data"]["tool_uuids"] = [
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -136,8 +139,10 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
     finally:
         unrelated.cancel()
     if mode == "call_context":
-        assert llm.prewarm_prompt_cache.call_count == (1 if has_mcp else 2)
-        if has_mcp:
+        assert llm.prewarm_prompt_cache.call_count == (
+            2 if node_kind == "static" else 1
+        )
+        if node_kind != "static":
             assert llm.prewarm_prompt_cache.call_args.kwargs["node_id"] == "2"
         assert all(
             call.kwargs["enabled"] for call in llm.configure_prompt_cache.call_args_list
@@ -245,7 +250,15 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     )
     assert result["valid_turns"] == (0 if failure_stage else 1)
     assert result["failed_turns"] == (1 if failure_stage else 0)
-    assert sum(service.prewarm_prompt_cache.called for service in services) == 2
+    successful_optimized = sum(
+        sample["error"] is None
+        for turn in result["turns"]
+        for sample in turn["call_context"]
+    )
+    assert (
+        sum(service.prewarm_prompt_cache.called for service in services)
+        == successful_optimized
+    )
     assert "explicit" not in PromptReplayRequest.model_json_schema()["properties"]
 
 
@@ -309,7 +322,7 @@ async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
     from pipecat.tests import MockLLMService
 
     node = three_node_workflow.nodes[three_node_workflow.start_node_id]
-    node.prompt = "{% if vip %}Priority{% else %}Standard{% endif %}"
+    node.prompt = "{% if vip and gathered_context.vip and not initial_context.vip %}Priority{% else %}Standard{% endif %}"
     llm = MockLLMService(mock_chunks=[])
     llm.configure_prompt_cache = Mock()
     llm.prewarm_prompt_cache = Mock()
@@ -317,10 +330,11 @@ async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
         llm=llm,
         context=LLMContext(),
         workflow=three_node_workflow,
-        call_context_vars={"vip": True},
+        call_context_vars={"vip": False},
         workflow_run_id=1,
         prompt_variables=PromptVariablesConfiguration(mode="call_context"),
     )
+    engine._gathered_context["vip"] = True
     await engine._setup_llm_context(node)
     assert engine.active_agent.system_prompt == "Priority"
     assert llm.configure_prompt_cache.call_args.kwargs["enabled"] is False

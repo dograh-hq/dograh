@@ -4,7 +4,8 @@
 # nothing does.
 #
 # Environment setup for a git worktree: pipecat submodule, isolated venv,
-# Python --dev deps, and ui/node_modules. A fresh worktree is just a source
+# Python --dev deps, ui/node_modules, and the workflow validator's packages.
+# A fresh worktree is just a source
 # checkout, so it has none of these; this provisions an ISOLATED environment
 # (its own editable pipecat install points at THIS worktree's pipecat, so
 # pipecat edits here take effect).
@@ -48,10 +49,10 @@ mkdir -p "$ROOT/logs"
 exec > >(tee "$LOG") 2>&1
 echo "=== setup-worktree $(date '+%Y-%m-%d %H:%M:%S')  [$(basename "$ROOT")] ==="
 
-echo "==> [1/4] pipecat submodule (init/update for this worktree)..."
+echo "==> [1/5] pipecat submodule (init/update for this worktree)..."
 git submodule update --init --recursive
 
-echo "==> [2/4] isolated venv (python $PYVER)..."
+echo "==> [2/5] isolated venv (python $PYVER)..."
 if [ -x venv/bin/python ]; then
   echo "    venv already exists — reusing."
 else
@@ -63,11 +64,16 @@ set +u  # activate scripts can reference unset vars
 source venv/bin/activate
 set -u
 
-echo "==> [3/4] Python deps (--dev; submodule already inited)..."
+echo "==> [3/5] Python deps (--dev; submodule already inited)..."
 ./scripts/setup_requirements.sh --dev
 
-echo "==> [4/4] UI node_modules..."
+echo "==> [4/5] UI node_modules..."
 ( cd ui && npm install )
+
+# The API runs this Node package to validate workflows (agent builder, MCP
+# tools). It has its own packages, separate from the UI's.
+echo "==> [5/5] Workflow validator node_modules..."
+npm ci --prefix api/mcp_server/ts_validator --no-audit --no-fund
 
 # Mark success LAST, so an interrupted run re-provisions on the next open.
 touch "$SENTINEL"

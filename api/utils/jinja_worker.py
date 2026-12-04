@@ -18,6 +18,7 @@ from api.utils.jinja_engine import (
     render_jinja_string,
     validate_jinja_syntax,
 )
+from api.utils.jinja_scope import visit_scoped_children
 from api.utils.template_clock import frozen_template_time, template_clock
 
 
@@ -30,32 +31,50 @@ def _referenced_paths(template: str) -> list[list[str]]:
     tree = get_jinja_env().parse(source)
     paths = []
 
-    def visit(node: nodes.Node, suffix: tuple[str, ...] = ()) -> None:
+    def visit(node: nodes.Node, local: set[str], suffix: tuple[str, ...] = ()) -> None:
         if isinstance(node, nodes.Getattr):
-            visit(node.node, () if hasattr(dict, node.attr) else (node.attr, *suffix))
+            visit(
+                node.node,
+                local,
+                () if hasattr(dict, node.attr) else (node.attr, *suffix),
+            )
         elif (
             isinstance(node, nodes.Getitem)
             and isinstance(node.arg, nodes.Const)
             and isinstance(node.arg.value, str)
         ):
-            visit(node.node, (node.arg.value, *suffix))
-        elif isinstance(node, nodes.Name) and node.ctx == "load":
+            visit(node.node, local, (node.arg.value, *suffix))
+        elif (
+            isinstance(node, nodes.Name)
+            and node.ctx == "load"
+            and node.name not in local
+        ):
             name = aliases.get(node.name, node.name)
             paths.append([name, *suffix])
-            if node.name in aliases:
-                paths.extend([part] for part in name.split("-"))
         else:
-            for child in node.iter_child_nodes():
-                visit(child)
+            visit_scoped_children(node, local, visit)
 
-    visit(tree)
+    visit(tree, set())
     return paths
 
 
 def _project_context(context: dict, paths: list[list[str]]) -> dict:
+    # Match the renderer's flat/nested initial_context aliases and shadowing.
+    initial = context.get("initial_context")
+    if not isinstance(initial, dict):
+        initial = context
+    # Dograh tries numeric subtraction only when an exact hyphenated key is absent.
+    operands = set()
+    for root, *_ in paths:
+        if root in context or root in initial or root.count("-") != 1:
+            continue
+        left, right = root.split("-")
+        for operand in (left, right):
+            if isinstance(context.get(operand, initial.get(operand)), (int, float)):
+                operands.add(operand)
     # A leaf means the template consumes that entire value, even when another
     # expression reads just one of its fields.
-    selection = {}
+    selection = dict.fromkeys(operands)
     for path in paths:
         branch = selection
         for key in path[:-1]:
@@ -72,10 +91,6 @@ def _project_context(context: dict, paths: list[list[str]]) -> dict:
             k: project(value[k], nested) for k, nested in fields.items() if k in value
         }
 
-    # Match the renderer's flat/nested initial_context aliases and shadowing.
-    initial = context.get("initial_context")
-    if not isinstance(initial, dict):
-        initial = context
     result = {}
     for key, fields in selection.items():
         if key == "initial_context":
@@ -93,12 +108,15 @@ def render_isolated(
     if len(template) > MAX_TEMPLATE_CHARS:
         raise SecurityError("Jinja template exceeds the source length limit.")
     try:
+        _check_serializable_bounds(context, 262_144)
+    except OverflowError:
+        paths = _run_worker(json.dumps(template))
+        context = _project_context(context, paths)
         try:
             _check_serializable_bounds(context, 262_144)
-        except OverflowError:
-            paths = _run_worker(json.dumps(template))
-            context = _project_context(context, paths)
-            _check_serializable_bounds(context, 262_144)
+        except OverflowError as exc:
+            raise SecurityError("Jinja requires a bounded JSON call context.") from exc
+    try:
         frozen = frozen_template_time()
         request = json.dumps(
             [
@@ -156,13 +174,14 @@ def main() -> None:
             resource.setrlimit(kind, (limit, limit))
     request = json.load(sys.stdin)
     try:
-        if isinstance(request, str):
-            json.dump([_referenced_paths(request), None], sys.stdout)
-            return
-        template, context, newlines, frozen = request
+        template = request if isinstance(request, str) else request[0]
         valid, _ = validate_jinja_syntax(template)
         if not valid:
             raise SecurityError("Invalid Jinja template")
+        if isinstance(request, str):
+            json.dump([_referenced_paths(template), None], sys.stdout)
+            return
+        _, context, newlines, frozen = request
         with template_clock(datetime.fromisoformat(frozen) if frozen else None):
             result = render_jinja_string(
                 template,

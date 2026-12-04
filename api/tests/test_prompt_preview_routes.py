@@ -193,3 +193,46 @@ async def test_preview_only_translates_graph_errors_to_422(monkeypatch):
         await routes.preview_workflow_prompts(
             12, PromptPreviewRequest(), SimpleNamespace(selected_organization_id=7)
         )
+
+
+@pytest.mark.asyncio
+async def test_preview_renders_unresolved_jinja_references_off_loop(monkeypatch):
+    from copy import deepcopy
+    from threading import get_ident
+
+    from api.schemas.workflow_configurations import PromptVariablesConfiguration
+    from api.services.workflow import prompt_preview
+    from api.tests.conftest import DEFAULT_WORKFLOW_DEFINITION
+
+    workflow = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    workflow["nodes"][0]["data"]["prompt"] = "Hello {{ items[0] }}"
+    definition = SimpleNamespace(
+        workflow_json=workflow,
+        workflow_id=12,
+        workflow_configurations={},
+        template_context_variables={"items": ["Ada"]},
+    )
+    loop_thread = get_ident()
+    seen = []
+    render = prompt_preview.render_template
+
+    def capture(template, values):
+        if template == "{{ items[0] }}":
+            seen.append(get_ident())
+        return render(template, values)
+
+    monkeypatch.setattr(prompt_preview, "render_template", capture)
+    monkeypatch.setattr(
+        prompt_preview.db_client, "has_active_recordings", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        prompt_preview, "resolve_model_configuration", AsyncMock(side_effect=ValueError)
+    )
+    result = await prompt_preview.build_prompt_preview(
+        definition=definition,
+        organization_id=7,
+        config=PromptVariablesConfiguration(mode="inline"),
+    )
+    assert result.nodes[0].system_prompt == "Hello Ada"
+    assert result.nodes[0].unresolved_variables == []
+    assert seen and loop_thread not in seen

@@ -81,6 +81,7 @@ def extract_template_variables(text: str) -> Set[str]:
             get_jinja_env,
             preprocess_legacy_template_with_symbols,
         )
+        from api.utils.jinja_scope import visit_scoped_children
 
         preprocessed, alias_to_original = preprocess_legacy_template_with_symbols(text)
         env = get_jinja_env()
@@ -98,54 +99,6 @@ def extract_template_variables(text: str) -> Set[str]:
                     and not is_builtin_variable(node.name)
                 ):
                     required.add(node.name)
-                return
-            if isinstance(node, nodes.For):
-                visit(node.iter, local)
-                inner = local | {"loop"} | bound_names(node.target)
-                if node.test is not None:
-                    visit(node.test, inner)
-                for child in node.body:
-                    visit(child, inner)
-                otherwise = local.copy()
-                for child in node.else_:
-                    visit(child, otherwise)
-                return
-            if isinstance(node, nodes.If):
-                visit(node.test, local)
-                # Assignments are guaranteed afterwards only when all paths bind them.
-                paths = []
-                for body in (
-                    node.body,
-                    *(branch.body for branch in node.elif_),
-                    node.else_,
-                ):
-                    branch_scope = local.copy()
-                    for child in body:
-                        visit(child, branch_scope)
-                    paths.append(branch_scope)
-                for branch in node.elif_:
-                    visit(branch.test, local)
-                local.update(set.intersection(*paths))
-                return
-            if isinstance(node, nodes.With):
-                inner = local.copy()
-                for target, value in zip(node.targets, node.values):
-                    visit(value, local)
-                    inner.update(bound_names(target))
-                for child in node.body:
-                    visit(child, inner)
-                return
-            if isinstance(node, nodes.AssignBlock):
-                inner = local.copy()
-                for child in node.body:
-                    visit(child, inner)
-                if node.filter is not None:
-                    visit(node.filter, inner)
-                local.update(bound_names(node.target))
-                return
-            if isinstance(node, nodes.Assign):
-                visit(node.node, local)
-                local.update(bound_names(node.target))
                 return
             if isinstance(node, nodes.Getattr):
                 if not isinstance(node.node, nodes.Name):
@@ -178,13 +131,7 @@ def extract_template_variables(text: str) -> Set[str]:
                 for arg in (*node.args, *node.kwargs):
                     visit(arg, local)
                 return
-            for child in node.iter_child_nodes():
-                visit(child, local)
-
-        def bound_names(target: nodes.Node) -> set[str]:
-            if isinstance(target, nodes.Name):
-                return {target.name}
-            return {name.name for name in target.find_all(nodes.Name)}
+            visit_scoped_children(node, local, visit)
 
         visit(ast, set(_SYSTEM_VARIABLES))
         return {alias_to_original.get(v, v) for v in required}

@@ -176,7 +176,9 @@ async def build_prompt_preview(
                     if not match.group(2)
                     and not is_builtin_variable(match.group(1).strip())
                     and match.group(1).strip().split(".")[-1] not in extraction_sources
-                    and not render_template(match.group(0), context)
+                    and not await asyncio.to_thread(
+                        render_template, match.group(0), context
+                    )
                 }
             )
             nodes.append(

@@ -310,3 +310,53 @@ def test_oversize_unused_crm_data_does_not_blank_a_prompt():
     for context in (initial, {"initial_context": initial}):
         assert render_template(template, context) == "Hello Ada"
     assert render_template("{% if true %}{{ notes }}{% endif %}", initial) == ""
+
+
+def test_oversize_context_ignores_shadowed_operands_and_jinja_locals():
+    huge = "x" * 300000
+    template = "{% set local = 7 %}{% for row in rows %}{{ row }}{% endfor %} {{ local }} {{ full-name }}"
+    assert (
+        render_template(
+            template,
+            {
+                "rows": ["A"],
+                "row": huge,
+                "local": huge,
+                "full-name": "Ada",
+                "full": huge,
+            },
+        )
+        == "A 7 Ada"
+    )
+    assert (
+        render_template(
+            "{% if true %}{{ total-fee }}{% endif %}",
+            {"total": 7, "fee": 2, "notes": huge},
+        )
+        == "5"
+    )
+
+
+def test_oversize_lookup_error_keeps_worker_exception(monkeypatch):
+    import pytest
+
+    from api.utils import jinja_worker
+
+    def invalid(_request):
+        raise ValueError("Unable to render this Jinja expression.")
+
+    monkeypatch.setattr(jinja_worker, "_run_worker", invalid)
+    with pytest.raises(ValueError, match="Unable to render"):
+        jinja_worker.render_isolated(
+            "{{ items[0] }}", {"notes": "x" * 300000}, replace_escaped_newlines=True
+        )
+
+
+def test_oversize_context_local_shadow_does_not_widen_external_path():
+    assert (
+        render_template(
+            "{{ row.label }}{% for row in rows %}{{ row.notes }}{% endfor %}",
+            {"row": {"label": "A", "notes": "x" * 300000}, "rows": [{"notes": "B"}]},
+        )
+        == "AB"
+    )

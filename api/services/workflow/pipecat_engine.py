@@ -1049,6 +1049,11 @@ class PipecatEngine:
         format_prompt = self._format_prompt
         if cache_enabled and node_has_jinja_prompt(node, agent.workflow):
             cache_enabled = False
+            # A transition can schedule extraction before entering this node.
+            # Wait before taking the context snapshot. Cancelling node preparation
+            # must leave the call-owned extraction tasks running.
+            if self._pending_extraction_tasks:
+                await asyncio.wait(tuple(self._pending_extraction_tasks))
             context = call_variable_context(
                 self._call_context_vars, self._gathered_context
             )

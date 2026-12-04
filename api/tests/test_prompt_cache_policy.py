@@ -153,7 +153,9 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", [None, "composition", "construction"])
+@pytest.mark.parametrize(
+    "failure_stage", [None, "composition", "construction", "inference"]
+)
 async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     monkeypatch, failure_stage
 ):
@@ -223,6 +225,8 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         services.append(llm)
         return llm
 
+    optimized_inferences = set()
+
     async def infer(llm, context):
         optimized = (
             "## CALL VARIABLES"
@@ -230,6 +234,10 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         )
         assert llm.configure_prompt_cache.called == optimized
         assert llm.prewarm_prompt_cache.called == optimized
+        if optimized:
+            optimized_inferences.add(id(llm))
+            if failure_stage == "inference" and len(optimized_inferences) == 1:
+                raise ValueError("Failed optimized inference")
         return {
             "text": "Hi",
             "tool_calls": [],
@@ -250,15 +258,9 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     )
     assert result["valid_turns"] == (0 if failure_stage else 1)
     assert result["failed_turns"] == (1 if failure_stage else 0)
-    successful_optimized = sum(
-        sample["error"] is None
-        for turn in result["turns"]
-        for sample in turn["call_context"]
-    )
-    assert (
-        sum(service.prewarm_prompt_cache.called for service in services)
-        == successful_optimized
-    )
+    assert {
+        id(service) for service in services if service.prewarm_prompt_cache.called
+    } == optimized_inferences
     assert "explicit" not in PromptReplayRequest.model_json_schema()["properties"]
 
 
@@ -319,9 +321,11 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
 async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
     three_node_workflow,
 ):
+    from api.services.workflow.dto import ExtractionVariableDTO
     from pipecat.tests import MockLLMService
 
-    node = three_node_workflow.nodes[three_node_workflow.start_node_id]
+    source = three_node_workflow.nodes[three_node_workflow.start_node_id]
+    node = next(iter(source.out.values()))
     node.prompt = "{% if vip and gathered_context.vip and not initial_context.vip %}Priority{% else %}Standard{% endif %}"
     llm = MockLLMService(mock_chunks=[])
     llm.configure_prompt_cache = Mock()
@@ -334,8 +338,27 @@ async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
         workflow_run_id=1,
         prompt_variables=PromptVariablesConfiguration(mode="call_context"),
     )
-    engine._gathered_context["vip"] = True
-    await engine._setup_llm_context(node)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def extract(*args):
+        started.set()
+        await release.wait()
+        return {"vip": True}
+
+    source.extraction_enabled = True
+
+    source.extraction_variables = [
+        ExtractionVariableDTO(name="vip", type="boolean", prompt="Identify VIP")
+    ]
+    engine._variable_extraction_manager = SimpleNamespace(_perform_extraction=extract)
+    await engine._perform_variable_extraction_if_needed(source, run_in_background=True)
+    await asyncio.wait_for(started.wait(), 2)
+    prepare = asyncio.create_task(engine._setup_llm_context(node))
+    await asyncio.sleep(0)
+    assert not prepare.done()
+    release.set()
+    await asyncio.wait_for(prepare, 5)
     assert engine.active_agent.system_prompt == "Priority"
     assert llm.configure_prompt_cache.call_args.kwargs["enabled"] is False
     llm.prewarm_prompt_cache.assert_not_called()

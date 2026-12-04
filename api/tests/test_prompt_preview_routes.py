@@ -206,9 +206,8 @@ async def test_preview_only_translates_graph_errors_to_422(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_preview_renders_unresolved_jinja_references_off_loop(monkeypatch):
+async def test_preview_checks_repeated_jinja_reference_once(monkeypatch):
     from copy import deepcopy
-    from threading import get_ident
 
     from api.schemas.workflow_configurations import PromptVariablesConfiguration
     from api.services.workflow import prompt_preview
@@ -223,13 +222,12 @@ async def test_preview_renders_unresolved_jinja_references_off_loop(monkeypatch)
         workflow_configurations={},
         template_context_variables={"items": ["Ada"]},
     )
-    loop_thread = get_ident()
     seen = []
     render = prompt_preview.render_template
 
     def capture(template, values):
         if template == "{{ items[0] }}":
-            seen.append(get_ident())
+            seen.append(template)
         return render(template, values)
 
     monkeypatch.setattr(prompt_preview, "render_template", capture)
@@ -248,4 +246,4 @@ async def test_preview_renders_unresolved_jinja_references_off_loop(monkeypatch)
     assert result.nodes[0].unresolved_variables == []
     assert result.nodes[1].system_prompt == "Bye Ada Ada"
     assert result.nodes[1].unresolved_variables == []
-    assert len(seen) == 1 and loop_thread not in seen
+    assert seen == ["{{ items[0] }}"]

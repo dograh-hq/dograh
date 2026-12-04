@@ -548,20 +548,7 @@ class TestExtractInitialContext:
 
 
 @pytest.mark.asyncio
-async def test_jinja_pre_call_body_renders_outside_event_loop(monkeypatch):
-    import threading
-
-    from api.utils import template_renderer
-
-    loop_thread = threading.get_ident()
-    render = template_renderer.render_isolated
-    threads = []
-
-    def record_render(*args, **kwargs):
-        threads.append(threading.get_ident())
-        return render(*args, **kwargs)
-
-    monkeypatch.setattr(template_renderer, "render_isolated", record_render)
+async def test_jinja_pre_call_body_renders(monkeypatch):
     requests = _capture_requests(monkeypatch)
     await service.execute_pre_call_fetch_result(
         url="https://hook.example/lookup",
@@ -569,7 +556,6 @@ async def test_jinja_pre_call_body_renders_outside_event_loop(monkeypatch):
         call_context_vars={"amount": 5},
         workflow_id=7,
         organization_id=1,
-        body_template={"value": "total {{ amount + 2 }}"},
+        body_template={"value": "{% if amount %}total {{ amount }}{% endif %}"},
     )
-    assert json.loads(requests[0].content) == {"value": "total 7"}
-    assert threads and loop_thread not in threads
+    assert json.loads(requests[0].content) == {"value": "total 5"}

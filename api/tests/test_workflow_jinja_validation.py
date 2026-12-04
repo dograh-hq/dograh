@@ -108,7 +108,7 @@ def test_validate_workflow_jinja_templates_rejects_unsafe_and_invalid():
 
     # 4. extraction_variable prompt: nested loop violation
     assert errors[3]["field"] == "data.extraction_variables[0].prompt"
-    assert "Nested loops are not permitted" in errors[3]["message"]
+    assert "For is not permitted" in errors[3]["message"]
 
     # 5. tool message text: security violation
     assert errors[4]["field"] == "data.custom_tools[0].messages[0].text"
@@ -116,7 +116,7 @@ def test_validate_workflow_jinja_templates_rejects_unsafe_and_invalid():
 
     # 6. disposition description: security violation
     assert errors[5]["field"] == "data.disposition_options[0].description"
-    assert "__subclasses__" in errors[5]["message"]
+    assert "not permitted" in errors[5]["message"]
 
     # 7. edge transition speech: syntax error
     assert errors[6]["id"] == "edge-1"

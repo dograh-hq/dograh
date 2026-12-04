@@ -46,6 +46,8 @@ Use Jinja blocks to choose text based on call data. With prompt variables set to
 {% if first_name %}Hello {{ first_name }}!{% else %}Hello there!{% endif %}
 ```
 
+Prompts support scalar fields, dotted paths, literal list indexes, comparisons, and `if` / `elif` / `else` blocks. Combine conditions with `and`, `or`, or `not`. Supported filters are `default` (also `d`), `fallback`, `upper`, `lower`, `title`, and `trim`. Workflow validation rejects loops, assignments, arithmetic, and function calls.
+
 A standalone placeholder such as `{{ name | Guest }}` uses the text after the pipe as its fallback. To apply a standalone Jinja filter, include parentheses, as in `{{ name | upper() }}`. Caller-provided values are inserted once, even if they contain template syntax.
 
 #### Webhook Node payloads

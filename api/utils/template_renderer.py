@@ -6,11 +6,9 @@ from typing import Any, Callable, Dict, Optional, Union
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
-from jinja2.exceptions import SecurityError
 from loguru import logger
 
-from api.utils.jinja_engine import JINJA_PREFIX, uses_jinja
-from api.utils.jinja_worker import render_isolated
+from api.utils.jinja_engine import JINJA_PREFIX, render_jinja_string, uses_jinja
 from api.utils.template_clock import template_clock as template_clock
 from api.utils.template_clock import template_now
 
@@ -235,19 +233,9 @@ def _render_string(
 
     if value_formatter is None and uses_jinja(template_str):
         template_str = template_str.removeprefix(JINJA_PREFIX)
-        try:
-            return render_isolated(
-                template_str,
-                context,
-                replace_escaped_newlines=replace_escaped_newlines,
-            )
-        except SecurityError as e:
-            logger.error(f"Blocked security violation during template rendering: {e}")
-            return ""
-        except Exception as e:
-            logger.warning(
-                f"Jinja render failed with error ({e}); falling back to legacy regex renderer"
-            )
+        return render_jinja_string(
+            template_str, context, replace_escaped_newlines=replace_escaped_newlines
+        )
 
     # Pre-scan for a current_time_<TZ> variable so that {{current_weekday}}
     # can inherit the same timezone instead of defaulting to UTC.

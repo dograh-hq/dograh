@@ -53,50 +53,10 @@ describe("validateJinjaSyntax", () => {
         expect(result.error).toContain("Found '{% endif %}' without a matching '{% if %}'");
     });
 
-    it("returns valid for balanced for/endfor loops", () => {
-        const template = `
-            {% for order in orders %}
-                - {{ order.item }}
-            {% endfor %}
-        `;
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(true);
-        expect(result.error).toBeNull();
-    });
-
-    it("returns valid for tuple loop unpacking with and without parentheses", () => {
-        const parenthesized = `
-            {% for (k, v) in pairs %}
-                {{ k }}: {{ v }}
-            {% endfor %}
-        `;
-        const resParen = validateJinjaSyntax(parenthesized);
-        expect(resParen.isValid).toBe(true);
-        expect(resParen.error).toBeNull();
-
-        const withSpaces = "{% for ( k , v ) in pairs %}{{ k }}{% endfor %}";
-        expect(validateJinjaSyntax(withSpaces).isValid).toBe(true);
-
-        const unparenthesized = `
-            {% for k, v in pairs %}
-                {{ k }}: {{ v }}
-            {% endfor %}
-        `;
-        const resUnparen = validateJinjaSyntax(unparenthesized);
-        expect(resUnparen.isValid).toBe(true);
-        expect(resUnparen.error).toBeNull();
-    });
-
-    it("returns invalid for mismatched tags (for closed with endif)", () => {
-        const template = `
-            {% for order in orders %}
-                - {{ order.item }}
-            {% endif %}
-        `;
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(false);
-        expect(result.error).toContain("Found '{% endif %}' without a matching '{% if %}' block");
-    });
+    it.each(["{% for item in items %}{{ item }}{% endfor %}", "{% set a = 1 %}"])(
+        "rejects unsupported statements in %s",
+        (template) => expect(validateJinjaSyntax(template).isValid).toBe(false),
+    );
 
     // Illogical / Malformed condition tests
     it("returns invalid for empty condition in if block", () => {
@@ -138,27 +98,6 @@ describe("validateJinjaSyntax", () => {
         const result = validateJinjaSyntax(template);
         expect(result.isValid).toBe(false);
         expect(result.error).toContain("Unterminated string quote");
-    });
-
-    it("returns invalid for malformed for loops missing 'in'", () => {
-        const template = "{% for item %}hello{% endfor %}";
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(false);
-        expect(result.error).toContain("Invalid loop syntax");
-    });
-
-    it("returns invalid for nested for loops", () => {
-        const template = "{% for a in items %}{% for b in a.subitems %}{{ b }}{% endfor %}{% endfor %}";
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(false);
-        expect(result.error).toContain("Nested '{% for %}' loops are not permitted");
-    });
-
-    it("returns invalid for range exceeding 50", () => {
-        const template = "{% for i in range(100) %}{{ i }}{% endfor %}";
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(false);
-        expect(result.error).toContain("Loop range exceeds maximum limit of 50");
     });
 
     it("returns invalid for system or private attributes", () => {
@@ -230,29 +169,7 @@ describe("validateJinjaSyntax", () => {
         expect(result.error).toBeNull();
     });
 
-    it("allows else block inside for loop", () => {
-        const template = "{% for item in items %}item: {{ item }}{% else %}No items found.{% endfor %}";
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(true);
-        expect(result.error).toBeNull();
-    });
 
-    it("allows multi-variable unpacking in for loop", () => {
-        const template = "{% for k, v in items %}{{ k }}: {{ v }}{% endfor %}";
-        const result = validateJinjaSyntax(template);
-        expect(result.isValid).toBe(true);
-        expect(result.error).toBeNull();
-    });
-
-    it("allows dotted namespace set and comma unpacking set assignments", () => {
-        const resNamespace = validateJinjaSyntax("{% set ns.count = 1 %}");
-        expect(resNamespace.isValid).toBe(true);
-        expect(resNamespace.error).toBeNull();
-
-        const resUnpack = validateJinjaSyntax("{% set a, b = 1, 2 %}");
-        expect(resUnpack.isValid).toBe(true);
-        expect(resUnpack.error).toBeNull();
-    });
 });
 
 it("keeps Unicode legacy names and punctuation fallbacks in legacy mode", async () => {

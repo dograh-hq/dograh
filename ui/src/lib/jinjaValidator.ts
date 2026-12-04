@@ -47,40 +47,6 @@ function validateBlockExpression(tag: string, expr: string): string | null {
         }
     }
 
-    if (tag === "for") {
-        if (!trimmed) {
-            return "Missing loop expression in '{% for %}'";
-        }
-        if (!/^(?:\(\s*[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*,?\s*\)|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+in\s+/.test(trimmed)) {
-            return `Invalid loop syntax '{% for ${trimmed} %}'. Expected format: '{% for item in items %}'`;
-        }
-        const rangeMatch = trimmed.match(/\brange\s*\(\s*(\d+)\s*\)/);
-        if (rangeMatch && parseInt(rangeMatch[1], 10) > 50) {
-            return `Loop range exceeds maximum limit of 50 for voice prompts: 'range(${rangeMatch[1]})'`;
-        }
-    }
-
-    if (tag === "set") {
-        if (!trimmed) {
-            return "Missing variable assignment in '{% set %}'";
-        }
-        if (trimmed.includes("=")) {
-            const [varPart, ...valParts] = trimmed.split("=");
-            const varName = varPart.trim();
-            const valExpr = valParts.join("=").trim();
-            const isValidTarget = varName.split(",").every((target) => {
-                const cleaned = target.trim();
-                return /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cleaned);
-            });
-            if (!isValidTarget) {
-                return `Invalid variable assignment target in '{% set ${trimmed} %}'`;
-            }
-            if (!valExpr) {
-                return `Missing value after '=' in '{% set ${trimmed} %}'`;
-            }
-        }
-    }
-
     return null;
 }
 
@@ -184,83 +150,21 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
         }
     }
 
-    // 3. Tokenize and check balanced control blocks (if/endif, for/endfor) + expressions
-    const blockRegex = /\{%-?\s*(if\b|elif\b|else\b|endif\b|for\b|endfor\b|set\b)([\s\S]*?)-?%\}/g;
-    const blockStack: { tag: "if" | "for"; index: number }[] = [];
-    let match: RegExpExecArray | null;
-
-    while ((match = blockRegex.exec(template)) !== null) {
-        const tag = match[1];
-        const expr = match[2] || "";
-
-        // Validate internal expression for logical and syntax errors
-        const exprError = validateBlockExpression(tag, expr);
-        if (exprError) {
-            return {
-                isValid: false,
-                error: exprError,
-            };
+    let depth = 0;
+    for (const match of template.matchAll(/\{%-?\s*(\w+)\b([\s\S]*?)-?%\}/g)) {
+        const [, tag, expression] = match;
+        if (!["if", "elif", "else", "endif"].includes(tag)) {
+            return { isValid: false, error: `Tag '{% ${tag} %}' is not permitted in prompt templates.` };
         }
-
-        if (tag === "if") {
-            blockStack.push({ tag: "if", index: match.index });
-        } else if (tag === "elif") {
-            const current = blockStack[blockStack.length - 1];
-            if (!current || current.tag !== "if") {
-                return {
-                    isValid: false,
-                    error: `Found '{% ${tag} %}' without a matching '{% if %}' block`,
-                };
-            }
-        } else if (tag === "else") {
-            const current = blockStack[blockStack.length - 1];
-            if (!current || (current.tag !== "if" && current.tag !== "for")) {
-                return {
-                    isValid: false,
-                    error: `Found '{% ${tag} %}' without a matching '{% if %}' or '{% for %}' block`,
-                };
-            }
-        } else if (tag === "endif") {
-            const current = blockStack.pop();
-            if (!current || current.tag !== "if") {
-                return {
-                    isValid: false,
-                    error: "Found '{% endif %}' without a matching '{% if %}' block",
-                };
-            }
-        } else if (tag === "for") {
-            if (blockStack.some((b) => b.tag === "for")) {
-                return {
-                    isValid: false,
-                    error: "Nested '{% for %}' loops are not permitted in prompt templates.",
-                };
-            }
-            blockStack.push({ tag: "for", index: match.index });
-        } else if (tag === "endfor") {
-            const current = blockStack.pop();
-            if (!current || current.tag !== "for") {
-                return {
-                    isValid: false,
-                    error: "Found '{% endfor %}' without a matching '{% for %}' block",
-                };
-            }
-        }
+        const error = validateBlockExpression(tag, expression);
+        if (error) return { isValid: false, error };
+        if (tag === "if") depth++;
+        else if (depth === 0) {
+            return { isValid: false, error: `Found '{% ${tag} %}' without a matching '{% if %}' block` };
+        } else if (tag === "endif") depth--;
     }
-
-    if (blockStack.length > 0) {
-        const unclosed = blockStack[blockStack.length - 1];
-        if (unclosed.tag === "if") {
-            return {
-                isValid: false,
-                error: "Unclosed '{% if %}' block — please close it with '{% endif %}'",
-            };
-        }
-        if (unclosed.tag === "for") {
-            return {
-                isValid: false,
-                error: "Unclosed '{% for %}' block — please close it with '{% endfor %}'",
-            };
-        }
+    if (depth) {
+        return { isValid: false, error: "Unclosed '{% if %}' block — please close it with '{% endif %}'" };
     }
 
     return { isValid: true, error: null };

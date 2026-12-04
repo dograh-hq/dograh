@@ -156,8 +156,7 @@ async def build_prompt_preview(
         for node in graph.nodes.values():
             if node.id == graph.global_node_id or node.prompt is None:
                 continue
-            prompt = await asyncio.to_thread(
-                compose_system_prompt_for_node,
+            prompt = compose_system_prompt_for_node(
                 node=node,
                 workflow=graph,
                 format_prompt=lambda text: render_template(text, render_context),
@@ -183,8 +182,8 @@ async def build_prompt_preview(
                     continue
                 placeholder = match.group(0)
                 if placeholder not in missing_by_placeholder:
-                    missing_by_placeholder[placeholder] = not await asyncio.to_thread(
-                        render_template, placeholder, context
+                    missing_by_placeholder[placeholder] = not render_template(
+                        placeholder, context
                     )
                 if missing_by_placeholder[placeholder]:
                     unresolved.add(name)

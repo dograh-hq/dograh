@@ -1,4 +1,4 @@
-import { Code2, GitBranch, Mic, Repeat, Sparkles, Split } from "lucide-react";
+import { GitBranch, Mic, Sparkles, Split } from "lucide-react";
 import {
     type ChangeEvent,
     type KeyboardEvent,
@@ -24,7 +24,6 @@ export interface JinjaSnippetItem {
     id: string;
     title: string;
     badge: string;
-    category: "condition" | "loop" | "variable" | "custom";
     description: string;
     snippet: string;
     cursorOffset: number;
@@ -56,7 +55,6 @@ export const JINJA_SNIPPETS: JinjaSnippetItem[] = [
         id: "if",
         title: "{% if condition %}",
         badge: "Condition",
-        category: "condition",
         description: "Branch prompt instructions based on a variable",
         snippet: "{% if condition %}\n  \n{% endif %}",
         cursorOffset: 6,
@@ -66,7 +64,6 @@ export const JINJA_SNIPPETS: JinjaSnippetItem[] = [
         id: "if_else",
         title: "{% if ... else %}",
         badge: "Branch",
-        category: "condition",
         description: "Two-way condition with fallback instructions",
         snippet: "{% if condition %}\n  \n{% else %}\n  \n{% endif %}",
         cursorOffset: 6,
@@ -76,41 +73,10 @@ export const JINJA_SNIPPETS: JinjaSnippetItem[] = [
         id: "if_elif",
         title: "{% if ... elif ... else %}",
         badge: "Multi-branch",
-        category: "condition",
         description: "Multi-way conditional decision tree",
         snippet: "{% if condition %}\n  \n{% elif other_condition %}\n  \n{% else %}\n  \n{% endif %}",
         cursorOffset: 6,
         selectionLength: 9, // highlights 'condition'
-    },
-    {
-        id: "for",
-        title: "{% for item in items %}",
-        badge: "Loop",
-        category: "loop",
-        description: "Iterate over a list of items, products, or options",
-        snippet: "{% for item in items %}\n  - {{ item }}\n{% endfor %}",
-        cursorOffset: 15,
-        selectionLength: 5, // highlights 'items'
-    },
-    {
-        id: "set",
-        title: "{% set var = value %}",
-        badge: "Variable",
-        category: "variable",
-        description: "Assign or define a local template variable",
-        snippet: '{% set variable_name = "value" %}',
-        cursorOffset: 7,
-        selectionLength: 13, // highlights 'variable_name'
-    },
-    {
-        id: "custom",
-        title: "{% ... %}",
-        badge: "Custom",
-        category: "custom",
-        description: "Write your own logic — full Jinja2 expressions, filters & tags are supported",
-        snippet: "{%  %}",
-        cursorOffset: 3,
-        selectionLength: 0,
     },
 ];
 
@@ -578,25 +544,9 @@ export function MentionTextarea({
 
                                     {/* Semantic Icon Badge */}
                                     <div
-                                        className={cn(
-                                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-md border text-xs",
-                                            item.category === "condition" &&
-                                                "bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/30",
-                                            item.category === "loop" &&
-                                                "bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/30",
-                                            item.category === "variable" &&
-                                                "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30",
-                                            item.category === "custom" &&
-                                                "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30"
-                                        )}
+                                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-purple-500/30 bg-purple-500/15 text-xs text-purple-600 dark:text-purple-300"
                                     >
-                                        {item.category === "loop" ? (
-                                            <Repeat className="h-3.5 w-3.5" />
-                                        ) : item.category === "variable" ? (
-                                            <Code2 className="h-3.5 w-3.5" />
-                                        ) : item.category === "custom" ? (
-                                            <Sparkles className="h-3.5 w-3.5" />
-                                        ) : item.id === "if_else" || item.id === "if_elif" ? (
+                                        {item.id === "if_else" || item.id === "if_elif" ? (
                                             <Split className="h-3.5 w-3.5" />
                                         ) : (
                                             <GitBranch className="h-3.5 w-3.5" />

@@ -190,3 +190,8 @@ it("stops at an unfinished comment and skips complete comment bodies", () => {
     expect(validateJinjaSyntax(unfinished + "#}").isValid).toBe(true);
     expect(validateJinjaSyntax('{{ "{#" }}{% if vip %}Hi{% endif %}').isValid).toBe(true);
 });
+
+it("keeps mixed quote styles in separate condition literals", () => {
+    const template = `{% if mark == '"' and name == "Ada" %}yes{% endif %}`;
+    expect(validateJinjaSyntax(template)).toEqual({ isValid: true, error: null });
+});

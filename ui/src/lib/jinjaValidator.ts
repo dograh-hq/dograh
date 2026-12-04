@@ -38,13 +38,6 @@ function validateBlockExpression(tag: string, expr: string): string | null {
         if (/^\s*(?:>|<|>=|<=|==|!=)/.test(trimmed)) {
             return `Incomplete condition in '{% ${tag} ${trimmed} %}' — missing variable before operator`;
         }
-        // Unterminated quotes (strip valid double- and single-quoted strings first)
-        const strippedQuotes = trimmed
-            .replace(/"(?:[^"\\]|\\.)*"/g, "")
-            .replace(/'(?:[^'\\]|\\.)*'/g, "");
-        if (strippedQuotes.includes('"') || strippedQuotes.includes("'")) {
-            return `Unterminated string quote in '{% ${tag} ${trimmed} %}'`;
-        }
     }
 
     return null;

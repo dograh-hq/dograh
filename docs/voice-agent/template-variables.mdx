@@ -35,7 +35,7 @@ write your prompt to access the user's name as below:
 Prompt: `You are Alice, who is talking to {{user.name}}.`
 
 <Note>
-In the default inline mode, Agent prompts use initial context. In `call_context` mode, a Jinja prompt can also read earlier nodes’ extraction results, for example `{% if gathered_context.vip %}Priority{% endif %}`. The engine waits for pending extraction before choosing the branch.
+In the default inline mode, Agent prompts use initial context. In `call_context` mode, a Jinja prompt can also read earlier nodes’ extraction results, for example `{% if gathered_context.vip %}Priority{% endif %}`. The engine waits up to two seconds for pending extraction before choosing the branch using the values available.
 </Note>
 
 #### Conditional greetings and prompts

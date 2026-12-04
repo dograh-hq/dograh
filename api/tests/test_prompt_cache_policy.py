@@ -318,8 +318,11 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("times_out", [False, True])
 async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
     three_node_workflow,
+    monkeypatch,
+    times_out,
 ):
     from api.services.workflow.dto import ExtractionVariableDTO
     from pipecat.tests import MockLLMService
@@ -354,11 +357,26 @@ async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
     engine._variable_extraction_manager = SimpleNamespace(_perform_extraction=extract)
     await engine._perform_variable_extraction_if_needed(source, run_in_background=True)
     await asyncio.wait_for(started.wait(), 2)
+    extraction = next(iter(engine._pending_extraction_tasks))
+    if times_out:
+        monkeypatch.setattr(
+            "api.services.workflow.pipecat_engine.PROMPT_EXTRACTION_WAIT_SECONDS", 0
+        )
     prepare = asyncio.create_task(engine._setup_llm_context(node))
     await asyncio.sleep(0)
     assert not prepare.done()
-    release.set()
-    await asyncio.wait_for(prepare, 5)
-    assert engine.active_agent.system_prompt == "Priority"
+    try:
+        if not times_out:
+            release.set()
+        await asyncio.wait_for(prepare, 5)
+        assert engine.active_agent.system_prompt == (
+            "Standard" if times_out else "Priority"
+        )
+        if times_out:
+            assert not extraction.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(extraction, 5)
+    assert engine._gathered_context["vip"] is True
     assert llm.configure_prompt_cache.call_args.kwargs["enabled"] is False
     llm.prewarm_prompt_cache.assert_not_called()

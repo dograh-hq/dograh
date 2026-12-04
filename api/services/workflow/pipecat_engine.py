@@ -116,6 +116,7 @@ CALL_STATUS_CONTEXT_KEY = "call_status"
 # service behind it open indefinitely. Measured on the abrupt-hangup path at
 # p50 1.4s / p90 4.0s / max 21.3s, so this cuts off the tail and nothing else.
 FINAL_EXTRACTION_TIMEOUT_SECONDS = 10.0
+PROMPT_EXTRACTION_WAIT_SECONDS = 2.0
 INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS = 20.0
 
 
@@ -1053,9 +1054,16 @@ class PipecatEngine:
             # Wait before taking the context snapshot. Cancelling node preparation
             # must leave the call-owned extraction tasks running.
             if self._pending_extraction_tasks:
-                await asyncio.wait(tuple(self._pending_extraction_tasks))
+                _, pending = await asyncio.wait(
+                    tuple(self._pending_extraction_tasks),
+                    timeout=PROMPT_EXTRACTION_WAIT_SECONDS,
+                )
+                if pending:
+                    logger.bind(node_id=node.id, pending_count=len(pending)).warning(
+                        "Rendering Jinja prompt with available values after extraction wait expired"
+                    )
             context = call_variable_context(
-                self._call_context_vars, self._gathered_context
+                self._call_context_vars, deepcopy(self._gathered_context)
             )
             format_prompt = partial(render_template, context=context)
         prompt = await asyncio.to_thread(

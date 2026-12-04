@@ -1,6 +1,6 @@
 'use client';
 
-import { Bot, ChevronDown, LayoutTemplate, PlusIcon } from 'lucide-react';
+import { Bot, ChevronDown, LayoutTemplate, Loader2, PlusIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { useCreateBlankWorkflow } from './useCreateBlankWorkflow';
 
 export function CreateWorkflowButton() {
     const router = useRouter();
-    const { createBlankWorkflow, isCreating, ready } = useCreateBlankWorkflow();
+    const { createBlankWorkflow, pendingLabel, ready } = useCreateBlankWorkflow();
 
     const handleAgentBuilder = () => {
         router.push('/workflow/create');
@@ -24,10 +24,10 @@ export function CreateWorkflowButton() {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
-                <Button disabled={isCreating}>
-                    <PlusIcon className="w-4 h-4" />
-                    {isCreating ? 'Creating...' : 'Create Agent'}
-                    <ChevronDown className="w-4 h-4" />
+                <Button disabled={Boolean(pendingLabel)}>
+                    {pendingLabel ? <Loader2 className="w-4 h-4 motion-safe:animate-spin" /> : <PlusIcon className="w-4 h-4" />}
+                    <span aria-live="polite">{pendingLabel ?? 'Create Agent'}</span>
+                    {!pendingLabel && <ChevronDown className="w-4 h-4" />}
                 </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -38,7 +38,7 @@ export function CreateWorkflowButton() {
                         <div className="text-xs text-muted-foreground">AI generates a workflow from your description</div>
                     </div>
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void createBlankWorkflow()} disabled={isCreating || !ready} className="cursor-pointer">
+                <DropdownMenuItem onSelect={() => void createBlankWorkflow()} disabled={Boolean(pendingLabel) || !ready} className="cursor-pointer">
                     <LayoutTemplate className="w-4 h-4 mr-2" />
                     <div>
                         <div className="font-medium">Blank Canvas</div>

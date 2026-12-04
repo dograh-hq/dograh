@@ -36,11 +36,11 @@ describe('blank canvas creation', () => {
 
         render(<Suspense fallback="Loading"><Router /></Suspense>);
         fireEvent.click(screen.getByRole('button', { name: 'Blank Canvas' }));
-        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Creating workflow…' }).disabled).toBe(true);
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Creating Agent…' }).disabled).toBe(true);
 
         await act(async () => creation.resolve({ data: { id: 42 } }));
         expect(push).toHaveBeenCalledWith('/workflow/42');
-        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Opening workflow…' }).disabled).toBe(true);
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Opening Agent…' }).disabled).toBe(true);
 
         await act(async () => editor.resolve('Workflow editor'));
         expect(screen.getByText('Workflow editor')).toBeTruthy();

@@ -76,6 +76,6 @@ export function useCreateBlankWorkflow() {
         }
     };
 
-    const pendingLabel = isCreating ? 'Creating workflow…' : isOpening ? 'Opening workflow…' : null;
+    const pendingLabel = isCreating ? 'Creating Agent…' : isOpening ? 'Opening Agent…' : null;
     return { createBlankWorkflow, pendingLabel, ready };
 }

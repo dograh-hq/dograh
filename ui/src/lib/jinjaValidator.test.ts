@@ -177,3 +177,9 @@ it("keeps Unicode legacy names and punctuation fallbacks in legacy mode", async 
     expect(usesJinja("{{ café }} {{ name | there! }}")).toBe(false);
     expect(usesJinja("{{ name | upper() }}")).toBe(true);
 });
+
+it("ignores commented tags and checks the next live tag", () => {
+    expect(validateJinjaSyntax("{# {% set x = 1 %} {{ #}Hello").isValid).toBe(true);
+    expect(validateJinjaSyntax("{# example #}{%+ for x in xs +%}").isValid).toBe(false);
+    expect(validateJinjaSyntax("{%+ if vip +%}Hello{%+ endif +%}").isValid).toBe(true);
+});

@@ -268,4 +268,58 @@ def test_only_referenced_scalar_data_is_exposed():
 
 
 def test_total_output_is_bounded():
+    assert render_jinja_string("{{ a }}", {"a": "x" * 40_000}) == "x" * 40_000
     assert render_jinja_string("{{ a }}{{ a }}", {"a": "x" * 40_000}) == ""
+
+
+@pytest.mark.parametrize("value", [[], {"secret": "value"}, "x" * 70000])
+def test_invalid_field_is_local_to_its_placeholder(value):
+    data = {"show": False, "notes": value}
+    assert (
+        render_jinja_string(
+            "{% if show %}{{ notes }}{% else %}Welcome{% endif %}", data
+        )
+        == "Welcome"
+    )
+    assert (
+        render_jinja_string("Welcome {{ notes | default('back') }}", data)
+        == "Welcome back"
+    )
+
+
+def test_signed_numeric_thresholds():
+    template = (
+        "{% if balance < -10.5 %}low{% elif balance > +10 %}high{% else %}ok{% endif %}"
+    )
+    assert validate_jinja_syntax(template) == (True, None)
+    assert [render_jinja_string(template, {"balance": n}) for n in (-11, 0, 11)] == [
+        "low",
+        "ok",
+        "high",
+    ]
+    assert not validate_jinja_syntax("{{ -balance }}")[0]
+
+
+def test_alias_collision_preserves_both_fields():
+    assert (
+        render_jinja_string(
+            "{{ customer-name }} / {{ dograh_h_0_ }}",
+            {"customer-name": "Ada", "dograh_h_0_": "Bo"},
+        )
+        == "Ada / Bo"
+    )
+
+
+@pytest.mark.parametrize("operator", ["<", "<=", ">", ">="])
+def test_missing_ordered_comparison_selects_else(operator):
+    template = "{% if missing " + operator + " 2 %}yes{% else %}no{% endif %}"
+    assert render_jinja_string(template, {}) == "no"
+
+
+def test_boolean_default_and_private_alias_field():
+    assert (
+        render_jinja_string("{{ value | default('none', true) }}", {"value": 0})
+        == "none"
+    )
+    assert render_jinja_string("{{ value | default('none') }}", {"value": 0}) == "0"
+    assert not validate_jinja_syntax("{{ _alias_map }}")[0]

@@ -55,6 +55,12 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
         return { isValid: true, error: null };
     }
 
+    // Match complete expressions first so comment markers inside strings stay literal.
+    template = template.replace(
+        /\{#[\s\S]*?#\}|\{\{(?:[^'"}]|}(?!})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*\}\}|\{%(?:[^'"%]|%(?!\})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*%\}/g,
+        (token) => token.startsWith("{#") ? " " : token,
+    );
+
     // Fast check: if no Jinja delimiters exist, template is valid
     if (!template.includes("{%") && !template.includes("{{")) {
         return { isValid: true, error: null };
@@ -107,7 +113,7 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
         }
     }
 
-    const disallowedTagMatch = template.match(/\{%-?\s*(include|import|from|extends|macro|call)\b/);
+    const disallowedTagMatch = template.match(/\{%[-+]?\s*(include|import|from|extends|macro|call)\b/);
     if (disallowedTagMatch) {
         return {
             isValid: false,
@@ -151,7 +157,7 @@ export function validateJinjaSyntax(template: string | null | undefined): JinjaV
     }
 
     let depth = 0;
-    for (const match of template.matchAll(/\{%-?\s*(\w+)\b([\s\S]*?)-?%\}/g)) {
+    for (const match of template.matchAll(/\{%[-+]?\s*(\w+)\b([\s\S]*?)[-+]?%\}/g)) {
         const [, tag, expression] = match;
         if (!["if", "elif", "else", "endif"].includes(tag)) {
             return { isValid: false, error: `Tag '{% ${tag} %}' is not permitted in prompt templates.` };

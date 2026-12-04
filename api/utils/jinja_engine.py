@@ -157,6 +157,8 @@ _ALLOWED_NODES = (
     nodes.And,
     nodes.Or,
     nodes.Not,
+    nodes.Neg,
+    nodes.Pos,
 )
 
 
@@ -212,6 +214,10 @@ def _compile(text):
             raise SecurityError(f"Private field {node.attr} is not permitted.")
         if type(node) not in _ALLOWED_NODES:
             raise SecurityError(f"{type(node).__name__} is not permitted in prompts.")
+        if isinstance(node, (nodes.Neg, nodes.Pos)) and not (
+            isinstance(node.node, nodes.Const) and type(node.node.value) in (int, float)
+        ):
+            raise SecurityError("Unary signs are only supported on numeric literals.")
         if isinstance(node, nodes.Operand) and node.op not in (
             "eq",
             "ne",
@@ -292,7 +298,7 @@ def _read_field(path, context, initial, timezone):
         return value
     if type(value) is str and len(value) <= MAX_RENDERED_PROMPT_CHARS:
         return value
-    raise SecurityError("Prompt fields must be bounded scalar values.")
+    return _Missing()
 
 
 def render_jinja_string(

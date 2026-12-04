@@ -85,7 +85,7 @@ Each extracted value is stored in `gathered_context`. Use it in a later Jinja pr
 
 Break complex conversations into phases. Each Agent Node handles one part of the flow. A debt collection workflow, for example, might chain three Agent Nodes: identity verification, offer presentation, and objection handling.
 
-With prompt variables set to `call_context`, a later Agent node can branch on earlier extraction results, for example `{% if gathered_context.payment_method == "card" %}Confirm the card payment amount.{% endif %}`. The engine waits up to two seconds for pending extraction, then renders with the values available. Extraction continues in the background, so a later node can use a result that arrives after the deadline.
+With prompt variables set to `call_context`, a later Agent node can branch on earlier extraction results, for example `{% if gathered_context.payment_method == "card" %}Confirm the card payment amount.{% endif %}`. The engine waits up to two seconds for pending extraction, then renders with the values available. If extraction finishes after that deadline, the current node keeps the branch it already selected. A node entered after the result arrives can use the new value.
 
 ## Common mistakes
 

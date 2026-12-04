@@ -11,7 +11,7 @@
 # pipecat edits here take effect).
 #
 # A success sentinel (venv/.worktree-setup-complete) makes it run-once:
-#   --if-needed : exit immediately if already provisioned
+#   --if-needed : if already provisioned, only check the validator's packages
 #   (no flag)   : always run / re-provision
 #
 # Heavy (minutes) the first time; instant skip afterwards. uv hardlinks wheels
@@ -30,14 +30,13 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 PYVER="${PYVER:-3.13}"
 SENTINEL="$ROOT/venv/.worktree-setup-complete"
+LOG="$ROOT/logs/setup-worktree.log"
 
 # The API runs this Node package to validate workflows (agent builder, MCP
-# tools). It has its own packages, separate from the UI's. Installs only when
-# something is missing, so it is cheap to call on every run.
+# tools). It has its own packages, separate from the UI's. `npm install` brings
+# them in line with the lockfile and is a quick no-op when they already are.
 ensure_validator_packages() {
-  if ! npm ls --all --prefix api/mcp_server/ts_validator >/dev/null 2>&1; then
-    npm ci --prefix api/mcp_server/ts_validator --no-audit --no-fund
-  fi
+  npm install --prefix api/mcp_server/ts_validator --no-audit --no-fund
 }
 
 # Run-once guard: skip instantly when already provisioned. Checked BEFORE the log
@@ -47,7 +46,9 @@ ensure_validator_packages() {
 if [ "$IF_NEEDED" -eq 1 ] && [ -f "$SENTINEL" ]; then
   # Worktrees provisioned before the validator step existed have the sentinel
   # but not the validator's packages, so check those even when skipping.
-  ensure_validator_packages
+  # Appended to the log, which keeps the previous run's output intact.
+  mkdir -p "$ROOT/logs"
+  ensure_validator_packages 2>&1 | tee -a "$LOG"
   echo "[setup-worktree] already provisioned ($SENTINEL) — skipping."
   exit 0
 fi
@@ -56,7 +57,6 @@ fi
 # progress any time this runs (manually or in the background):
 #   tail -f logs/setup-worktree.log
 # (/logs/ is already in .gitignore, and each worktree has its own logs/.)
-LOG="$ROOT/logs/setup-worktree.log"
 mkdir -p "$ROOT/logs"
 exec > >(tee "$LOG") 2>&1
 echo "=== setup-worktree $(date '+%Y-%m-%d %H:%M:%S')  [$(basename "$ROOT")] ==="

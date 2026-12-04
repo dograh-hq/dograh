@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from loguru import logger
 from pydantic import ValidationError
 
 from api.db import db_client
@@ -22,10 +23,16 @@ async def preview_workflow_code(
         return {"valid": False, "error": "Workflow code exceeds 100,000 characters."}
     try:
         parsed = await parse_code(code, tidy=tidy)
-    except TsBridgeError:
+    except TsBridgeError as exc:
+        # Almost always a broken install (missing packages, old Node), so
+        # retrying or editing the workflow cannot fix it. Say what failed.
+        logger.error(f"Workflow validator could not run: {exc}")
         return {
             "valid": False,
-            "error": "Workflow validator is unavailable. Try again.",
+            "error": (
+                f"Workflow validator could not run. {exc.cause} "
+                "This is a server problem, not an error in the workflow code."
+            ),
         }
     if not parsed.get("ok"):
         return {"valid": False, "errors": parsed.get("errors", [])}

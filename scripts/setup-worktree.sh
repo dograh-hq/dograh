@@ -4,13 +4,14 @@
 # nothing does.
 #
 # Environment setup for a git worktree: pipecat submodule, isolated venv,
-# Python --dev deps, and ui/node_modules. A fresh worktree is just a source
+# Python --dev deps, ui/node_modules, and the workflow validator's packages.
+# A fresh worktree is just a source
 # checkout, so it has none of these; this provisions an ISOLATED environment
 # (its own editable pipecat install points at THIS worktree's pipecat, so
 # pipecat edits here take effect).
 #
 # A success sentinel (venv/.worktree-setup-complete) makes it run-once:
-#   --if-needed : exit immediately if already provisioned
+#   --if-needed : if already provisioned, only check the validator's packages
 #   (no flag)   : always run / re-provision
 #
 # Heavy (minutes) the first time; instant skip afterwards. uv hardlinks wheels
@@ -29,12 +30,25 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 PYVER="${PYVER:-3.13}"
 SENTINEL="$ROOT/venv/.worktree-setup-complete"
+LOG="$ROOT/logs/setup-worktree.log"
+
+# The API runs this Node package to validate workflows (agent builder, MCP
+# tools). It has its own packages, separate from the UI's. `npm install` brings
+# them in line with the lockfile and is a quick no-op when they already are.
+ensure_validator_packages() {
+  npm install --prefix api/mcp_server/ts_validator --no-audit --no-fund
+}
 
 # Run-once guard: skip instantly when already provisioned. Checked BEFORE the log
 # is (re)written so a skip never clobbers the previous run's log. The sentinel
 # lives inside venv/, so deleting venv/ (or the worktree) forces a redo; an
 # interrupted run never writes it, so the next open self-heals.
 if [ "$IF_NEEDED" -eq 1 ] && [ -f "$SENTINEL" ]; then
+  # Worktrees provisioned before the validator step existed have the sentinel
+  # but not the validator's packages, so check those even when skipping.
+  # Appended to the log, which keeps the previous run's output intact.
+  mkdir -p "$ROOT/logs"
+  ensure_validator_packages 2>&1 | tee -a "$LOG"
   echo "[setup-worktree] already provisioned ($SENTINEL) — skipping."
   exit 0
 fi
@@ -43,15 +57,14 @@ fi
 # progress any time this runs (manually or in the background):
 #   tail -f logs/setup-worktree.log
 # (/logs/ is already in .gitignore, and each worktree has its own logs/.)
-LOG="$ROOT/logs/setup-worktree.log"
 mkdir -p "$ROOT/logs"
 exec > >(tee "$LOG") 2>&1
 echo "=== setup-worktree $(date '+%Y-%m-%d %H:%M:%S')  [$(basename "$ROOT")] ==="
 
-echo "==> [1/4] pipecat submodule (init/update for this worktree)..."
+echo "==> [1/5] pipecat submodule (init/update for this worktree)..."
 git submodule update --init --recursive
 
-echo "==> [2/4] isolated venv (python $PYVER)..."
+echo "==> [2/5] isolated venv (python $PYVER)..."
 if [ -x venv/bin/python ]; then
   echo "    venv already exists — reusing."
 else
@@ -63,11 +76,14 @@ set +u  # activate scripts can reference unset vars
 source venv/bin/activate
 set -u
 
-echo "==> [3/4] Python deps (--dev; submodule already inited)..."
+echo "==> [3/5] Python deps (--dev; submodule already inited)..."
 ./scripts/setup_requirements.sh --dev
 
-echo "==> [4/4] UI node_modules..."
+echo "==> [4/5] UI node_modules..."
 ( cd ui && npm install )
+
+echo "==> [5/5] Workflow validator node_modules..."
+ensure_validator_packages
 
 # Mark success LAST, so an interrupted run re-provisions on the next open.
 touch "$SENTINEL"

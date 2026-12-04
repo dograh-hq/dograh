@@ -38,6 +38,16 @@ Prompt: `You are Alice, who is talking to {{user.name}}.`
 Variables extracted during the call (`gathered_context`) are **not** available in Agent prompts — a prompt can only reference `initial_context` fields. To act on extracted data, send it to a [Webhook Node](/voice-agent/webhook).
 </Note>
 
+#### Conditional greetings and prompts
+
+Use Jinja blocks to choose text based on call data.
+
+```jinja
+{% if first_name %}Hello {{ first_name }}!{% else %}Hello there!{% endif %}
+```
+
+A standalone placeholder such as `{{ name | Guest }}` uses the text after the pipe as its fallback. To apply a standalone Jinja filter, include parentheses, as in `{{ name | upper() }}`. Caller-provided values are inserted once, even if they contain template syntax.
+
 #### Webhook Node payloads
 
 When constructing a [Webhook Node](/voice-agent/webhook) payload, the context objects are nested under their names, so reference them with the `initial_context.` and `gathered_context.` prefixes:

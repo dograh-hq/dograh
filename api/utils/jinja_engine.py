@@ -10,7 +10,6 @@ Provides safe, sandboxed template execution with:
 import json
 import re
 import zoneinfo
-from datetime import datetime
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
@@ -20,17 +19,21 @@ from jinja2.exceptions import SecurityError, TemplateError, TemplateSyntaxError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from loguru import logger
 
+from api.utils.template_clock import template_now
+
 JINJA_PREFIX = "{# dograh:jinja #}"
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
-    r"\{\{\s*[\w./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[\w ./-]+))?\s*\}\}"
+    r"\{\{\s*[\w./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[^{}|()]+))?\s*\}\}"
 )
 
 
 def uses_jinja(text: str) -> bool:
     if text.startswith(JINJA_PREFIX) or "{%" in text:
         return True
-    return "{{" in text and "{{" in _LEGACY_PLACEHOLDER.sub("", text)
+    return "{{" in text and (
+        len(text) > MAX_TEMPLATE_CHARS or "{{" in _LEGACY_PLACEHOLDER.sub("", text)
+    )
 
 
 _CURRENT_TIME_PREFIX = "current_time"
@@ -104,7 +107,7 @@ class DograhContext(jinja2.runtime.Context):
             tz_name = self.parent.get("_default_tz") or "UTC"
             if tz_name not in _AVAILABLE_ZONES:
                 tz_name = "UTC"
-            return datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M:%S %Z")
+            return template_now(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M:%S %Z")
 
         if key.startswith(f"{_CURRENT_TIME_PREFIX}_"):
             tz_name = (
@@ -115,7 +118,7 @@ class DograhContext(jinja2.runtime.Context):
             if tz_name not in _AVAILABLE_ZONES:
                 return ""
             try:
-                return datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M:%S %Z")
+                return template_now(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M:%S %Z")
             except Exception:  # noqa: BLE001
                 return ""
 
@@ -124,7 +127,7 @@ class DograhContext(jinja2.runtime.Context):
             tz_name = self.parent.get("_default_tz") or "UTC"
             if tz_name not in _AVAILABLE_ZONES:
                 tz_name = "UTC"
-            return datetime.now(ZoneInfo(tz_name)).strftime("%A")
+            return template_now(ZoneInfo(tz_name)).strftime("%A")
 
         if key.startswith(f"{_CURRENT_WEEKDAY_PREFIX}_"):
             tz_name = (
@@ -135,7 +138,7 @@ class DograhContext(jinja2.runtime.Context):
             if tz_name not in _AVAILABLE_ZONES:
                 return ""
             try:
-                return datetime.now(ZoneInfo(tz_name)).strftime("%A")
+                return template_now(ZoneInfo(tz_name)).strftime("%A")
             except Exception:  # noqa: BLE001
                 return ""
 
@@ -287,28 +290,6 @@ class DograhSandboxedEnvironment(ImmutableSandboxedEnvironment):
         if name in ("eval", "exec", "compile", "open", "__import__"):
             return False
         return super().is_safe_callable(obj)
-
-    def getattr(self, obj: Any, attribute: str) -> Any:
-        if isinstance(attribute, str) and "__hyphen__" in attribute:
-            if isinstance(obj, dict) and attribute in obj:
-                return super().getattr(obj, attribute)
-            raw_attr = attribute.replace("__hyphen__", "-")
-            if isinstance(obj, dict):
-                if raw_attr in obj:
-                    return obj[raw_attr]
-            elif hasattr(obj, raw_attr):
-                return super().getattr(obj, raw_attr)
-        return super().getattr(obj, attribute)
-
-    def getitem(self, obj: Any, argument: Any) -> Any:
-        if isinstance(argument, str) and "__hyphen__" in argument:
-            if isinstance(obj, dict) and argument in obj:
-                return super().getitem(obj, argument)
-            raw_arg = argument.replace("__hyphen__", "-")
-            if isinstance(obj, dict):
-                if raw_arg in obj:
-                    return obj[raw_arg]
-        return super().getitem(obj, argument)
 
     def call(self, __context: Any, __obj: Any, *args: Any, **kwargs: Any) -> Any:
         # 1. Resolve loop range() without mutating context or leaking function repr into {{ range }}
@@ -595,11 +576,10 @@ def get_jinja_env() -> DograhSandboxedEnvironment:
 
 
 def _extract_tz_from_str(template_str: str) -> str | None:
-    match = re.search(r"\{\{\s*current_time_([A-Za-z0-9_\/\-]+)", template_str)
-    if match:
-        tz = match.group(1).replace("__slash__", "/").replace("__hyphen__", "-")
-        if tz in _AVAILABLE_ZONES:
-            return tz
+    for tag in _TEMPLATE_TAG.finditer(template_str):
+        match = re.match(r"\{\{\s*current_time_([A-Za-z0-9_/-]+)", tag.group())
+        if match and match[1] in _AVAILABLE_ZONES:
+            return match[1]
     return None
 
 
@@ -611,10 +591,6 @@ def _prepare_context(
     """Prepare context dict so flat and nested initial_context access works symmetrically."""
     enriched = dict(context or {})
 
-    default_tz = _extract_tz_from_str(template_str)
-    if default_tz:
-        enriched["_default_tz"] = default_tz
-
     if "initial_context" in enriched and isinstance(enriched["initial_context"], dict):
         # Expose nested initial_context fields at top-level if not already shadowed
         for k, v in enriched["initial_context"].items():
@@ -623,10 +599,21 @@ def _prepare_context(
         # Context is flat: alias initial_context to the dictionary itself
         enriched["initial_context"] = dict(enriched)
 
+    # Engine metadata is not part of the caller's initial context.
+    enriched.pop("_alias_map", None)
+    enriched["_default_tz"] = _extract_tz_from_str(template_str)
     if alias_map:
         enriched["_alias_map"] = alias_map
 
     return enriched
+
+
+MAX_TEMPLATE_CHARS = 65_536
+_QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+_TEMPLATE_TAG = re.compile(
+    rf"""\{{\#.*?\#\}}|\{{\{{(?:{_QUOTED}|[^"'}}]|}}(?!}}))*\}}\}}|\{{%(?:{_QUOTED}|[^"'%]|%(?!}}))*%\}}""",
+    re.DOTALL,
+)
 
 
 def preprocess_legacy_template_with_symbols(
@@ -637,27 +624,18 @@ def preprocess_legacy_template_with_symbols(
     Returns:
         tuple[str, dict[str, str]]: (preprocessed_template, alias_to_original_map)
     """
-    if not template_str or "{{" not in template_str:
+    if len(template_str) > MAX_TEMPLATE_CHARS:
+        raise SecurityError("Jinja template exceeds the source length limit.")
+    if "{{" not in template_str and "{%" not in template_str:
         return template_str, {}
-
-    # 0. Handle timezone slashes in clock variables (e.g. current_time_America/New_York)
-    # to avoid Jinja interpreting '/' as a division operator
-    def _replace_clock_tz_slash(match: re.Match[str]) -> str:
-        prefix = match.group(1)
-        tz_part = match.group(2).replace("/", "__slash__")
-        return f"{prefix}_{tz_part}"
-
-    clock_tz_pattern = r"(current_time|current_weekday)_([A-Za-z0-9_\/]+)"
-    template_str = re.sub(clock_tz_pattern, _replace_clock_tz_slash, template_str)
 
     # 1. Handle {{ var | fallback:default_val }}
     def _replace_fallback_colon(match: re.Match[str]) -> str:
         var_expr = match.group(1).strip()
         fallback_val = match.group(2).strip()
-        return f"{{{{ {var_expr} | fallback('{fallback_val}') }}}}"
+        return f"{{{{ {var_expr} | fallback({json.dumps(fallback_val)}) }}}}"
 
-    pattern_colon = r"\{\{\s*([^|}\s]+)\s*\|\s*fallback:([^}]+)\s*\}\}"
-    result = re.sub(pattern_colon, _replace_fallback_colon, template_str)
+    pattern_colon = r"^\{\{\s*([^|}\s]+)\s*\|\s*fallback:([^}]+)\s*\}\}$"
 
     # 2. Handle {{ var | default_val }} where default_val is not a standard Jinja filter
     def _replace_legacy_default(match: re.Match[str]) -> str:
@@ -668,10 +646,9 @@ def preprocess_legacy_template_with_symbols(
         if filter_name in _STANDARD_JINJA_FILTERS or "(" in filter_expr:
             return match.group(0)
 
-        return f"{{{{ {var_expr} | default('{filter_expr}') }}}}"
+        return f"{{{{ {var_expr} | default({json.dumps(filter_expr)}) }}}}"
 
-    pattern_legacy_filter = r"\{\{\s*([^|}\s]+)\s*\|\s*([a-zA-Z0-9_\-\.\/]+)\s*\}\}"
-    result = re.sub(pattern_legacy_filter, _replace_legacy_default, result)
+    pattern_legacy_filter = r"^\{\{\s*([\w./-]+)\s*\|\s*([^{}|()]+?)\s*\}\}$"
 
     # 3. Handle unquoted legacy hyphenated variable names (e.g. {{ customer-name }})
     # to avoid Jinja compiling them as binary subtraction (customer - name).
@@ -690,13 +667,19 @@ def preprocess_legacy_template_with_symbols(
         while True:
             candidate = f"dograh_h_{alias_counter}_"
             alias_counter += 1
-            if candidate not in result and candidate not in alias_to_original:
+            if candidate not in template_str and candidate not in alias_to_original:
                 original_to_alias[original] = candidate
                 alias_to_original[candidate] = original
                 return candidate
 
-    def _replace_hyphenated_identifiers(match: re.Match[str]) -> str:
-        tag_content = match.group(1)
+    def rewrite_tag(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        if tag.startswith("{#"):
+            return tag
+        if tag.startswith("{{"):
+            tag = re.sub(pattern_colon, _replace_fallback_colon, tag)
+            tag = re.sub(pattern_legacy_filter, _replace_legacy_default, tag)
+        tag_content = tag[2:-2]
 
         # Numeric suffixes in compound expressions preserve subtraction precedence.
         stripped_expr = re.sub(
@@ -720,16 +703,18 @@ def preprocess_legacy_template_with_symbols(
                 return token
 
             if is_nested:
-                return f".{raw_identifier.replace('-', '__hyphen__')}"
+                return f"[{json.dumps(raw_identifier)}]"
             if raw_identifier.startswith(("current_time_", "current_weekday_")):
-                return raw_identifier.replace("-", "__hyphen__")
+                return raw_identifier.replace("/", "__slash__").replace(
+                    "-", "__hyphen__"
+                )
             return _allocate_root_alias(raw_identifier)
 
-        pattern = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|(\.)?([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+))'
+        pattern = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|(\.)?((?:current_time_|current_weekday_)[A-Za-z0-9_/-]+|[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+))'
         rewritten = re.sub(pattern, _replace_token, tag_content)
-        return f"{{{{ {rewritten} }}}}"
+        return tag[:2] + rewritten + tag[-2:]
 
-    result = re.sub(r"\{\{([^{}]+?)\}\}", _replace_hyphenated_identifiers, result)
+    result = _TEMPLATE_TAG.sub(rewrite_tag, template_str)
 
     return result, alias_to_original
 
@@ -756,10 +741,10 @@ def validate_jinja_syntax(template_str: str) -> tuple[bool, str | None]:
     if not template_str or ("{{" not in template_str and "{%" not in template_str):
         return True, None
 
-    preprocessed = preprocess_legacy_template(template_str)
     env = get_jinja_env()
 
     try:
+        preprocessed = preprocess_legacy_template(template_str)
         parsed = env.parse(preprocessed)
 
         # 1. Block recursive and nested loops recursively (including inside if/else blocks)
@@ -1051,12 +1036,11 @@ def render_jinja_string(
         return template_str or ""
 
     env = get_jinja_env()
-    preprocessed, alias_map = preprocess_legacy_template_with_symbols(template_str)
-    enriched_context = _prepare_context(
-        context, template_str=template_str, alias_map=alias_map
-    )
-
     try:
+        preprocessed, alias_map = preprocess_legacy_template_with_symbols(template_str)
+        enriched_context = _prepare_context(
+            context, template_str=template_str, alias_map=alias_map
+        )
         template = env.from_string(preprocessed)
         chunks: list[str] = []
         total_len = 0

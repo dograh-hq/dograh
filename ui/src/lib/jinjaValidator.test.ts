@@ -254,3 +254,9 @@ describe("validateJinjaSyntax", () => {
         expect(resUnpack.error).toBeNull();
     });
 });
+
+it("keeps Unicode legacy names and punctuation fallbacks in legacy mode", async () => {
+    const { usesJinja } = await import("./jinjaValidator");
+    expect(usesJinja("{{ café }} {{ name | there! }}")).toBe(false);
+    expect(usesJinja("{{ name | upper() }}")).toBe(true);
+});

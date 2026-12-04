@@ -481,7 +481,7 @@ function MentionWidget({
                 {/* Subheading / Description stacked cleanly under label */}
                 <p className="text-xs text-muted-foreground leading-normal">
                     {spec.description}
-                    {" "}Write Jinja logic here (type <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code> to start).
+                    {" "}Optional Jinja blocks start with <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code>. For a standalone filter, use parentheses, e.g. <code>{"{{ name | upper() }}"}</code>.
                 </p>
             </div>
 

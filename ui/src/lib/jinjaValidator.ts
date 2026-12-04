@@ -271,7 +271,7 @@ export const JINJA_PREFIX = "{# dograh:jinja #}";
 
 export function usesJinja(value: string): boolean {
     if (value.startsWith(JINJA_PREFIX) || value.includes("{%")) return true;
-    const legacy = /\{\{\s*[\w./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[\w ./-]+))?\s*\}\}/gu;
+    const legacy = new RegExp(String.raw`\{\{\s*[\p{L}\p{N}_./-]+\s*(?:\|\s*(?:fallback:[^{}]*|[^{}|()]+))?\s*\}\}`, "gu");
     return value.includes("{{") && value.replace(legacy, "").includes("{{");
 }
 

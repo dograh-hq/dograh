@@ -33,7 +33,7 @@ const JINJA_KEYWORDS = new Set([
 ]);
 
 // `{{name}}` references in prompts and other node text.
-const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*\||\s*\}\}|\s*\.)/g;
+const VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][\w-]*)(?=\s*(?:\||\}\}|\.|[+*/%-]))/g;
 const IDENT_PATTERN = /\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
 
 function isCandidateVariable(name: string, localVars: Set<string>): boolean {
@@ -82,7 +82,7 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
             const skip = field.startsWith(PRE_CALL_FETCH_FIELD) ? inPreCallFetch : everywhere;
             for (const text of templateStrings(value)) {
                 if (!usesJinja(text)) {
-                    for (const match of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)) {
+                    for (const match of text.matchAll(/\{\{\s*([A-Za-z_][\w-]*)\s*\}\}/g)) {
                         if (!skip.has(match[1])) names.add(match[1]);
                     }
                     continue;
@@ -132,7 +132,11 @@ export function referencedVariables(nodes: FlowNode[], supplied: SuppliedVariabl
 
                 // 3. {{ var }} references
                 for (const match of text.matchAll(VARIABLE_PATTERN)) {
-                    if (isCandidateVariable(match[1], localVars)) names.add(match[1]);
+                    const rest = text.slice(match.index! + match[0].length).split("}}", 1)[0];
+                    const name = /[+*/%]/.test(rest) || /-\d+-\d+/.test(match[1])
+                        ? match[1].replace(/-\d+(?:-\d+)*$/, "")
+                        : match[1];
+                    if (isCandidateVariable(name, localVars)) names.add(name);
                 }
 
                 // 4. Jinja condition references {% if expr %} and {% elif expr %}

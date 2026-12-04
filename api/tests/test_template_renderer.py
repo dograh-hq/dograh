@@ -215,3 +215,74 @@ def test_unmarked_greeting_selects_one_branch():
     assert render_template(greeting, {"first_name": "Deepa"}) == "Hi Deepa."
     assert render_template(greeting, {}) == "Hey there!"
     assert render_template("{{ name | title() }}", {"name": "sam lee"}) == "Sam Lee"
+
+
+def test_jinja_preserves_nested_field_identity_and_clock_literals():
+    value = "{{ crm.customer-name }} / {{ crm.customer__hyphen__name }} / {{ 'current_time_America/New_York' }}. In prose: current_time_America/New_York"
+    assert (
+        render_template(
+            value, {"crm": {"customer-name": "Alice", "customer__hyphen__name": "Bob"}}
+        )
+        == "Alice / Bob / current_time_America/New_York. In prose: current_time_America/New_York"
+    )
+
+
+def test_legacy_punctuation_and_literal_caller_data():
+    from api.services.workflow.jinja_validation import validate_workflow_jinja_templates
+
+    prompt = "Hi {{ name | there! }}"
+    assert (
+        validate_workflow_jinja_templates(
+            {"nodes": [{"id": "1", "data": {"prompt": prompt}}]}
+        )
+        == []
+    )
+    assert render_template(prompt, {}) == "Hi there!"
+    greeting = "{% if name %}Hi {{ name }}{% else %}Welcome{% endif %}"
+    for ctx in [{}, {"name": ""}]:
+        assert render_template(greeting, ctx) == "Welcome"
+    assert (
+        render_template(greeting, {"name": "{{ order_id }}", "order_id": "dummy"})
+        == "Hi {{ order_id }}"
+    )
+
+
+def test_jinja_uses_replay_clock():
+    from datetime import UTC, datetime
+
+    from api.utils.template_renderer import template_clock
+
+    with template_clock(datetime(2000, 1, 1, 12, tzinfo=UTC)):
+        assert (
+            render_template(
+                "{% if true %}{{ current_weekday }} {{ current_time_UTC }}{% endif %}",
+                {},
+            )
+            == "Saturday 2000-01-01 12:00:00 UTC"
+        )
+
+
+def test_jinja_source_limit_is_enforced_before_render_or_save():
+    from api.utils.jinja_engine import MAX_TEMPLATE_CHARS, validate_jinja_syntax
+
+    prompt = "{% if true %}" + "a" * MAX_TEMPLATE_CHARS + "{% endif %}"
+    assert not validate_jinja_syntax(prompt)[0]
+    assert render_template(prompt, {}) == ""
+
+
+def test_jinja_worker_timeout_fails_closed(monkeypatch):
+    import subprocess
+
+    from api.utils import jinja_worker
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("renderer", kwargs["timeout"])
+
+    monkeypatch.setattr(jinja_worker.subprocess, "run", timeout)
+    assert render_template("{% if name %}hello{% endif %}", {"name": "Sam"}) == ""
+
+
+def test_each_render_uses_only_its_call_context():
+    prompt = "{% if account %}{{ account }}{% else %}none{% endif %}"
+    assert render_template(prompt, {"account": "sample-A"}) == "sample-A"
+    assert render_template(prompt, {}) == "none"

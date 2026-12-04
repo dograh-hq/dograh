@@ -236,3 +236,11 @@ it('keeps editing tabs disabled while the builder owns the update', () => {
     }
     expect(onViewChange).not.toHaveBeenCalled();
 });
+
+it("tracks hyphenated field names and the root of numeric subtraction", () => {
+    const node = { ...nodes[0], data: {
+        greeting: "{{ customer-name }}",
+        prompt: "{% if vip %}{{ plan-name }} {{ total-1*2 }}{% endif %}",
+    } } as FlowNode;
+    expect(referencedVariables([node])).toEqual(["customer-name", "plan-name", "total", "vip"]);
+});

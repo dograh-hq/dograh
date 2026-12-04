@@ -55,10 +55,32 @@ export function parsePromptToPreviewBlocks(text: string): PreviewBlock[] {
     if (!text) return [];
     // A statement can share a line with its body, other tags, or trailing prose.
     // Keep quoted delimiters inside their tag and retain ordinary Markdown lines.
-    const statement = /(\{%(?:[^'"%]|%(?!\})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*%\})/g;
-    const lines = text.split("\n").flatMap((line) =>
-        line.includes("{%") ? line.split(statement).filter((part) => part.trim()) : [line]
-    );
+    const tags = /\{#[\s\S]*?#\}|\{\{(?:[^'"}]|}(?!})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*\}\}|\{%(?:[^'"%]|%(?!\})|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*%\}/g;
+    const lines: string[] = [];
+    let pending = "";
+    let start = 0;
+    function appendProse(prose: string) {
+        const pieces = prose.split("\n");
+        pending += pieces[0];
+        for (const piece of pieces.slice(1)) {
+            lines.push(pending);
+            pending = piece;
+        }
+    }
+    for (const match of text.matchAll(tags)) {
+        appendProse(text.slice(start, match.index));
+        start = match.index! + match[0].length;
+        if (!match[0].startsWith("{%")) {
+            pending += match[0];
+            continue;
+        }
+        if (pending.trim()) lines.push(pending);
+        pending = "";
+        lines.push(match[0]);
+        if (text[start] === "\n") start++;
+    }
+    appendProse(text.slice(start));
+    if (pending) lines.push(pending);
     const blocks: PreviewBlock[] = [];
     let currentMarkdown: string[] = [];
     let i = 0;

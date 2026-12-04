@@ -585,7 +585,9 @@ def test_blocks_string_modulo_formatting_while_preserving_numeric_modulo():
     # Runtime sandbox blocks string '%' formatting (both constant and dynamic left operands)
     assert render_jinja_string("{{ '%1000000000s' % 'x' }}", {}) == ""
     with pytest.raises(SecurityError):
-        render_jinja_string("{{ (fmt | string) % 'x' }}", {"fmt": "%1000000000s"}, raise_on_error=True)
+        render_jinja_string(
+            "{{ (fmt | string) % 'x' }}", {"fmt": "%1000000000s"}, raise_on_error=True
+        )
 
     # Numeric modulo and Jinja {% ... %} tags continue to work normally
     assert validate_jinja_syntax("{% if idx % 2 == 0 %}even{% endif %}") == (True, None)
@@ -622,7 +624,17 @@ def test_filter_allowlist_blocks_amplifying_filters_and_allows_safe_filters():
             render_jinja_string(tpl, {}, raise_on_error=True)
 
     env = get_jinja_env()
-    for name in ("format", "center", "indent", "batch", "slice", "wordwrap", "pprint", "xmlattr", "urlize"):
+    for name in (
+        "format",
+        "center",
+        "indent",
+        "batch",
+        "slice",
+        "wordwrap",
+        "pprint",
+        "xmlattr",
+        "urlize",
+    ):
         assert name not in env.filters
 
     # Safe allowlisted filters (including d alias) continue to work
@@ -705,14 +717,12 @@ def test_literal_hyphen_marker_does_not_collide_at_render_time(caplog):
         == "Bob / Alice / Sentinel"
     )
     assert render_jinja_string("{{ crm.customer__hyphen__name }}", ctx) == "NestedBob"
-    assert (
-        extract_template_variables("{# dograh:jinja #}{{ customer__hyphen__name }}")
-        == {"customer__hyphen__name"}
-    )
-    assert (
-        extract_template_variables("{# dograh:jinja #}{{ customer-name }}")
-        == {"customer-name"}
-    )
+    assert extract_template_variables(
+        "{# dograh:jinja #}{{ customer__hyphen__name }}"
+    ) == {"customer__hyphen__name"}
+    assert extract_template_variables("{# dograh:jinja #}{{ customer-name }}") == {
+        "customer-name"
+    }
 
     # Missing hyphenated variable logs original name (not internal alias) and supports default()
     assert render_jinja_string("{{ missing-field | default('there') }}", {}) == "there"
@@ -723,5 +733,7 @@ def test_literal_hyphen_marker_does_not_collide_at_render_time(caplog):
 
     # Internal _alias_map / _default_tz must not leak into template rendering or initial_context JSON
     assert render_jinja_string("{{ _alias_map }}|{{ _default_tz }}", ctx) == "|"
-    rendered_ic = render_jinja_string("{{ initial_context | tojson }}", {"customer-name": "Alice"})
+    rendered_ic = render_jinja_string(
+        "{{ initial_context | tojson }}", {"customer-name": "Alice"}
+    )
     assert "_alias_map" not in rendered_ic

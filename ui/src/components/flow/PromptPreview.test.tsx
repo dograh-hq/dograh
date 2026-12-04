@@ -4,6 +4,11 @@ import { describe, expect, it } from "vitest";
 import { parsePromptToPreviewBlocks, PromptPreview } from "./PromptPreview";
 
 describe("parsePromptToPreviewBlocks", () => {
+    it("keeps quoted statements and Jinja comments out of the branch diagram", () => {
+        const text = '{{ "{% if vip %}Priority{% else %}Standard{% endif %}" }} {# {% if vip %} #}';
+        expect(parsePromptToPreviewBlocks(text)).toEqual([{ type: "markdown", content: text }]);
+    });
+
     it("returns empty array for empty input", () => {
         expect(parsePromptToPreviewBlocks("")).toEqual([]);
     });

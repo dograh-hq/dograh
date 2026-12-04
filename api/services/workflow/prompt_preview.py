@@ -148,6 +148,7 @@ async def build_prompt_preview(
     extraction_sources = {
         v.name for node in graph.nodes.values() for v in node.extraction_variables or []
     }
+    missing_by_placeholder: dict[str, bool] = {}
     nodes = []
     try:
         for node in graph.nodes.values():
@@ -169,18 +170,22 @@ async def build_prompt_preview(
                     (graph.nodes[graph.global_node_id].prompt or "") + "\n" + template
                 )
             refs = list(re.finditer(TEMPLATE_VAR_PATTERN, template))
-            unresolved = sorted(
-                {
-                    match.group(1).strip()
-                    for match in refs
-                    if not match.group(2)
-                    and not is_builtin_variable(match.group(1).strip())
-                    and match.group(1).strip().split(".")[-1] not in extraction_sources
-                    and not await asyncio.to_thread(
-                        render_template, match.group(0), context
+            unresolved = set()
+            for match in refs:
+                name = match.group(1).strip()
+                if (
+                    match.group(2)
+                    or is_builtin_variable(name)
+                    or name.split(".")[-1] in extraction_sources
+                ):
+                    continue
+                placeholder = match.group(0)
+                if placeholder not in missing_by_placeholder:
+                    missing_by_placeholder[placeholder] = not await asyncio.to_thread(
+                        render_template, placeholder, context
                     )
-                }
-            )
+                if missing_by_placeholder[placeholder]:
+                    unresolved.add(name)
             nodes.append(
                 NodePromptPreview(
                     node_id=node.id,
@@ -188,7 +193,7 @@ async def build_prompt_preview(
                     system_prompt=prompt.text,
                     tools=tools,
                     variables=list(dict.fromkeys(match.group(0) for match in refs)),
-                    unresolved_variables=unresolved,
+                    unresolved_variables=sorted(unresolved),
                     static_tokens_estimate=token_estimate(
                         prompt.text + json.dumps(tools)
                     )

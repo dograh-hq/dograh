@@ -206,6 +206,7 @@ async def test_preview_renders_unresolved_jinja_references_off_loop(monkeypatch)
 
     workflow = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
     workflow["nodes"][0]["data"]["prompt"] = "Hello {{ items[0] }}"
+    workflow["nodes"][1]["data"]["prompt"] = "Bye {{ items[0] }} {{ items[0] }}"
     definition = SimpleNamespace(
         workflow_json=workflow,
         workflow_id=12,
@@ -235,4 +236,6 @@ async def test_preview_renders_unresolved_jinja_references_off_loop(monkeypatch)
     )
     assert result.nodes[0].system_prompt == "Hello Ada"
     assert result.nodes[0].unresolved_variables == []
-    assert seen and loop_thread not in seen
+    assert result.nodes[1].system_prompt == "Bye Ada Ada"
+    assert result.nodes[1].unresolved_variables == []
+    assert len(seen) == 1 and loop_thread not in seen

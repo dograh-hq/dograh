@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from loguru import logger
@@ -766,6 +767,8 @@ class CustomToolManager:
                                 {
                                     **external_result,
                                     "action": "transfer_failed",
+                                    "provider": getattr(provider, "PROVIDER_NAME", None),
+                                    "destination": destination,
                                 },
                                 function_call_params,
                                 properties,
@@ -877,6 +880,16 @@ class CustomToolManager:
                         "message": f"Transfer provider failed: {e}",
                         "action": "transfer_failed",
                         "reason": "provider_error",
+                        "provider": getattr(provider, "PROVIDER_NAME", None),
+                        "destination": destination,
+                        "original_call_sid": original_call_sid,
+                        "transfer_id": transfer_id,
+                        "initiated_at": transfer_context.initiated_at,
+                        # Present when the provider raised a structured error
+                        # (e.g. a synchronous Twilio API rejection).
+                        "telephony_error_code": getattr(
+                            e, "telephony_error_code", None
+                        ),
                     }
                     await self._handle_transfer_result(
                         provider_error_result, function_call_params, properties
@@ -968,6 +981,19 @@ class CustomToolManager:
                 # Handle result (after cleanup)
                 if transfer_event:
                     final_result = transfer_event.to_result_dict()
+                    # The completion event does not carry the dialed destination,
+                    # provider, or initiation time; source them from the handler's
+                    # scope / TransferContext so transfer_result is complete.
+                    final_result.update(
+                        {
+                            "provider": getattr(provider, "PROVIDER_NAME", None),
+                            "destination": destination,
+                            "transfer_call_sid": final_result.get("transfer_call_sid")
+                            or call_sid,
+                            "transfer_id": transfer_id,
+                            "initiated_at": transfer_context.initiated_at,
+                        }
+                    )
                     await self._handle_transfer_result(
                         final_result,
                         function_call_params,
@@ -983,6 +1009,12 @@ class CustomToolManager:
                         "message": "I'm sorry, but the call is taking longer than expected to connect. The person might not be available right now. Please try calling back later.",
                         "action": "transfer_failed",
                         "reason": "timeout",
+                        "provider": getattr(provider, "PROVIDER_NAME", None),
+                        "destination": destination,
+                        "transfer_call_sid": call_sid,
+                        "original_call_sid": original_call_sid,
+                        "transfer_id": transfer_id,
+                        "initiated_at": transfer_context.initiated_at,
                     }
                     await self._handle_transfer_result(
                         timeout_result, function_call_params, properties
@@ -1029,6 +1061,44 @@ class CustomToolManager:
         status = result.get("status", "")
 
         logger.info(f"Handling transfer result: action={action}, status={status}")
+
+        # Persist a single, final transfer_result onto gathered_context so the
+        # transfer outcome is visible in call details and forwardable via
+        # webhook. Every exit path (success, failure, timeout, provider error,
+        # validation) funnels through here, so one write covers them all and
+        # all providers. Fields a completion event cannot carry (e.g. the SID
+        # on a timeout) are sourced upstream from the TransferContext; whatever
+        # is still unknown stays null rather than being guessed.
+        def _iso_ts(value):
+            if value is None:
+                return None
+            if isinstance(value, (int, float)):
+                return datetime.fromtimestamp(value, timezone.utc).isoformat()
+            return str(value)
+
+        transfer_record = {
+            "attempted": True,
+            "status": "success" if action == "destination_answered" else "failed",
+            "reason": None
+            if action == "destination_answered"
+            else (result.get("reason") or "unknown"),
+            "provider": result.get("provider"),
+            "destination": result.get("destination"),
+            "transfer_call_sid": result.get("transfer_call_sid"),
+            "original_call_sid": result.get("original_call_sid"),
+            "transfer_id": result.get("transfer_id"),
+            # Reserved for Part 2 (telephony error / SIP codes); null until then.
+            "telephony_error_code": result.get("telephony_error_code"),
+            "telephony_sip_code": result.get("telephony_sip_code"),
+            "initiated_at": _iso_ts(result.get("initiated_at")),
+            # When we concluded the attempt (event received or timeout) -- NOT
+            # when the underlying call ended, which we cannot observe.
+            "resolved_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            self._engine.record_context({"transfer_result": transfer_record})
+        except Exception as record_error:
+            logger.warning(f"Failed to record transfer_result: {record_error}")
 
         if action == "destination_answered":
             # Transfer destination answered - proceeding with bridge swap/conference join

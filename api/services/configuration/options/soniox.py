@@ -86,7 +86,7 @@ def soniox_host(service: str, region: str | None) -> str:
     return f"{service}{suffix}.soniox.com"
 
 
-SONIOX_TTS_MODELS = ("tts-rt-v2", "tts-rt-v1")
+SONIOX_TTS_MODELS = ("tts-rt-v2",)
 
 # Every Soniox voice speaks every supported language. A selection of the shared
 # voices returned by GET /v1/tts-models; any other voice id or cloned-voice UUID

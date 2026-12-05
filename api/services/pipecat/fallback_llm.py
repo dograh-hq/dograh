@@ -16,6 +16,12 @@ from typing import Any
 
 from loguru import logger
 
+from api.errors.failure import (
+    classify_exception,
+    classify_message,
+    failure_metadata_for_processor,
+    redact_failure_message,
+)
 from api.schemas.llm_fallback import FallbackCondition
 from pipecat.frames.frames import (
     AssistantImageRawFrame,
@@ -80,6 +86,35 @@ class _Race:
 
 _attempt: ContextVar[_Attempt | None] = ContextVar("fallback_attempt", default=None)
 _input_id: ContextVar[int | None] = ContextVar("fallback_input_id", default=None)
+_FAILURE_REASON_CHARS = 300
+
+
+def _describe_failure(error: ErrorFrame | BaseException, service: LLMService) -> str:
+    """Name why an attempt failed: its failure code and the redacted reason.
+
+    When another attempt wins, the failed attempt's error never leaves this
+    processor, so the race summary is the only record of it.
+    """
+    try:
+        metadata = failure_metadata_for_processor(service)
+        owner = {
+            "source": metadata.source,
+            "provider": metadata.provider,
+            "error_owner": metadata.error_owner,
+        }
+        exception = error.exception if isinstance(error, ErrorFrame) else error
+        failure = (
+            classify_exception(exception, **owner)
+            if exception is not None
+            else classify_message(error.error, **owner)
+        )
+        code, reason = failure.code, failure.internal_message
+    except Exception:  # noqa: BLE001 - diagnostics must never break arbitration
+        code = "unclassified"
+        reason = redact_failure_message(getattr(error, "error", error))
+    if len(reason) > _FAILURE_REASON_CHARS:
+        reason = reason[:_FAILURE_REASON_CHARS] + "…"
+    return f"{code}: {reason}"
 
 
 class FallbackLLMProcessor(LLMService):
@@ -90,6 +125,12 @@ class FallbackLLMProcessor(LLMService):
     winner synchronously. The composite owns speculation so buffered child text
     can still win without exposing it before the user's turn is confirmed.
     """
+
+    def configure_inference(self, **kwargs) -> None:
+        for service in self._services:
+            configure = getattr(service, "configure_inference", None)
+            if configure:
+                configure(**kwargs)
 
     def configure_prompt_cache(self, **kwargs) -> None:
         for service in self._services:
@@ -127,7 +168,9 @@ class FallbackLLMProcessor(LLMService):
                 self._fallback_after_secs = route.condition.after_ms / 1000
         if not all(service._enable_direct_mode for service in services):
             raise ValueError("Fallback children must use enable_direct_mode=True")
-        super().__init__(settings=primary._settings)
+        # Extensions belong to the child that executes inference. The router
+        # needs its own settings and extension lifecycle.
+        super().__init__(settings=replace(primary._settings, extensions=[]))
         self.primary = primary
         self._services = services
         self._first_output_timeout_secs = first_output_timeout_secs
@@ -204,6 +247,7 @@ class FallbackLLMProcessor(LLMService):
             if index:
                 self._fallback_metrics["started"] += 1
 
+        winner = None
         launch(0)
         try:
             while True:
@@ -218,6 +262,7 @@ class FallbackLLMProcessor(LLMService):
                         else:
                             if index:
                                 self._fallback_metrics["won"] += 1
+                            winner = index
                             return result
                 error_index = self._routes.get("error")
                 if errors and error_index is not None and error_index not in tasks:
@@ -255,6 +300,23 @@ class FallbackLLMProcessor(LLMService):
                     await asyncio.shield(cleanup)
                 except asyncio.CancelledError:
                     cancelled = True
+            if len(tasks) > 1:
+                # Read each attempt's final state after cleanup: the race returns
+                # on the first success, before it scans attempts that failed in
+                # the same tick.
+                attempts = []
+                for index, task in tasks.items():
+                    error = None if task.cancelled() else task.exception()
+                    attempts.append({"index": index, "failed": error is not None})
+                    if error is not None:
+                        attempts[-1]["error"] = _describe_failure(
+                            error, self._services[index]
+                        )
+                logger.info(
+                    "LLM fallback (inference): winner={}, attempts={}",
+                    winner,
+                    attempts,
+                )
             if cancelled:
                 raise asyncio.CancelledError
 
@@ -548,6 +610,15 @@ class FallbackLLMProcessor(LLMService):
                             "first_output": a.first_output,
                             "failed": a.error is not None and not a.cancelled,
                             "cancelled": a.cancelled,
+                            **(
+                                {
+                                    "error": _describe_failure(
+                                        a.error, self._services[a.index]
+                                    )
+                                }
+                                if a.error is not None and not a.cancelled
+                                else {}
+                            ),
                         }
                         for a in race.attempts
                     ],

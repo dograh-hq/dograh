@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Localize this git worktree's env files. Runs automatically as a VS Code
-# "folderOpen" task (see .vscode/tasks.json), so it executes every time you open
-# the worktree. Three jobs, all idempotent:
+# SUPERSEDED by `uv run scripts/dev.py setup`, which .vscode/tasks.json now runs
+# on folder open and which assigns ports, database, Redis index and bucket per
+# worktree. Kept only for automation that still calls it; remove once nothing
+# does. Do not run both on the same checkout: they assign ports differently.
+#
+# Localize this git worktree's env files. It used to run as a VS Code
+# "folderOpen" task on every folder open; it now runs only when something calls
+# it directly. Three jobs, all idempotent:
 #
 #   1. Repoint absolute paths that still point at the main checkout.
 #   2. Assign a unique backend port (UVICORN_PORT).
@@ -86,7 +91,7 @@ value_of() {
 # True when port $1 has a listener that does NOT belong to this worktree.
 #
 # Listeners rooted in this worktree are deliberately treated as "not taken":
-# this task re-runs on every folder open, and a running uvicorn/next would
+# this script is meant to be re-run at any time, and a running uvicorn/next would
 # otherwise look like an occupied port and get reassigned out from under itself
 # -- leaving the derived CORS/BACKEND_URL entries pointing somewhere the server
 # never moved to. Anything else (another project, Docker, MinIO) does count.

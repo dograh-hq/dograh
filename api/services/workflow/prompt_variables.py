@@ -12,6 +12,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.utils.jinja_engine import uses_jinja
 from api.utils.template_renderer import (
     TEMPLATE_VAR_PATTERN,
     _extract_timezone_from_template,
@@ -19,7 +20,7 @@ from api.utils.template_renderer import (
 )
 
 if TYPE_CHECKING:
-    from api.services.workflow.workflow_graph import WorkflowGraph
+    from api.services.workflow.workflow_graph import Node, WorkflowGraph
 
 
 DEFAULT_CALL_CONTEXT_NOTE = """## CALL VARIABLES
@@ -54,18 +55,31 @@ def call_context_note(config: PromptVariablesConfiguration) -> str:
     )
 
 
-def prompt_templates(workflow: WorkflowGraph) -> list[tuple[str, str]]:
-    """Conversation prompts only, including a global prompt when it is used."""
-    global_id = workflow.global_node_id
-    global_used = any(
-        node.add_global_prompt
-        for node in workflow.nodes.values()
-        if node.id != global_id
+def node_has_jinja_prompt(node: Node, workflow: WorkflowGraph) -> bool:
+    """Whether the composed instruction depends on sandbox rendering for this call."""
+    if uses_jinja(node.prompt or ""):
+        return True
+    return bool(
+        workflow.global_node_id
+        and node.add_global_prompt
+        and uses_jinja(workflow.nodes[workflow.global_node_id].prompt or "")
     )
+
+
+def prompt_templates(workflow: WorkflowGraph) -> list[tuple[str, str]]:
+    """Templates whose placeholders are supplied through a call-context message."""
+    global_id = workflow.global_node_id
+    static_ids = {
+        node.id
+        for node in workflow.nodes.values()
+        if node.id != global_id and not node_has_jinja_prompt(node, workflow)
+    }
+    if global_id and any(workflow.nodes[key].add_global_prompt for key in static_ids):
+        static_ids.add(global_id)
     return [
         (node.id, node.prompt)
         for node in workflow.nodes.values()
-        if node.prompt and (node.id != global_id or global_used)
+        if node.id in static_ids and node.prompt
     ]
 
 

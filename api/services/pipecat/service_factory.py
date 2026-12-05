@@ -18,8 +18,10 @@ from api.errors.failure import (
 )
 from api.services.configuration.options import (
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_DEFAULT_ENDPOINTING_MS,
     DEEPGRAM_FLUX_MODELS,
     GOOGLE_VERTEX_DEFAULT_LOCATION,
+    GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
 )
 from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
@@ -41,9 +43,11 @@ from api.services.pipecat.google_credentials import (
     get_google_credentials,
     prepare_google_credentials,
 )
+from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
+from api.services.pipecat.tts_cache.runtime import get_speech_cache
 from api.utils.url_security import validate_user_configured_service_url
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessorSetup
@@ -116,7 +120,13 @@ from pipecat.services.openai.stt import (
     OpenAISTTService,
     OpenAISTTSettings,
 )
-from pipecat.services.openai.tts import OpenAITTSService, OpenAITTSSettings
+from pipecat.services.openai.tts import (
+    VALID_VOICES as OPENAI_TTS_VALID_VOICES,
+)
+from pipecat.services.openai.tts import (
+    OpenAITTSService,
+    OpenAITTSSettings,
+)
 from pipecat.services.openrouter.llm import (
     OpenRouterLLMService as BaseOpenRouterLLMService,
 )
@@ -454,7 +464,12 @@ def _deepgram_websocket_url(base_url: str, path: str = "") -> str:
     )
 
 
-def _google_vertex_location(location: str | None, service: str) -> str:
+def _google_vertex_location(
+    location: str | None,
+    service: str,
+    *,
+    default_location: str = GOOGLE_VERTEX_DEFAULT_LOCATION,
+) -> str:
     """Resolve the Vertex location a service will connect to.
 
     Vertex derives its endpoint from the location, and only the regional and
@@ -470,15 +485,14 @@ def _google_vertex_location(location: str | None, service: str) -> str:
         # service being created - one decision, one line.
         return resolved
 
-    # Unset is the one case where nobody picked the endpoint, and the default
-    # carries no residency commitment, so it gets a line of its own rather than
-    # riding along with the successful cases.
+    # No endpoint was chosen, so make the fallback and its residency impact
+    # visible rather than silently choosing where to process requests.
     logger.warning(
         f"Google Vertex {service}: no location configured, falling back to "
-        f"{GOOGLE_VERTEX_DEFAULT_LOCATION!r}, which carries no data residency "
-        f"guarantee"
+        f"{default_location!r}. Set location explicitly to match your data residency "
+        "requirements."
     )
-    return GOOGLE_VERTEX_DEFAULT_LOCATION
+    return default_location
 
 
 def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str, Any]:
@@ -563,7 +577,9 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
             return {"language": Language.EN}
     if provider == ServiceProviders.ELEVENLABS:
         return {"language": _resolve_elevenlabs_stt_language(language)}
-    return {}  # OpenAI currently exposes no per-agent settings besides model.
+    if provider == ServiceProviders.OPENAI:
+        return {"language": language or "en"}
+    return {}
 
 
 def get_stt_settings_update(
@@ -653,9 +669,11 @@ def create_stt_service(
         if user_config.stt.model in DEEPGRAM_FLUX_MODELS:
             settings_kwargs = {
                 "model": user_config.stt.model,
-                "eot_timeout_ms": 3000,
-                "eot_threshold": 0.7,
-                "eager_eot_threshold": 0.5,
+                "eot_timeout_ms": getattr(user_config.stt, "eot_timeout_ms", 3000),
+                "eot_threshold": getattr(user_config.stt, "eot_threshold", 0.7),
+                "eager_eot_threshold": getattr(
+                    user_config.stt, "eager_eot_threshold", 0.5
+                ),
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }
@@ -678,7 +696,10 @@ def create_stt_service(
             settings=DeepgramSTTSettings(
                 **configurable_settings,
                 profanity_filter=False,
-                endpointing=100,
+                # Turn detection is fixed for the call, like keyterms, so it is
+                # not part of the live settings delta.
+                endpointing=getattr(user_config.stt, "endpointing_ms", None)
+                or DEEPGRAM_DEFAULT_ENDPOINTING_MS,
                 model=user_config.stt.model,
                 keyterm=keyterms or [],
             ),
@@ -693,7 +714,10 @@ def create_stt_service(
             kwargs["base_url"] = base_url
         return OpenAISTTService(
             api_key=user_config.stt.api_key,
-            settings=OpenAISTTSettings(model=user_config.stt.model),
+            settings=OpenAISTTSettings(
+                model=user_config.stt.model,
+                **configurable_settings,
+            ),
             should_interrupt=False,  # Let UserAggregator own interruption confirmation.
             **kwargs,
         )
@@ -903,8 +927,8 @@ def create_tts_service(
         audio_config: Pipeline and transport audio configuration.
         correlation_id: Managed model services correlation ID.
         organization_id: Trusted tenant scope for TTS caching.
-        tts_cache_enabled: Whether the workflow enables the speech cache. No provider
-            uses it at present; MiniMax logs a warning when it is set.
+        tts_cache_enabled: Whether the workflow enables the speech cache. Supported
+            for MiniMax.
     """
     # Synthesis carries the same residency question as transcription - the text
     # sent for speaking is drawn from the conversation - so the endpoint is
@@ -951,10 +975,17 @@ def create_tts_service(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
+        voice = getattr(user_config.tts, "voice", None) or "alloy"
+        if voice not in OPENAI_TTS_VALID_VOICES:
+            # Pipecat rejects any other name, which would leave the call silent.
+            logger.warning(
+                f"OpenAI TTS voice {voice!r} is not supported, using 'alloy'"
+            )
+            voice = "alloy"
         return OpenAITTSService(
             api_key=user_config.tts.api_key,
             sample_rate=OPENAI_SAMPLE_RATE,
-            settings=OpenAITTSSettings(model=user_config.tts.model),
+            settings=OpenAITTSSettings(model=user_config.tts.model, voice=voice),
             skip_text_types=["recording_router", "recording"],
             silence_time_s=1.0,
             **kwargs,
@@ -1190,27 +1221,33 @@ def create_tts_service(
             base_url = f"{base_url}/t2a_v2"
         _validate_runtime_service_url(base_url, "base_url")
 
-        if tts_cache_enabled:
-            logger.warning(
-                "MiniMax TTS runs over the WebSocket API and does not use the speech "
-                "cache; every reply is synthesized"
-            )
         # One bidirectional WebSocket session serves the whole call: synthesis stops
         # when the caller interrupts, and word timestamps keep the spoken part of an
         # interrupted reply in the transcript. It is served from the same host as
         # /v1/t2a_v2.
-        return MiniMaxTTSService(
-            api_key=user_config.tts.api_key,
-            url=f"wss://{urlparse(base_url).netloc}/ws/v1/t2a_v2_bidi",
-            settings=MiniMaxTTSSettings(
+        service_kwargs = {
+            "api_key": user_config.tts.api_key,
+            "url": f"wss://{urlparse(base_url).netloc}/ws/v1/t2a_v2_bidi",
+            "settings": MiniMaxTTSSettings(
                 model=user_config.tts.model,
                 voice=voice,
                 speed=speed,
                 volume=getattr(user_config.tts, "volume", 1.0),
+                text_normalization_mode=getattr(
+                    user_config.tts, "text_normalization_mode", None
+                ),
+                pronunciation_dict=getattr(user_config.tts, "pronunciation_dict", None)
+                or None,
             ),
-            skip_text_types=["recording_router", "recording"],
-            silence_time_s=1.0,
-        )
+            "skip_text_types": ["recording_router", "recording"],
+            "silence_time_s": 1.0,
+        }
+        cache = get_speech_cache(organization_id, enabled=tts_cache_enabled)
+        if cache:
+            return MiniMaxCachingWebsocketTTSService(
+                speech_cache=cache, organization_id=organization_id, **service_kwargs
+            )
+        return MiniMaxTTSService(**service_kwargs)
     elif user_config.tts.provider == ServiceProviders.AZURE_SPEECH.value:
         region = getattr(user_config.tts, "region", None) or "eastus"
         voice = getattr(user_config.tts, "voice", None) or "en-US-AriaNeural"
@@ -1631,7 +1668,11 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
     language = getattr(realtime_config, "language", None)
 
     vertex_location = (
-        _google_vertex_location(getattr(realtime_config, "location", None), "Realtime")
+        _google_vertex_location(
+            getattr(realtime_config, "location", None),
+            "Realtime",
+            default_location=GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
+        )
         if provider == ServiceProviders.GOOGLE_VERTEX_REALTIME.value
         else None
     )

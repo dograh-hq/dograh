@@ -45,6 +45,7 @@ from api.services.workflow.prompt_preview import preview_node_functions
 from api.services.workflow.prompt_variables import (
     CallContextMessage,
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
 )
@@ -361,12 +362,18 @@ async def compare_recent_prompts(
             try:
                 node = graph.nodes[item["node_id"]]
                 layout = config.model_copy(update={"mode": mode})
+                render_context = (
+                    call_variable_context(item["initial"], {})
+                    if mode == "call_context"
+                    else item["initial"]
+                )
                 with template_clock(item["clock"]):
-                    prompt = compose_system_prompt_for_node(
+                    prompt = await asyncio.to_thread(
+                        compose_system_prompt_for_node,
                         node=node,
                         workflow=graph,
                         format_prompt=lambda text: render_template(
-                            text, item["initial"]
+                            text, render_context
                         ),
                         has_recordings=has_recordings,
                         prompt_variables=layout,
@@ -375,7 +382,7 @@ async def compare_recent_prompts(
                     if mode == "call_context":
                         values = resolve_call_variables(
                             prompt_templates(graph),
-                            call_variable_context(item["initial"], {}),
+                            render_context,
                             include_weekday=layout.include_weekday,
                         )
                         if values:
@@ -385,7 +392,11 @@ async def compare_recent_prompts(
                     LLMSettings(system_instruction=prompt.text, max_tokens=2048)
                 )
                 tools = ToolsSchema(standard_tools=functions[node.id])
-                if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
+                if (
+                    mode == "call_context"
+                    and not node_has_jinja_prompt(node, graph)
+                    and hasattr(llm, "configure_prompt_cache")
+                ):
                     llm.configure_prompt_cache(
                         organization_id=organization_id,
                         workflow_id=workflow_id,

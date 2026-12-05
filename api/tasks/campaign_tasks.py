@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+import asyncio
 from typing import Dict
 
 from loguru import logger
@@ -19,8 +19,7 @@ async def sync_campaign_source(ctx: Dict, campaign_id: int) -> None:
     - Fetches data via the appropriate sync service
     - Creates queued_run entries with unique source_uuid
     - Updates campaign total_rows
-    - Transitions campaign state to 'running' on success
-    - Enqueues process_campaign_batch tasks
+    - Records successful sync and starts dispatch only if the campaign is running
     """
     logger.info(f"Starting source sync for campaign {campaign_id}")
 
@@ -36,25 +35,15 @@ async def sync_campaign_source(ctx: Dict, campaign_id: int) -> None:
         # Sync source data
         rows_synced = await sync_service.sync_source_data(campaign_id)
 
-        if rows_synced == 0:
-            # No data to process
-            await db_client.update_campaign(
-                campaign_id=campaign_id,
-                state="completed",
-                completed_at=datetime.now(UTC),
-                source_sync_status="completed",
-                source_last_synced_at=datetime.now(UTC),
-            )
-            logger.info(f"Campaign {campaign_id} completed with no data to process")
-            return
-
-        # Update campaign state to running
-        await db_client.update_campaign(
-            campaign_id=campaign_id,
-            state="running",
-            source_sync_status="completed",
-            source_last_synced_at=datetime.now(UTC),
+        campaign_state = await db_client.finish_campaign_source_sync(
+            campaign_id, campaign.organization_id, rows_synced
         )
+        if campaign_state != "running":
+            logger.info(
+                f"Campaign {campaign_id} source sync completed with "
+                f"{rows_synced} rows and state {campaign_state}"
+            )
+            return
 
         # Publish sync completed event - orchestrator will schedule first batch
         publisher = await get_campaign_event_publisher()
@@ -89,6 +78,25 @@ async def sync_campaign_source(ctx: Dict, campaign_id: int) -> None:
         raise
 
 
+async def _report_interrupted_batch(
+    campaign_id: int, batch_size: int, failed_count: int
+) -> None:
+    try:
+        publisher = await get_campaign_event_publisher()
+        await publisher.publish_batch_completed(
+            campaign_id=campaign_id,
+            processed_count=0,
+            failed_count=failed_count,
+            batch_size=batch_size,
+            metadata={"interrupted": True},
+        )
+    except Exception as publish_error:
+        logger.error(
+            f"Campaign {campaign_id}: could not report the cancelled batch: "
+            f"{publish_error}"
+        )
+
+
 async def process_campaign_batch(
     ctx: Dict, campaign_id: int, batch_size: int = 20
 ) -> None:
@@ -109,23 +117,36 @@ async def process_campaign_batch(
 
     failed_count = 0
     try:
-        # Process the batch
-        processed_count = await campaign_call_dispatcher.process_batch(
-            campaign_id=campaign_id, batch_size=batch_size
-        )
+        try:
+            result = await campaign_call_dispatcher.process_batch_result(
+                campaign_id=campaign_id, batch_size=batch_size
+            )
+            publisher = await get_campaign_event_publisher()
+        except asyncio.CancelledError:
+            # The job was cancelled (deadline or worker shutdown) before it
+            # could report the batch. Still report it so the orchestrator
+            # schedules the next one now instead of waiting for its stuck-batch
+            # check. Not once the publish below has started: that event may
+            # already have reached Redis, and must not be sent twice.
+            logger.warning(f"Campaign {campaign_id} batch cancelled before finishing")
+            await _report_interrupted_batch(campaign_id, batch_size, failed_count)
+            raise
 
         # Publish batch completed event - orchestrator will handle next batch scheduling
-        publisher = await get_campaign_event_publisher()
         await publisher.publish_batch_completed(
             campaign_id=campaign_id,
-            processed_count=processed_count,
+            processed_count=result.processed,
             failed_count=failed_count,
             batch_size=batch_size,
+            metadata=(
+                {"waiting_for_capacity": True} if result.waiting_for_capacity else None
+            ),
         )
 
         logger.info(
-            f"Campaign {campaign_id} batch completed: processed={processed_count}, "
-            f"failed={failed_count}"
+            f"Campaign {campaign_id} batch completed: processed={result.processed}, "
+            f"failed={failed_count}, "
+            f"waiting_for_capacity={result.waiting_for_capacity}"
         )
 
     except Exception as e:

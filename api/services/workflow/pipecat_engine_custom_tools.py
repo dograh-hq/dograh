@@ -504,7 +504,9 @@ class CustomToolManager:
             message = first_start_message(tool.definition)
             announcement = message.text if message and message.type == "text" else None
             announcement = (
-                engine._format_prompt(str(announcement)) if announcement else None
+                await asyncio.to_thread(engine._format_prompt, str(announcement))
+                if announcement
+                else None
             )
 
             greeting_mode = config.get("greeting_mode", "start_greeting")
@@ -523,7 +525,9 @@ class CustomToolManager:
                 greeting_mode=greeting_mode,
                 # Formatted like the announcement so template variables apply.
                 introduction=(
-                    engine._format_prompt(str(introduction)) if introduction else None
+                    await asyncio.to_thread(engine._format_prompt, str(introduction))
+                    if introduction
+                    else None
                 ),
             )
 

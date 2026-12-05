@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import CAMPAIGN_PROCESSING_CLAIM_TIMEOUT_SECONDS
@@ -101,6 +101,116 @@ async def campaign_data(sessions):
             delete(OrganizationModel).where(OrganizationModel.id == org.id)
         )
         await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pause_during_sync", "has_contacts", "expected_state"),
+    [
+        pytest.param(False, False, "completed", id="empty"),
+        pytest.param(False, True, "running", id="contacts"),
+        pytest.param(True, False, "paused", id="paused-empty"),
+        pytest.param(True, True, "paused", id="paused-contacts"),
+    ],
+)
+async def test_source_sync_preserves_campaign_pause(
+    campaign_data,
+    sessions,
+    monkeypatch,
+    pause_during_sync,
+    has_contacts,
+    expected_state,
+):
+    from api.services.campaign.runner import campaign_runner_service
+    from api.tasks import campaign_tasks
+
+    campaign = campaign_data.campaign
+    rows_synced = len(campaign_data.rows) if has_contacts else 0
+    if not has_contacts:
+        async with sessions() as session:
+            await session.execute(
+                delete(QueuedRunModel).where(QueuedRunModel.campaign_id == campaign.id)
+            )
+            await session.commit()
+    await db_client.update_campaign(
+        campaign_id=campaign.id, state="syncing", source_sync_status="in_progress"
+    )
+
+    async def sync_source(campaign_id):
+        if pause_during_sync:
+            await campaign_runner_service.pause_campaign(campaign_id)
+        return rows_synced
+
+    publisher = SimpleNamespace(publish_sync_completed=AsyncMock())
+    monkeypatch.setattr(
+        campaign_tasks,
+        "get_sync_service",
+        lambda _: SimpleNamespace(sync_source_data=sync_source),
+    )
+    monkeypatch.setattr(
+        campaign_tasks,
+        "get_campaign_event_publisher",
+        AsyncMock(return_value=publisher),
+    )
+
+    await campaign_tasks.sync_campaign_source({}, campaign.id)
+
+    saved = await db_client.get_campaign(campaign.id, campaign.organization_id)
+    assert saved.state == expected_state
+    assert saved.source_sync_status == "completed"
+    assert saved.source_last_synced_at is not None
+    assert (saved.completed_at is not None) == (expected_state == "completed")
+    if expected_state == "running":
+        publisher.publish_sync_completed.assert_awaited_once_with(
+            campaign_id=campaign.id,
+            total_rows=rows_synced,
+            source_type=campaign.source_type,
+            source_id=campaign.source_id,
+        )
+    else:
+        publisher.publish_sync_completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_source_sync_waits_for_an_uncommitted_pause(campaign_data, sessions):
+    campaign = campaign_data.campaign
+    await db_client.update_campaign(
+        campaign_id=campaign.id, state="syncing", source_sync_status="in_progress"
+    )
+
+    async with sessions() as pause_session:
+        await pause_session.execute(
+            update(CampaignModel)
+            .where(CampaignModel.id == campaign.id)
+            .values(state="paused")
+        )
+        pause_pid = await pause_session.scalar(text("SELECT pg_backend_pid()"))
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            completion = tasks.create_task(
+                db_client.finish_campaign_source_sync(
+                    campaign.id, campaign.organization_id, rows_synced=0
+                )
+            )
+            # Wait until PostgreSQL observes contention, regardless of task timing.
+            while not await pause_session.scalar(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+                    "AND :pause_pid = ANY(pg_blocking_pids(pid)))"
+                ),
+                {"pause_pid": pause_pid},
+            ):
+                assert not completion.done()
+                await asyncio.sleep(0.01)
+
+            await pause_session.commit()
+            assert await completion == "paused"
+
+    saved = await db_client.get_campaign(campaign.id, campaign.organization_id)
+    assert saved.state == "paused"
+    assert saved.source_sync_status == "completed"
+    assert saved.source_last_synced_at is not None
+    assert saved.completed_at is None
 
 
 @pytest.fixture

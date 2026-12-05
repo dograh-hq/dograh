@@ -1,13 +1,17 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { DograhAccountState } from "@/context/DograhAccountContext";
+
 import BillingPage from "./page";
 
 const mocks = vi.hoisted(() => ({
     getCredits: vi.fn(), push: vi.fn(), error: vi.fn(),
     params: new URLSearchParams(),
     auth: { isAuthenticated: true, loading: false },
-    config: { deploymentMode: "saas" },
+    config: { deploymentMode: "saas", backendStatus: "reachable" },
+    dograh: { status: "connected" as DograhAccountState, isChecking: false, refresh: vi.fn() },
+    useDograhAccount: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
     useRouter: () => ({ push: mocks.push }), useSearchParams: () => mocks.params,
@@ -22,6 +26,9 @@ vi.mock("@/context/AppConfigContext", () => ({
 }));
 vi.mock("@/context/OrgConfigContext", () => ({
     useOrgConfig: () => ({ orgContext: { organization_id: 42 }, loading: false }),
+}));
+vi.mock("@/context/DograhAccountContext", () => ({
+    useDograhAccount: mocks.useDograhAccount,
 }));
 vi.mock("@/hooks/useOrganizationTimezone", () => ({
     useOrganizationTimezone: () => "America/Los_Angeles",
@@ -39,10 +46,129 @@ beforeEach(() => {
     mocks.params = new URLSearchParams();
     mocks.auth.loading = false;
     mocks.config.deploymentMode = "saas";
+    mocks.config.backendStatus = "reachable";
+    mocks.dograh.status = "connected";
+    mocks.dograh.isChecking = false;
+    mocks.dograh.refresh.mockResolvedValue(undefined);
+    mocks.useDograhAccount.mockReturnValue(mocks.dograh);
     mocks.getCredits.mockResolvedValue(response);
 });
 
+describe("self-hosted billing connection", () => {
+    beforeEach(() => { mocks.config.deploymentMode = "oss"; });
+
+    it.each(["missing", "invalid"] as const)("offers setup instead of a zero balance or checkout when the key is %s", status => {
+        mocks.dograh.status = status;
+        render(<BillingPage />);
+        expect(screen.getByRole("link", { name: status === "invalid" ? "Reconnect Dograh account" : "Connect Dograh account" }).getAttribute("href"))
+            .toBe("/model-configurations");
+        expect(screen.getByRole("link", { name: "Manage provider keys" }).getAttribute("href"))
+            .toBe("/provider-connections");
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        expect(screen.queryByText("Credits remaining")).toBeNull();
+        expect(screen.queryByText("Credit Usage")).toBeNull();
+        expect(mocks.getCredits).not.toHaveBeenCalled();
+    });
+
+    it("waits for the connection check before requesting a balance or offering checkout", async () => {
+        mocks.dograh.status = "loading";
+        const view = render(<BillingPage />);
+        expect(mocks.getCredits).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        mocks.dograh.status = "connected";
+        view.rerender(<BillingPage />);
+        expect(await screen.findByRole("button", { name: "Add Credits" })).toBeDefined();
+    });
+
+    it("rechecks a missing connection on refresh and loads credits once connected", async () => {
+        mocks.dograh.status = "missing";
+        mocks.dograh.refresh.mockImplementationOnce(async () => { mocks.dograh.status = "connected"; });
+        render(<BillingPage />);
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        expect(await screen.findByRole("button", { name: "Add Credits" })).toBeDefined();
+        expect(mocks.dograh.refresh).toHaveBeenCalledOnce();
+        expect(mocks.getCredits).toHaveBeenCalled();
+        expect(screen.queryByRole("link", { name: "Connect Dograh account" })).toBeNull();
+    });
+
+    it("withholds balance requests and checkout while a cached connection is revalidated", async () => {
+        mocks.dograh.isChecking = true;
+        const view = render(<BillingPage />);
+        expect(mocks.getCredits).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        mocks.dograh.isChecking = false;
+        view.rerender(<BillingPage />);
+        await screen.findByRole("button", { name: "Add Credits" });
+
+        mocks.dograh.isChecking = true;
+        view.rerender(<BillingPage />);
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        mocks.dograh.status = "invalid";
+        mocks.dograh.isChecking = false;
+        view.rerender(<BillingPage />);
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        expect(screen.getByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
+    });
+
+    it("discards an in-flight balance when the connection becomes invalid", async () => {
+        let resolveCredits!: (value: typeof response) => void;
+        mocks.getCredits.mockReturnValueOnce(new Promise(resolve => { resolveCredits = resolve; }));
+        const view = render(<BillingPage />);
+        mocks.dograh.status = "invalid";
+        view.rerender(<BillingPage />);
+        expect(mocks.getCredits.mock.calls[0][0].signal.aborted).toBe(true);
+        await act(async () => resolveCredits(response));
+        expect(screen.queryByText("Credits remaining")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        expect(screen.getByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
+    });
+
+    it("keeps balance viewing available but asks to retry verification before checkout when status is unknown", async () => {
+        mocks.dograh.status = "unknown";
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        expect(screen.getByRole("status").textContent).toContain("couldn't verify");
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Connect Dograh account" })).toBeNull();
+    });
+
+    it("offers checkout for a connected account with no remaining credits", async () => {
+        mocks.getCredits.mockResolvedValue({ data: { remaining_credits: 0, total_credits_used: 0, total_quota: 0 } });
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
+    });
+
+    it("shows a failed balance request with a retry instead of zero usage", async () => {
+        mocks.getCredits.mockResolvedValueOnce({ error: { detail: "Unable to load credit balance" } });
+        render(<BillingPage />);
+        expect((await screen.findByRole("alert")).textContent).toBe("Unable to load credit balance");
+        expect(screen.queryByText("Credits remaining")).toBeNull();
+        expect(screen.queryByText("Credit Usage")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        await screen.findByText("Credits remaining");
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("keeps cloud billing independent of self-hosted connection status", async () => {
+        mocks.config.deploymentMode = "saas";
+        mocks.dograh.status = "missing";
+        render(<BillingPage />);
+        await screen.findByText("Credit Ledger");
+        expect(mocks.useDograhAccount).toHaveBeenCalledWith(false);
+        expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
+    });
+});
+
 describe("billing ledger filters", () => {
+    it("does not offer checkout while the backend is unreachable", async () => {
+        mocks.config.deploymentMode = "oss";
+        mocks.config.backendStatus = "unreachable";
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+    });
+
     it("shows each Agent Builder charge with request quantity and small-credit precision", async () => {
         mocks.getCredits.mockResolvedValue({ data: {
             ...response.data,
@@ -148,5 +274,7 @@ describe("billing ledger filters", () => {
         await screen.findByText("Credits remaining");
         expect(mocks.getCredits.mock.calls[0][0].query).toEqual({ page: 1, limit: 50 });
         expect(screen.queryByLabelText("Activity")).toBeNull();
+        expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
+        expect(screen.queryByRole("link", { name: "Invoices" })).toBeNull();
     });
 });

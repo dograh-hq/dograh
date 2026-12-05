@@ -1,5 +1,6 @@
 """Execute integrations (QA analysis, webhooks) after workflow run completion."""
 
+import asyncio
 import random
 from datetime import UTC, datetime
 from typing import Any, Dict, Optional
@@ -487,7 +488,9 @@ async def _enqueue_webhook_delivery(
         logger.warning(f"Webhook '{webhook_name}' has no endpoint URL")
         return
 
-    payload = _build_webhook_payload(webhook_data, render_context)
+    payload = await asyncio.to_thread(
+        _build_webhook_payload, webhook_data, render_context
+    )
 
     # Persist the request definition. Custom headers are stored verbatim; a
     # credential is stored by reference (uuid) and re-resolved at send time.

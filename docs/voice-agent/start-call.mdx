@@ -94,7 +94,7 @@ Documents the agent can reference during this step. Attach via "Manage Documents
 
 **Pre-Call Data Fetch**
 
-Choose whether Dograh makes a POST request before **all**, **inbound**, or **outbound** calls, or leave the fetch **disabled**. Dograh merges the JSON response into the call context as template variables before rendering the greeting and Start-node prompt.
+Choose whether Dograh makes an HTTP request before **all**, **inbound**, or **outbound** calls, or leave the fetch **disabled**. You can pick GET or POST, add custom headers, and edit the JSON request body; the URL, header values, and body accept template variables such as campaign CSV columns. Dograh merges the JSON response into the call context as template variables before rendering the greeting and Start-node prompt. See [Pre-Call Data Fetch](/voice-agent/pre-call-data-fetch).
 
 ## Outgoing edges
 

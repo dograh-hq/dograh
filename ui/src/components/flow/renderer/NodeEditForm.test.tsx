@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { NodeSpec } from "@/client/types.gen";
 
@@ -74,4 +74,16 @@ describe("greeting interruption controls", () => {
         fireEvent.click(screen.getByRole("switch"));
         expect((screen.getByRole("spinbutton") as HTMLInputElement).value).toBe("4");
     });
+});
+
+
+it("enables Jinja for a conditional prompt without adding a marker", () => {
+    const prompt = "{% if vip %}Welcome back!{% endif %}";
+    const save = vi.fn();
+    render(<NodeEditForm spec={{ ...spec, properties: [
+        { name: "prompt", display_name: "Prompt", description: "Node instructions", type: "mention_textarea" },
+    ] }} values={{ prompt }} onChange={save} context={{ tools: [], documents: [], recordings: [] }} />);
+    expect(screen.getByText(/Jinja template active/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: prompt + " Hello" } });
+    expect(save).toHaveBeenLastCalledWith({ prompt: prompt + " Hello" });
 });

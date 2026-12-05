@@ -357,3 +357,28 @@ async def test_engine_updates_values_after_extraction_without_changing_system(
     assert normalize_conversation(engine.context) == [
         {"role": "assistant", "content": "Greeting"}
     ]
+
+
+@pytest.mark.parametrize("global_jinja", [False, True])
+def test_call_context_renders_jinja_in_global_or_node_prompt(global_jinja):
+    conditional = "{% if vip %}Priority{% else %}Standard{% endif %}"
+    node = SimpleNamespace(
+        id="n",
+        add_global_prompt=True,
+        prompt="Hi {{ name }}" if global_jinja else conditional,
+    )
+    global_node = SimpleNamespace(
+        id="g", prompt=conditional if global_jinja else "Hi {{ name }}"
+    )
+    workflow = SimpleNamespace(global_node_id="g", nodes={"g": global_node, "n": node})
+    for vip, expected in [(True, "Priority"), (False, "Standard")]:
+        prompt = compose_system_prompt_for_node(
+            node=node,
+            workflow=workflow,
+            format_prompt=lambda text: render_template(
+                text, {"vip": vip, "name": "Ada"}
+            ),
+            has_recordings=False,
+            prompt_variables=PromptVariablesConfiguration(mode="call_context"),
+        )
+        assert set(prompt.text.split("\n\n")) == {"Hi Ada", expected}

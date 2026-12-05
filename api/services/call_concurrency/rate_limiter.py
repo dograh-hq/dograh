@@ -276,9 +276,21 @@ class RateLimiter:
         Public status reads set ``raise_on_error`` so an unavailable count is
         not reported as zero. The default preserves existing admission logging.
         """
-        redis_client = await self._get_redis()
-        concurrent_key = f"concurrent_calls:{organization_id}"
+        return await self._live_count(
+            f"concurrent_calls:{organization_id}", raise_on_error=raise_on_error
+        )
 
+    async def get_scope_concurrent_count(
+        self, scope_key: str, *, raise_on_error: bool = False
+    ) -> int:
+        """Active calls in a secondary counter such as ``campaign:<id>``,
+        with the same stale-slot expiry as the org counter."""
+        return await self._live_count(
+            f"concurrent_calls:{scope_key}", raise_on_error=raise_on_error
+        )
+
+    async def _live_count(self, concurrent_key: str, *, raise_on_error: bool) -> int:
+        redis_client = await self._get_redis()
         try:
             # Clean up stale entries first
             stale_cutoff = time.time() - self.stale_call_timeout

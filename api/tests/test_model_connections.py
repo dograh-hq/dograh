@@ -876,3 +876,49 @@ async def test_dograh_cannot_be_a_fallback_target(catalog, mode, condition):
             1, api_override={"llm_fallback": policy}
         )
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model, exposes_eot",
+    [
+        ("nova-3-general", False),
+        ("nova-3-medical", False),
+        ("custom-nova-model", False),
+        ("flux-general-en", True),
+        ("flux-general-multi", True),
+    ],
+)
+@pytest.mark.parametrize("custom_settings", [False, True])
+async def test_only_flux_snapshots_include_eot_settings(
+    catalog, model, exposes_eot, custom_settings
+):
+    managed = connection()
+    catalog(managed, default=True)
+    deepgram = catalog(connection(provider="deepgram"))
+    turn_settings = {
+        "eot_threshold": 0.95,
+        "eager_eot_threshold": 0.6,
+        "eot_timeout_ms": 15000,
+    }
+    if not custom_settings:
+        turn_settings = {
+            "eot_threshold": 0.7,
+            "eager_eot_threshold": 0.5,
+            "eot_timeout_ms": 3000,
+        }
+    supplied_settings = turn_settings if custom_settings else {}
+    result = await service.resolve_model_configuration(
+        1,
+        workflow_override={
+            "stt": selection(deepgram, model=model, **supplied_settings)
+        },
+    )
+    settings = result.snapshot["services"]["stt"]["settings"]
+    serialized = result.effective.model_dump(mode="json")["stt"]
+    assert settings["model"] == model
+    for values in (settings, serialized):
+        if exposes_eot:
+            assert {key: values[key] for key in turn_settings} == turn_settings
+        else:
+            assert turn_settings.keys().isdisjoint(values)

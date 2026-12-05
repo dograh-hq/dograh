@@ -6,6 +6,7 @@ that code → JSON and JSON → code round-trip losslessly.
 
 from __future__ import annotations
 
+import re
 import shutil
 from types import NoneType
 from typing import Any, get_args
@@ -516,5 +517,73 @@ async def test_missing_node_executable_is_a_bridge_error(monkeypatch):
         "create_subprocess_exec",
         AsyncMock(side_effect=FileNotFoundError("node")),
     )
-    with pytest.raises(ts_bridge.TsBridgeError, match="could not be started"):
+    with pytest.raises(
+        ts_bridge.TsBridgeError, match="could not be started"
+    ) as failure:
         await ts_bridge.layout_nodes([{"id": "start", "type": "startCall"}], [])
+    assert "not found on the server's PATH" in failure.value.cause
+
+
+async def test_missing_validator_packages_name_the_package_and_the_fix(
+    tmp_path, monkeypatch
+):
+    """A checkout where `npm ci` was never run for the validator."""
+    from api.mcp_server import ts_bridge
+
+    shutil.copytree(ts_bridge._VALIDATOR_ENTRY.parent, tmp_path / "src")
+    monkeypatch.setattr(ts_bridge, "_VALIDATOR_ENTRY", tmp_path / "src" / "index.ts")
+    with pytest.raises(TsBridgeError) as failure:
+        await parse_code("x")
+    assert re.search(r"Cannot find package '[^']+'", failure.value.cause)
+    assert "npm ci" in failure.value.cause
+    # The full detail keeps the path for the log; the cause must not expose it.
+    assert str(tmp_path) in str(failure.value)
+    assert str(tmp_path) not in failure.value.cause
+
+
+# What Node 22.17 prints when asked to run a `.ts` file.
+_OLD_NODE_STDERR = """node:internal/modules/esm/get_format:219
+  throw new ERR_UNKNOWN_FILE_EXTENSION(ext, filepath);
+        ^
+
+TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts" for /app/index.ts
+    at defaultGetFormat (node:internal/modules/esm/get_format:245:36) {
+  code: 'ERR_UNKNOWN_FILE_EXTENSION'
+}
+
+Node.js v22.17.1
+"""
+_OLD_NODE_CAUSE = (
+    'TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts"'
+    " for index.ts (Node.js v22.17.1). Node 22.18 or newer is required."
+)
+
+
+@pytest.mark.parametrize(
+    "returncode, stderr, expected",
+    [
+        (1, _OLD_NODE_STDERR, _OLD_NODE_CAUSE),
+        (-9, "", "Node.js was killed by signal 9."),
+        # No "...Error" line to pick out: whatever Node printed is kept.
+        (
+            9,
+            "node: --bogus is not allowed in NODE_OPTIONS\n",
+            "Node.js exited with code 9: node: --bogus is not allowed in NODE_OPTIONS.",
+        ),
+    ],
+)
+async def test_validator_exit_reports_what_node_said(
+    monkeypatch, returncode, stderr, expected
+):
+    from unittest.mock import AsyncMock
+
+    from api.mcp_server import ts_bridge
+
+    process = AsyncMock(returncode=returncode)
+    process.communicate.return_value = (b"", stderr.encode())
+    monkeypatch.setattr(
+        ts_bridge.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)
+    )
+    with pytest.raises(TsBridgeError) as failure:
+        await parse_code("x")
+    assert failure.value.cause == expected

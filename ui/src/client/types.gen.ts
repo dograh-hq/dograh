@@ -109,6 +109,114 @@ export type AriConfigurationRequest = {
 };
 
 /**
+ * AccountConnectDecision
+ */
+export type AccountConnectDecision = {
+    /**
+     * Status
+     */
+    status: 'approved' | 'denied';
+};
+
+/**
+ * AccountConnectPoll
+ */
+export type AccountConnectPoll = {
+    /**
+     * Status
+     */
+    status: 'pending' | 'connected' | 'denied' | 'expired' | 'collected';
+    /**
+     * Team Name
+     */
+    team_name?: string | null;
+    /**
+     * Key Prefix
+     */
+    key_prefix?: string | null;
+    /**
+     * Made Default
+     */
+    made_default?: boolean;
+};
+
+/**
+ * AccountConnectPollRequest
+ */
+export type AccountConnectPollRequest = {
+    /**
+     * Device Code
+     */
+    device_code: string;
+};
+
+/**
+ * AccountConnectRequest
+ */
+export type AccountConnectRequest = {
+    /**
+     * User Code
+     */
+    user_code: string;
+    /**
+     * Install Name
+     */
+    install_name: string;
+    /**
+     * Install Url
+     */
+    install_url?: string | null;
+    /**
+     * Status
+     */
+    status: 'pending' | 'approved' | 'denied' | 'issued';
+    /**
+     * Expires In
+     */
+    expires_in: number;
+};
+
+/**
+ * AccountConnectStart
+ */
+export type AccountConnectStart = {
+    /**
+     * Device Code
+     */
+    device_code: string;
+    /**
+     * User Code
+     */
+    user_code: string;
+    /**
+     * Verification Uri
+     */
+    verification_uri: string;
+    /**
+     * Verification Uri Complete
+     */
+    verification_uri_complete: string;
+    /**
+     * Expires In
+     */
+    expires_in: number;
+    /**
+     * Interval
+     */
+    interval: number;
+};
+
+/**
+ * AccountConnectStartRequest
+ */
+export type AccountConnectStartRequest = {
+    /**
+     * Install Url
+     */
+    install_url?: string | null;
+};
+
+/**
  * ActiveCallsResponse
  */
 export type ActiveCallsResponse = {
@@ -2117,6 +2225,16 @@ export type DocumentUploadResponseSchema = {
 };
 
 /**
+ * DograhAccountStatus
+ */
+export type DograhAccountStatus = {
+    /**
+     * Status
+     */
+    status: 'connected' | 'missing' | 'invalid';
+};
+
+/**
  * DuplicateTemplateRequest
  */
 export type DuplicateTemplateRequest = {
@@ -2128,6 +2246,87 @@ export type DuplicateTemplateRequest = {
      * Workflow Name
      */
     workflow_name: string;
+};
+
+/**
+ * EmailConnectConfirmRequest
+ */
+export type EmailConnectConfirmRequest = {
+    /**
+     * Device Code
+     */
+    device_code: string;
+    /**
+     * Team Id
+     */
+    team_id: string;
+};
+
+/**
+ * EmailConnectStart
+ */
+export type EmailConnectStart = {
+    /**
+     * Device Code
+     */
+    device_code: string;
+    /**
+     * Expires In
+     */
+    expires_in: number;
+};
+
+/**
+ * EmailConnectStartRequest
+ */
+export type EmailConnectStartRequest = {
+    /**
+     * Install Url
+     */
+    install_url?: string | null;
+    /**
+     * Email
+     */
+    email: string;
+};
+
+/**
+ * EmailConnectTeam
+ */
+export type EmailConnectTeam = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+};
+
+/**
+ * EmailConnectVerifyRequest
+ */
+export type EmailConnectVerifyRequest = {
+    /**
+     * Device Code
+     */
+    device_code: string;
+    /**
+     * Code
+     */
+    code: string;
+};
+
+/**
+ * EmailConnectVerifyResponse
+ */
+export type EmailConnectVerifyResponse = {
+    selected_team: EmailConnectTeam;
+    /**
+     * Teams
+     */
+    teams: Array<EmailConnectTeam>;
 };
 
 /**
@@ -3440,6 +3639,18 @@ export type NodeTypesResponse = {
      * Node Types
      */
     node_types: Array<NodeSpec>;
+    /**
+     * Platform Variables
+     *
+     * Template variables Dograh sets in every run, test calls included (for example `workflow_run_id`), so a workflow never needs a value for them.
+     */
+    platform_variables?: Array<string>;
+    /**
+     * Pre Call Fetch Variables
+     *
+     * Template variables Dograh fills in when rendering the Start-node pre-call fetch request (`pre_call_fetch_*` fields).
+     */
+    pre_call_fetch_variables?: Array<string>;
 };
 
 /**
@@ -7425,6 +7636,14 @@ export type WorkflowResponse = {
      * Workflow Uuid
      */
     workflow_uuid?: string | null;
+    /**
+     * Created Via
+     */
+    created_via?: string | null;
+    /**
+     * Builder Edited
+     */
+    builder_edited?: boolean;
 };
 
 /**
@@ -14398,6 +14617,372 @@ export type ReactivateServiceKeyApiV1UserServiceKeysServiceKeyIdReactivatePutRes
      */
     200: unknown;
 };
+
+export type StartDograhEmailConnectData = {
+    body: EmailConnectStartRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/dograh-account/connect/email/start';
+};
+
+export type StartDograhEmailConnectErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartDograhEmailConnectError = StartDograhEmailConnectErrors[keyof StartDograhEmailConnectErrors];
+
+export type StartDograhEmailConnectResponses = {
+    /**
+     * Successful Response
+     */
+    200: EmailConnectStart;
+};
+
+export type StartDograhEmailConnectResponse = StartDograhEmailConnectResponses[keyof StartDograhEmailConnectResponses];
+
+export type VerifyDograhEmailConnectData = {
+    body: EmailConnectVerifyRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/dograh-account/connect/email/verify';
+};
+
+export type VerifyDograhEmailConnectErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type VerifyDograhEmailConnectError = VerifyDograhEmailConnectErrors[keyof VerifyDograhEmailConnectErrors];
+
+export type VerifyDograhEmailConnectResponses = {
+    /**
+     * Successful Response
+     */
+    200: EmailConnectVerifyResponse;
+};
+
+export type VerifyDograhEmailConnectResponse = VerifyDograhEmailConnectResponses[keyof VerifyDograhEmailConnectResponses];
+
+export type ConfirmDograhEmailConnectData = {
+    body: EmailConnectConfirmRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/dograh-account/connect/email/confirm';
+};
+
+export type ConfirmDograhEmailConnectErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConfirmDograhEmailConnectError = ConfirmDograhEmailConnectErrors[keyof ConfirmDograhEmailConnectErrors];
+
+export type ConfirmDograhEmailConnectResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountConnectPoll;
+};
+
+export type ConfirmDograhEmailConnectResponse = ConfirmDograhEmailConnectResponses[keyof ConfirmDograhEmailConnectResponses];
+
+export type GetDograhAccountStatusData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/dograh-account/connect/status';
+};
+
+export type GetDograhAccountStatusErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetDograhAccountStatusError = GetDograhAccountStatusErrors[keyof GetDograhAccountStatusErrors];
+
+export type GetDograhAccountStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: DograhAccountStatus;
+};
+
+export type GetDograhAccountStatusResponse = GetDograhAccountStatusResponses[keyof GetDograhAccountStatusResponses];
+
+export type StartDograhAccountConnectData = {
+    body: AccountConnectStartRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/dograh-account/connect/start';
+};
+
+export type StartDograhAccountConnectErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartDograhAccountConnectError = StartDograhAccountConnectErrors[keyof StartDograhAccountConnectErrors];
+
+export type StartDograhAccountConnectResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountConnectStart;
+};
+
+export type StartDograhAccountConnectResponse = StartDograhAccountConnectResponses[keyof StartDograhAccountConnectResponses];
+
+export type PollDograhAccountConnectData = {
+    body: AccountConnectPollRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/dograh-account/connect/poll';
+};
+
+export type PollDograhAccountConnectErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PollDograhAccountConnectError = PollDograhAccountConnectErrors[keyof PollDograhAccountConnectErrors];
+
+export type PollDograhAccountConnectResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountConnectPoll;
+};
+
+export type PollDograhAccountConnectResponse = PollDograhAccountConnectResponses[keyof PollDograhAccountConnectResponses];
+
+export type GetDograhAccountConnectRequestData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * User Code
+         */
+        user_code: string;
+    };
+    query?: never;
+    url: '/api/v1/dograh-account/connect/requests/{user_code}';
+};
+
+export type GetDograhAccountConnectRequestErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetDograhAccountConnectRequestError = GetDograhAccountConnectRequestErrors[keyof GetDograhAccountConnectRequestErrors];
+
+export type GetDograhAccountConnectRequestResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountConnectRequest;
+};
+
+export type GetDograhAccountConnectRequestResponse = GetDograhAccountConnectRequestResponses[keyof GetDograhAccountConnectRequestResponses];
+
+export type ApproveDograhAccountConnectRequestData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * User Code
+         */
+        user_code: string;
+    };
+    query?: never;
+    url: '/api/v1/dograh-account/connect/requests/{user_code}/approve';
+};
+
+export type ApproveDograhAccountConnectRequestErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ApproveDograhAccountConnectRequestError = ApproveDograhAccountConnectRequestErrors[keyof ApproveDograhAccountConnectRequestErrors];
+
+export type ApproveDograhAccountConnectRequestResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountConnectDecision;
+};
+
+export type ApproveDograhAccountConnectRequestResponse = ApproveDograhAccountConnectRequestResponses[keyof ApproveDograhAccountConnectRequestResponses];
+
+export type DenyDograhAccountConnectRequestData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * User Code
+         */
+        user_code: string;
+    };
+    query?: never;
+    url: '/api/v1/dograh-account/connect/requests/{user_code}/deny';
+};
+
+export type DenyDograhAccountConnectRequestErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DenyDograhAccountConnectRequestError = DenyDograhAccountConnectRequestErrors[keyof DenyDograhAccountConnectRequestErrors];
+
+export type DenyDograhAccountConnectRequestResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccountConnectDecision;
+};
+
+export type DenyDograhAccountConnectRequestResponse = DenyDograhAccountConnectRequestResponses[keyof DenyDograhAccountConnectRequestResponses];
 
 export type GetOrganizationConcurrentCallsApiV1OrganizationsConcurrentCallsGetData = {
     body?: never;

@@ -11,10 +11,16 @@ from api.services.workflow.dto import (
 from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.node_data import BaseNodeData
 from api.services.workflow.node_specs import all_specs, get_spec
+from api.services.workflow.template_variables import CAMPAIGN_SUPPLIED_VARIABLES
+from api.utils.jinja_engine import uses_jinja
 from api.utils.template_renderer import TEMPLATE_VAR_PATTERN, is_builtin_variable
 
 # Variables injected by the system at runtime, not from source data.
-_SYSTEM_VARIABLES = {"campaign_id", "provider", "source_uuid"}
+_SYSTEM_VARIABLES = CAMPAIGN_SUPPLIED_VARIABLES | {
+    "initial_context",
+    "gathered_context",
+    "range",
+}
 
 
 def transition_tool_name(label: str) -> str:
@@ -57,27 +63,91 @@ def validate_unique_transition_tool_names(
 
 def extract_template_variables(text: str) -> Set[str]:
     """Extract template variable names from a string, excluding nested paths,
-    variables with a fallback filter, and system-injected variables."""
+    variables with a fallback filter, system-injected variables, and local
+    loop/set variables.
+    """
+    if not text or ("{{" not in text and "{%" not in text):
+        return set()
+
+    if not uses_jinja(text):
+        return _legacy_variables(text)
+
+    # Attempt Jinja AST parsing to accurately exclude local loop/set variables
+    try:
+        from jinja2 import nodes
+
+        from api.utils.jinja_engine import (
+            get_jinja_env,
+            preprocess_legacy_template_with_symbols,
+        )
+        from api.utils.jinja_scope import visit_scoped_children
+
+        preprocessed, alias_to_original = preprocess_legacy_template_with_symbols(text)
+        env = get_jinja_env()
+        ast = env.parse(preprocessed)
+
+        # Walk syntax only. Compiling a template to discover names can evaluate
+        # constant expressions, and collection runs in the campaign/API process.
+        required: set[str] = set()
+
+        def visit(node: nodes.Node, local: set[str]) -> None:
+            if isinstance(node, nodes.Name):
+                if (
+                    node.ctx == "load"
+                    and node.name not in local
+                    and not is_builtin_variable(node.name)
+                ):
+                    required.add(node.name)
+                return
+            if isinstance(node, nodes.Getattr):
+                if not isinstance(node.node, nodes.Name):
+                    visit(node.node, local)
+                return
+            if isinstance(node, nodes.Getitem):
+                if not isinstance(node.node, nodes.Name):
+                    visit(node.node, local)
+                visit(node.arg, local)
+                return
+            if isinstance(node, nodes.Filter) and node.name in (
+                "default",
+                "fallback",
+                "d",
+            ):
+                target = node.node
+                while isinstance(target, nodes.Filter):
+                    for arg in (
+                        *target.args,
+                        *target.kwargs,
+                        target.dyn_args,
+                        target.dyn_kwargs,
+                    ):
+                        if arg is None:
+                            continue
+                        visit(arg, local)
+                    target = target.node
+                if target is not None and not isinstance(target, nodes.Name):
+                    visit(target, local)
+                for arg in (*node.args, *node.kwargs):
+                    visit(arg, local)
+                return
+            visit_scoped_children(node, local, visit)
+
+        visit(ast, set(_SYSTEM_VARIABLES))
+        return {alias_to_original.get(v, v) for v in required}
+    except Exception:  # noqa: BLE001
+        # Fallback to legacy regex extraction if template is malformed or in legacy syntax
+        return _legacy_variables(text)
+
+
+def _legacy_variables(text: str) -> Set[str]:
     variables: Set[str] = set()
     for match in re.finditer(TEMPLATE_VAR_PATTERN, text):
         var_name = match.group(1).strip()
         filter_name = match.group(2).strip() if match.group(2) else None
 
-        # Skip nested paths (runtime-resolved, e.g. gathered_context.city)
-        if "." in var_name:
+        if "." in var_name or filter_name is not None:
             continue
-        # Skip variables with a fallback (they have a default value)
-        # Supports both {{var | default}} and legacy {{var | fallback:default}}
-        if filter_name is not None:
-            continue
-        # Skip system-injected variables
-        if var_name in _SYSTEM_VARIABLES:
-            continue
-        # Skip variables the renderer computes itself, such as
-        # current_time_<TZ>. No source data could supply them, so asking a
-        # campaign's contact file for a column named after one rejects a file
-        # that is complete.
-        if is_builtin_variable(var_name):
+        if var_name in CAMPAIGN_SUPPLIED_VARIABLES or is_builtin_variable(var_name):
             continue
 
         variables.add(var_name)
@@ -146,6 +216,9 @@ class Node:
         self.pre_call_fetch_credential_uuid = getattr(
             data, "pre_call_fetch_credential_uuid", None
         )
+        self.pre_call_fetch_method = getattr(data, "pre_call_fetch_method", None)
+        self.pre_call_fetch_headers = getattr(data, "pre_call_fetch_headers", None)
+        self.pre_call_fetch_body = getattr(data, "pre_call_fetch_body", None)
 
         self.data = data
 

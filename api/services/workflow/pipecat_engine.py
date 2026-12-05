@@ -1,18 +1,15 @@
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
-    Awaitable,
-    Callable,
-    Iterable,
     Literal,
-    Mapping,
     Optional,
-    Sequence,
     Union,
 )
 
+from opentelemetry import trace as otel_trace
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -62,6 +59,7 @@ if TYPE_CHECKING:
 
 import asyncio
 import time
+from functools import partial
 
 from loguru import logger
 
@@ -95,9 +93,11 @@ from api.services.workflow.pipecat_engine_custom_tools import (
 from api.services.workflow.pipecat_engine_variable_extractor import (
     ENGINE_OWNED_CONTEXT_KEYS,
     VariableExtractionManager,
+    extraction_prompt_is_static,
 )
 from api.services.workflow.prompt_variables import (
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
     update_call_context,
@@ -116,6 +116,7 @@ CALL_STATUS_CONTEXT_KEY = "call_status"
 # service behind it open indefinitely. Measured on the abrupt-hangup path at
 # p50 1.4s / p90 4.0s / max 21.3s, so this cuts off the tail and nothing else.
 FINAL_EXTRACTION_TIMEOUT_SECONDS = 10.0
+PROMPT_EXTRACTION_WAIT_SECONDS = 2.0
 INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS = 20.0
 
 
@@ -131,23 +132,24 @@ class PipecatEngine:
     def __init__(
         self,
         *,
-        task: Optional[PipelineWorker] = None,
+        task: PipelineWorker | None = None,
         llm: Optional["LLMService"] = None,
         inference_llm: Optional["LLMService"] = None,
         variable_extraction_llm: Optional["LLMService"] = None,
-        context: Optional[LLMContext] = None,
+        context: LLMContext | None = None,
         workflow: WorkflowGraph,
         call_context_vars: dict,
-        workflow_run_id: Optional[int] = None,
-        node_transition_callback: Optional[
-            Callable[[str, str, Optional[str], Optional[str], bool], Awaitable[None]]
-        ] = None,
-        embeddings_api_key: Optional[str] = None,
-        embeddings_model: Optional[str] = None,
-        embeddings_base_url: Optional[str] = None,
-        embeddings_provider: Optional[str] = None,
-        embeddings_endpoint: Optional[str] = None,
-        embeddings_api_version: Optional[str] = None,
+        workflow_run_id: int | None = None,
+        node_transition_callback: Callable[
+            [str, str, str | None, str | None, bool], Awaitable[None]
+        ]
+        | None = None,
+        embeddings_api_key: str | None = None,
+        embeddings_model: str | None = None,
+        embeddings_base_url: str | None = None,
+        embeddings_provider: str | None = None,
+        embeddings_endpoint: str | None = None,
+        embeddings_api_version: str | None = None,
         has_recordings: bool = False,
         is_realtime: bool = False,
         context_compaction_enabled: bool = False,
@@ -211,8 +213,8 @@ class PipecatEngine:
         self._shutdown_task: asyncio.Task | None = None
         self._initial_agent_startup: asyncio.Task[bool] | None = None
         self._gathered_context: dict = {}
-        self._response_timeout_task: Optional[asyncio.Task] = None
-        self._pending_farewell_task: Optional[asyncio.Task] = None
+        self._response_timeout_task: asyncio.Task | None = None
+        self._pending_farewell_task: asyncio.Task | None = None
         self._pending_extraction_tasks: set[asyncio.Task] = set()
         self._prompt_prewarm_tasks: set[asyncio.Task] = set()
         self._pending_extraction_requests: dict[asyncio.Task, dict] = {}
@@ -227,9 +229,7 @@ class PipecatEngine:
         # Will be set later in initialize() when we have
         # access to _context
         self._variable_extraction_manager = None
-        self._disposition_extraction_service: Optional[DispositionExtractionService] = (
-            None
-        )
+        self._disposition_extraction_service: DispositionExtractionService | None = None
 
         # Track current LLM reference text for TTS aggregation correction
         self._current_llm_generation_reference_text: str = ""
@@ -269,10 +269,10 @@ class PipecatEngine:
         self._bot_is_speaking: bool = False
 
         # Custom tool manager (initialized in initialize())
-        self._custom_tool_manager: Optional[CustomToolManager] = None
+        self._custom_tool_manager: CustomToolManager | None = None
 
         # Cached organization ID (resolved lazily from workflow run)
-        self._organization_id: Optional[int] = None
+        self._organization_id: int | None = None
 
         # The organization's disposition mapping, loaded once in initialize().
         # Held on the engine rather than fetched where it is used because the
@@ -283,12 +283,12 @@ class PipecatEngine:
         self._disposition_mapping: dict[str, str] = {}
 
         # Embeddings configuration (passed from run_pipeline.py)
-        self._embeddings_api_key: Optional[str] = embeddings_api_key
-        self._embeddings_model: Optional[str] = embeddings_model
-        self._embeddings_base_url: Optional[str] = embeddings_base_url
-        self._embeddings_provider: Optional[str] = embeddings_provider
-        self._embeddings_endpoint: Optional[str] = embeddings_endpoint
-        self._embeddings_api_version: Optional[str] = embeddings_api_version
+        self._embeddings_api_key: str | None = embeddings_api_key
+        self._embeddings_model: str | None = embeddings_model
+        self._embeddings_base_url: str | None = embeddings_base_url
+        self._embeddings_provider: str | None = embeddings_provider
+        self._embeddings_endpoint: str | None = embeddings_endpoint
+        self._embeddings_api_version: str | None = embeddings_api_version
 
         # Audio configuration (set via set_audio_config from _run_pipeline)
         self._audio_config = None
@@ -306,9 +306,7 @@ class PipecatEngine:
 
         # Background context summarization on node transitions
         self._context_compaction_enabled: bool = context_compaction_enabled
-        self._context_summarization_manager: Optional[ContextSummarizationManager] = (
-            None
-        )
+        self._context_summarization_manager: ContextSummarizationManager | None = None
 
     @property
     def active_agent(self) -> AgentRuntime:
@@ -316,12 +314,12 @@ class PipecatEngine:
         return self._active_agent
 
     @property
-    def pending_agent(self) -> Optional[AgentRuntime]:
+    def pending_agent(self) -> AgentRuntime | None:
         """An agent prepared for a handoff that has not committed yet."""
         return self.__dict__.get("_pending_agent")
 
     @property
-    def call_worker(self) -> Optional[PipelineWorker]:
+    def call_worker(self) -> PipelineWorker | None:
         """The worker that lives for the whole call.
 
         Transport, recording, recognition, the shared aggregators and the call
@@ -334,7 +332,7 @@ class PipecatEngine:
         return self.__dict__.get("_call_worker")
 
     @call_worker.setter
-    def call_worker(self, worker: Optional[PipelineWorker]) -> None:
+    def call_worker(self, worker: PipelineWorker | None) -> None:
         """Bind the call-scoped worker, which is built after the engine.
 
         A realtime call's only agent runs in this same worker, so binding the
@@ -345,7 +343,7 @@ class PipecatEngine:
         if not self._active_agent.is_child and self._active_agent.worker is None:
             self._active_agent.worker = worker
 
-    async def _get_organization_id(self) -> Optional[int]:
+    async def _get_organization_id(self) -> int | None:
         """Get and cache the organization ID from workflow run."""
         if self._organization_id is None:
             self._organization_id = (
@@ -367,6 +365,22 @@ class PipecatEngine:
         if not tracing_ctx:
             return None
         return tracing_ctx.get_turn_context() or tracing_ctx.get_conversation_context()
+
+    def _conversation_trace_parent(self) -> dict | None:
+        """Identify the conversation span so post-call work can nest under it."""
+        tracing_ctx: TracingContext | None = getattr(
+            self.call_worker, "_tracing_context", None
+        )
+        context = tracing_ctx.get_conversation_context() if tracing_ctx else None
+        if context is None:
+            return None
+        span_context = otel_trace.get_current_span(context).get_span_context()
+        if not span_context.is_valid:
+            return None
+        return {
+            "trace_id": format(span_context.trace_id, "032x"),
+            "span_id": format(span_context.span_id, "016x"),
+        }
 
     async def initialize(self):
         # TODO: May be set_node in a separate task so that we return from initialize immediately
@@ -437,7 +451,8 @@ class PipecatEngine:
 
     def _format_prompt(self, prompt: str) -> str:
         """Delegate prompt formatting to the shared workflow.utils implementation."""
-
+        if not prompt:
+            return ""
         return render_template(prompt, self._call_context_vars)
 
     def _update_call_context_variables(self) -> None:
@@ -459,9 +474,9 @@ class PipecatEngine:
         self,
         name: str,
         transition_to_node: str,
-        transition_speech: Optional[str] = None,
-        transition_speech_type: Optional[str] = None,
-        transition_speech_recording_id: Optional[str] = None,
+        transition_speech: str | None = None,
+        transition_speech_type: str | None = None,
+        transition_speech_recording_id: str | None = None,
         *,
         agent: AgentRuntime | None = None,
     ):
@@ -496,7 +511,9 @@ class PipecatEngine:
                         recording_pk=int(transition_speech_recording_id), mute_user=True
                     )
                 elif transition_speech:
-                    await self.queue_text_message(transition_speech, mute_user=True)
+                    text = self._format_prompt(transition_speech)
+                    if text:
+                        await self.queue_text_message(text, mute_user=True)
 
                 # Set context for the new node, so that when the function call result
                 # frame is received by LLMContextAggregator and an LLM generation
@@ -538,7 +555,7 @@ class PipecatEngine:
                 )
 
             except Exception as e:
-                logger.error(f"Error in transition function {name}: {str(e)}")
+                logger.error(f"Error in transition function {name}: {e!s}")
                 error_result = {"status": "error", "error": str(e)}
                 await function_call_params.result_callback(error_result)
 
@@ -548,9 +565,9 @@ class PipecatEngine:
         self,
         name: str,
         transition_to_node: str,
-        transition_speech: Optional[str] = None,
-        transition_speech_type: Optional[str] = None,
-        transition_speech_recording_id: Optional[str] = None,
+        transition_speech: str | None = None,
+        transition_speech_type: str | None = None,
+        transition_speech_recording_id: str | None = None,
         *,
         agent: AgentRuntime | None = None,
     ):
@@ -660,9 +677,9 @@ class PipecatEngine:
 
     async def _perform_variable_extraction_if_needed(
         self,
-        node: Optional[Node],
+        node: Node | None,
         run_in_background: bool = True,
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """Perform variable extraction if the node has extraction enabled.
 
         Args:
@@ -698,7 +715,7 @@ class PipecatEngine:
             for v in node_variables
         ]
 
-        async def _do_extraction() -> Optional[dict]:
+        async def _do_extraction() -> dict | None:
             try:
                 logger.debug(f"Starting variable extraction for node: {node.name}")
                 extracted_data = (
@@ -768,15 +785,17 @@ class PipecatEngine:
             logger.debug(
                 f"Scheduling background variable extraction for node: {node.name}"
             )
-            task = asyncio.create_task(
-                _do_extraction(), name=f"variable-extraction:{node.name}"
-            )
-            self._pending_extraction_tasks.add(task)
+            request = None
             if self._defer_final_extraction:
                 request = self._snapshot_extraction_request(node)
                 request["conversation_history"] = build_conversation_history(
                     self.context
                 )
+            task = asyncio.create_task(
+                _do_extraction(), name=f"variable-extraction:{node.name}"
+            )
+            self._pending_extraction_tasks.add(task)
+            if request is not None:
                 self._pending_extraction_requests[task] = request
                 task.add_done_callback(
                     lambda done: self._pending_extraction_requests.pop(done, None)
@@ -825,7 +844,7 @@ class PipecatEngine:
                 f"Incomplete: {incomplete}"
             )
 
-    async def flush_variable_extraction(self) -> Optional[dict]:
+    async def flush_variable_extraction(self) -> dict | None:
         """Refresh extracted variables without marking the call finalized.
 
         This operation is intentionally repeatable. Transfer routing and
@@ -838,23 +857,28 @@ class PipecatEngine:
             run_in_background=False,
         )
 
-    async def extract_variables_standalone(self, node: Node) -> Optional[dict]:
-        """Run one node's extraction on an engine that never owned a pipeline.
+    async def freeze_final_extraction_standalone(
+        self,
+        node: Node | None,
+        *,
+        call_status: str,
+        disposition_mapping: dict[str, str],
+    ) -> None:
+        """Freeze the final extraction on an engine that never owned a pipeline.
 
-        A text chat ends outside any pipeline -- every turn builds and tears one
-        down, and the session-end request arrives with none running -- so its
-        final extraction cannot come through ``_end_call``. This hands that path
-        the single piece of ``initialize`` extraction needs, without opening MCP
-        sessions or pushing LLM settings for a conversation that is already over.
-
-        Callers own the resulting values; ``self._gathered_context`` is updated
-        in place as usual, but nothing here persists it.
+        A text chat ended by the user or by inactivity has no running engine --
+        every turn builds and tears down its own pipeline -- so ``_end_call``
+        never runs for it. This records the same handoff ``_end_call`` records
+        for a deferred call, with ``call_status`` as the disposition fallback,
+        so the completion worker extracts the node's variables and the
+        disposition. Callers persist ``final_extraction_logs`` and
+        ``final_extraction_metadata``.
         """
-        if self._variable_extraction_manager is None:
-            self._variable_extraction_manager = VariableExtractionManager(self)
         self.active_agent.current_node = node
-        return await self._perform_variable_extraction_if_needed(
-            node, run_in_background=False
+        self._disposition_mapping = dict(disposition_mapping)
+        self._gathered_context[CALL_DISPOSITION_CONTEXT_KEY] = call_status
+        await self._defer_terminal_extraction(
+            call_status, should_extract_disposition=True
         )
 
     def _snapshot_extraction_request(self, node: Node | None) -> dict | None:
@@ -876,6 +900,9 @@ class PipecatEngine:
             "node_id": node.id,
             "variables": [v.model_dump(mode="json") for v in variables],
             "prompt": self._format_prompt(node.extraction_prompt),
+            "cache_static_prompt": extraction_prompt_is_static(
+                node.extraction_prompt, node.extraction_variables
+            ),
             "model_configuration_snapshot": deepcopy(
                 agent.model_configuration_snapshot
             ),
@@ -927,6 +954,9 @@ class PipecatEngine:
         agent = self.active_agent
         self._final_extraction_snapshot = {
             "version": 1,
+            # Read before teardown: the conversation span is gone once the
+            # pipeline finishes, and the worker extracts after that.
+            "trace_parent": self._conversation_trace_parent(),
             "requests": requests,
             "disposition": {
                 "options": options,
@@ -1001,10 +1031,30 @@ class PipecatEngine:
             await self._register_knowledge_base_function(
                 node.document_uuids, agent=agent
             )
+        cache_enabled = agent.prompt_variables.mode == "call_context"
+        format_prompt = self._format_prompt
+        if cache_enabled and node_has_jinja_prompt(node, agent.workflow):
+            cache_enabled = False
+            # A transition can schedule extraction before entering this node.
+            # Wait before taking the context snapshot. Cancelling node preparation
+            # must leave the call-owned extraction tasks running.
+            if self._pending_extraction_tasks:
+                _, pending = await asyncio.wait(
+                    tuple(self._pending_extraction_tasks),
+                    timeout=PROMPT_EXTRACTION_WAIT_SECONDS,
+                )
+                if pending:
+                    logger.bind(node_id=node.id, pending_count=len(pending)).warning(
+                        "Rendering Jinja prompt with available values after extraction wait expired"
+                    )
+            context = call_variable_context(
+                self._call_context_vars, self._gathered_context
+            )
+            format_prompt = partial(render_template, context=context)
         prompt = compose_system_prompt_for_node(
             node=node,
             workflow=agent.workflow,
-            format_prompt=self._format_prompt,
+            format_prompt=format_prompt,
             has_recordings=self._has_recordings,
             prompt_variables=agent.prompt_variables,
         )
@@ -1015,7 +1065,6 @@ class PipecatEngine:
         agent.system_prompt = prompt.text
         configure_cache = getattr(agent.llm, "configure_prompt_cache", None)
         try:
-            cache_enabled = agent.prompt_variables.mode == "call_context"
             if configure_cache and not cache_enabled:
                 configure_cache(
                     organization_id=0,
@@ -1055,7 +1104,9 @@ class PipecatEngine:
 
     async def _prewarm_reachable_prompts(self, agent, node, manager) -> None:
         for target in node.out.values():
-            if target.id in agent.prompt_prewarm_nodes:
+            if target.id in agent.prompt_prewarm_nodes or node_has_jinja_prompt(
+                target, agent.workflow
+            ):
                 continue
             agent.prompt_prewarm_nodes.add(target.id)
             try:
@@ -1097,7 +1148,7 @@ class PipecatEngine:
         node_id: str,
         emit_transition_event: bool = True,
         *,
-        origin_visit_id: Optional[str] = None,
+        origin_visit_id: str | None = None,
     ):
         """
         Simplified set_node implementation according to v2 PRD.
@@ -1186,7 +1237,7 @@ class PipecatEngine:
     async def handle_answer_supervision(self):
         await handle_answer(self, self.answer_supervisor)
 
-    def get_node_greeting(self, node_id: str) -> Optional[tuple[str, Optional[str]]]:
+    def get_node_greeting(self, node_id: str) -> tuple[str, str | None] | None:
         """Return the greeting info for a node, or None if not configured.
 
         Returns:
@@ -1232,7 +1283,7 @@ class PipecatEngine:
 
         return None
 
-    def get_start_greeting(self) -> Optional[tuple[str, Optional[str]]]:
+    def get_start_greeting(self) -> tuple[str, str | None] | None:
         """Return the greeting info for the start node, or None if not configured."""
         return self.get_node_greeting(self.active_agent.workflow.start_node_id)
 
@@ -1240,9 +1291,9 @@ class PipecatEngine:
         self,
         *,
         node_id: str,
-        previous_node_id: Optional[str] = None,
+        previous_node_id: str | None = None,
         generate_if_no_greeting: bool = False,
-        origin_visit_id: Optional[str] = None,
+        origin_visit_id: str | None = None,
         wait_for_playback: bool = False,
         mute_user: bool = False,
         opening_context: LLMContext | None = None,
@@ -1284,6 +1335,8 @@ class PipecatEngine:
 
         if previous_node_id != node_id:
             greeting_info = self.get_node_greeting(node_id)
+            if self._active_agent is not agent:
+                return NodeOpeningResult("none")
             if greeting_info:
                 greeting_type, greeting_value = greeting_info
                 if (
@@ -1581,6 +1634,11 @@ class PipecatEngine:
                 self._end_call(call_status, abort_immediately), name="call-shutdown"
             )
         await asyncio.shield(self._shutdown_task)
+
+    async def wait_for_call_shutdown(self) -> None:
+        """Wait for teardown started by ``end_call_with_reason`` to finish."""
+        if self._shutdown_task is not None:
+            await asyncio.shield(self._shutdown_task)
 
     async def _end_call(
         self,
@@ -2029,7 +2087,7 @@ class PipecatEngine:
         """
         return engine_callbacks.create_max_duration_callback(self)
 
-    def create_generation_started_callback(self, visit_id: Optional[str] = None):
+    def create_generation_started_callback(self, visit_id: str | None = None):
         """
         This callback is called when a new generation starts.
         This is used to reset the flags that control the flow of the engine.
@@ -2043,7 +2101,7 @@ class PipecatEngine:
             self, visit_id=visit_id
         )
 
-    def create_llm_text_frame_callback(self, visit_id: Optional[str] = None):
+    def create_llm_text_frame_callback(self, visit_id: str | None = None):
         """Return the text accumulator for one agent visit's generation stage."""
 
         async def accumulate(text: str) -> None:
@@ -2051,7 +2109,7 @@ class PipecatEngine:
 
         return accumulate
 
-    def owns_generation(self, visit_id: Optional[str]) -> bool:
+    def owns_generation(self, visit_id: str | None) -> bool:
         """Whether ``visit_id`` is the agent currently owning the call."""
         return visit_id is None or visit_id == self._active_agent.visit_id
 
@@ -2293,7 +2351,7 @@ class PipecatEngine:
         self,
         runtime: AgentRuntime,
         *,
-        previous: Optional[AgentRuntime] = None,
+        previous: AgentRuntime | None = None,
         previous_exit_reason: str = "transferred",
     ) -> None:
         """Make ``runtime`` the agent that owns the call.
@@ -2510,7 +2568,7 @@ class PipecatEngine:
         logger.debug(f"Setting pipeline mute state to: {mute}")
         self._mute_pipeline = mute
 
-    async def handle_llm_text_frame(self, text: str, visit_id: Optional[str] = None):
+    async def handle_llm_text_frame(self, text: str, visit_id: str | None = None):
         """Accumulate LLM text frames to build reference text.
 
         The reference text corrects the assistant aggregator's transcript, and

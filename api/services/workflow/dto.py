@@ -190,6 +190,20 @@ class _ToolDocumentRefsMixin(BaseModel):
     )
 
 
+# Request body sent by the Start-node pre-call fetch when the node has no
+# custom body. Also pre-fills the body editor, so editing starts from the
+# payload endpoints already receive.
+DEFAULT_PRE_CALL_FETCH_BODY: Dict[str, Any] = {
+    "event": "call_inbound",
+    "call_inbound": {
+        "agent_id": "{{agent_id}}",
+        "workflow_run_id": "{{workflow_run_id}}",
+        "from_number": "{{caller_number}}",
+        "to_number": "{{called_number}}",
+    },
+}
+
+
 @node_spec(
     name="startCall",
     display_name="Start Call",
@@ -197,7 +211,11 @@ class _ToolDocumentRefsMixin(BaseModel):
     llm_hint=(
         "The entry point of every workflow (exactly one required). Plays an "
         "optional greeting, can fetch context from an external API before the "
-        "call begins, and executes the first conversational turn."
+        "call begins, and executes the first conversational turn. The pre-call "
+        "fetch URL, header values and JSON body accept {{template_variables}} "
+        "from the call's initial context (including campaign CSV columns), plus "
+        "`agent_id` and `workflow_run_id`; a missing variable renders as an "
+        "empty string."
     ),
     category=NodeCategory.call_node,
     icon="Play",
@@ -237,8 +255,11 @@ class _ToolDocumentRefsMixin(BaseModel):
         "tool_uuids",
         "document_uuids",
         "pre_call_fetch_mode",
+        "pre_call_fetch_method",
         "pre_call_fetch_url",
         "pre_call_fetch_credential_uuid",
+        "pre_call_fetch_headers",
+        "pre_call_fetch_body",
     ),
     field_overrides={
         "name": {
@@ -316,7 +337,7 @@ class _ToolDocumentRefsMixin(BaseModel):
         "pre_call_fetch_mode": {
             "display_name": "Pre-Call Data Fetch",
             "description": (
-                "Controls when a POST request is made to enrich the call context "
+                "Controls when an HTTP request is made to enrich the call context "
                 "before the Start node opens."
             ),
             "options": [
@@ -327,11 +348,24 @@ class _ToolDocumentRefsMixin(BaseModel):
             ],
             "spec_default": "disabled",
         },
+        "pre_call_fetch_method": {
+            "display_name": "HTTP Method",
+            "description": "HTTP verb used for the pre-call request.",
+            "options": [
+                PropertyOption(value="POST", label="POST"),
+                PropertyOption(value="GET", label="GET"),
+            ],
+            "spec_default": "POST",
+            "display_options": DisplayOptions(
+                show={"pre_call_fetch_mode": ["always", "inbound", "outbound"]}
+            ),
+        },
         "pre_call_fetch_url": {
             "display_name": "Endpoint URL",
             "description": (
-                "URL the pre-call POST request is sent to. The request body "
-                "includes caller and called numbers."
+                "URL the pre-call request is sent to. Supports "
+                "{{template_variables}}, e.g. `?zone={{zone_id}}`; values are "
+                "URL-encoded and missing ones render empty."
             ),
             "ui_type": PropertyType.url,
             "display_options": DisplayOptions(
@@ -346,6 +380,34 @@ class _ToolDocumentRefsMixin(BaseModel):
             "llm_hint": "Credential UUID from `list_credentials`.",
             "display_options": DisplayOptions(
                 show={"pre_call_fetch_mode": ["always", "inbound", "outbound"]}
+            ),
+        },
+        "pre_call_fetch_headers": {
+            "display_name": "Custom Headers",
+            "description": (
+                "Additional HTTP headers sent with the pre-call request. Values "
+                "support {{template_variables}}."
+            ),
+            "display_options": DisplayOptions(
+                show={"pre_call_fetch_mode": ["always", "inbound", "outbound"]}
+            ),
+        },
+        "pre_call_fetch_body": {
+            "display_name": "Request Body",
+            "description": (
+                "JSON body of the POST request. Values support "
+                "{{template_variables}} from the call's initial context, such as "
+                "campaign CSV columns, plus `{{agent_id}}` and "
+                "`{{workflow_run_id}}`. A value that is exactly one variable keeps "
+                "its type; missing variables render as empty strings."
+            ),
+            "ui_type": PropertyType.json,
+            "spec_default": DEFAULT_PRE_CALL_FETCH_BODY,
+            "display_options": DisplayOptions(
+                show={
+                    "pre_call_fetch_mode": ["always", "inbound", "outbound"],
+                    "pre_call_fetch_method": ["POST"],
+                }
             ),
         },
     },
@@ -405,6 +467,13 @@ class StartCallNodeData(
     )
     pre_call_fetch_credential_uuid: Optional[str] = spec_field(
         default=None, ui_type=PropertyType.credential_ref
+    )
+    pre_call_fetch_method: Optional[Literal["POST", "GET"]] = spec_field(
+        default=None, ui_type=PropertyType.options
+    )
+    pre_call_fetch_headers: Optional[list[CustomHeaderDTO]] = spec_field(default=None)
+    pre_call_fetch_body: Optional[dict] = spec_field(
+        default=None, ui_type=PropertyType.json
     )
 
     @model_validator(mode="before")

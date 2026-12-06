@@ -1,4 +1,9 @@
-"""The ARQ worker routes spans to each org's Langfuse project, as the API does."""
+"""ARQ worker lifecycle: heartbeat, and per-org Langfuse routing as the API does."""
+
+import asyncio
+import os
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +39,9 @@ def install(monkeypatch, *, load_error=None, fail_start=False):
         if load_error:
             raise load_error
 
+    monkeypatch.setattr(
+        arq_worker, "HEARTBEAT_PATH", Path(tempfile.mkdtemp()) / "heartbeat"
+    )
     manager = SyncManager(order, fail_start=fail_start)
     monkeypatch.setattr(arq_worker, "load_all_org_langfuse_credentials", load)
     monkeypatch.setattr(arq_worker, "WorkerSyncManager", lambda _url: manager)
@@ -70,3 +78,25 @@ async def test_tracing_failures_do_not_stop_the_worker(monkeypatch):
     assert "worker_sync_manager" not in ctx
     await arq_worker.shutdown(ctx)
     assert not manager.stopped
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_refreshes_until_shutdown(monkeypatch):
+    install(monkeypatch)
+    monkeypatch.setattr(arq_worker, "HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    heartbeat = arq_worker.HEARTBEAT_PATH
+    ctx = {}
+    await arq_worker.startup(ctx)
+    try:
+        await asyncio.sleep(0.01)
+        assert heartbeat.exists()
+        os.utime(heartbeat, (0, 0))
+        await asyncio.sleep(0.2)
+        assert heartbeat.stat().st_mtime > 0
+    finally:
+        await arq_worker.shutdown(ctx)
+    assert ctx["heartbeat"].done()
+    os.utime(heartbeat, (0, 0))
+    await asyncio.sleep(0.2)
+    # Nothing refreshes it once the worker's loop is gone: the probe goes stale.
+    assert heartbeat.stat().st_mtime == 0

@@ -9,6 +9,12 @@ from api.db.models import WorkflowModel, WorkflowRunModel
 from api.db.workflow_run_client import append_unique_tags
 from api.services.pipecat.usage_metrics import merge_llm_usage
 
+# Claims a completion may take before recovery gives up on it. Recovery retries
+# only unfinished steps, so a step that keeps failing (a third-party outage, a
+# job that always times out) would otherwise be re-run every sweep forever,
+# repeating its side effects each time.
+MAX_COMPLETION_ATTEMPTS = 5
+
 
 class WorkflowCompletionClient(BaseDBClient):
     def _completion_run_query(self, run_id: int, organization_id: int):
@@ -29,7 +35,13 @@ class WorkflowCompletionClient(BaseDBClient):
         organization_id: int,
         token: str,
     ) -> dict | None:
-        """Claim unfinished work for longer than the completion job's 300s deadline."""
+        """Claim unfinished work for longer than the completion job's 300s deadline.
+
+        Returns ``None`` when there is nothing to claim. Once
+        ``MAX_COMPLETION_ATTEMPTS`` claims have been made, the completion is
+        marked ``abandoned`` instead, which also takes it out of recovery, and
+        that state is returned so the caller can report the unfinished steps.
+        """
         async with self.async_session() as session:
             run = await session.scalar(
                 self._completion_run_query(run_id, organization_id)
@@ -37,17 +49,27 @@ class WorkflowCompletionClient(BaseDBClient):
             if run is None:
                 return None
             state = (run.extra or {}).get("workflow_completion") or {}
-            if not state or state.get("status") == "done":
+            if not state or state.get("status") in ("done", "abandoned"):
                 return None
             now = time.time()
             if state.get("lease_until", 0) > now:
                 return None
-            state = {
-                **state,
-                "status": "running",
-                "token": token,
-                "lease_until": now + 600,
-            }
+            attempts = state.get("attempts", 0)
+            if attempts >= MAX_COMPLETION_ATTEMPTS:
+                state = {
+                    **state,
+                    "status": "abandoned",
+                    "lease_until": 0,
+                    "abandoned_at": now,
+                }
+            else:
+                state = {
+                    **state,
+                    "status": "running",
+                    "token": token,
+                    "lease_until": now + 600,
+                    "attempts": attempts + 1,
+                }
             run.extra = {**(run.extra or {}), "workflow_completion": state}
             await session.commit()
             return state

@@ -535,7 +535,7 @@ async def test_completion_continues_after_extraction_failure(worker, monkeypatch
         workflow_completion, "sync_external_pbx_call_record", lambda *_: step("pbx")
     )
     await workflow_completion.process_workflow_completion(None, 1)
-    assert order == ["integrations", "billing", "pbx"]
+    assert order == ["billing", "integrations", "pbx"]
 
 
 @pytest.mark.asyncio

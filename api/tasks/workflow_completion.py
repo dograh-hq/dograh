@@ -7,6 +7,7 @@ from loguru import logger
 from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 
 from api.db import db_client
+from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
 from api.services.telephony.external_pbx_writeback import sync_external_pbx_call_record
 from api.services.workflow.final_extraction import run_final_extraction
 from api.services.workflow_run_billing import (
@@ -16,10 +17,12 @@ from api.tasks.run_integrations import run_integrations_post_workflow_run
 
 
 async def process_workflow_completion(_ctx, workflow_run_id: int):
-    """Extract, run integrations, bill and write back after artifact upload.
+    """Extract, bill, run integrations and write back after artifact upload.
 
-    Voice calls and text chats carry a durable completion record. Runs that
-    predate it use the same steps without participating in recovery.
+    Billing runs before integrations: integrations call customer-configured
+    third parties, and a failing or slow one must not hold back the usage
+    report. Voice calls and text chats carry a durable completion record. Runs
+    that predate it use the same steps without participating in recovery.
     """
     set_current_run_id(str(workflow_run_id))
     run, organization_id = await db_client.get_workflow_run_with_context(
@@ -38,6 +41,24 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
         if claim is None:
             return
         steps = claim.get("steps") or []
+        if claim.get("status") == "abandoned":
+            log_failure(
+                DograhFailure(
+                    source=ErrorSource.PLATFORM,
+                    type=ErrorType.SYSTEM_ERROR,
+                    code="workflow-completion-abandoned",
+                    internal_message=(
+                        f"Gave up on post-call processing after "
+                        f"{claim.get('attempts')} attempts; completed steps: {steps}"
+                    ),
+                    external_message="Post-call processing could not be completed.",
+                    error_owner="operator",
+                    retryable=False,
+                ),
+                organization_id=organization_id,
+                workflow_run_id=workflow_run_id,
+            )
+            return
         # A failed extraction is recorded and downstream processing continues;
         # a failed persistence raises so no consumer sees an uncommitted result.
         await run_final_extraction(workflow_run_id, organization_id, token)
@@ -57,12 +78,12 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
     operations.extend(
         [
             (
-                "integrations",
-                lambda: run_integrations_post_workflow_run(_ctx, workflow_run_id),
-            ),
-            (
                 "billing",
                 lambda: report_completed_workflow_run_platform_usage(workflow_run_id),
+            ),
+            (
+                "integrations",
+                lambda: run_integrations_post_workflow_run(_ctx, workflow_run_id),
             ),
             ("pbx", lambda: sync_external_pbx_call_record(workflow_run_id)),
         ]

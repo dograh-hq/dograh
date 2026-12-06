@@ -96,3 +96,25 @@ async def test_cancelled_caller_keeps_slot_until_thread_finishes(monkeypatch):
     release.set()
     assert await asyncio.wait_for(second, timeout=5) == 1
     assert started == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_a_slot_is_bounded(monkeypatch):
+    """Behind stuck calls, a new call fails clearly instead of waiting silently
+    until its job's deadline."""
+    monkeypatch.setattr(blocking_calls, "_slots", weakref.WeakKeyDictionary())
+    monkeypatch.setattr(blocking_calls, "MAX_CONCURRENT_INTEGRATION_CALLS", 1)
+    monkeypatch.setattr(blocking_calls, "SLOT_WAIT_TIMEOUT_SECONDS", 0.2)
+    release = threading.Event()
+    stuck = asyncio.create_task(run_integration_call(release.wait, 5))
+    try:
+        await asyncio.sleep(0.05)
+        with pytest.raises(TimeoutError, match="No integration call slot"):
+            await asyncio.wait_for(run_integration_call(lambda: "late"), timeout=5)
+    finally:
+        release.set()
+    assert await asyncio.wait_for(stuck, timeout=5) is True
+    # The slot is free again once the stuck call's thread returns.
+    assert await asyncio.wait_for(run_integration_call(lambda: "ok"), timeout=5) == (
+        "ok"
+    )

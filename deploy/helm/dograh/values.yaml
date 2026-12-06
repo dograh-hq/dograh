@@ -278,16 +278,21 @@ workers:
   # exec probe — workers have no HTTP endpoint.
   livenessProbe:
     exec:
-      # The worker's event loop touches this file every 10s (see
-      # HEARTBEAT_PATH in api/tasks/arq.py). A stale file means the loop is
-      # blocked or gone, e.g. a process stuck in interpreter shutdown, which a
-      # PID 1 command-line check still reports as alive.
+      # The worker's event loop touches this file every 10s once startup has
+      # finished (see HEARTBEAT_PATH in api/tasks/arq.py). A stale file means
+      # the loop is blocked or gone, e.g. a process stuck in interpreter
+      # shutdown, which a PID 1 command-line check still reports as alive.
+      # Images that predate the heartbeat (an older cached `latest`) never
+      # write the file, so they keep the PID 1 command-line check instead of
+      # restart-looping; the image's own arq.py says which one applies.
       command:
         - sh
         - -c
         - >-
           f=/tmp/dograh-arq-worker.heartbeat;
-          [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -lt 60 ]
+          if grep -q dograh-arq-worker.heartbeat /app/api/tasks/arq.py 2>/dev/null; then
+          [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -lt 60 ];
+          else grep -qa api.tasks.arq.WorkerSettings /proc/1/cmdline; fi
     initialDelaySeconds: 30
     periodSeconds: 30
     timeoutSeconds: 5

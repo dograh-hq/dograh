@@ -729,6 +729,7 @@ def test_noveum_client_does_not_wait_out_retry_after():
     The SDK default honours any Retry-After; a 6h value once held a worker
     thread for 6h per attempt.
     """
+    pytest.importorskip("noveum_trace")
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

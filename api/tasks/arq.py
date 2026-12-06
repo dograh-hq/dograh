@@ -1,6 +1,9 @@
 """ARQ worker configuration - setup logging before importing tasks"""
 
+import asyncio
+import contextlib
 import ssl
+from pathlib import Path
 from urllib.parse import urlparse
 
 from api.constants import REDIS_URL, TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES
@@ -88,8 +91,26 @@ from api.tasks.workflow_completion import (
 )
 
 
+# Touched from the worker's event loop; the liveness probe fails when it goes
+# stale. A process that only exists is not alive: on 2026-12-05 every worker's
+# loop had exited while the process sat in interpreter shutdown for hours,
+# and a check of PID 1's command line kept reporting the pods healthy.
+HEARTBEAT_PATH = Path("/tmp/dograh-arq-worker.heartbeat")
+HEARTBEAT_INTERVAL_SECONDS = 10
+
+
+async def _beat(path: Path, interval: float) -> None:
+    while True:
+        try:
+            path.touch()
+        except OSError:
+            logger.exception("Could not write the worker heartbeat")
+        await asyncio.sleep(interval)
+
+
 async def startup(ctx: dict) -> None:
-    """Route post-call spans to each org's own Langfuse project, as the API does.
+    """Start the heartbeat, then route post-call spans to each org's own
+    Langfuse project, as the API does.
 
     Without the org exporters, spans from an org that connected its own
     Langfuse export to Dograh's project under that org's trace ids. It
@@ -97,6 +118,9 @@ async def startup(ctx: dict) -> None:
     during startup is not missed. Failures are logged rather than raised:
     tracing must never stop the worker.
     """
+    ctx["heartbeat"] = asyncio.create_task(
+        _beat(HEARTBEAT_PATH, HEARTBEAT_INTERVAL_SECONDS)
+    )
     sync_manager = WorkerSyncManager(REDIS_URL)
     sync_manager.register(
         WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
@@ -118,6 +142,11 @@ async def shutdown(ctx: dict) -> None:
     sync_manager = ctx.get("worker_sync_manager")
     if sync_manager:
         await sync_manager.stop()
+    heartbeat = ctx.get("heartbeat")
+    if heartbeat:
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
 
 
 class WorkerSettings:

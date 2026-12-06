@@ -721,3 +721,48 @@ async def test_sanitizer_handles_nan_and_nonstring_keys():
     import json as _json
 
     _json.dumps(envelope, allow_nan=False)  # strictly JSON-native now
+
+
+def test_noveum_client_does_not_wait_out_retry_after():
+    """A throttled send must finish in seconds, not sleep out Retry-After.
+
+    The SDK default honours any Retry-After; a 6h value once held a worker
+    thread for 6h per attempt.
+    """
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from api.services.integrations.noveum.client import build_noveum_client
+
+    requests_seen = []
+
+    class Throttled(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests_seen.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(429)
+            self.send_header("Retry-After", "21600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Throttled)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = build_noveum_client(api_key="test-key", project="test-project")
+    try:
+        started = time.monotonic()
+        response = client.transport.session.post(
+            f"http://127.0.0.1:{server.server_port}/api/v1/traces",
+            json={},
+            timeout=5,
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        client.shutdown()
+        server.shutdown()
+    assert response.status_code == 429
+    assert len(requests_seen) == 3
+    assert elapsed < 10

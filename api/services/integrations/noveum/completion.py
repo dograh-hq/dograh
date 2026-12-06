@@ -22,6 +22,11 @@ from .node import NoveumNodeData
 # Noveum API (the integration thread cap bounds threads across all nodes).
 _AUDIO_UPLOAD_CONCURRENCY = 6
 
+# Cleanup runs in ``finally``, including after the job's own deadline cancelled
+# it. Nothing re-cancels that await, so without a deadline of its own it could
+# hold the job open while every integration slot is taken.
+_CLIENT_SHUTDOWN_TIMEOUT_SECONDS = 5
+
 
 def _build_recording_url(
     context: IntegrationCompletionContext,
@@ -252,7 +257,10 @@ async def run_completion(
                     # Nothing is ever enqueued (sends are direct), so this only
                     # stops the idle transport thread + closes the session;
                     # off-loop because the SDK's shutdown is synchronous.
-                    await run_integration_call(client.shutdown)
+                    await asyncio.wait_for(
+                        run_integration_call(client.shutdown),
+                        timeout=_CLIENT_SHUTDOWN_TIMEOUT_SECONDS,
+                    )
                 except Exception as exc:
                     logger.warning(f"Noveum client shutdown failed: {exc}")
 

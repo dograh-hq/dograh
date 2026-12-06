@@ -90,7 +90,6 @@ from api.tasks.workflow_completion import (
     sweep_workflow_completions,
 )
 
-
 # Touched from the worker's event loop; the liveness probe fails when it goes
 # stale. A process that only exists is not alive: on 2026-12-05 every worker's
 # loop had exited while the process sat in interpreter shutdown for hours,

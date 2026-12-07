@@ -118,6 +118,12 @@ CALL_STATUS_CONTEXT_KEY = "call_status"
 FINAL_EXTRACTION_TIMEOUT_SECONDS = 10.0
 PROMPT_EXTRACTION_WAIT_SECONDS = 2.0
 INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS = 20.0
+# How long an end node's closing response gets to start reaching the caller.
+# A realtime session reconnected for the end node can stay silent (e.g. the
+# model already said goodbye alongside the transition call), and waiting for
+# the generic playback deadline leaves the caller in silence until they hang
+# up. Once started, the response still plays to completion.
+END_NODE_SPEECH_START_TIMEOUT_SECONDS = 6.0
 
 
 @dataclass(frozen=True)
@@ -534,7 +540,7 @@ class PipecatEngine:
                         # model generation, and transport playback free to continue.
                         # EndFrame closes realtime sessions; transport draining
                         # alone cannot recover audio the model hasn't sent yet.
-                        await closing_speech.wait()
+                        await self._wait_for_closing_speech(closing_speech)
                         if self.agent_can_act(agent):
                             await self.end_call_with_reason(
                                 EndTaskReason.END_CALL.value
@@ -559,6 +565,30 @@ class PipecatEngine:
                 await function_call_params.result_callback(error_result)
 
         return agent.bind_tool(self, transition_func, is_node_transition=True)
+
+    @staticmethod
+    async def _wait_for_closing_speech(speech: SpeechPlayback) -> None:
+        """Wait for an end node's response, unless it never starts.
+
+        A response that has started is awaited until it finishes or hits its
+        own playback deadline. One that has not started within
+        ``END_NODE_SPEECH_START_TIMEOUT_SECONDS`` is given up on, so the call
+        ends gracefully instead of leaving the caller in silence.
+        """
+        try:
+            await asyncio.wait_for(
+                speech.wait(), timeout=END_NODE_SPEECH_START_TIMEOUT_SECONDS
+            )
+            return
+        except TimeoutError:
+            pass
+        if not (speech.started or speech.has_output):
+            logger.warning(
+                f"End node produced no closing speech within "
+                f"{END_NODE_SPEECH_START_TIMEOUT_SECONDS}s; ending the call"
+            )
+            return
+        await speech.wait()
 
     async def _register_transition_function_with_llm(
         self,

@@ -177,3 +177,43 @@ async def test_text_delivery_completes_the_shared_playback_wait(engine, source):
         if not waiting.done():
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_silent_end_node_hangs_up_after_start_window(engine, monkeypatch):
+    # A realtime session reconnected for the end node may never answer, e.g.
+    # when the goodbye was already spoken alongside the transition call.
+    monkeypatch.setattr(
+        "api.services.workflow.pipecat_engine.END_NODE_SPEECH_START_TIMEOUT_SECONDS",
+        0.05,
+    )
+    finish = await transition_to_end(engine)
+    await asyncio.wait_for(finish(), timeout=1)
+    terminal = engine.call_worker.queue_frame.await_args.args[0]
+    # Graceful, so a goodbye still queued in the transport drains first.
+    assert isinstance(terminal, EndFrame)
+    assert terminal.reason == EndTaskReason.END_CALL.value
+
+
+@pytest.mark.asyncio
+async def test_speaking_end_node_still_waits_past_start_window(engine, monkeypatch):
+    monkeypatch.setattr(
+        "api.services.workflow.pipecat_engine.END_NODE_SPEECH_START_TIMEOUT_SECONDS",
+        0.05,
+    )
+    finish = await transition_to_end(engine)
+    finishing = asyncio.create_task(finish())
+    try:
+        engine.speech_playback.after_output(None, LLMFullResponseStartFrame())
+        engine.speech_playback.note_output()
+        await asyncio.sleep(0.15)
+        engine.call_worker.queue_frame.assert_not_awaited()
+        engine.speech_playback.after_output(None, LLMFullResponseEndFrame())
+        await asyncio.wait_for(finishing, timeout=1)
+        terminal = engine.call_worker.queue_frame.await_args.args[0]
+        assert isinstance(terminal, EndFrame)
+        assert terminal.reason == EndTaskReason.END_CALL.value
+    finally:
+        if not finishing.done():
+            finishing.cancel()
+            await asyncio.gather(finishing, return_exceptions=True)

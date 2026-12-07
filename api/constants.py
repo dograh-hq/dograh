@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -297,7 +298,7 @@ def _positive_seconds(name: str, default: float) -> float:
         value = float(raw) if raw else default
     except ValueError:
         return default
-    return value if value > 0 else default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 # How long an end node's closing response gets to start reaching the caller.

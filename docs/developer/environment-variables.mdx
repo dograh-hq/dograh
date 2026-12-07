@@ -181,6 +181,19 @@ The signed URL is a bearer credential, and it is not hidden: the token appears i
 
 ---
 
+## Realtime voice (Gemini Live)
+
+Tunes Gemini Live's server-side end-of-turn detection for every Gemini Live agent on the deployment. Phone lines with faint background noise can keep a caller's turn open for many seconds; a high end sensitivity and a shorter silence close it sooner, at the risk of answering during a pause. Unset or invalid values keep Gemini's defaults.
+
+| Variable | Default | Description |
+|---|---|---|
+| `GEMINI_LIVE_START_SENSITIVITY` | `null` | `high` or `low`: how readily speech is detected as starting |
+| `GEMINI_LIVE_END_SENSITIVITY` | `null` | `high` or `low`: how readily speech is detected as ended |
+| `GEMINI_LIVE_SILENCE_DURATION_MS` | `null` | Silence, in milliseconds, before the caller's turn is considered over |
+| `GEMINI_LIVE_PREFIX_PADDING_MS` | `null` | Speech, in milliseconds, required before a start of speech is committed |
+
+---
+
 ## Monitoring
 
 | Variable | Default | Description |

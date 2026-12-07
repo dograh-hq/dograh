@@ -1653,6 +1653,50 @@ def create_llm_service_from_provider(
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
 
 
+def _gemini_live_vad_from_env():
+    """Server-side VAD tuning for Gemini Live from the GEMINI_LIVE_* settings.
+
+    Unset or invalid values keep Gemini's defaults; returns None when none is set.
+    """
+    from api import constants
+    from pipecat.services.google.gemini_live.llm import (
+        EndSensitivity,
+        GeminiVADParams,
+        StartSensitivity,
+    )
+
+    def _choice(name, enum_cls, prefix):
+        value = (getattr(constants, name) or "").strip().lower()
+        if not value:
+            return None
+        if value not in ("high", "low"):
+            logger.warning(f"Ignoring {name}={value!r}: expected 'high' or 'low'")
+            return None
+        return getattr(enum_cls, f"{prefix}_{value.upper()}")
+
+    def _millis(name):
+        value = (getattr(constants, name) or "").strip()
+        if not value:
+            return None
+        if not value.isdigit():
+            logger.warning(f"Ignoring {name}={value!r}: expected milliseconds")
+            return None
+        return int(value)
+
+    params = {
+        "start_sensitivity": _choice(
+            "GEMINI_LIVE_START_SENSITIVITY", StartSensitivity, "START_SENSITIVITY"
+        ),
+        "end_sensitivity": _choice(
+            "GEMINI_LIVE_END_SENSITIVITY", EndSensitivity, "END_SENSITIVITY"
+        ),
+        "silence_duration_ms": _millis("GEMINI_LIVE_SILENCE_DURATION_MS"),
+        "prefix_padding_ms": _millis("GEMINI_LIVE_PREFIX_PADDING_MS"),
+    }
+    params = {k: v for k, v in params.items() if v is not None}
+    return GeminiVADParams(**params) if params else None
+
+
 @_report_service_factory_failures(ErrorSource.LLM, config_section="realtime")
 def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
     """Create a realtime (speech-to-speech) LLM service that handles STT+LLM+TTS.
@@ -1816,6 +1860,9 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
         }
         if language:
             settings_kwargs["language"] = language
+        vad = _gemini_live_vad_from_env()
+        if vad:
+            settings_kwargs["vad"] = vad
         return DograhGeminiLiveLLMService(
             api_key=api_key,
             settings=DograhGeminiLiveLLMService.Settings(**settings_kwargs),
@@ -1834,6 +1881,9 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
         }
         if language:
             settings_kwargs["language"] = language
+        vad = _gemini_live_vad_from_env()
+        if vad:
+            settings_kwargs["vad"] = vad
         return DograhGeminiLiveVertexLLMService(
             credentials=credentials,
             project_id=project_id,

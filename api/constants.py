@@ -289,3 +289,10 @@ OSS_JWT_SECRET = os.getenv("OSS_JWT_SECRET", "change-me-in-production")
 OSS_JWT_EXPIRY_HOURS = int(os.getenv("OSS_JWT_EXPIRY_HOURS", "720"))  # 30 days
 
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
+
+# Gemini Live server-side voice activity detection. Unset keeps Gemini's own
+# defaults; "high"/"low" for the sensitivities, milliseconds for the durations.
+GEMINI_LIVE_START_SENSITIVITY = os.getenv("GEMINI_LIVE_START_SENSITIVITY", "")
+GEMINI_LIVE_END_SENSITIVITY = os.getenv("GEMINI_LIVE_END_SENSITIVITY", "")
+GEMINI_LIVE_SILENCE_DURATION_MS = os.getenv("GEMINI_LIVE_SILENCE_DURATION_MS", "")
+GEMINI_LIVE_PREFIX_PADDING_MS = os.getenv("GEMINI_LIVE_PREFIX_PADDING_MS", "")

@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -61,3 +62,31 @@ async def test_session_carries_managed_configuration_and_authorized_run():
         "default",
         ["Dograh"],
     )
+
+
+def test_stage_enriches_only_its_own_response():
+    service = ManagedVoiceDemoService(managed_config(), None, keyterms=[], min_words=1)
+    generation = Mock()
+    service._tracing_enabled = True
+    service._trace_responses["r1"] = (object(), generation, "LLM-Agent")
+    event = dict(
+        type="dograh.trace.stage",
+        stage="llm",
+        response_id="r1",
+        model="upstream",
+        start_ns=100,
+        end_ns=300,
+        first_chunk_ns=200,
+        last_chunk_ns=250,
+        input='{"messages":[]}',
+        output='[{"role":"assistant"}]',
+    )
+    service._handle_unknown_server_event(json.dumps({**event, "response_id": "stale"}))
+    generation.update_name.assert_not_called()
+    service._handle_unknown_server_event(json.dumps(event))
+    generation.update_name.assert_called_once_with("llm-agent")
+    generation.set_attribute.assert_any_call("gen_ai.response.model", "upstream")
+    generation.set_attribute.assert_any_call(
+        "langfuse.observation.input", event["input"]
+    )
+    generation.end.assert_not_called()  # The native response handler owns usage and span end.

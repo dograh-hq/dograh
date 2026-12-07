@@ -35,9 +35,8 @@ async def test_bridge_requests_capabilities_that_rule_out_simple_bridge():
     assert bridge_id == "bridge-1"
     create_call, add_call = connection._ari_request.await_args_list
     assert create_call.args == ("POST", "/bridges")
-    bridge_type = create_call.kwargs["params"]["type"].split(",")
-    assert "mixing" in bridge_type
-    assert "video_sfu" in bridge_type
+    bridge_type = set(create_call.kwargs["params"]["type"].split(","))
+    assert bridge_type == {"mixing", "dtmf_events", "proxy_media", "video_sfu"}
     assert create_call.kwargs["params"]["name"] == "bridge-caller-chan"
     assert add_call.args == ("POST", "/bridges/bridge-1/addChannel")
     assert add_call.kwargs["params"] == {"channel": "caller-chan,ext-chan"}

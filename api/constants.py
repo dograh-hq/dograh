@@ -289,3 +289,22 @@ OSS_JWT_SECRET = os.getenv("OSS_JWT_SECRET", "change-me-in-production")
 OSS_JWT_EXPIRY_HOURS = int(os.getenv("OSS_JWT_EXPIRY_HOURS", "720"))  # 30 days
 
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
+
+
+def _positive_seconds(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# How long an end node's closing response gets to start reaching the caller.
+# A realtime session reconnected for the end node can stay silent (e.g. the
+# model already said goodbye alongside the transition call), and waiting for
+# the generic playback deadline leaves the caller in silence until they hang
+# up. Once started, the response still plays to completion.
+END_NODE_SPEECH_START_TIMEOUT_SECONDS = _positive_seconds(
+    "END_NODE_SPEECH_START_TIMEOUT_SECONDS", 6.0
+)

@@ -25,6 +25,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.services.settings import LLMSettings
 from pipecat.utils.enums import EndTaskReason
 
+from api.constants import END_NODE_SPEECH_START_TIMEOUT_SECONDS
 from api.db import db_client
 from api.enums import ToolCategory
 from api.errors.failure import (
@@ -118,12 +119,6 @@ CALL_STATUS_CONTEXT_KEY = "call_status"
 FINAL_EXTRACTION_TIMEOUT_SECONDS = 10.0
 PROMPT_EXTRACTION_WAIT_SECONDS = 2.0
 INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS = 20.0
-# How long an end node's closing response gets to start reaching the caller.
-# A realtime session reconnected for the end node can stay silent (e.g. the
-# model already said goodbye alongside the transition call), and waiting for
-# the generic playback deadline leaves the caller in silence until they hang
-# up. Once started, the response still plays to completion.
-END_NODE_SPEECH_START_TIMEOUT_SECONDS = 6.0
 
 
 @dataclass(frozen=True)

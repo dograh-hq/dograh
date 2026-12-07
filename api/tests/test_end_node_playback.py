@@ -217,3 +217,14 @@ async def test_speaking_end_node_still_waits_past_start_window(engine, monkeypat
         if not finishing.done():
             finishing.cancel()
             await asyncio.gather(finishing, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [("", 6.0), ("3", 3.0), ("2.5", 2.5), ("abc", 6.0), ("0", 6.0), ("-1", 6.0)],
+)
+def test_end_node_speech_start_timeout_reads_env(monkeypatch, raw, expected):
+    from api.constants import _positive_seconds
+
+    monkeypatch.setenv("END_NODE_SPEECH_START_TIMEOUT_SECONDS", raw)
+    assert _positive_seconds("END_NODE_SPEECH_START_TIMEOUT_SECONDS", 6.0) == expected

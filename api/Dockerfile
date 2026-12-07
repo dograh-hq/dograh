@@ -45,6 +45,11 @@ RUN find /opt/venv -type f -name '*.pyc' -delete && \
     find /opt/venv -type d \( -name tests -o -name test -o -name examples \) -prune -exec rm -rf {} + && \
     find /opt/venv -name '*.pyi' -delete
 
+# Ship the dependencies' bytecode (PYTHONDONTWRITEBYTECODE below means it is
+# never written at runtime). Hash-based, so it stays valid however COPY treats
+# file timestamps; compiled here so app-only changes reuse this layer.
+RUN python -m compileall -q -j 0 --invalidation-mode unchecked-hash /opt/venv/lib/python3.13/site-packages
+
 # Stage 2: Node deps for ts_validator (built with full node:22-slim, only
 # node_modules is copied into the runner).
 FROM node:22-slim AS ts-deps
@@ -166,10 +171,11 @@ COPY --chown=dograh:dograh ./docs ./docs
 
 ENV PYTHONPATH=/app
 
-# Ship bytecode: with PYTHONDONTWRITEBYTECODE every process start, and every
-# module first imported by a call, would compile its sources again (seconds of
-# silence on the first call after a restart).
-RUN python -m compileall -q -j 0 /opt/venv/lib/python3.13/site-packages /app/api > /dev/null
+# Ship the app's bytecode too: otherwise every process start, and every module
+# first imported during a call, compiles its sources again (seconds of silence
+# on the first call after a restart). Timestamp-checked, so a mounted /app/api
+# never runs stale bytecode.
+RUN python -m compileall -q -j 0 /app/api
 
 # Disable file logging in Docker - logs go to stdout for docker logs
 ENV LOG_TO_FILE=false

@@ -318,6 +318,36 @@ def test_missing_ordered_comparison_selects_else(operator):
     assert render_jinja_string(template, {}) == "no"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("45", "late"),
+        (" 45 ", "late"),
+        ("030", "ok"),
+        (45, "late"),
+        ("N/A", "unknown"),
+        ("", "unknown"),
+        ("1,200", "unknown"),
+    ],
+)
+def test_text_field_compares_with_number_both_ways(value, expected):
+    # Campaign CSV values always arrive as text.
+    templates = [
+        "{% if days > 30 %}late{% elif days <= 30 %}ok{% else %}unknown{% endif %}",
+        "{% if 30 < days %}late{% elif 30 >= days %}ok{% else %}unknown{% endif %}",
+    ]
+    for template in templates:
+        assert render_jinja_string(template, {"days": value}) == expected
+
+
+def test_numeric_text_field_prints_and_matches_as_text():
+    template = (
+        "{{ account }}{% if account > 0 %} due{% endif %}"
+        '{% if account == "007" %} matched{% endif %}'
+    )
+    assert render_jinja_string(template, {"account": "007"}) == "007 due matched"
+
+
 def test_boolean_default_and_private_alias_field():
     assert (
         render_jinja_string("{{ value | default('none', true) }}", {"value": 0})

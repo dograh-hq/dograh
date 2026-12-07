@@ -12,9 +12,13 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from jinja2.visitor import NodeTransformer
 from loguru import logger
 
+# \w does not match combining marks (नाम, ชื่อ), so a field name may also contain
+# any other non-ASCII character. The branches do not overlap, so no backtracking.
+_FIELD_PATH = r"(?:[\w./-]|[^\x00-\x7F\w\s])+"
+
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
-    r"\{\{\s*[\w./-]+\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
+    r"\{\{\s*" + _FIELD_PATH + r"\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
 )
 
 
@@ -91,7 +95,9 @@ def preprocess_legacy_template_with_symbols(
 
         return f"{{{{ {var_expr} | default({json.dumps(filter_expr)}) }}}}"
 
-    pattern_legacy_filter = r"^\{\{\s*([\w./-]+)\s*\|\s*([^{}|()]+?)\s*\}\}$"
+    pattern_legacy_filter = (
+        r"^\{\{\s*(" + _FIELD_PATH + r")\s*\|\s*([^{}|()]+?)\s*\}\}$"
+    )
 
     # Preserve legacy field names containing hyphens or timezone slashes.
     alias_to_original: dict[str, str] = {}

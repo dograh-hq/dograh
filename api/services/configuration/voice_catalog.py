@@ -7,13 +7,16 @@ import httpx
 from fastapi import HTTPException
 
 from api.db import db_client
+from api.errors import BlockedOutboundDestination
 from api.schemas.voices import VoicesResponse
 from api.services.configuration.voice_catalog_adapters import (
     VOICE_CATALOGS,
     VoiceQuery,
     create_voice_catalog,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import (
+    user_http_client,
+)
 
 
 async def get_connection_voices(
@@ -57,10 +60,6 @@ async def get_connection_voices(
             api_key=api_key,
             base_url=connection.connection_settings.get("base_url"),
         )
-        if catalog.url:
-            await asyncio.to_thread(
-                validate_user_configured_service_url, catalog.url, field_name="base_url"
-            )
     except ValueError:
         raise HTTPException(
             status_code=400, detail=f"Invalid {name} connection base URL"
@@ -69,11 +68,15 @@ async def get_connection_voices(
     try:
         async with (
             asyncio.timeout(30),
-            httpx.AsyncClient(timeout=10, follow_redirects=False) as client,
+            user_http_client(timeout=10) as client,
         ):
             voices = await catalog.voices(
                 client, VoiceQuery(model, language, q, gender, accent)
             )
+    except BlockedOutboundDestination:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid {name} connection base URL"
+        ) from None
     except (TimeoutError, httpx.TimeoutException):
         raise HTTPException(
             status_code=504, detail=f"{name} took too long to load voices. Try again."

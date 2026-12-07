@@ -81,7 +81,10 @@ silent. Each is exposed in `values.yaml` for operator override.
   Mirrors current nginx behavior. Operators wanting a separate
   hostname can override by editing `httproute-minio.yaml` or
   `ingress.yaml` post-install.
-- **NetworkPolicy: not in v1.** TODO below.
+- **Backend egress policy.** Set `workloadEgress` to Kubernetes NetworkPolicy
+  egress rules for web, ARQ, campaign and ARI pods. Configure the CNI to enforce
+  the policy and allow the private dependencies your installation uses. An empty
+  list omits the policy.
 - **ServiceMonitor / Prometheus: not in v1.** TODO below.
 - **TURN TLS (turns://): not in v1.** Original docker-compose exposed
   port 5349 but never wired certs. Chart scopes v1 to plain TURN.
@@ -103,8 +106,6 @@ volume. The remaining `/tmp` uses (`audio_file_cache.py`,
   HA. Until then, replicas remain hard-coded to 1.
 - **Connection-count HPA metric.** Expose active WS sessions per pod
   (Prometheus or KEDA) and replace CPU/memory HPA target.
-- **NetworkPolicy.** Add default-deny + explicit egress to Postgres,
-  Redis, MinIO/S3, and (for ari-manager) Asterisk.
 - **ServiceMonitor.** First-class Prometheus integration once
   observability stack is selected.
 - **TURN TLS (turns://).** Wire certificate paths through coturn config

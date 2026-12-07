@@ -36,6 +36,7 @@ from api.errors.failure import (
 )
 from api.tasks.function_names import FunctionNames
 from api.utils.credential_auth import build_auth_header
+from api.utils.url_security import user_http_client
 
 # HTTP statuses that are worth retrying even though the server answered.
 _RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
@@ -288,7 +289,7 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
             headers=headers,
         )
 
-        async with httpx.AsyncClient() as client:
+        async with user_http_client(timeout=timeout) as client:
             if method in ("POST", "PUT", "PATCH"):
                 response = await client.request(
                     method=method,

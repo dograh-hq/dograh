@@ -25,7 +25,7 @@ from api.utils.template_renderer import (
     render_template,
     render_url_template,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import user_http_client
 
 # Map tool parameter types to JSON schema types
 TYPE_MAP = {
@@ -440,14 +440,6 @@ async def execute_http_tool(
             {"status": "error", "error": f"URL template rendering failed: {e!s}"}
         )
 
-    try:
-        validate_user_configured_service_url(url, field_name="config.url")
-    except ValueError as e:
-        logger.error(f"Custom tool '{tool.name}' URL validation failed: {e}")
-        return build_result(
-            {"status": "error", "error": f"URL validation failed: {e!s}"}
-        )
-
     # Build request: body for POST/PUT/PATCH, query params for GET/DELETE
     body = None
     params = None
@@ -478,7 +470,7 @@ async def execute_http_tool(
             f"Resolved preset parameters for '{tool.name}': {list(preset_arguments.keys())}"
         )
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,
                 url=url,

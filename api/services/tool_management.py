@@ -8,10 +8,12 @@ consistent.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 from loguru import logger
 
+from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent, ToolCategory, ToolStatus
@@ -22,6 +24,7 @@ from api.schemas.tool import (
     ToolResponse,
     UpdateToolRequest,
 )
+from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
 from api.services.workflow.tools.mcp_tool import (
@@ -38,6 +41,34 @@ class ToolManagementError(ValueError):
         self.error_code = error_code
         self.message = message
         self.status_code = status_code
+
+
+async def enforce_tool_authoring_limit(organization_id: int) -> None:
+    """Share a budget across tool creation and interactive testing, including MCP creation."""
+    if DEPLOYMENT_MODE == "oss":
+        return
+    org = await db_client.get_organization_by_id(organization_id)
+    if org is None:
+        raise ToolManagementError(
+            "organization_not_found", "Organization not found", status_code=404
+        )
+    is_new = not org.created_at or org.created_at > datetime.now(UTC) - timedelta(
+        days=1
+    )
+    if not await rate_limiter.acquire_token(
+        organization_id,
+        5 if is_new else 60,
+        scope_key=f"tool_authoring:{organization_id}",
+        window_seconds=60,
+    ):
+        logger.bind(
+            security_event="tool_authoring_limited", organization_id=organization_id
+        ).warning("Tool creation and testing limit reached")
+        raise ToolManagementError(
+            "tool_rate_limit",
+            "Tool request limit reached. Try again in a minute.",
+            status_code=429,
+        )
 
 
 def build_tool_response(tool: Any, include_created_by: bool = False) -> ToolResponse:
@@ -217,6 +248,7 @@ async def create_tool_for_user(
         if previous is not None:
             return build_tool_response(previous)
 
+    await enforce_tool_authoring_limit(user.selected_organization_id)
     definition = request.definition.model_dump()
     await validate_tool_references(
         definition, organization_id=user.selected_organization_id

@@ -301,3 +301,89 @@ def test_embedding_service_blocks_private_base_url_in_saas(monkeypatch):
             api_key="test-key",
             base_url="http://10.0.0.10/v1",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", ["8.8.8.8", "2606:4700:4700::1111"])
+async def test_http_connection_uses_only_validated_address(monkeypatch, address):
+    import httpx
+
+    from api.utils.url_security import user_http_client
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    lookups = []
+
+    def resolve(host, port, **kwargs):
+        lookups.append((host, port))
+        return [(None, None, None, None, (address, port))]
+
+    async def send(transport, request):
+        assert request.url.host == address
+        assert request.url.port == 8443
+        assert request.headers["host"] == "example.org:8443"
+        assert request.extensions["sni_hostname"] == "example.org"
+        assert request.url.raw_path == b"/path?q=1"
+        return httpx.Response(
+            302,
+            headers={"Location": "http://localhost"},
+            stream=httpx.ByteStream(b"redirect"),
+        )
+
+    monkeypatch.setattr("api.utils.url_security.socket.getaddrinfo", resolve)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    async with user_http_client(timeout=1) as client:
+        response = await client.get(
+            "https://example.org:8443/path?q=1", headers={"Host": "unrelated.example"}
+        )
+    assert lookups == [("example.org", 8443)]
+    assert response.status_code == 302
+    assert response.text == "redirect"
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["0.9.8.7", "::ffff:8.8.8.8", "64:ff9b::808:808", "fd00:ec2::254", "127.0.0.1"],
+)
+@pytest.mark.asyncio
+async def test_rejects_entire_mixed_dns_answer(monkeypatch, address):
+    import httpx
+
+    from api.utils.url_security import user_http_client
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        "api.utils.url_security.socket.getaddrinfo",
+        lambda *args, **kwargs: [
+            (None, None, None, None, (ip, 443)) for ip in ("8.8.8.8", address)
+        ],
+    )
+
+    async def unexpected(*args):
+        pytest.fail(
+            "A DNS answer containing a blocked address must be rejected before connecting"
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    async with user_http_client(timeout=1) as client:
+        with pytest.raises(ValueError, match="public IP"):
+            await client.get("https://example.org")
+
+
+@pytest.mark.asyncio
+async def test_large_response_is_closed_before_return(monkeypatch):
+    import httpx
+
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(url_security, "_MAX_RESPONSE_BYTES", 3)
+    upstream = httpx.Response(200, stream=httpx.ByteStream(b"four"))
+
+    async def send(*args):
+        return upstream
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    async with url_security.user_http_client(timeout=1) as client:
+        with pytest.raises(ValueError, match="exceeds"):
+            await client.get("https://8.8.8.8")
+    assert upstream.is_closed

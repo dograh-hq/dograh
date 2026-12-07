@@ -43,9 +43,10 @@ class RateLimiter:
         rate_limit: int = 1,
         *,
         scope_key: str | None = None,
+        window_seconds: int = 1,
     ) -> bool:
         """
-        Enforces strict rate limit: max N calls per rolling second window
+        Enforce at most rate_limit calls per rolling window.
         Returns True if allowed, False if rate limited
 
         ``scope_key`` creates an isolated rate-limit bucket without touching
@@ -55,7 +56,7 @@ class RateLimiter:
 
         key = f"rate_limit:{scope_key or organization_id}"
         now = time.time()
-        window_start = now - 1.0  # 1 second sliding window
+        window_start = now - window_seconds
 
         # Lua script for atomic sliding window operation
         lua_script = """
@@ -73,7 +74,7 @@ class RateLimiter:
         if current_requests < max_requests then
             -- Add current timestamp
             redis.call('ZADD', key, now, ARGV[4])
-            redis.call('EXPIRE', key, 2)  -- Expire after 2 seconds
+            redis.call('EXPIRE', key, ARGV[5])
             return 1
         else
             return 0
@@ -82,7 +83,14 @@ class RateLimiter:
 
         try:
             result = await redis_client.eval(
-                lua_script, 1, key, now, window_start, rate_limit, uuid.uuid4().hex
+                lua_script,
+                1,
+                key,
+                now,
+                window_start,
+                rate_limit,
+                uuid.uuid4().hex,
+                window_seconds + 1,
             )
             return bool(result)
         except Exception as e:

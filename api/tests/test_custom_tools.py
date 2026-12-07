@@ -29,6 +29,7 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.llm_service import FunctionCallParams
+from pipecat.tests import MockLLMService, run_test
 
 from api.enums import WorkflowRunMode
 from api.services.configuration.masking import mask_key
@@ -40,7 +41,6 @@ from api.services.workflow.tools.custom_tool import (
 )
 from api.tests.pipecat_test_utils import stub_agent_runtime
 from api.utils.template_renderer import render_url_template
-from pipecat.tests import MockLLMService, run_test
 
 
 @dataclass
@@ -1370,9 +1370,6 @@ class TestTransferResolver:
 
         with (
             patch(
-                "api.services.workflow.tools.transfer_resolver.validate_user_configured_service_url"
-            ),
-            patch(
                 "api.services.workflow.tools.transfer_resolver.httpx.AsyncClient"
             ) as mock_client_class,
         ):
@@ -1430,9 +1427,6 @@ class TestTransferResolver:
         mock_response.json.return_value = {"transfer_context": {}}
 
         with (
-            patch(
-                "api.services.workflow.tools.transfer_resolver.validate_user_configured_service_url"
-            ),
             patch(
                 "api.services.workflow.tools.transfer_resolver.httpx.AsyncClient"
             ) as mock_client_class,
@@ -2164,9 +2158,6 @@ class TestCustomToolManagerUnit:
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "api.services.workflow.tools.transfer_resolver.validate_user_configured_service_url"
-            ),
-            patch(
                 "api.services.workflow.tools.transfer_resolver.httpx.AsyncClient"
             ) as mock_client_class,
         ):
@@ -2262,9 +2253,6 @@ class TestCustomToolManagerUnit:
             patch(
                 "api.services.workflow.pipecat_engine_custom_tools.db_client.get_workflow_run_by_id",
                 new=AsyncMock(return_value=workflow_run),
-            ),
-            patch(
-                "api.services.workflow.tools.transfer_resolver.validate_user_configured_service_url"
             ),
             patch(
                 "api.services.workflow.tools.transfer_resolver.httpx.AsyncClient"
@@ -2830,7 +2818,7 @@ class TestUrlPathParameters:
         )
 
         with patch(
-            "api.services.workflow.tools.custom_tool.httpx.AsyncClient"
+            "httpx.AsyncHTTPTransport.handle_async_request"
         ) as mock_client_class:
             result = await execute_http_tool(
                 tool,

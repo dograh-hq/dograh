@@ -865,3 +865,43 @@ def test_tool_test_response_request_fields_default_to_none_or_required():
     assert resp.request_headers == {}
     assert resp.request_body is None
     assert resp.request_params is None
+
+
+@pytest.mark.asyncio
+async def test_test_route_only_looks_up_active_tools(monkeypatch):
+    from api.routes import tool
+
+    lookup = AsyncMock(return_value=None)
+    execute = AsyncMock()
+    monkeypatch.setattr(tool.db_client, "get_tool_by_uuid", lookup)
+    monkeypatch.setattr(tool, "execute_http_tool", execute)
+    with pytest.raises(HTTPException) as error:
+        await call_test_tool_route(
+            "archived", request=ToolTestRequest(), user=_fake_user()
+        )
+    assert error.value.status_code == 404
+    lookup.assert_awaited_once_with("archived", 1)
+    execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("days_old", "limit"), [(0, 5), (2, 60)])
+async def test_hosted_tool_budget_is_organization_scoped(monkeypatch, days_old, limit):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from api.services import tool_management as service
+
+    monkeypatch.setattr(service, "DEPLOYMENT_MODE", "saas")
+    org = SimpleNamespace(created_at=datetime.now(UTC) - timedelta(days=days_old))
+    monkeypatch.setattr(
+        service.db_client, "get_organization_by_id", AsyncMock(return_value=org)
+    )
+    acquire = AsyncMock(return_value=False)
+    monkeypatch.setattr(service.rate_limiter, "acquire_token", acquire)
+    with pytest.raises(service.ToolManagementError) as error:
+        await service.enforce_tool_authoring_limit(42)
+    assert error.value.status_code == 429
+    acquire.assert_awaited_once_with(
+        42, limit, scope_key="tool_authoring:42", window_seconds=60
+    )

@@ -34,6 +34,7 @@ from api.services.tool_management import (
     ToolManagementError,
     build_tool_response,
     create_tool_for_user,
+    enforce_tool_authoring_limit,
     refresh_mcp_tool_for_user,
     validate_tool_references,
 )
@@ -215,9 +216,12 @@ async def test_tool(
             status_code=400, detail="No organization selected for the user"
         )
 
-    tool = await db_client.get_tool_by_uuid(
-        tool_uuid, user.selected_organization_id, include_archived=True
-    )
+    try:
+        await enforce_tool_authoring_limit(user.selected_organization_id)
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    tool = await db_client.get_tool_by_uuid(tool_uuid, user.selected_organization_id)
 
     if not tool:
         raise HTTPException(status_code=404, detail="Tool not found")

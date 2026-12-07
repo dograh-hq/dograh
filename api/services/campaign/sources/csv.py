@@ -28,7 +28,18 @@ class CSVSyncService(CampaignSourceSyncService):
     ) -> Dict[str, Any]:
         """Convert a flat CSV row into the initial context used by a campaign call."""
         padded_row = row_values + [""] * (len(headers) - len(row_values))
-        context_vars: Dict[str, Any] = dict(zip(headers, padded_row))
+        override_columns = (
+            cls.GREETING_OVERRIDE_TYPE_COLUMN,
+            cls.GREETING_OVERRIDE_TEXT_COLUMN,
+            cls.GREETING_OVERRIDE_RECORDING_ID_COLUMN,
+        )
+        # Override columns are controls, not variables: keep only the lowercase
+        # key, which is popped below.
+        context_vars: Dict[str, Any] = {
+            key: padded_row[idx]
+            for key, idx in cls.header_columns(headers).items()
+            if key == key.lower() or key.lower() not in override_columns
+        }
 
         override_type = (
             context_vars.pop(cls.GREETING_OVERRIDE_TYPE_COLUMN, "").strip().lower()
@@ -116,7 +127,7 @@ class CSVSyncService(CampaignSourceSyncService):
             logger.warning(f"No data found in CSV for campaign {campaign_id}")
             return 0
 
-        headers = self.normalize_headers(csv_data[0])
+        headers = csv_data[0]
         rows = csv_data[1:]
 
         # Create hash of file_key for consistent source_uuid prefix

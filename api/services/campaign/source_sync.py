@@ -34,6 +34,19 @@ class CampaignSourceSyncService(ABC):
         return [h.strip().lower() for h in headers]
 
     @staticmethod
+    def header_columns(headers: List[str]) -> Dict[str, int]:
+        """Map each context key to its column index.
+
+        A header is available as written and, as before, lowercased; when two
+        headers share a key, the later column wins, as it always has.
+        """
+        columns: Dict[str, int] = {}
+        for idx, header in enumerate(headers):
+            columns[header.strip()] = idx
+            columns[header.strip().lower()] = idx
+        return columns
+
+    @staticmethod
     def _format_rows(row_indexes: List[int]) -> str:
         """Name the offending rows without pasting a whole column back."""
         if len(row_indexes) > 5:
@@ -136,7 +149,7 @@ class CampaignSourceSyncService(ABC):
                 ),
             )
 
-        return ValidationResult(is_valid=True, headers=normalized_headers, rows=rows)
+        return ValidationResult(is_valid=True, headers=headers, rows=rows)
 
     @staticmethod
     def validate_template_columns(
@@ -145,10 +158,10 @@ class CampaignSourceSyncService(ABC):
         required_columns: Set[str],
     ) -> ValidationResult:
         """Validate that template variable columns exist and are non-empty in all rows."""
-        normalized_headers = CampaignSourceSyncService.normalize_headers(headers)
+        columns = CampaignSourceSyncService.header_columns(headers)
 
         # Check for missing columns
-        missing = required_columns - set(normalized_headers)
+        missing = required_columns - set(columns)
         if missing:
             missing_str = ", ".join(f"'{c}'" for c in sorted(missing))
             return ValidationResult(
@@ -160,7 +173,7 @@ class CampaignSourceSyncService(ABC):
             )
 
         # Check for empty values in required columns
-        col_indices = {col: normalized_headers.index(col) for col in required_columns}
+        col_indices = {col: columns[col] for col in required_columns}
 
         for col, idx in col_indices.items():
             empty_rows = []

@@ -822,6 +822,67 @@ async def test_disabled_retries_do_not_block_completion(
 
 
 @pytest.mark.asyncio
+async def test_dropped_voicemail_schedules_one_retry_before_run_ends(
+    finished_campaign, sessions
+):
+    from api.enums import AnswerAction
+    from api.schemas.answer_supervisor import AnswerSupervisorConfig
+    from api.services.pipecat.answer_classification import MachineSubtype
+    from api.services.pipecat.processors.answer_supervisor import AnswerVerdict
+    from api.services.workflow.answer_handling import handle_answer
+    from api.services.workflow.pipecat_engine import PipecatEngine
+
+    s = finished_campaign
+    await db_client.update_campaign(
+        s.campaign.id,
+        retry_config={
+            "enabled": True,
+            "max_retries": 1,
+            "retry_delay_seconds": 120,
+            "retry_on_voicemail": True,
+        },
+    )
+    # The verdict lands while the call is still live.
+    await db_client.update_workflow_run(s.run.id, state="running", is_completed=False)
+    engine = PipecatEngine(
+        workflow=None, call_context_vars={}, workflow_run_id=s.run.id
+    )
+    engine.end_call_with_reason = AsyncMock()
+    supervisor = SimpleNamespace(
+        config=AnswerSupervisorConfig(),
+        wait_for_verdict=AsyncMock(
+            return_value=AnswerVerdict(
+                AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL
+            )
+        ),
+        commit=lambda verdict: True,
+        wait_closed=AsyncMock(side_effect=asyncio.Event().wait),
+    )
+
+    async def retries():
+        async with sessions() as session:
+            rows = await session.scalars(
+                select(QueuedRunModel).where(
+                    QueuedRunModel.parent_queued_run_id == s.rows[0].id
+                )
+            )
+            return [(r.retry_reason, r.retry_count) for r in rows]
+
+    await asyncio.wait_for(handle_answer(engine, supervisor), 5)
+    assert await retries() == [("voicemail", 1)]
+    engine.end_call_with_reason.assert_awaited_once_with(
+        "voicemail_detected", abort_immediately=True
+    )
+    # Another path deciding for the same run must not add a second retry.
+    await schedule_campaign_retry(s.run, "voicemail", organization_id=s.org.id)
+    assert await retries() == [("voicemail", 1)]
+    # The carrier's completed callback can make the run terminal at any point
+    # after hangup; the queued retry keeps the campaign open.
+    await db_client.update_workflow_run(s.run.id, state="completed", is_completed=True)
+    assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is None
+
+
+@pytest.mark.asyncio
 async def test_retry_decision_cannot_cross_organizations(finished_campaign):
     s = finished_campaign
     result = await db_client.record_campaign_retry_decision(

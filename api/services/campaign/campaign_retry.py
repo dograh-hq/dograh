@@ -44,3 +44,15 @@ async def schedule_campaign_retry(
         f"campaign_id: {campaign.id} - Retry decision recorded for run "
         f"{workflow_run.id}: reason={reason}, retry_run_id={retry_id}"
     )
+
+
+async def schedule_voicemail_retry(workflow_run_id: int) -> None:
+    """Retry a campaign call that reached a mailbox and left no message."""
+    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
+    if workflow_run is None:
+        return
+    await schedule_campaign_retry(
+        workflow_run,
+        "voicemail",
+        organization_id=workflow_run.workflow.organization_id,
+    )

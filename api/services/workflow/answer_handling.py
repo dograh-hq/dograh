@@ -9,6 +9,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.enums import AnswerAction
 from api.schemas.answer_supervisor import AnswerMessage
+from api.services.campaign.campaign_retry import schedule_voicemail_retry
 from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlayback
 
 if TYPE_CHECKING:
@@ -211,6 +212,19 @@ async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | 
                     "ivr": "ivr_detected",
                 }.get(verdict.reason, verdict.reason)
             engine.set_call_disposition(reason)
+            if verdict.action == AnswerAction.DROP and verdict.reason in (
+                "voicemail",
+                "no_message",
+            ):
+                # Persist before hangup: the carrier's completed callback can
+                # make the run terminal and let the campaign complete. Shielded
+                # because the far end hanging up cancels this task.
+                try:
+                    await asyncio.shield(
+                        schedule_voicemail_retry(engine._workflow_run_id)
+                    )
+                except Exception:
+                    logger.exception("Failed to schedule voicemail retry")
             await engine.end_call_with_reason(reason, abort_immediately=True)
             return
     finally:

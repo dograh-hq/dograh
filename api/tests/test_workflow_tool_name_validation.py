@@ -88,3 +88,30 @@ async def test_custom_tool_collision_is_scoped_to_its_node():
         errors = await validate_workflow_tool_name_collisions(definition, 11)
 
     assert errors == []
+
+
+@pytest.mark.asyncio
+async def test_non_latin_custom_tool_names_do_not_collide():
+    definition = {
+        "nodes": [{"id": "agent-1", "data": {"tool_uuids": ["tool-1", "tool-2"]}}],
+        "edges": [
+            {
+                "id": "edge-1",
+                "source": "agent-1",
+                "target": "end-1",
+                "data": {"label": "否"},
+            }
+        ],
+    }
+    tools = [
+        SimpleNamespace(tool_uuid="tool-1", name="查询订单", category="http_api"),
+        SimpleNamespace(tool_uuid="tool-2", name="取消订单", category="http_api"),
+    ]
+
+    with patch(
+        "api.services.workflow.tool_name_validation.db_client.get_tools_by_uuids",
+        AsyncMock(return_value=tools),
+    ):
+        errors = await validate_workflow_tool_name_collisions(definition, 11)
+
+    assert errors == []

@@ -131,3 +131,14 @@ async def test_two_caller_ids_can_fill_200_real_slots_without_exceeding_org_limi
             f"caller_id_rotation:{org}:55",
         )
         await rl.close()
+
+
+@pytest.mark.asyncio
+async def test_authoring_bucket_uses_its_minute_window_for_waits(limiter):
+    scope = f"test:tool_authoring:{uuid.uuid4().hex}"
+    assert await limiter.acquire_token(1, 1, scope_key=scope, window_seconds=60)
+    assert (
+        55
+        < await limiter.get_next_available_slot(1, scope_key=scope, window_seconds=60)
+        <= 60
+    )

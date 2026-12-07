@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 from loguru import logger
+from redis.exceptions import RedisError
 
 from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
@@ -44,7 +45,7 @@ class ToolManagementError(ValueError):
 
 
 async def enforce_tool_authoring_limit(organization_id: int) -> None:
-    """Share a budget across tool creation and interactive testing, including MCP creation."""
+    """Share the hosted budget across creation, interactive tests and MCP discovery."""
     if DEPLOYMENT_MODE == "oss":
         return
     org = await db_client.get_organization_by_id(organization_id)
@@ -55,12 +56,24 @@ async def enforce_tool_authoring_limit(organization_id: int) -> None:
     is_new = not org.created_at or org.created_at > datetime.now(UTC) - timedelta(
         days=1
     )
-    if not await rate_limiter.acquire_token(
-        organization_id,
-        5 if is_new else 60,
-        scope_key=f"tool_authoring:{organization_id}",
-        window_seconds=60,
-    ):
+    try:
+        allowed = await rate_limiter.acquire_token(
+            organization_id,
+            5 if is_new else 60,
+            scope_key=f"tool_authoring:{organization_id}",
+            window_seconds=60,
+            raise_on_error=True,
+        )
+    except (RedisError, OSError) as exc:
+        logger.bind(organization_id=organization_id).error(
+            "Tool rate limiter unavailable"
+        )
+        raise ToolManagementError(
+            "tool_limiter_unavailable",
+            "Tool requests are temporarily unavailable. Try again shortly.",
+            status_code=503,
+        ) from exc
+    if not allowed:
         logger.bind(
             security_event="tool_authoring_limited", organization_id=organization_id
         ).warning("Tool creation and testing limit reached")
@@ -367,6 +380,8 @@ async def update_tool_for_user(
         await validate_tool_references(
             definition, organization_id=user.selected_organization_id
         )
+        if existing.category == ToolCategory.MCP.value:
+            await enforce_tool_authoring_limit(user.selected_organization_id)
         definition = await populate_discovered_tools(
             definition,
             organization_id=user.selected_organization_id,
@@ -431,6 +446,7 @@ async def refresh_mcp_tool_for_user(
             status_code=400,
         ) from e
 
+    await enforce_tool_authoring_limit(user.selected_organization_id)
     credential = await fetch_credential(
         cfg.get("credential_uuid"), user.selected_organization_id
     )

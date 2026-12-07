@@ -674,3 +674,35 @@ async def test_deliver_webhook_delivered_but_record_failure_does_not_dead_letter
     db.mark_webhook_delivery_succeeded.assert_awaited_once()
     db.mark_webhook_delivery_dead_letter.assert_not_called()
     db.schedule_webhook_delivery_retry.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [202, 400, 503])
+async def test_hosted_webhook_classifies_status_with_unusable_body(monkeypatch, status):
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    delivery = _fake_delivery(endpoint_url="https://8.8.8.8/webhook")
+    db = _delivery_db(delivery)
+
+    async def respond(transport, request):
+        return httpx.Response(
+            status, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"")
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    with patch("api.tasks.webhook_delivery.db_client", db), patch(
+        "api.tasks.webhook_delivery._enqueue_delivery", AsyncMock()
+    ):
+        await deliver_webhook(None, delivery.id)
+    if status == 202:
+        db.mark_webhook_delivery_succeeded.assert_awaited_once_with(
+            delivery.id, 1, status
+        )
+    elif status == 400:
+        assert db.mark_webhook_delivery_dead_letter.await_args.args[-1] == status
+    else:
+        assert (
+            db.schedule_webhook_delivery_retry.await_args.kwargs["last_status_code"]
+            == status
+        )

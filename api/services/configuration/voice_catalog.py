@@ -15,6 +15,7 @@ from api.services.configuration.voice_catalog_adapters import (
     create_voice_catalog,
 )
 from api.utils.url_security import (
+    EndpointResolutionError,
     user_http_client,
 )
 
@@ -73,7 +74,7 @@ async def get_connection_voices(
             voices = await catalog.voices(
                 client, VoiceQuery(model, language, q, gender, accent)
             )
-    except BlockedOutboundDestination:
+    except (BlockedOutboundDestination, EndpointResolutionError):
         raise HTTPException(
             status_code=400, detail=f"Invalid {name} connection base URL"
         ) from None

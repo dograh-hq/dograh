@@ -4,6 +4,8 @@ kind: NetworkPolicy
 metadata:
   name: {{ include "dograh.fullname" $ }}-workload-egress
   namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "dograh.labels" $ | nindent 4 }}
 spec:
   podSelector:
     matchLabels:

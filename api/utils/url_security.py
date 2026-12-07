@@ -93,22 +93,39 @@ def _is_blocked_saas_service_ip(
     )
 
 
+class EndpointResolutionError(httpx.ConnectError):
+    """The configured hostname could not be resolved."""
+
+
+class OutboundResponseBodyError(ValueError):
+    """The endpoint answered, but its body cannot safely be consumed."""
+
+    def __init__(self, message: str, response: httpx.Response):
+        super().__init__(message)
+        self.status_code = response.status_code
+
+
+def effective_http_timeout(timeout: float) -> float:
+    return timeout if DEPLOYMENT_MODE == "oss" else min(60.0, timeout)
+
+
 class _PublicHTTPTransport(httpx.AsyncBaseTransport):
     """Resolve the canonical HTTPX host and dial only addresses from that answer."""
 
     def __init__(self, timeout: float):
-        self.timeout = min(60.0, timeout)
+        self.timeout = effective_http_timeout(timeout)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:
-            async with asyncio.timeout(self.timeout):
-                return await self._send(request)
+            deadline = asyncio.get_running_loop().time() + self.timeout
+            async with asyncio.timeout_at(deadline):
+                return await self._send(request, deadline)
         except TimeoutError as exc:
             raise httpx.TimeoutException(
                 "Outbound request deadline exceeded", request=request
             ) from exc
 
-    async def _send(self, request: httpx.Request) -> httpx.Response:
+    async def _send(self, request: httpx.Request, deadline: float) -> httpx.Response:
         url = request.url
         if url.scheme not in {"http", "https"} or not url.raw_host:
             raise ValueError("Expected an absolute HTTP(S) URL")
@@ -119,7 +136,7 @@ class _PublicHTTPTransport(httpx.AsyncBaseTransport):
             )
         except ValueError as exc:
             if isinstance(exc.__cause__, socket.gaierror):
-                raise httpx.ConnectError(
+                raise EndpointResolutionError(
                     "Could not resolve endpoint", request=request
                 ) from exc
             raise
@@ -128,30 +145,50 @@ class _PublicHTTPTransport(httpx.AsyncBaseTransport):
         headers["Accept-Encoding"] = "identity"
         # A fresh pool prevents connection reuse across TLS names sharing an IP.
         async with httpx.AsyncHTTPTransport(trust_env=False) as transport:
-            for ip in addresses:
+            for index, ip in enumerate(addresses):
+                timeouts = dict(request.extensions.get("timeout", {}))
+                remaining = len(addresses) - index
+                if remaining > 1:
+                    # httpcore applies the connect timeout separately to TCP and TLS.
+                    phases = 2 if url.scheme == "https" else 1
+                    budget = (deadline - asyncio.get_running_loop().time()) / (
+                        remaining * phases
+                    )
+                    connect = timeouts.get("connect")
+                    timeouts["connect"] = (
+                        budget if connect is None else min(connect, budget)
+                    )
                 pinned = httpx.Request(
                     request.method,
                     url.copy_with(host=str(ip)),
                     headers=headers,
                     stream=request.stream,
-                    extensions={**request.extensions, "sni_hostname": hostname},
+                    extensions={
+                        **request.extensions,
+                        "sni_hostname": hostname,
+                        "timeout": timeouts,
+                    },
                 )
                 try:
                     response = await transport.handle_async_request(pinned)
                     break
-                except httpx.ConnectError:
-                    if ip == addresses[-1]:
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if remaining == 1:
                         raise
             try:
                 if (
                     response.headers.get("content-encoding", "identity").lower()
                     != "identity"
                 ):
-                    raise ValueError("Endpoint must support uncompressed responses")
+                    raise OutboundResponseBodyError(
+                        "Endpoint must support uncompressed responses", response
+                    )
                 body = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
-                        raise ValueError("Endpoint response exceeds 2 MiB")
+                        raise OutboundResponseBodyError(
+                            "Endpoint response exceeds 2 MiB", response
+                        )
                     body.extend(chunk)
                 return httpx.Response(
                     response.status_code, headers=response.headers, content=bytes(body)

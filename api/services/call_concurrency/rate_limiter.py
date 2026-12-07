@@ -44,6 +44,7 @@ class RateLimiter:
         *,
         scope_key: str | None = None,
         window_seconds: int = 1,
+        raise_on_error: bool = False,
     ) -> bool:
         """
         Enforce at most rate_limit calls per rolling window.
@@ -52,8 +53,6 @@ class RateLimiter:
         ``scope_key`` creates an isolated rate-limit bucket without touching
         organization concurrency counters or fleet-wide call metrics.
         """
-        redis_client = await self._get_redis()
-
         key = f"rate_limit:{scope_key or organization_id}"
         now = time.time()
         window_start = now - window_seconds
@@ -82,6 +81,7 @@ class RateLimiter:
         """
 
         try:
+            redis_client = await self._get_redis()
             result = await redis_client.eval(
                 lua_script,
                 1,
@@ -94,12 +94,19 @@ class RateLimiter:
             )
             return bool(result)
         except Exception as e:
+            if raise_on_error:
+                raise
             logger.error(f"Rate limiter error: {e}")
             # On error, be conservative and deny
             return False
 
     async def get_next_available_slot(
-        self, organization_id: int, rate_limit: int = 1, *, scope_key: str | None = None
+        self,
+        organization_id: int,
+        rate_limit: int = 1,
+        *,
+        scope_key: str | None = None,
+        window_seconds: int = 1,
     ) -> float:
         """
         Returns seconds until next available slot
@@ -116,13 +123,13 @@ class RateLimiter:
                 return 0.0  # Can call immediately
 
             oldest_time = oldest[0][1]
-            next_available = oldest_time + 1.0  # 1 second after oldest
+            next_available = oldest_time + window_seconds
             wait_time = max(0, next_available - time.time())
 
             return wait_time
         except Exception as e:
             logger.error(f"Rate limiter get_next_available_slot error: {e}")
-            return 1.0  # Default wait time on error
+            return float(window_seconds)
 
     async def try_acquire_concurrent_slot(
         self, organization_id: int, max_concurrent: int = 20

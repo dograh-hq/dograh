@@ -25,7 +25,7 @@ from api.utils.template_renderer import (
     render_template,
     render_url_template,
 )
-from api.utils.url_security import user_http_client
+from api.utils.url_security import effective_http_timeout, user_http_client
 
 # Map tool parameter types to JSON schema types
 TYPE_MAP = {
@@ -381,7 +381,7 @@ async def execute_http_tool(
 
     # Get timeout
     timeout_ms = config.get("timeout_ms", 5000)
-    timeout_seconds = timeout_ms / 1000
+    timeout_seconds = effective_http_timeout(timeout_ms / 1000)
 
     if preset_params is None:
         try:

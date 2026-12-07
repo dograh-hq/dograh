@@ -871,6 +871,8 @@ def test_tool_test_response_request_fields_default_to_none_or_required():
 async def test_test_route_only_looks_up_active_tools(monkeypatch):
     from api.routes import tool
 
+    budget = AsyncMock()
+    monkeypatch.setattr(tool, "enforce_tool_authoring_limit", budget)
     lookup = AsyncMock(return_value=None)
     execute = AsyncMock()
     monkeypatch.setattr(tool.db_client, "get_tool_by_uuid", lookup)
@@ -882,6 +884,7 @@ async def test_test_route_only_looks_up_active_tools(monkeypatch):
     assert error.value.status_code == 404
     lookup.assert_awaited_once_with("archived", 1)
     execute.assert_not_awaited()
+    budget.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -903,7 +906,7 @@ async def test_hosted_tool_budget_is_organization_scoped(monkeypatch, days_old, 
         await service.enforce_tool_authoring_limit(42)
     assert error.value.status_code == 429
     acquire.assert_awaited_once_with(
-        42, limit, scope_key="tool_authoring:42", window_seconds=60
+        42, limit, scope_key="tool_authoring:42", window_seconds=60, raise_on_error=True
     )
 
 
@@ -921,3 +924,61 @@ async def test_oss_tool_authoring_skips_hosted_budget(monkeypatch):
 
     lookup.assert_not_awaited()
     acquire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_hosted_limiter_outage_is_retryable_service_error(monkeypatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from api.services import tool_management as service
+
+    monkeypatch.setattr(service, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        service.db_client,
+        "get_organization_by_id",
+        AsyncMock(return_value=SimpleNamespace(created_at=datetime.now(UTC))),
+    )
+    monkeypatch.setattr(
+        service.rate_limiter,
+        "_get_redis",
+        AsyncMock(side_effect=RedisConnectionError()),
+    )
+    with pytest.raises(service.ToolManagementError) as error:
+        await service.enforce_tool_authoring_limit(42)
+    assert (error.value.status_code, error.value.error_code) == (
+        503,
+        "tool_limiter_unavailable",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["update", "refresh"])
+async def test_mcp_discovery_respects_authoring_budget(monkeypatch, operation):
+    from api.services import tool_management as service
+
+    monkeypatch.setattr(
+        service.db_client, "get_tool_by_uuid", AsyncMock(return_value=_mcp_tool_model())
+    )
+    budget = AsyncMock(
+        side_effect=service.ToolManagementError(
+            "tool_rate_limit", "try later", status_code=429
+        )
+    )
+    discover = AsyncMock()
+    monkeypatch.setattr(service, "enforce_tool_authoring_limit", budget)
+    monkeypatch.setattr(service, "discover_mcp_tools", discover)
+    with pytest.raises(service.ToolManagementError) as exc:
+        if operation == "update":
+            await service.update_tool_for_user(
+                "tu-mcp",
+                UpdateToolRequest(definition=VALID_MCP_DEFINITION),
+                _fake_user(),
+            )
+        else:
+            await service.refresh_mcp_tool_for_user("tu-mcp", _fake_user())
+    assert exc.value.status_code == 429
+    budget.assert_awaited_once_with(1)
+    discover.assert_not_awaited()

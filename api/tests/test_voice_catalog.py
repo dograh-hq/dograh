@@ -739,3 +739,19 @@ async def test_provider_search_results_are_not_refiltered_by_display_fields(
         "elevenlabs", 42, connection.uuid, q="conversational", accent="danish"
     )
     assert [voice.voice_id for voice in response.voices] == ["ready"]
+
+
+@pytest.mark.asyncio
+async def test_unresolvable_hosted_voice_catalog_is_a_configuration_error(
+    connection, monkeypatch
+):
+    import socket
+
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(socket, "getaddrinfo", Mock(side_effect=socket.gaierror()))
+    with pytest.raises(HTTPException) as exc:
+        await voice_catalog.get_connection_voices("elevenlabs", 42, connection.uuid)
+    assert exc.value.status_code == 400
+    assert "connection base URL" in exc.value.detail

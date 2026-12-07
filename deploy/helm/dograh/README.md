@@ -83,7 +83,8 @@ silent. Each is exposed in `values.yaml` for operator override.
   `ingress.yaml` post-install.
 - **Backend egress policy.** Set `workloadEgress` to Kubernetes NetworkPolicy
   egress rules for web, ARQ, campaign and ARI pods. Configure the CNI to enforce
-  the policy and allow the private dependencies your installation uses. An empty
+  the policy. Allow UDP and TCP port 53 to the DNS resolver your pods use,
+  along with the private dependencies your installation uses. An empty
   list omits the policy.
 - **ServiceMonitor / Prometheus: not in v1.** TODO below.
 - **TURN TLS (turns://): not in v1.** Original docker-compose exposed

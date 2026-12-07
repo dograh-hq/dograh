@@ -216,11 +216,6 @@ async def test_tool(
             status_code=400, detail="No organization selected for the user"
         )
 
-    try:
-        await enforce_tool_authoring_limit(user.selected_organization_id)
-    except ToolManagementError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-
     tool = await db_client.get_tool_by_uuid(tool_uuid, user.selected_organization_id)
 
     if not tool:
@@ -234,6 +229,11 @@ async def test_tool(
     )
     configured_method = tool_config.get("method", "?").upper()
     configured_url = tool_config.get("url", "?")
+
+    try:
+        await enforce_tool_authoring_limit(user.selected_organization_id)
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     started_at = time.perf_counter()
     result = await execute_http_tool(

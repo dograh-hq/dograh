@@ -1678,7 +1678,7 @@ def _gemini_live_vad_from_env():
         value = (getattr(constants, name) or "").strip()
         if not value:
             return None
-        if not value.isdigit():
+        if not (value.isascii() and value.isdecimal()):
             logger.warning(f"Ignoring {name}={value!r}: expected milliseconds")
             return None
         return int(value)

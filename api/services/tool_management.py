@@ -412,7 +412,7 @@ async def update_tool_for_user(
         },
     )
 
-    return build_tool_response(tool)
+    return build_tool_response(tool, include_created_by=source == "api")
 
 
 async def refresh_mcp_tool_for_user(

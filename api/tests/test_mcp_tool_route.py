@@ -982,3 +982,50 @@ async def test_mcp_discovery_respects_authoring_budget(monkeypatch, operation):
     assert exc.value.status_code == 429
     budget.assert_awaited_once_with(1)
     discover.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rest_mcp_update_checks_budget_before_discovery(
+    test_client_factory, db_session, monkeypatch
+):
+    from api.services import tool_management as service
+
+    user, _ = await db_session.get_or_create_user_by_provider_id("mcp_edit_user")
+    org, _ = await db_session.get_or_create_organization_by_provider_id(
+        "mcp_edit_org", user.id
+    )
+    await db_session.update_user_selected_organization(user.id, org.id)
+    user = await db_session.get_user_by_id(user.id)
+    tool = await db_session.create_tool(
+        organization_id=org.id,
+        user_id=user.id,
+        name="Original MCP tool",
+        category="mcp",
+        definition=VALID_MCP_DEFINITION,
+    )
+    discover = AsyncMock(return_value=[])
+    acquire = AsyncMock(return_value=False)
+    monkeypatch.setattr(service, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(service, "discover_mcp_tools", discover)
+    monkeypatch.setattr(service.rate_limiter, "acquire_token", acquire)
+    url = f"/api/v1/tools/{tool.tool_uuid}"
+    payload = {"name": "Updated MCP tool", "definition": VALID_MCP_DEFINITION}
+
+    async with test_client_factory(user) as client:
+        denied = await client.put(url, json=payload)
+        assert denied.status_code == 429
+        discover.assert_not_awaited()
+        assert (await client.get(url)).json()["name"] == "Original MCP tool"
+        acquire.assert_awaited_once()
+
+        metadata = await client.put(url, json={"description": "Updated description"})
+        assert metadata.status_code == 200
+        assert metadata.json()["created_by"]["id"] == user.id
+        acquire.assert_awaited_once()
+
+        acquire.return_value = True
+        allowed = await client.put(url, json=payload)
+        assert allowed.status_code == 200
+        assert allowed.json()["name"] == "Updated MCP tool"
+        assert acquire.await_count == 2
+        discover.assert_awaited_once()

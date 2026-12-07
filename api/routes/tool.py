@@ -36,7 +36,7 @@ from api.services.tool_management import (
     create_tool_for_user,
     enforce_tool_authoring_limit,
     refresh_mcp_tool_for_user,
-    validate_tool_references,
+    update_tool_for_user,
 )
 from api.services.tool_management import (
     populate_discovered_tools as _populate_discovered_tools,
@@ -361,54 +361,11 @@ async def update_tool(
     request: UpdateToolRequest,
     user: UserModel = Depends(get_user),
 ) -> ToolResponse:
-    """
-    Update a tool.
-
-    Args:
-        tool_uuid: The UUID of the tool to update
-        request: The update request
-
-    Returns:
-        The updated tool
-    """
-    if not user.selected_organization_id:
-        raise HTTPException(
-            status_code=400, detail="No organization selected for the user"
-        )
-
-    if request.status:
-        validate_status(request.status)
-
-    definition = None
-    if request.definition:
-        definition = request.definition.model_dump()
-        try:
-            await validate_tool_references(
-                definition,
-                organization_id=user.selected_organization_id,
-            )
-            definition = await _populate_discovered_tools(
-                definition,
-                organization_id=user.selected_organization_id,
-            )
-        except ToolManagementError as e:
-            raise HTTPException(status_code=e.status_code, detail=e.message) from e
-
-    tool = await db_client.update_tool(
-        tool_uuid=tool_uuid,
-        organization_id=user.selected_organization_id,
-        name=request.name,
-        description=request.description,
-        definition=definition,
-        icon=request.icon,
-        icon_color=request.icon_color,
-        status=request.status,
-    )
-
-    if not tool:
-        raise HTTPException(status_code=404, detail="Tool not found")
-
-    return build_tool_response(tool, include_created_by=True)
+    """Update a reusable tool in the authenticated organization."""
+    try:
+        return await update_tool_for_user(tool_uuid, request, user, source="api")
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @router.delete("/{tool_uuid}")

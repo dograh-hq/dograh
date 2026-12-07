@@ -46,6 +46,8 @@ class StackAuth:
         async with aiohttp.ClientSession() as session:
             async with session.get(url, headers=headers) as response:
                 response = await response.json()
+                if response.get("is_restricted") or response.get("restricted_by_admin"):
+                    return None
                 if "id" in response:
                     return response
                 else:

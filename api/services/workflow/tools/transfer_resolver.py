@@ -15,7 +15,7 @@ from api.db import db_client
 from api.services.workflow.tools.custom_tool import _resolve_preset_parameters
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import render_template
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import effective_http_timeout, user_http_client
 
 
 @dataclass
@@ -282,7 +282,6 @@ async def _execute_http_resolver(
     resolution_id: str,
 ) -> dict[str, Any]:
     url = resolver.get("url", "")
-    validate_user_configured_service_url(url, field_name="config.resolver.url")
 
     method = "POST"
     headers = dict(resolver.get("headers", {}) or {})
@@ -304,7 +303,9 @@ async def _execute_http_resolver(
 
     body = resolved_arguments
 
-    timeout_seconds = float(resolver.get("timeout_ms", 3000)) / 1000.0
+    timeout_seconds = effective_http_timeout(
+        float(resolver.get("timeout_ms", 3000)) / 1000.0
+    )
     logger.debug(
         "Transfer resolver request prepared "
         f"resolution_id={resolution_id} method={method} "
@@ -314,7 +315,7 @@ async def _execute_http_resolver(
 
     try:
         started_at = time.monotonic()
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,
                 url=url,
@@ -327,7 +328,7 @@ async def _execute_http_resolver(
             "resolver_timeout",
             f"Transfer resolver timed out after {timeout_seconds:.1f} seconds",
         ) from exc
-    except httpx.RequestError as exc:
+    except (httpx.RequestError, ValueError) as exc:
         raise TransferResolutionError(
             "resolver_request_failed", f"Transfer resolver request failed: {exc}"
         ) from exc

@@ -26,6 +26,44 @@ def test_oss_allows_local_service_urls(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+async def test_oss_http_tool_accepts_compressed_responses_from_local_service(
+    monkeypatch,
+):
+    import gzip
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from api.services.workflow.tools.custom_tool import execute_http_tool
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "oss")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    payload = "x" * (2 * 1024 * 1024 + 1)
+
+    async def export(request):
+        return web.Response(
+            body=gzip.compress(payload.encode()),
+            headers={"Content-Encoding": "gzip"},
+        )
+
+    app = web.Application()
+    app.router.add_get("/export", export)
+    async with TestServer(app, host="127.0.0.1") as server:
+        tool = SimpleNamespace(
+            name="Internal export",
+            tool_uuid="internal-export",
+            definition={
+                "config": {"method": "GET", "url": str(server.make_url("/export"))}
+            },
+        )
+        result = await execute_http_tool(tool, {})
+
+    assert result["status"] == "success"
+    assert result["data"]["raw_response"] == payload
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -301,3 +339,245 @@ def test_embedding_service_blocks_private_base_url_in_saas(monkeypatch):
             api_key="test-key",
             base_url="http://10.0.0.10/v1",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", ["8.8.8.8", "2606:4700:4700::1111"])
+async def test_http_connection_uses_only_validated_address(monkeypatch, address):
+    import httpx
+
+    from api.utils.url_security import user_http_client
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    lookups = []
+
+    def resolve(host, port, **kwargs):
+        lookups.append((host, port))
+        return [(None, None, None, None, (address, port))]
+
+    async def send(transport, request):
+        assert request.url.host == address
+        assert request.url.port == 8443
+        assert request.headers["host"] == "example.org:8443"
+        assert request.extensions["sni_hostname"] == "example.org"
+        assert request.url.raw_path == b"/path?q=1"
+        return httpx.Response(
+            302,
+            headers={"Location": "http://localhost"},
+            stream=httpx.ByteStream(b"redirect"),
+        )
+
+    monkeypatch.setattr("api.utils.url_security.socket.getaddrinfo", resolve)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    async with user_http_client(timeout=1) as client:
+        response = await client.get(
+            "https://example.org:8443/path?q=1", headers={"Host": "unrelated.example"}
+        )
+    assert lookups == [("example.org", 8443)]
+    assert response.status_code == 302
+    assert response.text == "redirect"
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["0.9.8.7", "::ffff:8.8.8.8", "64:ff9b::808:808", "fd00:ec2::254", "127.0.0.1"],
+)
+@pytest.mark.asyncio
+async def test_rejects_entire_mixed_dns_answer(monkeypatch, address):
+    import httpx
+
+    from api.utils.url_security import user_http_client
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        "api.utils.url_security.socket.getaddrinfo",
+        lambda *args, **kwargs: [
+            (None, None, None, None, (ip, 443)) for ip in ("8.8.8.8", address)
+        ],
+    )
+
+    async def unexpected(*args):
+        pytest.fail(
+            "A DNS answer containing a blocked address must be rejected before connecting"
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    async with user_http_client(timeout=1) as client:
+        with pytest.raises(ValueError, match="public IP"):
+            await client.get("https://example.org")
+
+
+@pytest.mark.asyncio
+async def test_large_response_is_closed_before_return(monkeypatch):
+    import httpx
+
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(url_security, "_MAX_RESPONSE_BYTES", 3)
+    upstream = httpx.Response(200, stream=httpx.ByteStream(b"four"))
+
+    async def send(*args):
+        return upstream
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    async with url_security.user_http_client(timeout=1) as client:
+        with pytest.raises(ValueError, match="exceeds"):
+            await client.get("https://8.8.8.8")
+    assert upstream.is_closed
+
+
+@pytest.mark.asyncio
+async def test_connect_timeout_leaves_time_for_next_address(monkeypatch):
+    import asyncio
+    import ipaddress
+
+    import httpx
+
+    from api.utils import url_security
+
+    addresses = [ipaddress.ip_address(ip) for ip in ("1.1.1.1", "8.8.8.8")]
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(url_security, "_public_addresses", lambda *args: addresses)
+    attempts = []
+
+    async def send(transport, request):
+        attempts.append(request.url.host)
+        if len(attempts) == 1:
+            connect_timeout = request.extensions["timeout"]["connect"]
+            assert 0 < connect_timeout <= 0.25
+            await asyncio.sleep(connect_timeout)
+            raise httpx.ConnectTimeout("TCP connection timed out")
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    async with url_security.user_http_client(timeout=1) as client:
+        assert (await client.get("https://example.test")).text == "ok"
+    assert attempts == [str(ip) for ip in addresses]
+
+
+@pytest.mark.asyncio
+async def test_pinned_https_verifies_certificate_against_requested_hostname(
+    monkeypatch, tmp_path
+):
+    import asyncio
+    import ipaddress
+    import ssl
+    from datetime import UTC, datetime, timedelta
+
+    import certifi
+    import httpx
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    from api.utils import url_security
+
+    host = "voice.example.test"
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False
+        )
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_file, key_file = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert_file, key_file)
+    monkeypatch.setattr(certifi, "where", lambda: str(cert_file))
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        url_security,
+        "_public_addresses",
+        lambda *args: [ipaddress.ip_address("127.0.0.1")],
+    )
+
+    async def serve(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(serve, "127.0.0.1", 0, ssl=context) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with url_security.user_http_client(timeout=3) as client:
+            assert (await client.get(f"https://{host}:{port}/")).text == "ok"
+            with pytest.raises(httpx.ConnectError, match="(?i)hostname mismatch"):
+                await client.get(f"https://other.example.test:{port}/")
+
+
+@pytest.mark.asyncio
+async def test_transfer_resolver_reports_rejected_response_as_request_failure(
+    monkeypatch,
+):
+    import httpx
+    from api.services.workflow.tools import transfer_resolver
+    from api.utils import url_security
+
+    async def respond(transport, request):
+        return httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"")
+        )
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    with pytest.raises(transfer_resolver.TransferResolutionError) as exc:
+        await transfer_resolver._execute_http_resolver(
+            resolver={"url": "https://8.8.8.8/"},
+            resolved_arguments={},
+            organization_id=None,
+            resolution_id="test",
+        )
+    assert exc.value.reason == "resolver_request_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "seconds"), [("saas", 60.0), ("oss", 90.0)])
+async def test_http_tool_timeout_message_uses_deployment_deadline(
+    monkeypatch, mode, seconds
+):
+    import httpx
+    from api.services.workflow.tools.custom_tool import execute_http_tool
+    from api.utils import url_security
+
+    async def timeout(client, *args, **kwargs):
+        assert client.timeout.connect == seconds
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", mode)
+    monkeypatch.setattr(httpx.AsyncClient, "request", timeout)
+    tool = SimpleNamespace(
+        name="example",
+        tool_uuid="test",
+        definition={
+            "config": {
+                "url": "https://example.test",
+                "method": "GET",
+                "timeout_ms": 90000,
+            }
+        },
+    )
+    result = await execute_http_tool(tool, {})
+    assert result["error"] == f"Request timed out after {seconds} seconds"

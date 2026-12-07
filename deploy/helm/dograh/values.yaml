@@ -677,3 +677,6 @@ minio:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { cpu: "1", memory: 1Gi }
+
+# Egress rules for backend workloads when a policy-enforcing CNI is enabled.
+workloadEgress: []

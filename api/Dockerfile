@@ -166,6 +166,11 @@ COPY --chown=dograh:dograh ./docs ./docs
 
 ENV PYTHONPATH=/app
 
+# Ship bytecode: with PYTHONDONTWRITEBYTECODE every process start, and every
+# module first imported by a call, would compile its sources again (seconds of
+# silence on the first call after a restart).
+RUN python -m compileall -q -j 0 /opt/venv/lib/python3.13/site-packages /app/api > /dev/null
+
 # Disable file logging in Docker - logs go to stdout for docker logs
 ENV LOG_TO_FILE=false
 

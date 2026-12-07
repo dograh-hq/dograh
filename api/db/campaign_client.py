@@ -647,7 +647,7 @@ class CampaignClient(BaseDBClient):
                     joinedload(WorkflowRunModel.workflow),
                     joinedload(WorkflowRunModel.definition),
                 )
-                .order_by(order_clause)
+                .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
                 .offset(offset)
             )

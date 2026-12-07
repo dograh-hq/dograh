@@ -26,6 +26,44 @@ def test_oss_allows_local_service_urls(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+async def test_oss_http_tool_accepts_compressed_responses_from_local_service(
+    monkeypatch,
+):
+    import gzip
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from api.services.workflow.tools.custom_tool import execute_http_tool
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "oss")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    payload = "x" * (2 * 1024 * 1024 + 1)
+
+    async def export(request):
+        return web.Response(
+            body=gzip.compress(payload.encode()),
+            headers={"Content-Encoding": "gzip"},
+        )
+
+    app = web.Application()
+    app.router.add_get("/export", export)
+    async with TestServer(app, host="127.0.0.1") as server:
+        tool = SimpleNamespace(
+            name="Internal export",
+            tool_uuid="internal-export",
+            definition={
+                "config": {"method": "GET", "url": str(server.make_url("/export"))}
+            },
+        )
+        result = await execute_http_tool(tool, {})
+
+    assert result["status"] == "success"
+    assert result["data"]["raw_response"] == payload
+
+
 @pytest.mark.parametrize(
     "url",
     [

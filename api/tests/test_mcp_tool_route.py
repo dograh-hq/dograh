@@ -905,3 +905,19 @@ async def test_hosted_tool_budget_is_organization_scoped(monkeypatch, days_old, 
     acquire.assert_awaited_once_with(
         42, limit, scope_key="tool_authoring:42", window_seconds=60
     )
+
+
+@pytest.mark.asyncio
+async def test_oss_tool_authoring_skips_hosted_budget(monkeypatch):
+    from api.services import tool_management as service
+
+    monkeypatch.setattr(service, "DEPLOYMENT_MODE", "oss")
+    lookup = AsyncMock()
+    acquire = AsyncMock()
+    monkeypatch.setattr(service.db_client, "get_organization_by_id", lookup)
+    monkeypatch.setattr(service.rate_limiter, "acquire_token", acquire)
+
+    await service.enforce_tool_authoring_limit(42)
+
+    lookup.assert_not_awaited()
+    acquire.assert_not_awaited()

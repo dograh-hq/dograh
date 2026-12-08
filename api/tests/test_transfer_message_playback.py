@@ -230,6 +230,75 @@ async def test_external_pbx_transfer_waits_for_message_playback():
 
 
 @pytest.mark.asyncio
+async def test_external_pbx_success_records_transfer_result():
+    """A successful external-PBX transfer must persist transfer_result=success
+    via the explicit DB write (it does not go through _handle_transfer_result)."""
+    engine = RecordingEngine()
+    manager = CustomToolManager(engine)
+    tool = TransferToolModel()
+    handler = manager._create_transfer_call_handler(tool, "transfer_call")
+
+    workflow_run = SimpleNamespace(
+        mode=WorkflowRunMode.ARI.value,
+        initial_context={"external_pbx_call": {"type": "vicidial", "lead_id": "42"}},
+        gathered_context={"call_id": "1786379595.10"},
+    )
+
+    provider = SimpleNamespace(
+        PROVIDER_NAME="ari",
+        transfer_external_pbx_call=AsyncMock(
+            return_value={"status": "success", "action": "external_pbx_transfer"}
+        ),
+        supports_transfers=lambda: True,
+        validate_config=lambda: True,
+    )
+    update_run = AsyncMock()
+    params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
+
+    with (
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.db_client.get_workflow_run_by_id",
+            AsyncMock(return_value=workflow_run),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.db_client.get_workflow_run_configurations",
+            AsyncMock(return_value={"external_pbx_field_mappings": []}),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.db_client.update_workflow_run",
+            update_run,
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.get_telephony_provider_for_run",
+            AsyncMock(return_value=provider),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.resolve_transfer_config",
+            AsyncMock(
+                return_value=ResolvedTransferConfig(
+                    destination="Florida",
+                    timeout_seconds=30,
+                    source="context_mapping",
+                )
+            ),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.asyncio.sleep",
+            AsyncMock(),
+        ),
+    ):
+        await handler(params)
+
+    persisted = update_run.await_args.kwargs["gathered_context"]
+    record = persisted.get("transfer_result")
+    assert record is not None, "external-PBX success did not record transfer_result"
+    assert record["status"] == "success"
+    assert record["provider"] == "ari"
+    assert record["destination"] == "Florida"
+    assert record["original_call_sid"] == "1786379595.10"
+
+
+@pytest.mark.asyncio
 async def test_external_pbx_transfer_without_message_does_not_wait():
     """With no message configured the transfer should not stall on playback."""
     engine = RecordingEngine()

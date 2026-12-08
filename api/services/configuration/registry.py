@@ -940,6 +940,15 @@ class OpenAIRealtimeLLMConfiguration(BaseLLMConfiguration):
             "visible_for_models": ["gpt-live-1"],
         },
     )
+    websocket_url: str = Field(
+        default="",
+        description=(
+            "Optional WebSocket URL of a gateway or proxy to use instead of "
+            "api.openai.com, for example wss://gateway.example.com/v1/realtime. "
+            "Leave empty to connect to OpenAI directly."
+        ),
+        json_schema_extra={"examples": ["wss://gateway.example.com/v1/realtime"]},
+    )
 
     @model_validator(mode="before")
     @classmethod

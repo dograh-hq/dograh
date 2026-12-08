@@ -236,6 +236,7 @@ def test_workflow_graph_rejects_duplicate_transition_tool_names():
         ("Sí", "Si"),
         ("1 बिक्री", "2 बिक्री"),
         ("ग्राहक सहायता " * 10, "ग्राहक सहायता " * 11),
+        ("Información " * 10, "Información " * 11),
     ],
 )
 def test_non_latin_transition_labels_get_distinct_valid_tool_names(labels):
@@ -246,6 +247,31 @@ def test_non_latin_transition_labels_get_distinct_valid_tool_names(labels):
     assert errors == []
     for label in labels:
         assert re.fullmatch(r"[a-z][a-z0-9_]{0,63}", transition_tool_name(label))
+
+
+def test_long_accented_label_is_cut_but_stays_distinct_and_deterministic():
+    label = "Información " * 10
+    same_start = label + "ventas"
+
+    tool_name = transition_tool_name(label)
+
+    # The readable part is cut at 55 characters, which fills the 64-character limit.
+    assert tool_name.startswith("informacion_" * 4 + "informa_")
+    assert re.fullmatch(r"[a-z][a-z0-9_]{0,63}", tool_name)
+    assert len(tool_name) == 64
+    assert transition_tool_name(label) == tool_name
+    # The cut-off tail is the only difference, so the hash alone keeps them apart.
+    assert transition_tool_name(same_start)[:-8] == tool_name[:-8]
+    assert transition_tool_name(same_start) != tool_name
+
+
+def test_decomposed_accents_get_the_same_tool_name_as_precomposed_ones():
+    precomposed = "Caf\u00e9"
+    decomposed = "Cafe\u0301"
+
+    assert precomposed != decomposed
+    assert transition_tool_name(decomposed) == transition_tool_name(precomposed)
+    assert re.fullmatch(r"cafe_[0-9a-f]{8}", transition_tool_name(decomposed))
 
 
 @pytest.mark.parametrize(

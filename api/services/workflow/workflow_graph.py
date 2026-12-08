@@ -34,9 +34,10 @@ def non_ascii_function_name(name: str) -> str | None:
     full name keeps different names distinct. The result starts with a letter
     and is at most 64 characters of ``[a-z0-9_]``, as LLM providers require.
     """
+    name = unicodedata.normalize("NFC", name)
     if not any(char.isalnum() and not char.isascii() for char in name):
         return None
-    name = unicodedata.normalize("NFC", name).lower()
+    name = name.lower()
     folded = "".join(
         char
         for char in unicodedata.normalize("NFKD", name)

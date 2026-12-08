@@ -19,6 +19,7 @@ from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
 )
 from api.services.campaign.campaign_retry import schedule_campaign_retry
+from api.services.telephony.hangup_reasons import hangup_cause, telephony_reason
 from api.services.workflow.disposition_mapping import map_disposition
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
@@ -200,6 +201,19 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
             gathered_context["telephony_sip_code"] = str(sip_code)
         if error_code:
             gathered_context["telephony_error_code"] = str(error_code)
+
+        # Asterisk and Pulse report why the call died as a Q.850 cause.
+        cause_code, cause_txt = hangup_cause(status.extra)
+        if cause_code:
+            gathered_context["telephony_hangup_cause"] = cause_code
+            if cause_txt:
+                gathered_context["telephony_hangup_cause_txt"] = cause_txt
+
+        # Network-level reason (invalid number, not reachable, congestion,
+        # ...) so a generic failed/no-answer can be told apart downstream.
+        gathered_context["telephony_reason"] = telephony_reason(
+            normalized_status, status.extra
+        )
 
         should_run_post_call_integrations = (
             workflow_run.state == WorkflowRunState.INITIALIZED.value

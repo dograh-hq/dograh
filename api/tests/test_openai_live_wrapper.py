@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
@@ -119,6 +120,64 @@ def test_saved_openai_provider_routes_by_model(model, service_type):
         assert service._delegation.settings.model == "gpt-5.4-mini"
     else:
         assert config.realtime.voice == "alloy"
+
+
+def _openai_realtime_config(model, **extra):
+    return EffectiveAIModelConfiguration.model_validate(
+        {
+            "is_realtime": True,
+            "realtime": {
+                "provider": "openai_realtime",
+                "api_key": "test-key",
+                "model": model,
+                **extra,
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize("model", ["gpt-live-1", "gpt-realtime-2"])
+def test_openai_realtime_uses_default_endpoint_when_websocket_url_is_unset(model):
+    service = create_realtime_llm_service(
+        _openai_realtime_config(model), SimpleNamespace()
+    )
+    assert service.base_url.startswith("wss://api.openai.com/v1/")
+
+
+@pytest.mark.parametrize(
+    "model,url,expected",
+    [
+        (
+            "gpt-live-1",
+            "wss://gateway.example.com/live/",
+            "wss://gateway.example.com/live",
+        ),
+        (
+            "gpt-realtime-2",
+            "wss://gateway.example.com/realtime",
+            "wss://gateway.example.com/realtime?model=gpt-realtime-2",
+        ),
+    ],
+)
+def test_openai_realtime_uses_configured_websocket_url(model, url, expected):
+    config = _openai_realtime_config(model, websocket_url=url)
+    service = create_realtime_llm_service(config, SimpleNamespace())
+    assert service.base_url == expected
+
+
+@pytest.mark.parametrize("model", ["gpt-live-1", "gpt-realtime-2"])
+def test_openai_realtime_rejects_bad_websocket_url_instead_of_falling_back(model):
+    config = _openai_realtime_config(model, websocket_url="ftp://gateway.example.com")
+    with (
+        patch(
+            "api.services.pipecat.service_factory.validate_user_configured_service_url",
+            side_effect=ValueError(
+                "websocket_url must be an http, https, ws, or wss URL"
+            ),
+        ),
+        pytest.raises(HTTPException),
+    ):
+        create_realtime_llm_service(config, SimpleNamespace())
 
 
 def test_live_turns_do_not_enable_local_interruptions():

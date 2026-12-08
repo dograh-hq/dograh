@@ -166,18 +166,34 @@ def test_openai_realtime_uses_configured_websocket_url(model, url, expected):
 
 
 @pytest.mark.parametrize("model", ["gpt-live-1", "gpt-realtime-2"])
-def test_openai_realtime_rejects_bad_websocket_url_instead_of_falling_back(model):
-    config = _openai_realtime_config(model, websocket_url="ftp://gateway.example.com")
-    with (
-        patch(
-            "api.services.pipecat.service_factory.validate_user_configured_service_url",
-            side_effect=ValueError(
-                "websocket_url must be an http, https, ws, or wss URL"
-            ),
-        ),
-        pytest.raises(HTTPException),
-    ):
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "ftp://gateway.example.com/realtime",
+        "https://gateway.example.com/realtime",
+        "gateway.example.com/realtime",
+        "wss:///realtime",
+        "wss://gateway.example.com/realtime?key=1",
+        "wss://gateway.example.com/realtime#frag",
+    ],
+)
+@pytest.mark.parametrize("mode", ["oss", "saas"])
+def test_openai_realtime_rejects_bad_websocket_url_instead_of_falling_back(
+    model, bad_url, mode, monkeypatch
+):
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", mode)
+    config = _openai_realtime_config(model, websocket_url=bad_url)
+    with pytest.raises(HTTPException):
         create_realtime_llm_service(config, SimpleNamespace())
+
+
+def test_openai_realtime_websocket_url_is_a_free_text_field():
+    field = OpenAIRealtimeLLMConfiguration.model_json_schema()["properties"][
+        "websocket_url"
+    ]
+    assert "examples" not in field
+    assert "enum" not in field
+    assert OpenAIRealtimeLLMConfiguration(api_key="test").websocket_url == ""
 
 
 def test_live_turns_do_not_enable_local_interruptions():

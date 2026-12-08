@@ -22,6 +22,11 @@ from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
 
+# Key in WorkflowRunModel.logs holding the UTC epoch seconds at which a call
+# started saving its campaign retry. While fresh it keeps the campaign open.
+CAMPAIGN_RETRY_PENDING_KEY = "campaign_retry_pending"
+RETRY_PENDING_TTL_SECONDS = 600
+
 
 class CampaignClient(BaseDBClient):
     @staticmethod
@@ -256,6 +261,10 @@ class CampaignClient(BaseDBClient):
 
         Future retries remain queued and block completion. Retry decisions must
         be persisted before the original workflow run becomes terminal.
+
+        A run that is still saving its retry (see mark_campaign_retry_pending)
+        also blocks completion, but only for RETRY_PENDING_TTL_SECONDS, so a
+        crashed worker cannot hold a campaign open forever.
         """
         pending_rows = (
             select(QueuedRunModel.id)
@@ -276,6 +285,15 @@ class CampaignClient(BaseDBClient):
             )
             .exists()
         )
+        retry_pending = (
+            select(WorkflowRunModel.id)
+            .where(
+                WorkflowRunModel.campaign_id == CampaignModel.id,
+                WorkflowRunModel.logs[CAMPAIGN_RETRY_PENDING_KEY].as_float()
+                > datetime.now(UTC).timestamp() - RETRY_PENDING_TTL_SECONDS,
+            )
+            .exists()
+        )
         async with self.async_session() as session:
             result = await session.execute(
                 update(CampaignModel)
@@ -286,6 +304,7 @@ class CampaignClient(BaseDBClient):
                     CampaignModel.source_sync_status == "completed",
                     ~pending_rows,
                     ~active_calls,
+                    ~retry_pending,
                 )
                 .values(state="completed", completed_at=datetime.now(UTC))
                 .returning(CampaignModel)
@@ -296,6 +315,47 @@ class CampaignClient(BaseDBClient):
             if campaign is not None:
                 await session.refresh(campaign)
             return campaign
+
+    async def mark_campaign_retry_pending(self, workflow_run_id: int) -> None:
+        """Hold campaign completion while this run's retry is being saved.
+
+        Stores the current time under the run's logs (merged under the row lock,
+        like update_workflow_run, so other keys survive). A no-op for runs that
+        are not part of a campaign. Safe to call twice: it only refreshes the time.
+        """
+        async with self.async_session() as session:
+            run = await session.scalar(
+                select(WorkflowRunModel)
+                .where(
+                    WorkflowRunModel.id == workflow_run_id,
+                    WorkflowRunModel.campaign_id.is_not(None),
+                )
+                .with_for_update()
+            )
+            if run is None:
+                return
+            run.logs = {
+                **(run.logs or {}),
+                CAMPAIGN_RETRY_PENDING_KEY: datetime.now(UTC).timestamp(),
+            }
+            await session.commit()
+
+    async def clear_campaign_retry_pending(self, workflow_run_id: int) -> None:
+        """Remove the retry-pending marker; safe when it was never set."""
+        async with self.async_session() as session:
+            run = await session.scalar(
+                select(WorkflowRunModel)
+                .where(WorkflowRunModel.id == workflow_run_id)
+                .with_for_update()
+            )
+            if run is None or CAMPAIGN_RETRY_PENDING_KEY not in (run.logs or {}):
+                return
+            run.logs = {
+                key: value
+                for key, value in run.logs.items()
+                if key != CAMPAIGN_RETRY_PENDING_KEY
+            }
+            await session.commit()
 
     async def record_campaign_retry_decision(
         self,

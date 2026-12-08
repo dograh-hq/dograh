@@ -12,6 +12,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import CAMPAIGN_PROCESSING_CLAIM_TIMEOUT_SECONDS
 from api.db import db_client
+from api.db.campaign_client import (
+    CAMPAIGN_RETRY_PENDING_KEY,
+    RETRY_PENDING_TTL_SECONDS,
+)
 from api.db.models import (
     CampaignModel,
     OrganizationModel,
@@ -890,6 +894,146 @@ async def test_retry_decision_cannot_cross_organizations(finished_campaign):
     )
     assert result is None
     assert await db_client.get_queued_runs_count(s.campaign.id, ["queued"]) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "age,blocks",
+    [
+        pytest.param(None, False, id="no-marker"),
+        pytest.param(0, True, id="fresh"),
+        pytest.param(RETRY_PENDING_TTL_SECONDS - 30, True, id="about-to-expire"),
+        pytest.param(RETRY_PENDING_TTL_SECONDS + 30, False, id="expired"),
+    ],
+)
+async def test_retry_pending_marker_blocks_completion_only_until_it_expires(
+    finished_campaign, age, blocks
+):
+    s = finished_campaign
+    if age is not None:
+        await db_client.update_workflow_run(
+            s.run.id,
+            logs={CAMPAIGN_RETRY_PENDING_KEY: datetime.now(UTC).timestamp() - age},
+        )
+    result = await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id)
+    assert (result is None) is blocks
+
+
+@pytest.mark.asyncio
+async def test_marking_and_clearing_retry_pending_gates_completion(finished_campaign):
+    s = finished_campaign
+    await db_client.mark_campaign_retry_pending(s.run.id)
+    await db_client.mark_campaign_retry_pending(s.run.id)
+    assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is None
+    await db_client.clear_campaign_retry_pending(s.run.id)
+    await db_client.clear_campaign_retry_pending(s.run.id)
+    assert (
+        await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_retry_saved_after_carrier_callback_keeps_campaign_open(
+    finished_campaign, sessions
+):
+    s = finished_campaign
+    await db_client.update_campaign(
+        s.campaign.id,
+        retry_config={
+            "enabled": True,
+            "max_retries": 1,
+            "retry_delay_seconds": 120,
+            "retry_on_voicemail": True,
+        },
+    )
+    # The voicemail verdict lands while the call is live and starts the save.
+    await db_client.update_workflow_run(s.run.id, state="running", is_completed=False)
+    await db_client.mark_campaign_retry_pending(s.run.id)
+    # The carrier's completed callback, handled by another process, ends the run
+    # before the retry decision is written.
+    await db_client.update_workflow_run(s.run.id, state="completed", is_completed=True)
+    assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is None
+
+    await schedule_campaign_retry(s.run, "voicemail", organization_id=s.org.id)
+    await db_client.clear_campaign_retry_pending(s.run.id)
+
+    async with sessions() as session:
+        campaign = await session.get(CampaignModel, s.campaign.id)
+        run = await session.get(WorkflowRunModel, s.run.id)
+        retries = list(
+            await session.scalars(
+                select(QueuedRunModel).where(
+                    QueuedRunModel.parent_queued_run_id == s.rows[0].id
+                )
+            )
+        )
+    assert [(r.retry_reason, r.retry_count, r.state) for r in retries] == [
+        ("voicemail", 1, "queued")
+    ]
+    assert run.logs["campaign_retry_decision"]["outcome"] == "scheduled"
+    assert CAMPAIGN_RETRY_PENDING_KEY not in run.logs
+    assert campaign.state == "running"
+    # The queued retry now keeps the campaign open.
+    assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is None
+
+
+@pytest.mark.asyncio
+async def test_retry_pending_marker_ignores_non_campaign_runs_and_keeps_other_logs(
+    finished_campaign, sessions
+):
+    s = finished_campaign
+    other_logs = {
+        "campaign_retry_decision": {
+            "reason": "voicemail",
+            "retry_run_id": 7,
+            "outcome": "scheduled",
+        },
+        "telephony_status_callbacks": [{"status": "completed"}],
+    }
+    await db_client.update_workflow_run(s.run.id, logs=other_logs)
+
+    await db_client.mark_campaign_retry_pending(s.run.id)
+    async with sessions() as session:
+        marked = (await session.get(WorkflowRunModel, s.run.id)).logs
+    assert isinstance(marked[CAMPAIGN_RETRY_PENDING_KEY], float)
+    assert {k: v for k, v in marked.items() if k in other_logs} == other_logs
+
+    await db_client.clear_campaign_retry_pending(s.run.id)
+    async with sessions() as session:
+        cleared = (await session.get(WorkflowRunModel, s.run.id)).logs
+    assert cleared == other_logs
+
+    async with sessions() as session:
+        solo = WorkflowRunModel(
+            name="not a campaign call",
+            workflow_id=s.campaign.workflow_id,
+            mode="ari",
+            logs={"note": "keep"},
+        )
+        session.add(solo)
+        await session.commit()
+    try:
+        await db_client.mark_campaign_retry_pending(solo.id)
+        await db_client.clear_campaign_retry_pending(solo.id)
+        await db_client.mark_campaign_retry_pending(solo.id + 1000000)
+        await db_client.clear_campaign_retry_pending(solo.id + 1000000)
+        async with sessions() as session:
+            assert (await session.get(WorkflowRunModel, solo.id)).logs == {
+                "note": "keep"
+            }
+        await db_client.update_workflow_run(solo.id, logs={"extra": 1})
+        await db_client.mark_campaign_retry_pending(solo.id)
+        async with sessions() as session:
+            assert (await session.get(WorkflowRunModel, solo.id)).logs == {
+                "note": "keep",
+                "extra": 1,
+            }
+    finally:
+        async with sessions() as session:
+            await session.execute(
+                delete(WorkflowRunModel).where(WorkflowRunModel.id == solo.id)
+            )
+            await session.commit()
 
 
 @pytest.mark.asyncio

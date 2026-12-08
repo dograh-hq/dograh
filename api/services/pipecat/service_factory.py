@@ -27,6 +27,7 @@ from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
     ELEVENLABS_DIALOGUE_TTS_MODEL_PATTERN,
     HOPPER_API_BASE_URL,
+    ITERACOMPUTE_API_BASE_URL,
     REGISTRY,
     BaseSTTConfiguration,
     ServiceProviders,
@@ -1478,11 +1479,14 @@ def create_llm_service_from_provider(
     if provider in (
         ServiceProviders.OPENAI.value,
         ServiceProviders.ATLASCLOUD.value,
+        ServiceProviders.ITERACOMPUTE.value,
     ):
         # Voicemail and QA configs with their own provider pass no base_url;
-        # without this default the OpenAI client sends the Atlas Cloud key to OpenAI.
+        # without this default the OpenAI client sends the provider key to OpenAI.
         if provider == ServiceProviders.ATLASCLOUD.value and not base_url:
             base_url = ATLASCLOUD_API_BASE_URL
+        elif provider == ServiceProviders.ITERACOMPUTE.value and not base_url:
+            base_url = ITERACOMPUTE_API_BASE_URL
         kwargs = {}
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
@@ -2000,6 +2004,7 @@ def _create_single_llm_service(
     if provider in (
         ServiceProviders.OPENAI.value,
         ServiceProviders.ATLASCLOUD.value,
+        ServiceProviders.ITERACOMPUTE.value,
     ):
         kwargs["base_url"] = user_config.llm.base_url
     elif provider == ServiceProviders.OPENROUTER.value:

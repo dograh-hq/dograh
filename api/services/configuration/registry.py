@@ -96,6 +96,7 @@ class ServiceProviders(str, Enum):
     OPENAI = "openai"
     ATLASCLOUD = "atlascloud"
     HOPPER = "hopper"
+    ITERACOMPUTE = "iteracompute"
     DEEPGRAM = "deepgram"
     GROQ = "groq"
     OPENROUTER = "openrouter"
@@ -162,6 +163,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.OPENAI,
         ServiceProviders.ATLASCLOUD,
         ServiceProviders.HOPPER,
+        ServiceProviders.ITERACOMPUTE,
         ServiceProviders.DEEPGRAM,
         ServiceProviders.GROQ,
         ServiceProviders.OPENROUTER,
@@ -426,6 +428,12 @@ HOPPER_PROVIDER = Provider(
     "Hopper",
     provider_docs_url="https://docs.withhopper.com",
 )
+ITERACOMPUTE_PROVIDER = Provider(
+    "iteracompute",
+    "IteraCompute",
+    description="IteraCompute OpenAI-compatible multi-model gateway.",
+    provider_docs_url="https://iteracompute.com/docs.html",
+)
 GOOGLE_PROVIDER = Provider("google", "Google")
 GROQ_PROVIDER = Provider("groq", "Groq")
 OPENROUTER_PROVIDER = Provider("openrouter", "Open Router")
@@ -522,6 +530,15 @@ HOPPER_MODELS = [
     "gemma-4-31b",
 ]
 
+ITERACOMPUTE_API_BASE_URL = "https://api.iteracompute.com/v1"
+ITERACOMPUTE_MODELS = [
+    "deepseek/deepseek-v4.1-flash",
+    "anthropic/claude-sonnet-5-5",
+    "openai/gpt-6.1-sol",
+    "gemini/gemini-4-argon",
+    "z-ai/glm-5.3",
+]
+
 GROQ_MODELS = [
     "openai/gpt-oss-120b",
 ]
@@ -589,6 +606,31 @@ class HopperLLMConfiguration(BaseChatLLMConfiguration):
         default="gemma-4-31b",
         description="Hopper chat model.",
         json_schema_extra={"examples": HOPPER_MODELS, "allow_custom_input": True},
+    )
+
+
+@register_llm(provider=ITERACOMPUTE_PROVIDER)
+class IteraComputeLLMConfiguration(BaseChatLLMConfiguration):
+    temperature: float | None = temperature_field("iteracompute", 0.1)
+    provider: Literal[ServiceProviders.ITERACOMPUTE] = ServiceProviders.ITERACOMPUTE
+    api_key: str | list[str] = Field(
+        description="API key from your IteraCompute dashboard.",
+        json_schema_extra={
+            "docs_url": "https://iteracompute.com/api-keys",
+            "docs_label": "Create a key",
+        },
+    )
+    model: str = Field(
+        default="deepseek/deepseek-v4.1-flash",
+        description="IteraCompute OpenAI-compatible chat model identifier.",
+        json_schema_extra={
+            "examples": ITERACOMPUTE_MODELS,
+            "allow_custom_input": True,
+        },
+    )
+    base_url: str = Field(
+        default=ITERACOMPUTE_API_BASE_URL,
+        description="IteraCompute OpenAI-compatible API endpoint.",
     )
 
 
@@ -1239,6 +1281,7 @@ LLMConfig = Annotated[
         OpenAILLMService,
         AtlasCloudLLMService,
         HopperLLMConfiguration,
+        IteraComputeLLMConfiguration,
         GoogleVertexLLMConfiguration,
         GroqLLMService,
         OpenRouterLLMConfiguration,

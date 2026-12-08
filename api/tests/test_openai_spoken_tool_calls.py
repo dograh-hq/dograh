@@ -254,6 +254,7 @@ async def test_stale_response_cannot_recover(change):
         ("openai", "gpt-4o"),
         ("atlascloud", "offline"),
         ("hopper", "offline"),
+        ("iteracompute", "offline"),
         ("groq", "offline"),
         ("openrouter", "offline"),
         ("azure", "gpt-4o"),

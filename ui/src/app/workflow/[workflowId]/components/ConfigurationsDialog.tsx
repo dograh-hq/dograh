@@ -218,6 +218,7 @@ export const ConfigurationsDialog = ({
                                     <SelectValue placeholder="Select strategy" />
                                 </SelectTrigger>
                                 <SelectContent>
+                                    <SelectItem value="auto">Automatic</SelectItem>
                                     <SelectItem value="transcription">
                                         Transcription-based
                                     </SelectItem>
@@ -227,7 +228,9 @@ export const ConfigurationsDialog = ({
                                 </SelectContent>
                             </Select>
                             <p className="text-xs text-muted-foreground">
-                                {turnStopStrategy === 'transcription'
+                                {turnStopStrategy === "auto"
+                                    ? "Choose the stop strategy for the active transcription service."
+                                    : turnStopStrategy === "transcription"
                                     ? "Best for short responses (1-2 word statements). Ends turn when transcription indicates completion."
                                     : "Best for longer responses with natural pauses. Uses ML model to detect end of turn."}
                             </p>

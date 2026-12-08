@@ -255,7 +255,25 @@ def _resolve_deepgram_flux_language_hints(
     )
 
 
-def dograh_stt_uses_flux_language(language: str | None) -> bool:
+def _managed_language(language, stt):
+    if stt is not None and (not language or language.lower() == "multi"):
+        return stt.get("default_language") or "multi"
+    return language or "multi"
+
+
+def dograh_stt_uses_flux_language(language: str | None, stt=None) -> bool:
+    if stt is not None:
+        language = _managed_language(language, stt)
+        hint = language.lower().split("-", 1)[0]
+        if hint in stt.get("flux", {}).get("languages", []):
+            return True
+        stream = stt.get("stream")
+        if isinstance(stream, dict) and (
+            "languages" not in stream
+            or language.casefold() in {lang.casefold() for lang in stream["languages"]}
+        ):
+            return False
+        raise ValueError(f"This model service doesn't transcribe {language}")
     if not language or language.lower() == "multi":
         return True
     return _resolve_deepgram_flux_language_hint(language) is not None
@@ -330,11 +348,13 @@ def _elevenlabs_realtime_stt_host(base_url: str) -> str:
     return websocket_url
 
 
-def stt_uses_external_turns(user_config) -> bool:
+def stt_uses_external_turns(user_config, stt=None) -> bool:
     if user_config.stt.provider == ServiceProviders.DEEPGRAM.value:
         return user_config.stt.model in DEEPGRAM_FLUX_MODELS
     if user_config.stt.provider == ServiceProviders.DOGRAH.value:
-        return dograh_stt_uses_flux_language(getattr(user_config.stt, "language", None))
+        return dograh_stt_uses_flux_language(
+            getattr(user_config.stt, "language", None), stt
+        )
     if user_config.stt.provider == ServiceProviders.CARTESIA.value:
         return user_config.stt.model == "ink-2"
     return False
@@ -495,7 +515,9 @@ def _google_vertex_location(
     return default_location
 
 
-def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str, Any]:
+def _stt_configurable_settings(
+    config, *, for_update: bool = False, capabilities=None
+) -> dict[str, Any]:
     """Translate workflow settings for both call startup and live updates.
 
     Connection identity, model and call-owned keyterms/turn detection are not
@@ -504,11 +526,13 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
     """
     provider = config.provider
     language = getattr(config, "language", None)
+    if provider == ServiceProviders.DOGRAH:
+        language = _managed_language(language, capabilities)
     if provider in {ServiceProviders.DEEPGRAM, ServiceProviders.DOGRAH}:
         is_flux = (
             config.model in DEEPGRAM_FLUX_MODELS
             if provider == ServiceProviders.DEEPGRAM
-            else dograh_stt_uses_flux_language(language)
+            else dograh_stt_uses_flux_language(language, capabilities)
         )
         if is_flux:
             if (
@@ -519,6 +543,9 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
             hints = _resolve_deepgram_flux_language_hints(
                 language, getattr(config, "language_hints", None)
             )
+            if provider == ServiceProviders.DOGRAH and capabilities is not None:
+                allowed = capabilities["flux"]["languages"]
+                hints = [hint for hint in hints if hint.value in allowed]
             return {"language_hints": hints} if hints or for_update else {}
         return {"language": language or "multi"}
     if provider == ServiceProviders.GOOGLE:
@@ -586,6 +613,7 @@ def get_stt_settings_update(
     stt: STTService,
     call_config: BaseSTTConfiguration,
     destination_config: BaseSTTConfiguration,
+    capabilities=None,
 ) -> STTSettings | None:
     """Build a settings delta only for a compatible, live-updatable service.
 
@@ -620,20 +648,24 @@ def get_stt_settings_update(
         )
         return None
     provider = destination_config.provider
-    if provider == ServiceProviders.DOGRAH and (
-        not dograh_stt_uses_flux_language(getattr(call_config, "language", None))
-        or not dograh_stt_uses_flux_language(
-            getattr(destination_config, "language", None)
-        )
-    ):
-        logger.info(
-            "[transfer] STT settings update unavailable for legacy Dograh STT or a change of backend"
-        )
-        return None
+    if provider == ServiceProviders.DOGRAH:
+        # Dograh's /stream service cannot retune a running session. A destination
+        # requiring another route or an unavailable language keeps the call STT.
+        if not dograh_stt_uses_flux_language(call_config.language, capabilities):
+            return None
+        try:
+            if not dograh_stt_uses_flux_language(
+                destination_config.language, capabilities
+            ):
+                return None
+        except ValueError:
+            return None
     if provider == ServiceProviders.GLADIA:
         logger.info("[transfer] Gladia does not apply settings to an active session")
         return None
-    settings = _stt_configurable_settings(destination_config, for_update=True)
+    settings = _stt_configurable_settings(
+        destination_config, for_update=True, capabilities=capabilities
+    )
     return type(stt._settings)(**settings) if settings else None
 
 
@@ -643,6 +675,7 @@ def create_stt_service(
     audio_config: "AudioConfig",
     keyterms: list[str] | None = None,
     correlation_id: str | None = None,
+    capabilities=None,
 ):
     """Create and return appropriate STT service based on user configuration
 
@@ -657,7 +690,9 @@ def create_stt_service(
     # fact about one service, so it belongs on one line.
     is_deepgram = user_config.stt.provider == ServiceProviders.DEEPGRAM.value
     deepgram_base_url = _deepgram_base_url(user_config.stt) if is_deepgram else None
-    configurable_settings = _stt_configurable_settings(user_config.stt)
+    configurable_settings = _stt_configurable_settings(
+        user_config.stt, capabilities=capabilities
+    )
 
     logger.info(
         f"Creating STT service: provider={user_config.stt.provider}, "
@@ -753,7 +788,7 @@ def create_stt_service(
         base_url = MPS_API_URL.replace("http://", "ws://").replace("https://", "wss://")
         language = getattr(user_config.stt, "language", None) or "multi"
 
-        if dograh_stt_uses_flux_language(language):
+        if dograh_stt_uses_flux_language(language, capabilities):
             # Dograh's Flux proxy only supports multilingual auto-detect and the
             # same language hint subset as Deepgram Flux multilingual.
             settings_kwargs = {
@@ -764,6 +799,11 @@ def create_stt_service(
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }
+            if capabilities is not None:
+                for field in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
+                    settings_kwargs[field] = getattr(
+                        user_config.stt, field, settings_kwargs[field]
+                    )
             return DograhFluxSTTService(
                 base_url=base_url,
                 api_key=user_config.stt.api_key,

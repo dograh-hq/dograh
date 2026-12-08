@@ -89,7 +89,9 @@ class AgentRuntimeFactory:
         run_definition: Any = None,
         run_model_configuration: EffectiveAIModelConfiguration | None = None,
         stt: STTService | None = None,
+        stt_capabilities=None,
     ):
+        self._stt_capabilities = stt_capabilities
         self._stt = stt
         self._on_agent_error = on_agent_error
         self._use_draft = use_draft
@@ -123,7 +125,10 @@ class AgentRuntimeFactory:
             return False
 
         delta = get_stt_settings_update(
-            stt, self._run_model_configuration.stt, runtime.user_config.stt
+            stt,
+            self._run_model_configuration.stt,
+            runtime.user_config.stt,
+            capabilities=self._stt_capabilities,
         )
         if delta is None:
             return False

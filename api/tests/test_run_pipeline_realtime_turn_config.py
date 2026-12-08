@@ -372,3 +372,21 @@ async def test_default_min_words_with_provider_turn_markers(
         UserStoppedSpeakingFrame,
     ):
         assert sum(isinstance(frame, frame_type) for frame in down) == int(accepted)
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        ({}, TurnAnalyzerUserTurnStopStrategy),
+        ({"turn_stop_strategy": "auto"}, TurnAnalyzerUserTurnStopStrategy),
+        ({"turn_stop_strategy": "transcription"}, SpeechTimeoutUserTurnStopStrategy),
+    ],
+)
+def test_bridge_automatic_respects_saved_strategy(monkeypatch, config, expected):
+    monkeypatch.setattr(
+        run_pipeline_module, "LocalSmartTurnAnalyzerV3", lambda *, params: params
+    )
+    strategies = _create_non_realtime_user_turn_stop_strategies(
+        config, uses_external_turns=False, managed_stream=True
+    )
+    assert isinstance(strategies[0], expected)

@@ -25,7 +25,7 @@ DEFAULT_MAX_USER_IDLE_TIMEOUT_SECONDS = 10.0
 DEFAULT_SMART_TURN_STOP_SECS = 2.0
 DEFAULT_TURN_START_STRATEGY = "min_words"
 DEFAULT_TURN_START_MIN_WORDS = 2
-DEFAULT_TURN_STOP_STRATEGY = "transcription"
+DEFAULT_TURN_STOP_STRATEGY = "auto"
 DEFAULT_CONTEXT_COMPACTION_ENABLED = False
 MAX_CALL_DISPOSITIONS = 50
 MAX_CALL_DISPOSITION_CODE_LENGTH = 64
@@ -172,7 +172,7 @@ class WorkflowConfigurationDefaults(BaseModel):
     smart_turn_stop_secs: float = DEFAULT_SMART_TURN_STOP_SECS
     turn_start_strategy: Literal["default", "min_words"] = DEFAULT_TURN_START_STRATEGY
     turn_start_min_words: int = Field(default=DEFAULT_TURN_START_MIN_WORDS, ge=1)
-    turn_stop_strategy: Literal["transcription", "turn_analyzer"] = (
+    turn_stop_strategy: Literal["auto", "transcription", "turn_analyzer"] = (
         DEFAULT_TURN_STOP_STRATEGY
     )
     dictionary: str = ""

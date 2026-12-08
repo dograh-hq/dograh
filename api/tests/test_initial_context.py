@@ -19,6 +19,7 @@ def test_external_context_cannot_replace_reserved_run_metadata():
             "provider": "external-provider",
             "runtime_configuration": {"llm_model": "external-model"},
             "mps_correlation_id": "external-correlation-id",
+            "mps_capabilities": {"version": 1, "stt": {}},
             "customer_name": "After",
         },
     )
@@ -42,6 +43,7 @@ def test_external_context_cannot_introduce_reserved_run_metadata():
             "provider": "external-provider",
             "runtime_configuration": {"llm_model": "external-model"},
             "mps_correlation_id": "external-correlation-id",
+            "mps_capabilities": {"version": 1, "stt": {}},
             "customer_name": "Ada",
         },
     ) == {"customer_name": "Ada"}

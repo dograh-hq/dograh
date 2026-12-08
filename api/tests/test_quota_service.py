@@ -316,6 +316,11 @@ async def test_authorize_workflow_run_managed_v2_stores_hosted_correlation(
     monkeypatch,
 ):
     api_key = "mps_sk_12345678"
+    snapshot = {"version": 1, "stt": {"stream": {"languages": ["en-GB"]}}}
+    save_snapshot = AsyncMock()
+    monkeypatch.setattr(
+        quota_service.db_client, "store_mps_capabilities", save_snapshot
+    )
     workflow_run = SimpleNamespace(initial_context={"existing": "value"})
     get_config = AsyncMock(
         return_value=_dograh_config(api_key, managed_service_version=2)
@@ -326,6 +331,7 @@ async def test_authorize_workflow_run_managed_v2_stores_hosted_correlation(
             "billing_mode": "v2",
             "remaining_credits": "25.0000",
             "correlation_id": "mps-corr-123",
+            "capabilities": snapshot,
         }
     )
     update_workflow_run = AsyncMock()
@@ -385,10 +391,11 @@ async def test_authorize_workflow_run_managed_v2_stores_hosted_correlation(
     update_workflow_run.assert_awaited_once_with(
         88,
         initial_context={
-            "existing": "value",
             MPS_CORRELATION_ID_CONTEXT_KEY: "mps-corr-123",
+            "mps_capabilities": snapshot,
         },
     )
+    save_snapshot.assert_awaited_once_with(42, snapshot)
 
 
 @pytest.mark.asyncio

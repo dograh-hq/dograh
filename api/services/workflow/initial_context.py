@@ -3,7 +3,10 @@
 from collections.abc import Mapping
 from typing import Any
 
-from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
+from api.services.managed_model_services import (
+    MPS_CAPABILITIES_CONTEXT_KEY,
+    MPS_CORRELATION_ID_CONTEXT_KEY,
+)
 
 # These values describe or authorize the run itself. External context may add
 # prompt variables, but it must never supply or replace run-owned metadata.
@@ -16,6 +19,7 @@ RESERVED_INITIAL_CONTEXT_KEYS = frozenset(
         "model_overrides",
         "model_configuration_snapshot",
         "model_configuration_overrides",
+        MPS_CAPABILITIES_CONTEXT_KEY,
         MPS_CORRELATION_ID_CONTEXT_KEY,
     }
 )

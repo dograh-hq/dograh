@@ -240,14 +240,15 @@ def _create_non_realtime_user_turn_start_strategies(
 
 
 def _create_non_realtime_user_turn_stop_strategies(
-    run_configs: dict, *, uses_external_turns: bool
+    run_configs: dict, *, uses_external_turns: bool, managed_stream: bool = False
 ):
     """Return user turn stop strategies for non-realtime pipelines."""
 
     if uses_external_turns:
         return [ExternalUserTurnStopStrategy()]
 
-    if run_configs.get("turn_stop_strategy") == "turn_analyzer":
+    strategy = run_configs.get("turn_stop_strategy", "auto")
+    if strategy == "turn_analyzer" or (strategy == "auto" and managed_stream):
         smart_turn_params = SmartTurnParams(
             stop_secs=run_configs.get(
                 "smart_turn_stop_secs", DEFAULT_SMART_TURN_STOP_SECS
@@ -792,10 +793,15 @@ async def _run_pipeline_impl(
         )
 
     from api.services.managed_model_services import (
+        MPS_CAPABILITIES_CONTEXT_KEY,
         MPS_CORRELATION_ID_CONTEXT_KEY,
         ensure_mps_correlation_id,
+        stt_capabilities,
     )
 
+    capabilities = stt_capabilities(
+        (workflow_run.initial_context or {}).get(MPS_CAPABILITIES_CONTEXT_KEY)
+    )
     mps_correlation_id = await ensure_mps_correlation_id(
         ai_model_config=user_config,
         workflow_run_id=workflow_run_id,
@@ -845,6 +851,7 @@ async def _run_pipeline_impl(
             user_config,
             audio_config,
             keyterms=keyterms,
+            capabilities=capabilities,
             correlation_id=mps_correlation_id,
         )
         llm = None
@@ -1004,7 +1011,7 @@ async def _run_pipeline_impl(
     else:
         # Provider turn endings stay authoritative even when a word threshold
         # controls when the caller can interrupt.
-        uses_external_turns = stt_uses_external_turns(user_config)
+        uses_external_turns = stt_uses_external_turns(user_config, capabilities)
         user_turn_start_strategies = _create_non_realtime_user_turn_start_strategies(
             run_configs,
             uses_external_turns=uses_external_turns,
@@ -1022,6 +1029,8 @@ async def _run_pipeline_impl(
 
         user_turn_stop_strategies = _create_non_realtime_user_turn_stop_strategies(
             run_configs,
+            managed_stream=capabilities is not None
+            and user_config.stt.provider == ServiceProviders.DOGRAH,
             uses_external_turns=uses_external_turns,
         )
         user_turn_strategies = UserTurnStrategies(
@@ -1244,6 +1253,7 @@ async def _run_pipeline_impl(
             observers=[feedback_observer],
             run_definition=run_definition,
             run_model_configuration=user_config,
+            stt_capabilities=capabilities,
             stt=stt,
         )
         engine.set_agent_factory(agent_factory)

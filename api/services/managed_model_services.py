@@ -6,6 +6,19 @@ from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import ServiceProviders
 
 MPS_CORRELATION_ID_CONTEXT_KEY = "mps_correlation_id"
+MPS_CAPABILITIES_CONTEXT_KEY = "mps_capabilities"
+
+
+def stt_capabilities(snapshot: object) -> dict | None:
+    if (
+        isinstance(snapshot, dict)
+        and type(snapshot.get("version")) is int
+        and snapshot["version"] == 1
+    ):
+        stt = snapshot.get("stt")
+        if isinstance(stt, dict):
+            return stt
+    return None
 
 
 def uses_managed_model_services_v2(

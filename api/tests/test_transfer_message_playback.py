@@ -827,3 +827,82 @@ class TestTransferDispositionRace:
         assert recorded["reason"] == "no-answer"
         assert recorded["telephony_error_code"] == "13224"
         assert recorded["telephony_sip_code"] == "480"
+
+
+@pytest.mark.asyncio
+async def test_transfer_wait_is_extended_for_an_introduction():
+    """With an introduction, the wait timeout is extended past the ring timeout,
+    so a provider that signals readiness only after the intro (e.g. on
+    conference-join) cannot trip the completion timeout."""
+    engine = RecordingEngine()
+    manager = CustomToolManager(engine)
+    tool = TransferToolModel()
+    tool.definition["config"]["introduction_enabled"] = True
+    handler = manager._create_transfer_call_handler(tool, "transfer_call")
+
+    workflow_run = SimpleNamespace(
+        mode=WorkflowRunMode.TWILIO.value,
+        initial_context={},
+        gathered_context={"call_id": "original-call-sid"},
+    )
+    provider = SimpleNamespace(
+        PROVIDER_NAME="cloudonix",
+        supports_transfer_introduction=lambda: True,
+        transfer_call=AsyncMock(return_value={"call_sid": "dest-token"}),
+        supports_transfers=lambda: True,
+        validate_config=lambda: True,
+        end_transfer_leg=AsyncMock(),
+    )
+    answered = TransferEvent(
+        type=TransferEventType.DESTINATION_ANSWERED,
+        transfer_id="t",
+        original_call_sid="original-call-sid",
+        transfer_call_sid="dest-token",
+        status="success",
+        action="destination_answered",
+    )
+    transfer_manager = SimpleNamespace(
+        store_transfer_context=AsyncMock(),
+        wait_for_transfer_completion=AsyncMock(return_value=answered),
+    )
+    params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
+    resolve_config = AsyncMock(
+        return_value=ResolvedTransferConfig(
+            destination="+14155550123",
+            timeout_seconds=30,
+            source="static",
+        )
+    )
+
+    with (
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.db_client.get_workflow_run_by_id",
+            AsyncMock(return_value=workflow_run),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.get_telephony_provider_for_run",
+            AsyncMock(return_value=provider),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.get_call_transfer_manager",
+            AsyncMock(return_value=transfer_manager),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.resolve_transfer_config",
+            resolve_config,
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.play_audio_loop",
+            AsyncMock(),
+        ),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.prepare_transfer_introduction",
+            AsyncMock(return_value="https://host/api/v1/telephony/twilio/transfer-audio/tok"),
+        ),
+    ):
+        await handler(params)
+
+    # ring timeout (30) + introduction grace (20) = 50
+    assert transfer_manager.wait_for_transfer_completion.await_args.args[1] == 50
+    # The ring timeout passed to the provider stays unextended.
+    assert provider.transfer_call.await_args.kwargs["timeout"] == 30

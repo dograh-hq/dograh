@@ -1514,3 +1514,32 @@ class CloudonixProvider(TelephonyProvider):
         conference bridges.
         """
         return True
+
+    async def end_transfer_leg(self, call_sid: str) -> None:
+        """Best-effort termination of a transfer destination leg.
+
+        Called when the transfer wait ends without the destination joining
+        (e.g. a genuine timeout or a lost callback), so the dangling destination
+        session does not stay live. ``call_sid`` is the Cloudonix session token
+        returned by ``transfer_call``; terminating it uses the same session
+        DELETE primitive as the hangup strategy. Never raises.
+        """
+        endpoint = (
+            f"{self.base_url}/customers/self/domains/{self.domain_id}"
+            f"/sessions/{call_sid}"
+        )
+        try:
+            async with (
+                aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=5)
+                ) as session,
+                session.delete(endpoint, headers=self._get_auth_headers()) as response,
+            ):
+                if response.status not in (200, 204, 404):
+                    logger.warning(
+                        "Cloudonix transfer cleanup returned {}", response.status
+                    )
+        except (aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(
+                "Cloudonix transfer cleanup failed error={}", type(error).__name__
+            )

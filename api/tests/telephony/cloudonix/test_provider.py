@@ -1260,6 +1260,60 @@ async def test_caller_fork_plays_introduction_to_the_caller():
     assert f"<Play>{audio_url}</Play>" in body["cxml"]
 
 
+class _DeleteSession:
+    def __init__(self, response):
+        self.response = response
+        self.delete_calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+    def delete(self, endpoint, **kwargs):
+        self.delete_calls.append((endpoint, kwargs))
+        if isinstance(self.response, BaseException):
+            raise self.response
+        return self.response
+
+
+@pytest.mark.asyncio
+async def test_end_transfer_leg_terminates_the_destination_session():
+    provider = CloudonixProvider(
+        {"bearer_token": "secret-token", "domain_id": "friendly-name.cloudonix.net"}
+    )
+    session = _DeleteSession(_FakeResponse(204, ""))
+
+    with patch(
+        "api.services.telephony.providers.cloudonix.provider.aiohttp.ClientSession",
+        return_value=session,
+    ):
+        await provider.end_transfer_leg("dest-session-token")
+
+    endpoint, kwargs = session.delete_calls[0]
+    assert endpoint.endswith("/sessions/dest-session-token")
+    assert "/customers/self/domains/" in endpoint
+    assert kwargs["headers"]["Authorization"] == "Bearer secret-token"
+
+
+@pytest.mark.asyncio
+async def test_end_transfer_leg_is_best_effort_and_never_raises():
+    import aiohttp
+
+    provider = CloudonixProvider(
+        {"bearer_token": "secret-token", "domain_id": "friendly-name.cloudonix.net"}
+    )
+    session = _DeleteSession(aiohttp.ClientError("boom"))
+
+    with patch(
+        "api.services.telephony.providers.cloudonix.provider.aiohttp.ClientSession",
+        return_value=session,
+    ):
+        # Must not raise even though the cleanup request fails.
+        await provider.end_transfer_leg("dest-session-token")
+
+
 @pytest.mark.asyncio
 async def test_disabled_outbound_trunk_is_not_sent_with_outbound_calls():
     provider = CloudonixProvider(

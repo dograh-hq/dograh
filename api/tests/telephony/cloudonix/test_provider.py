@@ -1128,6 +1128,138 @@ async def test_transfer_calls_are_pinned_to_the_managed_trunk_name():
     assert session.post_calls[0][1]["json"]["trunk"] == "dograh-carrier"
 
 
+def test_cloudonix_supports_transfer_introduction():
+    assert CloudonixProvider({}).supports_transfer_introduction() is True
+
+
+@pytest.mark.asyncio
+async def test_transfer_introduction_inlines_play_and_does_not_leak_url():
+    """With an introduction, the destination CXML plays the summary clip, and
+    the Dograh-only audio URL never leaks into the Cloudonix call payload."""
+    provider = CloudonixProvider(
+        {
+            "bearer_token": "secret-token",
+            "domain_id": "friendly-name.cloudonix.net",
+            "trunks": [{"id": 1, "enabled": True, "name": "dograh-carrier"}],
+            "trunk_id_by_number": {"+15551230001": 1},
+            "from_numbers": ["+15551230001"],
+        }
+    )
+    session = _TrunkSession(
+        get_responses=[],
+        post_response=_FakeResponse(200, {"token": "transfer-session-token"}),
+    )
+    audio_url = "https://api.example.com/api/v1/telephony/twilio/transfer-audio/tok"
+
+    with (
+        patch(
+            "api.services.telephony.providers.cloudonix.provider.aiohttp.ClientSession",
+            return_value=session,
+        ),
+        patch(
+            "api.services.telephony.providers.cloudonix.provider.get_backend_endpoints",
+            new=AsyncMock(
+                return_value=("https://api.example.com", "wss://ws.example.com")
+            ),
+        ),
+    ):
+        await provider.transfer_call(
+            destination="+15551230002",
+            transfer_id="transfer-1",
+            conference_name="conference-1",
+            introduction_audio_url=audio_url,
+        )
+
+    body = session.post_calls[0][1]["json"]
+    assert f"<Play>{audio_url}</Play>" in body["cxml"]
+    assert "You have answered a transfer call" not in body["cxml"]
+    assert "introduction_audio_url" not in body
+
+
+@pytest.mark.asyncio
+async def test_transfer_without_introduction_uses_canned_say():
+    provider = CloudonixProvider(
+        {
+            "bearer_token": "secret-token",
+            "domain_id": "friendly-name.cloudonix.net",
+            "trunks": [{"id": 1, "enabled": True, "name": "dograh-carrier"}],
+            "trunk_id_by_number": {"+15551230001": 1},
+            "from_numbers": ["+15551230001"],
+        }
+    )
+    session = _TrunkSession(
+        get_responses=[],
+        post_response=_FakeResponse(200, {"token": "transfer-session-token"}),
+    )
+
+    with (
+        patch(
+            "api.services.telephony.providers.cloudonix.provider.aiohttp.ClientSession",
+            return_value=session,
+        ),
+        patch(
+            "api.services.telephony.providers.cloudonix.provider.get_backend_endpoints",
+            new=AsyncMock(
+                return_value=("https://api.example.com", "wss://ws.example.com")
+            ),
+        ),
+    ):
+        await provider.transfer_call(
+            destination="+15551230002",
+            transfer_id="transfer-1",
+            conference_name="conference-1",
+        )
+
+    body = session.post_calls[0][1]["json"]
+    assert "<Play>" not in body["cxml"]
+    assert "You have answered a transfer call" in body["cxml"]
+
+
+@pytest.mark.asyncio
+async def test_caller_fork_plays_introduction_to_the_caller():
+    """The caller leg hears the same summary before joining (both parties)."""
+    from api.services.telephony.providers.cloudonix.strategies import (
+        CloudonixConferenceStrategy,
+    )
+    from api.services.telephony.transfer_event_protocol import TransferContext
+
+    audio_url = "https://api.example.com/api/v1/telephony/twilio/transfer-audio/tok"
+    ctx = TransferContext(
+        transfer_id="transfer-1",
+        call_sid="dest-token",
+        target_number="+15551230002",
+        tool_uuid="tool-1",
+        original_call_sid="caller-session-token",
+        conference_name="conference-1",
+        initiated_at=0.0,
+        introduction_audio_url=audio_url,
+    )
+    manager = SimpleNamespace(
+        find_transfer_context_for_call=AsyncMock(return_value=ctx),
+        remove_transfer_context=AsyncMock(),
+    )
+    session = _TrunkSession(get_responses=[], post_response=_FakeResponse(202, ""))
+
+    with (
+        patch(
+            "api.services.telephony.call_transfer_manager.get_call_transfer_manager",
+            new=AsyncMock(return_value=manager),
+        ),
+        patch("aiohttp.ClientSession", return_value=session),
+    ):
+        ok = await CloudonixConferenceStrategy().execute_transfer(
+            {
+                "call_sid": "caller-session-token",
+                "account_sid": "friendly-name.cloudonix.net",
+                "auth_token": "secret-token",
+            }
+        )
+
+    assert ok is True
+    body = session.post_calls[0][1]["json"]
+    assert f"<Play>{audio_url}</Play>" in body["cxml"]
+
+
 @pytest.mark.asyncio
 async def test_disabled_outbound_trunk_is_not_sent_with_outbound_calls():
     provider = CloudonixProvider(

@@ -60,6 +60,41 @@ def get_nested_value(obj: Any, path: str) -> Any:
     return current
 
 
+def get_ignoring_case(mapping: Dict[str, Any], key: str, default: Any = None) -> Any:
+    """Look ``key`` up in ``mapping``, ignoring capitals only if it is missing.
+
+    Campaign rows saved before column names were kept as written only hold the
+    lowercase spelling of each CSV header, so a prompt asking for
+    ``{{firstName}}`` finds nothing there. The exact key always wins, even when
+    its value is empty or None. When it is absent:
+
+    - one string key that matches ignoring case is used;
+    - several matches resolve to the all-lowercase one (saved rows always
+      carry it), and with no all-lowercase match nothing is guessed;
+    - no match returns ``default``.
+
+    Known limit: when two CSV headers differ only by capitals (``Name`` and
+    ``name``), a third spelling such as ``{{NAME}}`` cannot tell which column
+    was meant. On rows saved before the change only the lowercase key of the
+    later column survives, and that is what is used; on newer rows both
+    spellings are stored and the lowercase one is preferred.
+
+    Callers use this for root names only, never for nested path segments, and
+    never for built-in variables or the ``initial_context`` namespace.
+    """
+    if key in mapping:
+        return mapping[key]
+    if not isinstance(key, str):
+        return default
+    wanted = key.lower()
+    matches = [k for k in mapping if isinstance(k, str) and k.lower() == wanted]
+    if len(matches) == 1:
+        return mapping[matches[0]]
+    if wanted in matches:
+        return mapping[wanted]
+    return default
+
+
 def render_template(
     template: Union[str, dict, list, None],
     context: Dict[str, Any],
@@ -202,6 +237,13 @@ def _resolve_template_value(
     value = get_nested_value(context, variable_path)
     if value is None and variable_path.startswith(_INITIAL_CONTEXT_PREFIX):
         value = get_nested_value(context, variable_path[len(_INITIAL_CONTEXT_PREFIX) :])
+
+    # Rows saved before column names were kept as written only hold lowercase
+    # keys: on a miss, retry the first name ignoring case (exact keys win).
+    if value is None:
+        root, _, rest = variable_path.partition(".")
+        if root.lower() != "initial_context" and not is_builtin_variable(root.lower()):
+            value = get_nested_value(get_ignoring_case(context, root), rest)
 
     # Apply fallback: new syntax {{var | default}} or legacy
     # {{var | fallback:default}}.

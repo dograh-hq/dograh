@@ -947,7 +947,6 @@ class OpenAIRealtimeLLMConfiguration(BaseLLMConfiguration):
             "api.openai.com, for example wss://gateway.example.com/v1/realtime. "
             "Leave empty to connect to OpenAI directly."
         ),
-        json_schema_extra={"examples": ["wss://gateway.example.com/v1/realtime"]},
     )
 
     @model_validator(mode="before")

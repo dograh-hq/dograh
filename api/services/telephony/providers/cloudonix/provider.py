@@ -1384,12 +1384,28 @@ class CloudonixProvider(TelephonyProvider):
 
     # ======== CALL TRANSFER METHODS ========
     @staticmethod
-    def _conference_join_cxml(conference_name: str, callback_url: str) -> str:
-        """CXML the destination leg runs once it answers: join the conference."""
+    def _conference_join_cxml(
+        conference_name: str,
+        callback_url: str,
+        introduction_audio_url: str | None = None,
+    ) -> str:
+        """CXML the destination leg runs once it answers: join the conference.
+
+        With a transfer introduction the destination first hears the generated
+        call summary (the same clip played to both parties) instead of the
+        canned line. ``<Play>`` completes before the leg enters the conference,
+        so the summary is heard in full before bridging.
+        """
+        if introduction_audio_url:
+            preamble = f"<Play>{introduction_audio_url}</Play>"
+        else:
+            preamble = (
+                "<Say>You have answered a transfer call. Connecting you now.</Say>"
+            )
         return (
             '<?xml version="1.0" encoding="UTF-8"?>'
             "<Response>"
-            "<Say>You have answered a transfer call. Connecting you now.</Say>"
+            f"{preamble}"
             "<Dial>"
             f'<Conference endConferenceOnExit="true" statusCallback="{callback_url}" statusCallbackEvent="join" holdMusic="false">{conference_name}</Conference>'
             "</Dial>"
@@ -1427,6 +1443,10 @@ class CloudonixProvider(TelephonyProvider):
                 "is required to place the transfer call."
             )
 
+        # Pop before merging kwargs into the API payload: this is a Dograh
+        # concept (the generated summary clip), not a Cloudonix call parameter.
+        introduction_audio_url = kwargs.pop("introduction_audio_url", None)
+
         backend_endpoint, _ = await get_backend_endpoints()
         callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/transfer-result/{transfer_id}"
 
@@ -1434,7 +1454,9 @@ class CloudonixProvider(TelephonyProvider):
         data: Dict[str, Any] = {
             "destination": destination,
             "caller-id": from_number,
-            "cxml": self._conference_join_cxml(conference_name, callback_url),
+            "cxml": self._conference_join_cxml(
+                conference_name, callback_url, introduction_audio_url
+            ),
             "callback": callback_url,
             "timeout": timeout,
         }
@@ -1483,3 +1505,41 @@ class CloudonixProvider(TelephonyProvider):
     def supports_transfers(self) -> bool:
         """Cloudonix supports conference-based call transfers."""
         return True
+
+    def supports_transfer_introduction(self) -> bool:
+        """Cloudonix can play a transfer introduction to both parties.
+
+        The summary clip is inlined as a ``<Play>`` in both the destination
+        dial CXML and the caller fork CXML, so each party hears it before the
+        conference bridges.
+        """
+        return True
+
+    async def end_transfer_leg(self, call_sid: str) -> None:
+        """Best-effort termination of a transfer destination leg.
+
+        Called when the transfer wait ends without the destination joining
+        (e.g. a genuine timeout or a lost callback), so the dangling destination
+        session does not stay live. ``call_sid`` is the Cloudonix session token
+        returned by ``transfer_call``; terminating it uses the same session
+        DELETE primitive as the hangup strategy. Never raises.
+        """
+        endpoint = (
+            f"{self.base_url}/customers/self/domains/{self.domain_id}"
+            f"/sessions/{call_sid}"
+        )
+        try:
+            async with (
+                aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=5)
+                ) as session,
+                session.delete(endpoint, headers=self._get_auth_headers()) as response,
+            ):
+                if response.status not in (200, 204, 404):
+                    logger.warning(
+                        "Cloudonix transfer cleanup returned {}", response.status
+                    )
+        except (aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(
+                "Cloudonix transfer cleanup failed error={}", type(error).__name__
+            )

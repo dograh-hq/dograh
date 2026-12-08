@@ -56,6 +56,12 @@ _TRANSFER_PLAYBACK_START_TIMEOUT_SECS = 5.0
 _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS = 30.0
 _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS = 30.0
 _TRANSFER_POST_HANDOFF_DELAY_SECS = 4.0
+# A transfer introduction delays the destination's readiness signal by the
+# clip's playback. The clip is capped at ~15s (synthesize_speech max_duration),
+# so this grace -- added to the wait but NOT the ring timeout -- keeps a valid
+# introduction from tripping the completion timeout, for providers that only
+# report readiness on conference-join (e.g. Cloudonix).
+_TRANSFER_INTRODUCTION_WAIT_GRACE_SECS = 20.0
 
 
 def _render_transfer_destination(
@@ -1007,11 +1013,20 @@ class CustomToolManager:
                         )
                     )
 
-                    # Wait for transfer completion using Redis pub/sub
+                    # Wait for transfer completion using Redis pub/sub. With an
+                    # introduction, the destination's readiness (and thus our
+                    # success signal) is delayed by the clip playback; the ring
+                    # timeout does not cover that, so extend the wait -- not the
+                    # ring -- so a valid introduction cannot trip the timeout.
+                    wait_timeout = timeout_seconds + (
+                        _TRANSFER_INTRODUCTION_WAIT_GRACE_SECS
+                        if introduction_audio_url
+                        else 0
+                    )
                     logger.info("Waiting for transfer completion via Redis pub/sub...")
                     transfer_event = (
                         await call_transfer_manager.wait_for_transfer_completion(
-                            transfer_id, timeout_seconds
+                            transfer_id, wait_timeout
                         )
                     )
 

@@ -340,6 +340,41 @@ def test_text_field_compares_with_number_both_ways(value, expected):
         assert render_jinja_string(template, {"days": value}) == expected
 
 
+@pytest.mark.parametrize(
+    ("value", "limit", "expected"),
+    [
+        # Past 2**53 a float cannot tell neighbouring whole numbers apart.
+        ("9007199254740993", "9007199254740992", "late"),
+        ("9007199254740993", "9007199254740992.0", "late"),
+        ("9007199254740992", "9007199254740992", "ok"),
+        ("9007199254740991", "9007199254740992", "ok"),
+        ("30.5", "30", "late"),
+        ("30.5", "30.5", "ok"),
+        ("1e3", "999", "late"),
+        # Past Python's 4300-digit int limit the text is not a usable number.
+        ("9" * 5000, "30", "unknown"),
+    ],
+)
+def test_text_field_compares_large_whole_numbers_exactly(value, limit, expected):
+    templates = [
+        "{% if days > LIMIT %}late{% elif days <= LIMIT %}ok{% else %}unknown{% endif %}",
+        "{% if LIMIT < days %}late{% elif LIMIT >= days %}ok{% else %}unknown{% endif %}",
+    ]
+    for template in templates:
+        rendered = render_jinja_string(
+            template.replace("LIMIT", limit), {"days": value}
+        )
+        assert rendered == expected
+
+
+def test_numeric_text_field_equality_stays_textual():
+    template = (
+        "{% if account == 7 %}number{% else %}no number{% endif %} / "
+        '{% if account == "007" %}text{% else %}no text{% endif %}'
+    )
+    assert render_jinja_string(template, {"account": "007"}) == "no number / text"
+
+
 def test_numeric_text_field_prints_and_matches_as_text():
     template = (
         "{{ account }}{% if account > 0 %} due{% endif %}"

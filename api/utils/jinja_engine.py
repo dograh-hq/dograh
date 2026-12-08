@@ -281,10 +281,17 @@ class _Text(str):
         if type(other) not in (int, float):
             return op(str(self), other)
         try:
-            number = float(self)
+            # Whole numbers stay exact; a float cannot tell apart values past 2**53.
+            number = int(self)
         except ValueError:
-            return False
-        return math.isfinite(number) and op(number, other)
+            # Decimals, exponents, and whole numbers past Python's int digit limit.
+            try:
+                number = float(self)
+            except ValueError:
+                return False
+            if not math.isfinite(number):
+                return False
+        return op(number, other)
 
     def __lt__(self, other):
         return self._compare(other, operator.lt)

@@ -49,6 +49,7 @@ def campaign_call(monkeypatch):
         record_call_tags=Mock(),
         cleanup=AsyncMock(),
         finish_tool_calls=AsyncMock(),
+        finish_voicemail_retry=AsyncMock(),
         final_extraction_logs=Mock(return_value={}),
         final_extraction_metadata=Mock(return_value={}),
     )
@@ -159,6 +160,32 @@ async def test_completion_waits_for_tools_before_persisting_and_finalizing(
     assert call.call_events_session.finish.await_args.args[0]["tool_results"] == [
         result
     ]
+
+
+@pytest.mark.asyncio
+async def test_run_is_not_completed_while_a_voicemail_retry_is_still_saving(
+    campaign_call,
+):
+    call = campaign_call
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def finish_retry():
+        started.set()
+        await release.wait()
+
+    call.engine.finish_voicemail_retry.side_effect = finish_retry
+    finishing = asyncio.create_task(
+        call.task.handlers["on_pipeline_finished"](call.task, EndFrame())
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        event_handlers.db_client.update_workflow_run.assert_not_awaited()
+        event_handlers.notify_campaign_call_completed.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.wait_for(finishing, 1)
+    updates = event_handlers.db_client.update_workflow_run.await_args_list
+    assert [u.kwargs["is_completed"] for u in updates if "is_completed" in u.kwargs]
 
 
 @pytest.mark.asyncio

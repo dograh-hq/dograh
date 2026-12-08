@@ -326,6 +326,61 @@ async def test_failed_voicemail_retry_still_hangs_up(voicemail_retry):
     voicemail_retry.side_effect = RuntimeError("retry insert failed")
     await asyncio.wait_for(handle_answer(engine, supervisor), 1)
     assert engine.end_call_with_reason.call_args.args[0] == "voicemail_detected"
+    await asyncio.wait_for(engine.finish_voicemail_retry(), 1)
+
+
+@pytest.mark.asyncio
+async def test_finish_waits_for_retry_still_saving_after_hangup(voicemail_retry):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    writing, hung_up, finish, saved = (asyncio.Event() for _ in range(4))
+
+    async def slow_write(_):
+        writing.set()
+        await finish.wait()
+        saved.set()
+
+    voicemail_retry.side_effect = slow_write
+    supervisor.wait_closed = AsyncMock(side_effect=hung_up.wait)
+    running = asyncio.create_task(handle_answer(engine, supervisor))
+    await asyncio.wait_for(writing.wait(), 1)
+    hung_up.set()
+    await asyncio.wait_for(running, 1)
+    finishing = asyncio.create_task(engine.finish_voicemail_retry())
+    done, _ = await asyncio.wait({finishing}, timeout=0.05)
+    assert not done
+    finish.set()
+    await asyncio.wait_for(finishing, 1)
+    assert saved.is_set()
+
+
+@pytest.mark.asyncio
+async def test_finish_does_not_wait_forever_for_a_stuck_retry(voicemail_retry):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    writing, hung_up = asyncio.Event(), asyncio.Event()
+
+    async def stuck_write(_):
+        writing.set()
+        await asyncio.Event().wait()
+
+    voicemail_retry.side_effect = stuck_write
+    supervisor.wait_closed = AsyncMock(side_effect=hung_up.wait)
+    running = asyncio.create_task(handle_answer(engine, supervisor))
+    await asyncio.wait_for(writing.wait(), 1)
+    hung_up.set()
+    await asyncio.wait_for(running, 1)
+    await asyncio.wait_for(engine.finish_voicemail_retry(timeout=0.05), 1)
+    assert not engine._voicemail_retry_task.done()
+    engine._voicemail_retry_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_finish_voicemail_retry_returns_when_no_retry_was_started():
+    engine, _, _ = make_call([])
+    await asyncio.wait_for(engine.finish_voicemail_retry(), 1)
 
 
 @pytest.mark.asyncio

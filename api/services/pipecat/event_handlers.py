@@ -458,6 +458,11 @@ def register_event_handlers(
 
         engine.record_call_tags(["user_speech"] if has_user_speech else [])
 
+        # A voicemail retry may still be saving after the far end hung up. It
+        # must be persisted before this run becomes terminal, or the campaign
+        # can complete without it.
+        await engine.finish_voicemail_retry()
+
         # Take the persistence snapshot after every writer has had its say. Keys
         # other processes put on this run -- AMD results, ARI transfer state,
         # campaign retry tags -- are not merged in here: `update_workflow_run` reconciles

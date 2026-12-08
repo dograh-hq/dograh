@@ -123,6 +123,13 @@ async def _play_opening(
     return result.playback if result is not None else None
 
 
+async def _schedule_voicemail_retry(engine: "PipecatEngine") -> None:
+    try:
+        await schedule_voicemail_retry(engine._workflow_run_id)
+    except Exception:
+        logger.exception("Failed to schedule voicemail retry")
+
+
 async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | None:
     rearms = 0
     opening = None
@@ -218,13 +225,13 @@ async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | 
             ):
                 # Persist before hangup: the carrier's completed callback can
                 # make the run terminal and let the campaign complete. Shielded
-                # because the far end hanging up cancels this task.
-                try:
-                    await asyncio.shield(
-                        schedule_voicemail_retry(engine._workflow_run_id)
-                    )
-                except Exception:
-                    logger.exception("Failed to schedule voicemail retry")
+                # because the far end hanging up cancels this task; the engine
+                # keeps the task so the finish path can wait for the write
+                # before marking the run terminal.
+                engine._voicemail_retry_task = asyncio.create_task(
+                    _schedule_voicemail_retry(engine)
+                )
+                await asyncio.shield(engine._voicemail_retry_task)
             await engine.end_call_with_reason(reason, abort_immediately=True)
             return
     finally:

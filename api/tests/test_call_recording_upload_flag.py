@@ -82,6 +82,7 @@ async def _run_pipeline_finished(
         get_gathered_context=AsyncMock(return_value=gathered_context or {}),
         cleanup=AsyncMock(),
         finish_tool_calls=AsyncMock(),
+        finish_voicemail_retry=AsyncMock(),
         final_extraction_logs=Mock(return_value={}),
         final_extraction_metadata=Mock(return_value={}),
     )

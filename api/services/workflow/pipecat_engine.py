@@ -211,6 +211,7 @@ class PipecatEngine:
         self._initialized = False
         self._call_disposed = False
         self._shutdown_task: asyncio.Task | None = None
+        self._voicemail_retry_task: asyncio.Task | None = None
         self._initial_agent_startup: asyncio.Task[bool] | None = None
         self._gathered_context: dict = {}
         self._response_timeout_task: asyncio.Task | None = None
@@ -2618,6 +2619,23 @@ class PipecatEngine:
         await asyncio.gather(
             *(agent.finish_tool_calls() for agent in agents if agent is not None)
         )
+
+    async def finish_voicemail_retry(self, timeout: float = 10.0) -> None:
+        """Wait for a voicemail retry that is still being saved.
+
+        The retry decision must be persisted before the run becomes terminal,
+        or the campaign can complete without it. The task keeps running if the
+        wait times out, and it logs its own failures.
+        """
+        task = self._voicemail_retry_task
+        if task is None or task.done():
+            return
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if not done:
+            logger.warning(
+                f"Voicemail retry for run {self._workflow_run_id} still saving "
+                f"after {timeout}s; finishing without it"
+            )
 
     async def close_mcp_sessions(self) -> None:
         """Release connection owners, including on early call startup failure."""

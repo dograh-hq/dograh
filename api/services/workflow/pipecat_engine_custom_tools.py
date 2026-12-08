@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from loguru import logger
@@ -97,6 +98,43 @@ def get_function_schema(
         properties=properties or {},
         required=required or [],
     )
+
+
+def _build_transfer_record(result: dict) -> dict:
+    """Build the single ``transfer_result`` object persisted to gathered_context.
+
+    Pure: derives the record from a standardized transfer result dict. A
+    success is any ``destination_answered`` outcome; everything else is a
+    failure. Fields the caller does not know stay null rather than guessed.
+    Shared by the normal transfer path and the external-PBX success path so
+    the recorded shape is identical regardless of how the transfer completed.
+    """
+
+    def _iso_ts(value):
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value, timezone.utc).isoformat()
+        return str(value)
+
+    action = result.get("action", "")
+    succeeded = action == "destination_answered"
+    return {
+        "attempted": True,
+        "status": "success" if succeeded else "failed",
+        "reason": None if succeeded else (result.get("reason") or "unknown"),
+        "provider": result.get("provider"),
+        "destination": result.get("destination"),
+        "transfer_call_sid": result.get("transfer_call_sid"),
+        "original_call_sid": result.get("original_call_sid"),
+        "transfer_id": result.get("transfer_id"),
+        "telephony_error_code": result.get("telephony_error_code"),
+        "telephony_sip_code": result.get("telephony_sip_code"),
+        "initiated_at": _iso_ts(result.get("initiated_at")),
+        # When we concluded the attempt (event received or timeout) -- NOT when
+        # the underlying call ended, which we cannot observe.
+        "resolved_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 class CustomToolManager:
@@ -745,15 +783,43 @@ class CustomToolManager:
                             # that handler records this completed transfer as a
                             # user hangup.
                             self._engine.set_call_disposition(transfer_disposition)
+                            # This success path does not go through
+                            # _handle_transfer_result (it owns its own handoff +
+                            # teardown), so record transfer_result here. It rides
+                            # the same explicit DB write because the PBX drops our
+                            # leg before normal teardown would persist it.
+                            external_gathered = {
+                                "external_pbx_transferred": True,
+                                "call_disposition": transfer_disposition,
+                                "mapped_call_disposition": self._engine.map_disposition(
+                                    transfer_disposition
+                                ),
+                            }
+                            try:
+                                external_gathered["transfer_result"] = (
+                                    _build_transfer_record(
+                                        {
+                                            **external_result,
+                                            # Force success classification; the
+                                            # PBX result carries its own action.
+                                            "action": "destination_answered",
+                                            "provider": getattr(
+                                                provider, "PROVIDER_NAME", None
+                                            ),
+                                            "destination": destination,
+                                            "original_call_sid": workflow_run.gathered_context.get(
+                                                "call_id"
+                                            ),
+                                        }
+                                    )
+                                )
+                            except Exception as record_error:
+                                logger.warning(
+                                    f"Failed to build external-PBX transfer_result: {record_error}"
+                                )
                             await db_client.update_workflow_run(
                                 run_id=self._engine._workflow_run_id,
-                                gathered_context={
-                                    "external_pbx_transferred": True,
-                                    "call_disposition": transfer_disposition,
-                                    "mapped_call_disposition": self._engine.map_disposition(
-                                        transfer_disposition
-                                    ),
-                                },
+                                gathered_context=external_gathered,
                             )
                             await function_call_params.result_callback(
                                 external_result, properties=properties
@@ -770,6 +836,11 @@ class CustomToolManager:
                                 {
                                     **external_result,
                                     "action": "transfer_failed",
+                                    "provider": getattr(provider, "PROVIDER_NAME", None),
+                                    "destination": destination,
+                                    "original_call_sid": workflow_run.gathered_context.get(
+                                        "call_id"
+                                    ),
                                 },
                                 function_call_params,
                                 properties,
@@ -881,6 +952,16 @@ class CustomToolManager:
                         "message": f"Transfer provider failed: {e}",
                         "action": "transfer_failed",
                         "reason": "provider_error",
+                        "provider": getattr(provider, "PROVIDER_NAME", None),
+                        "destination": destination,
+                        "original_call_sid": original_call_sid,
+                        "transfer_id": transfer_id,
+                        "initiated_at": transfer_context.initiated_at,
+                        # Present when the provider raised a structured error
+                        # (e.g. a synchronous Twilio API rejection).
+                        "telephony_error_code": getattr(
+                            e, "telephony_error_code", None
+                        ),
                     }
                     await self._handle_transfer_result(
                         provider_error_result, function_call_params, properties
@@ -972,6 +1053,19 @@ class CustomToolManager:
                 # Handle result (after cleanup)
                 if transfer_event:
                     final_result = transfer_event.to_result_dict()
+                    # The completion event does not carry the dialed destination,
+                    # provider, or initiation time; source them from the handler's
+                    # scope / TransferContext so transfer_result is complete.
+                    final_result.update(
+                        {
+                            "provider": getattr(provider, "PROVIDER_NAME", None),
+                            "destination": destination,
+                            "transfer_call_sid": final_result.get("transfer_call_sid")
+                            or call_sid,
+                            "transfer_id": transfer_id,
+                            "initiated_at": transfer_context.initiated_at,
+                        }
+                    )
                     await self._handle_transfer_result(
                         final_result,
                         function_call_params,
@@ -987,6 +1081,12 @@ class CustomToolManager:
                         "message": "I'm sorry, but the call is taking longer than expected to connect. The person might not be available right now. Please try calling back later.",
                         "action": "transfer_failed",
                         "reason": "timeout",
+                        "provider": getattr(provider, "PROVIDER_NAME", None),
+                        "destination": destination,
+                        "transfer_call_sid": call_sid,
+                        "original_call_sid": original_call_sid,
+                        "transfer_id": transfer_id,
+                        "initiated_at": transfer_context.initiated_at,
                     }
                     await self._handle_transfer_result(
                         timeout_result, function_call_params, properties
@@ -1033,6 +1133,21 @@ class CustomToolManager:
         status = result.get("status", "")
 
         logger.info(f"Handling transfer result: action={action}, status={status}")
+
+        # Persist a single, final transfer_result onto gathered_context so the
+        # transfer outcome is visible in call details and forwardable via
+        # webhook. Every exit path that funnels through here (failure, timeout,
+        # provider error, validation, and normal destination-answered success)
+        # is covered. The external-PBX success path does not reach this method
+        # and records the outcome itself (see transfer_call_handler). Fields a
+        # completion event cannot carry (e.g. the SID on a timeout) are sourced
+        # upstream from the TransferContext; unknowns stay null, not guessed.
+        try:
+            self._engine.record_context(
+                {"transfer_result": _build_transfer_record(result)}
+            )
+        except Exception as record_error:
+            logger.warning(f"Failed to record transfer_result: {record_error}")
 
         if action == "destination_answered":
             # Transfer destination answered - proceeding with bridge swap/conference join

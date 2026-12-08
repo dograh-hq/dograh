@@ -73,9 +73,18 @@ async def process_introduction_status(manager, transfer, provider, data):
             type=TransferEventType.TRANSFER_FAILED,
             transfer_id=transfer.transfer_id,
             original_call_sid=transfer.original_call_sid,
+            transfer_call_sid=data.get("CallSid"),
             status="failed",
             action="transfer_failed",
             reason=status,
+            telephony_error_code=(
+                str(data.get("ErrorCode")) if data.get("ErrorCode") else None
+            ),
+            telephony_sip_code=(
+                str(data.get("SipResponseCode"))
+                if data.get("SipResponseCode")
+                else None
+            ),
         )
         # Dial failures arriving late cannot undo an answer. A completed call
         # still cancels the transfer, including a hangup during playback.

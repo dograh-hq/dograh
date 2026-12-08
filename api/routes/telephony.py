@@ -1202,6 +1202,10 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
 
     call_status = data.get("CallStatus", "")
     call_sid = data.get("CallSid", "")
+    # Twilio puts the failure detail on the terminal callback; keep it so the
+    # transfer_result can distinguish an invalid number from a busy/rejected one.
+    telephony_error_code = data.get("ErrorCode")
+    telephony_sip_code = data.get("SipResponseCode")
 
     logger.info(
         f"Transfer result(call status) webhook: {transfer_id} status={call_status}"
@@ -1277,6 +1281,12 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
             status=result["status"],
             action=result.get("action", ""),
             reason=result.get("reason"),
+            telephony_error_code=(
+                str(telephony_error_code) if telephony_error_code else None
+            ),
+            telephony_sip_code=(
+                str(telephony_sip_code) if telephony_sip_code else None
+            ),
         )
 
         # Publish the event via Redis

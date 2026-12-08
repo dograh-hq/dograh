@@ -31,6 +31,18 @@ if TYPE_CHECKING:
     from fastapi import WebSocket
 
 
+class TwilioTransferError(RuntimeError):
+    """A Twilio transfer API call failed synchronously.
+
+    Carries the structured Twilio error code so the transfer record can report
+    the reason (e.g. invalid number) rather than only a redacted message.
+    """
+
+    def __init__(self, message: str, *, telephony_error_code: str | None = None):
+        super().__init__(message)
+        self.telephony_error_code = telephony_error_code
+
+
 class TwilioProvider(TelephonyProvider):
     """
     Twilio implementation of TelephonyProvider.
@@ -825,8 +837,13 @@ class TwilioProvider(TelephonyProvider):
                     error_code,
                     error_detail or "No provider error explanation",
                 )
-                raise RuntimeError(
-                    f"Twilio API call failed with status {response_status}: code={error_code}"
+                # Carry the structured code so the transfer record can surface
+                # the reason (e.g. invalid number) rather than only a message.
+                raise TwilioTransferError(
+                    f"Twilio API call failed with status {response_status}: code={error_code}",
+                    telephony_error_code=(
+                        str(error_code) if error_code is not None else None
+                    ),
                 )
 
     async def end_transfer_leg(self, call_sid: str) -> None:

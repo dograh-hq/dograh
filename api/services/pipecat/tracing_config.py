@@ -1,4 +1,5 @@
 import base64
+import json
 import re
 
 from loguru import logger
@@ -34,6 +35,57 @@ def normalize_langfuse_host(host: str | None) -> str:
     if not host:
         return ""
     return re.split(r"/project/", host.strip().rstrip("/"))[0].rstrip("/")
+
+
+# Span attribute pipecat sets for each billable unit -> the usage name Langfuse
+# sees. Prices are applied in Langfuse, so only the quantities are sent.
+_USAGE_ATTRIBUTES = {
+    "metrics.audio_seconds": "audio_seconds",
+    "metrics.character_count": "character_count",
+}
+_USAGE_DETAILS_KEY = "langfuse.observation.usage_details"
+
+
+class _SpanWithAttributes:
+    """Read-only view of an ended span with a different attribute mapping.
+
+    Ended SDK spans reject attribute writes, and the OTLP encoder only reads
+    from the span, so a delegating view is enough to export extra attributes.
+    """
+
+    def __init__(self, span, attributes):
+        self._span = span
+        self._attributes = attributes
+
+    @property
+    def attributes(self):
+        return self._attributes
+
+    def __getattr__(self, name):
+        return getattr(self._span, name)
+
+
+def with_usage_details(span):
+    """Return ``span`` with STT/TTS quantities reported as Langfuse usage.
+
+    Spans that report no billable quantity, or that already carry
+    ``langfuse.observation.usage_details``, are returned unchanged.
+    """
+    attributes = span.attributes
+    if not attributes or _USAGE_DETAILS_KEY in attributes:
+        return span
+
+    usage = {}
+    for attribute, usage_name in _USAGE_ATTRIBUTES.items():
+        value = attributes.get(attribute)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            usage[usage_name] = value
+    if not usage:
+        return span
+
+    return _SpanWithAttributes(
+        span, {**attributes, _USAGE_DETAILS_KEY: json.dumps(usage)}
+    )
 
 
 class _OrgAttributeSpanProcessor(SpanProcessor):
@@ -147,6 +199,7 @@ class _OrgRoutingExporter(SpanExporter):
             if scope is not None and scope.name in {"fastmcp", "mcp-python-sdk"}:
                 continue
 
+            span = with_usage_details(span)
             org_id = span.attributes.get("dograh.org_id") if span.attributes else None
             if org_id and str(org_id) in self._org_exporters:
                 org_buckets.setdefault(str(org_id), []).append(span)

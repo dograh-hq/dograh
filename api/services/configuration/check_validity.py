@@ -374,7 +374,12 @@ class UserConfigurationValidator:
         target_model = (
             getattr(service_config, "model", None) if service_config else None
         ) or ITERACOMPUTE_MODELS[0]
-        client = openai.OpenAI(api_key=api_key, base_url=base_url)
+        client = openai.OpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=10.0,
+            max_retries=0,
+        )
         try:
             client.chat.completions.create(
                 model=target_model,
@@ -382,11 +387,18 @@ class UserConfigurationValidator:
                 max_tokens=128,
             )
             return True
-        except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
+        except openai.AuthenticationError as exc:
             raise ValueError(
                 f"Invalid IteraCompute API key. The key was rejected by the API at "
                 f"{base_url}. "
                 "Please verify your key at https://iteracompute.com/api-keys."
+            ) from exc
+        except openai.PermissionDeniedError as exc:
+            status_code = getattr(exc, "status_code", 403) or 403
+            raise ValueError(
+                f"IteraCompute denied permission for model '{target_model}' at "
+                f"{base_url} (HTTP {status_code}). Please check that your API key "
+                "has access to this model."
             ) from exc
         except openai.APIConnectionError as exc:
             raise ValueError(

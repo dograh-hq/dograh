@@ -131,6 +131,8 @@ def test_iteracompute_api_key_validation_uses_chat_completions_not_models_list(
     assert captured["client"] == {
         "api_key": "ic-test-key",
         "base_url": ITERACOMPUTE_API_BASE_URL,
+        "timeout": 10.0,
+        "max_retries": 0,
     }
     assert captured["request"] == {
         "model": "openai/gpt-6.1-sol",
@@ -166,3 +168,39 @@ def test_iteracompute_api_key_validation_reports_iteracompute_auth_error(monkeyp
     assert "Invalid IteraCompute API key" in message
     assert "iteracompute.com/api-keys" in message
     assert "Invalid OpenAI API key" not in message
+
+
+def test_iteracompute_api_key_validation_reports_permission_denied_separately(
+    monkeypatch,
+):
+    class FakePermissionDeniedError(Exception):
+        status_code = 403
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            raise FakePermissionDeniedError
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setattr(check_validity.openai, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(
+        check_validity.openai,
+        "PermissionDeniedError",
+        FakePermissionDeniedError,
+    )
+
+    config = IteraComputeLLMConfiguration(
+        api_key="ic-restricted-key",
+        model="openai/gpt-6.1-sol",
+    )
+    with pytest.raises(ValueError) as exc_info:
+        UserConfigurationValidator()._check_api_key(
+            ServiceProviders.ITERACOMPUTE.value, "ic-restricted-key", config
+        )
+
+    message = str(exc_info.value)
+    assert "HTTP 403" in message
+    assert "openai/gpt-6.1-sol" in message
+    assert "Invalid IteraCompute API key" not in message

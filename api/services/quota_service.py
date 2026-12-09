@@ -14,6 +14,7 @@ from loguru import logger
 from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.models import UserModel
+from api.enums import WorkflowRunMode
 from api.errors.failure import (
     DograhFailure,
     ErrorSource,
@@ -298,6 +299,7 @@ async def _authorize_hosted_workflow_run_start(
     workflow_id: int | None,
     workflow_run_id: int | None,
     user_config: Any,
+    browser_test: bool = False,
 ) -> QuotaCheckResult:
     """Authorize a hosted workflow run against the org's MPS billing account."""
     if organization_id is None:
@@ -339,6 +341,7 @@ async def _authorize_hosted_workflow_run_start(
             ),
             metadata={
                 "dograh_user_id": str(workflow_owner.id),
+                **({"browser_test": True} if browser_test else {}),
                 "workflow_id": workflow_id,
             },
         )
@@ -749,6 +752,7 @@ async def authorize_workflow_run_start(
         # draft on every save, which can carry a different service key than
         # the definition the run will actually use.
         workflow_configurations = workflow.workflow_configurations
+        browser_test = False
         if workflow_run_id is not None:
             # As with the owner lookup, a DB read failure falls through to the
             # outer fail-closed handler; only a genuinely missing/mismatched run
@@ -768,6 +772,11 @@ async def authorize_workflow_run_start(
                     error_code="workflow_run_not_found",
                     error_message="Workflow run not found",
                 )
+            browser_test = (
+                getattr(workflow_run, "mode", None) == WorkflowRunMode.SMALLWEBRTC.value
+                and (getattr(workflow_run, "extra", None) or {}).get("use_draft")
+                is True
+            )
             if workflow_run.definition is not None:
                 workflow_configurations = (
                     workflow_run.definition.workflow_configurations
@@ -799,6 +808,7 @@ async def authorize_workflow_run_start(
         if DEPLOYMENT_MODE != "oss":
             return await _authorize_hosted_workflow_run_start(
                 workflow_owner=workflow_owner,
+                browser_test=browser_test,
                 organization_id=organization_id,
                 workflow_id=workflow.id,
                 workflow_run_id=workflow_run_id,

@@ -312,8 +312,19 @@ async def test_authorize_workflow_run_oss_exhausted_key_blocks_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,use_draft,browser_test",
+    [
+        ("smallwebrtc", True, True),
+        ("smallwebrtc", False, False),
+        ("twilio", True, False),
+    ],
+)
 async def test_authorize_workflow_run_managed_v2_stores_hosted_correlation(
     monkeypatch,
+    mode,
+    use_draft,
+    browser_test,
 ):
     api_key = "mps_sk_12345678"
     snapshot = {"version": 1, "stt": {"stream": {"languages": ["en-GB"]}}}
@@ -334,10 +345,13 @@ async def test_authorize_workflow_run_managed_v2_stores_hosted_correlation(
 
     monkeypatch.setattr(quota_service, "DEPLOYMENT_MODE", "saas")
     _patch_workflow_context(monkeypatch)
+    pinned = _pinned_run()
+    pinned.mode = mode
+    pinned.extra = {"use_draft": use_draft}
     monkeypatch.setattr(
         quota_service.db_client,
         "get_workflow_run",
-        AsyncMock(return_value=_pinned_run()),
+        AsyncMock(return_value=pinned),
     )
     monkeypatch.setattr(
         quota_service.db_client,
@@ -382,7 +396,11 @@ async def test_authorize_workflow_run_managed_v2_stores_hosted_correlation(
         require_correlation_id=True,
         minimum_credits=quota_service.MINIMUM_DOGRAH_CREDITS_FOR_CALL,
         created_by="provider-123",
-        metadata={"dograh_user_id": "123", "workflow_id": 7},
+        metadata={
+            "dograh_user_id": "123",
+            "workflow_id": 7,
+            **({"browser_test": True} if browser_test else {}),
+        },
     )
     update_workflow_run.assert_awaited_once_with(
         88,

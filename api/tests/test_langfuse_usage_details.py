@@ -1,6 +1,7 @@
-"""STT seconds and TTS characters reach Langfuse as usage, never as cost.
+"""STT milliseconds and TTS characters reach Langfuse as usage, never as cost.
 
-Prices are applied in Langfuse; Dograh only reports the quantities.
+Prices are applied in Langfuse; Dograh only reports the quantities, as whole
+numbers (Langfuse ignores decimal usage).
 """
 
 import json
@@ -39,9 +40,14 @@ def _span(name, **attributes):
     return collector.spans[0]
 
 
-def test_stt_audio_seconds_become_usage():
+def test_stt_audio_seconds_become_whole_milliseconds():
     span = with_usage_details(_span("stt", metrics__audio_seconds=12.5))
-    assert json.loads(span.attributes[KEY]) == {"audio_seconds": 12.5}
+    assert json.loads(span.attributes[KEY]) == {"audio_ms": 12500}
+
+
+def test_stt_floating_point_noise_is_rounded_away():
+    span = with_usage_details(_span("stt", metrics__audio_seconds=8.459999999999908))
+    assert json.loads(span.attributes[KEY]) == {"audio_ms": 8460}
 
 
 def test_tts_characters_become_usage():
@@ -81,7 +87,7 @@ def test_encoder_exports_the_usage_attribute():
     original = _span("stt", metrics__audio_seconds=3.0)
     payload = encode_spans([with_usage_details(original)]).SerializeToString()
     assert KEY.encode() in payload
-    assert b'{"audio_seconds": 3.0}' in payload
+    assert b'{"audio_ms": 3000}' in payload
     assert original.context.trace_id.to_bytes(16, "big") in payload
 
 

@@ -33,6 +33,7 @@ from api.services.telephony.base import (
 from api.utils.common import get_backend_endpoints
 
 from .client import PulseAPIError, PulseClient, disposition_to_status
+from .cost_tracing import trace_pulse_minutes
 from .serializers import PULSE_SAMPLE_RATE
 
 if TYPE_CHECKING:
@@ -265,6 +266,13 @@ class PulseProvider(TelephonyProvider):
             except Exception as e:
                 logger.error(
                     f"[Pulse] call log backfill failed for run {workflow_run_id}: {e}"
+                )
+            try:
+                await trace_pulse_minutes(workflow_run_id, parsed.get("duration"))
+            except Exception as e:
+                logger.error(
+                    f"[Pulse] reporting billed minutes failed for run "
+                    f"{workflow_run_id}: {e}"
                 )
             return
         logger.info(f"[Pulse] no call log record for run {workflow_run_id} ({call_id})")

@@ -37,11 +37,13 @@ def normalize_langfuse_host(host: str | None) -> str:
     return re.split(r"/project/", host.strip().rstrip("/"))[0].rstrip("/")
 
 
-# Span attribute pipecat sets for each billable unit -> the usage name Langfuse
-# sees. Prices are applied in Langfuse, so only the quantities are sent.
+# Span attribute pipecat sets for each billable unit -> (usage name, converter).
+# Langfuse only takes whole-number usage quantities and ignores decimals, so
+# STT seconds are sent as whole milliseconds. Prices are applied in Langfuse,
+# so only the quantities are sent.
 _USAGE_ATTRIBUTES = {
-    "metrics.audio_seconds": "audio_seconds",
-    "metrics.character_count": "character_count",
+    "metrics.audio_seconds": ("audio_ms", lambda seconds: round(seconds * 1000)),
+    "metrics.character_count": ("character_count", round),
 }
 _USAGE_DETAILS_KEY = "langfuse.observation.usage_details"
 
@@ -76,10 +78,10 @@ def with_usage_details(span):
         return span
 
     usage = {}
-    for attribute, usage_name in _USAGE_ATTRIBUTES.items():
+    for attribute, (usage_name, convert) in _USAGE_ATTRIBUTES.items():
         value = attributes.get(attribute)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            usage[usage_name] = value
+            usage[usage_name] = convert(value)
     if not usage:
         return span
 
@@ -434,6 +436,33 @@ def build_remote_parent_context(trace_id: str | None):
             f"Failed to build remote parent context for trace {trace_id}: {e}"
         )
         return None
+
+
+def emit_usage_observation(
+    trace_id: str | None, name: str, model: str, usage: dict[str, int]
+) -> bool:
+    """Add a priced-by-Langfuse observation to an existing trace.
+
+    Used for post-call usage the pipeline does not measure itself (e.g. the
+    telephony carrier's billed minutes). ``usage`` quantities must be whole
+    numbers; Langfuse applies the price from the model definition matching
+    ``model``. Returns True when the span was created.
+    """
+    parent_ctx = build_remote_parent_context(trace_id)
+    if parent_ctx is None:
+        return False
+    try:
+        from opentelemetry import trace as otel_trace
+
+        tracer = otel_trace.get_tracer("pipecat")
+        with tracer.start_as_current_span(name, context=parent_ctx) as span:
+            span.set_attribute("langfuse.observation.type", "generation")
+            span.set_attribute("langfuse.observation.model.name", model)
+            span.set_attribute(_USAGE_DETAILS_KEY, json.dumps(usage))
+        return True
+    except Exception as e:
+        logger.warning(f"Failed to emit usage observation '{name}': {e}")
+        return False
 
 
 def get_trace_url(trace_id: str, org_id=None) -> str | None:

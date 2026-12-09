@@ -301,7 +301,11 @@ async def test_managed_model_and_language_hints_survive_overrides_and_snapshot(c
     row = connection()
     config = pipeline(row)
     config["llm"]["settings"] = {"model": "fast"}
-    config["stt"]["settings"] = {"language": "multi", "language_hints": ["en"]}
+    config["stt"]["settings"] = {
+        "language": "multi",
+        "language_hints": ["en"],
+        "eot_timeout_ms": 8000,
+    }
     named = catalog(row, default=True, configuration=config)
     result = await service.resolve_model_configuration(
         1,

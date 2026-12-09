@@ -542,7 +542,15 @@ async def _resolve_spec(
             - CONNECTION_FIELDS
             - {"provider"}
         )
-        if set(selection.settings) - allowed:
+        settings = selection.settings
+        if role == "stt" and row.provider == "dograh":
+            # Early regional configurations could save these managed Flux controls.
+            settings = {
+                k: v
+                for k, v in settings.items()
+                if k not in {"eot_threshold", "eager_eot_threshold", "eot_timeout_ms"}
+            }
+        if set(settings) - allowed:
             raise _invalid(f"Unknown or non-overridable {role} setting")
         # Validate all saved references and settings, but only active services
         # participate in key selection, billing and snapshot execution.
@@ -551,7 +559,7 @@ async def _resolve_spec(
             row.provider,
             row.credentials,
             row.connection_settings,
-            selection.settings,
+            settings,
         )
         if role in active:
             services[key] = (row, service)

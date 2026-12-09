@@ -98,26 +98,7 @@ async def _write(operation):
 
 @router.get("/catalog", operation_id="get_model_connection_catalog")
 async def get_catalog(user: UserModel = Auth) -> dict:
-    from api.services.managed_model_services import (
-        MPS_CAPABILITIES_CONTEXT_KEY,
-        stt_capabilities,
-    )
-
-    catalog = model_connection_catalog()
-    row = await db_client.get_configuration(
-        user.selected_organization_id, MPS_CAPABILITIES_CONTEXT_KEY
-    )
-    stt = stt_capabilities(row.value if row else None)
-    if stt is not None and "flux" not in stt:
-        fields = catalog["services"]["stt"]["dograh"]["settings_schema"]["properties"]
-        for name in (
-            "eot_threshold",
-            "eager_eot_threshold",
-            "eot_timeout_ms",
-            "language_hints",
-        ):
-            fields.pop(name, None)
-    return catalog
+    return model_connection_catalog()
 
 
 @router.get(

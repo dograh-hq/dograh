@@ -154,7 +154,7 @@ def test_create_dograh_unsupported_language_falls_back_to_standard_stt_service(
     "extra_settings",
     [{}, {"eot_timeout_ms": 15000, "eot_threshold": 0.95, "eager_eot_threshold": 0.6}],
 )
-def test_legacy_dograh_flux_keeps_fixed_turn_settings(extra_settings):
+def test_dograh_flux_keeps_fixed_turn_settings(extra_settings):
     config = _dograh_config("multi")
     # Even a stale snapshot or caller-supplied attribute cannot tune managed STT.
     for name, value in extra_settings.items():
@@ -166,28 +166,15 @@ def test_legacy_dograh_flux_keeps_fixed_turn_settings(extra_settings):
     assert query["eager_eot_threshold"] == ["0.5"]
 
 
-@pytest.mark.asyncio
-async def test_editor_shows_flux_settings_until_bridge_snapshot(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    from api.routes import model_connections
+def test_dograh_stt_does_not_expose_eot_settings():
+    from api.services.configuration.model_connections import model_connection_catalog
 
     fields = {"eot_threshold", "eager_eot_threshold", "eot_timeout_ms"}
-    row = SimpleNamespace(value={"version": 1, "stt": {"stream": {}}})
-    read = AsyncMock(side_effect=[None, row])
-    monkeypatch.setattr(model_connections.db_client, "get_configuration", read)
-    user = SimpleNamespace(selected_organization_id=12)
-    assert fields.issubset(
-        (await model_connections.get_catalog(user))["services"]["stt"]["dograh"][
-            "settings_schema"
-        ]["properties"]
-    )
-    assert fields.isdisjoint(
-        (await model_connections.get_catalog(user))["services"]["stt"]["dograh"][
-            "settings_schema"
-        ]["properties"]
-    )
-    read.assert_awaited_with(12, "mps_capabilities")
+    catalog_schema = model_connection_catalog()["services"]["stt"]["dograh"][
+        "settings_schema"
+    ]
+    assert fields.isdisjoint(catalog_schema["properties"])
+    assert fields.isdisjoint(DograhSTTService.model_fields)
 
 
 def test_uk_bridge_negotiates_language_and_turns_together():

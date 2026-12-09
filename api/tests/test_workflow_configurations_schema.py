@@ -22,6 +22,14 @@ from api.schemas.workflow_configurations import (
 )
 
 
+def test_regional_preview_auto_is_read_as_an_unset_turn_strategy():
+    config = WorkflowConfigurationDefaults.model_validate(
+        {"turn_stop_strategy": "auto"}
+    )
+    assert config.turn_stop_strategy == "transcription"
+    assert "turn_stop_strategy" not in config.model_fields_set
+
+
 def test_max_call_duration_default_within_bounds():
     config = WorkflowConfigurationDefaults()
     assert config.max_call_duration == DEFAULT_MAX_CALL_DURATION_SECONDS

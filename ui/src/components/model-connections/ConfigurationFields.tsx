@@ -18,7 +18,7 @@ export type ConfigurationFieldsDensity = "full" | "compact";
 
 // Dograh manages its services; only these settings are the user's to change,
 // listed in the order they are shown.
-const DOGRAH_FIELDS: [ServiceRole, string[]][] = [["tts", ["voice", "speed"]], ["stt", ["language", "language_hints", "eot_threshold", "eager_eot_threshold", "eot_timeout_ms"]], ["llm", ["model", "temperature"]]];
+const DOGRAH_FIELDS: [ServiceRole, string[]][] = [["tts", ["voice", "speed"]], ["stt", ["language", "language_hints"]], ["llm", ["model", "temperature"]]];
 const MODES: { value: ConfigurationEditorMode; description: string }[] = [
     { value: "realtime", description: "One speech-to-speech model listens and replies." },
     { value: "dograh", description: "Dograh runs the transcriber, LLM and voice for you." },

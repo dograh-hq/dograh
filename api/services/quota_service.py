@@ -267,7 +267,6 @@ async def _store_run_correlation_id(
     workflow_run_id: int | None,
     correlation_id: str | None,
     capabilities: dict | None = None,
-    organization_id: int | None = None,
 ) -> None:
     if not workflow_run_id or not (correlation_id or isinstance(capabilities, dict)):
         return
@@ -286,8 +285,6 @@ async def _store_run_correlation_id(
         patch[MPS_CORRELATION_ID_CONTEXT_KEY] = correlation_id
     if isinstance(capabilities, dict):
         patch[MPS_CAPABILITIES_CONTEXT_KEY] = capabilities
-        if organization_id is not None:
-            await db_client.store_mps_capabilities(organization_id, capabilities)
     elif MPS_CAPABILITIES_CONTEXT_KEY in existing:
         patch[MPS_CAPABILITIES_CONTEXT_KEY] = None
     if any(existing.get(key) != value for key, value in patch.items()):
@@ -402,7 +399,6 @@ async def _authorize_hosted_workflow_run_start(
             workflow_run_id,
             correlation_id,
             authorization.get("capabilities"),
-            organization_id,
         )
     except Exception as e:
         _log_mps_exception(
@@ -465,7 +461,6 @@ async def _authorize_oss_dograh_keys(
 
 async def _authorize_oss_managed_v2_correlation(
     *,
-    organization_id: int | None = None,
     workflow_id: int,
     workflow_run_id: int | None,
     user_config: Any,
@@ -506,7 +501,6 @@ async def _authorize_oss_managed_v2_correlation(
             workflow_run_id,
             correlation_id,
             response.get("capabilities"),
-            organization_id,
         )
     except _MPS_UNREACHABLE_ERRORS as e:
         _log_mps_exception(
@@ -532,7 +526,6 @@ async def _authorize_oss_managed_v2_correlation(
 
 async def _authorize_oss_managed_v2_run(
     *,
-    organization_id: int | None = None,
     workflow_id: int,
     workflow_run_id: int,
     service_key: str,
@@ -570,7 +563,6 @@ async def _authorize_oss_managed_v2_run(
         if not legacy_quota.has_quota:
             return legacy_quota
         return await _authorize_oss_managed_v2_correlation(
-            organization_id=organization_id,
             workflow_id=workflow_id,
             workflow_run_id=workflow_run_id,
             user_config=user_config,
@@ -616,7 +608,6 @@ async def _authorize_oss_managed_v2_run(
             workflow_run_id,
             correlation_id,
             authorization.get("capabilities"),
-            organization_id,
         )
     except Exception as e:
         _log_mps_exception(
@@ -848,7 +839,6 @@ async def authorize_workflow_run_start(
                 return oss_result
 
         return await _authorize_oss_managed_v2_run(
-            organization_id=organization_id,
             workflow_id=workflow.id,
             workflow_run_id=workflow_run_id,
             service_key=correlation_service_key,

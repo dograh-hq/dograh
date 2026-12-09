@@ -799,11 +799,6 @@ def create_stt_service(
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }
-            if capabilities is not None:
-                for field in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
-                    settings_kwargs[field] = getattr(
-                        user_config.stt, field, settings_kwargs[field]
-                    )
             return DograhFluxSTTService(
                 base_url=base_url,
                 api_key=user_config.stt.api_key,

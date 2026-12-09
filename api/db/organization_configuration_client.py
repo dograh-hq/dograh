@@ -15,21 +15,6 @@ LEASE_COMPLETED = "completed"
 
 
 class OrganizationConfigurationClient(BaseDBClient):
-    async def store_mps_capabilities(self, organization_id: int, capabilities: dict):
-        stmt = insert(OrganizationConfigurationModel).values(
-            organization_id=organization_id, key="mps_capabilities", value=capabilities
-        )
-        async with self.async_session.begin() as session:
-            await session.execute(
-                stmt.on_conflict_do_update(
-                    constraint="_organization_key_uc",
-                    set_={
-                        "value": stmt.excluded.value,
-                        "updated_at": datetime.now(UTC),
-                    },
-                )
-            )
-
     async def get_configuration_values(
         self, organization_id: int, keys: list[str]
     ) -> dict:

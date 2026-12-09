@@ -2350,34 +2350,6 @@ class DograhSTTService(BaseSTTConfiguration):
         description="Language code; use 'multi' for auto-detect, optionally guided by language hints.",
         json_schema_extra={"examples": DOGRAH_STT_LANGUAGES},
     )
-    eot_threshold: float = Field(
-        default=0.7,
-        ge=0.5,
-        le=1.0,
-        title="End-of-turn threshold",
-        description="How confident Flux must be that the caller has finished.",
-    )
-    eager_eot_threshold: float = Field(
-        default=0.5,
-        ge=0.3,
-        le=0.9,
-        title="Eager end-of-turn threshold",
-        description="Confidence needed for Flux to signal an early end of turn.",
-    )
-    eot_timeout_ms: int = Field(
-        default=3000,
-        ge=500,
-        le=60000,
-        title="End-of-turn timeout (ms)",
-        description="How long Flux waits before ending the turn.",
-    )
-
-    @model_validator(mode="after")
-    def validate_turn_thresholds(self):
-        if self.eager_eot_threshold > self.eot_threshold:
-            raise ValueError("eager_eot_threshold must be <= eot_threshold")
-        return self
-
     language_hints: list[str] = Field(
         default_factory=list,
         description=(

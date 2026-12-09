@@ -742,7 +742,6 @@ class TurnStartStrategy(Enum):
 
 
 class TurnStopStrategy(Enum):
-    auto = 'auto'
     transcription = 'transcription'
     turn_analyzer = 'turn_analyzer'
 
@@ -1337,7 +1336,7 @@ class WorkflowConfigurationDefaults(BaseModel):
     ] = 2
     turn_stop_strategy: Annotated[
         TurnStopStrategy | None, Field(title='Turn Stop Strategy')
-    ] = 'auto'
+    ] = 'transcription'
     dictionary: Annotated[str | None, Field(title='Dictionary')] = ''
     context_compaction_enabled: Annotated[
         bool | None, Field(title='Context Compaction Enabled')

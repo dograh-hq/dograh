@@ -125,6 +125,8 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
     const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const requestId = useRef(0);
+    const openingCatalog = useRef(false);
+    const [previewError, setPreviewError] = useState<string | null>(null);
 
     const stopPreview = useCallback(() => {
         if (audioRef.current) {
@@ -132,6 +134,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
             audioRef.current = null;
         }
         setPlayingVoiceId(null);
+        setPreviewError(null);
     }, []);
 
     // Debounce the search box so typing doesn't fire a request per keystroke.
@@ -196,6 +199,16 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                 });
                 if (id !== requestId.current) return; // a newer request superseded this one
 
+                const firstLoad = openingCatalog.current;
+                openingCatalog.current = false;
+                if (firstLoad && provider === "dograh" && response.data?.voices?.length === 0
+                    && gender === DEFAULT_GENDER && accent === DEFAULT_ACCENT && language === DEFAULT_LANGUAGE && !search) {
+                    // A regional catalog can have no voices matching the initial US filters.
+                    setGender(ALL_FILTER_VALUE);
+                    setAccent(ALL_FILTER_VALUE);
+                    setLanguage(ALL_FILTER_VALUE);
+                    return;
+                }
                 if (response.error) {
                     setError(detailFromError(response.error, "Failed to load voices"));
                     setVoices([]);
@@ -245,6 +258,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
     );
 
     const openModal = () => {
+        openingCatalog.current = true;
         setGender(DEFAULT_GENDER);
         setAccent(DEFAULT_ACCENT);
         setLanguage(DEFAULT_LANGUAGE);
@@ -265,12 +279,18 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
         audioRef.current = audio;
         setPlayingVoiceId(voice.voice_id);
         const clear = () => {
-            if (audioRef.current === audio) audioRef.current = null;
+            if (audioRef.current !== audio) return;
+            audioRef.current = null;
             setPlayingVoiceId((current) => (current === voice.voice_id ? null : current));
         };
         audio.onended = clear;
-        audio.onerror = clear;
-        audio.play().catch(clear);
+        const failed = () => {
+            if (audioRef.current !== audio) return;
+            clear();
+            setPreviewError(`Could not play the preview for ${voice.name}.`);
+        };
+        audio.onerror = failed;
+        audio.play().catch(failed);
     };
 
     const commitSelection = () => {
@@ -371,6 +391,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
 
                     {/* Body */}
                     <div className="min-h-[260px] flex-1 overflow-auto px-6 py-4">
+                        {previewError && <p role="alert" className="mb-2 text-sm text-destructive">{previewError}</p>}
                         {error ? (
                             <p className="py-10 text-center text-sm text-destructive">{error}</p>
                         ) : isLoading ? (

@@ -104,6 +104,20 @@ describe("model configuration pages", () => {
         expect(createNamedModelConfiguration).not.toHaveBeenCalled();
     });
 
+    it("shows a regional voice when the initial filters match none, and reports a failed preview", async () => {
+        const sonia = { ...voices[0], voice_id: "default", name: "Sonia", accent: "gb", language: "en-GB" };
+        vi.mocked(getVoicesApiV1UserConfigurationsVoicesProviderGet).mockImplementation(async options => ({
+            data: { provider: "dograh", voices: options?.query?.accent || options?.query?.gender || options?.query?.language ? [] : [sonia] },
+        }) as never);
+        play.mockRejectedValueOnce(new Error("Audio unavailable"));
+        render(<ModelConfigurationPage configurationUuid="sales" />);
+        fireEvent.click(screen.getByLabelText("Voice"));
+        const dialog = within(screen.getByRole("dialog"));
+        await dialog.findByRole("button", { name: /Sonia/ });
+        fireEvent.click(dialog.getByRole("button", { name: "Play preview" }));
+        expect((await dialog.findByRole("alert")).textContent).toContain("Sonia");
+    });
+
     it.each([undefined, "sales"])("creates a configuration from a page (duplicate: %s) and opens its saved route", async duplicateUuid => {
         render(<ModelConfigurationPage duplicateUuid={duplicateUuid} />);
         expect(screen.queryByRole("dialog")).toBeNull();

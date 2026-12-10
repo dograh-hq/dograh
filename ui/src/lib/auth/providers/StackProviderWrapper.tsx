@@ -42,6 +42,7 @@ function StackAuthContextProvider({
   app: StackClientApp<true, string>;
 }) {
   const stackUser = app.useUser();
+  const workspaceCreationDisabled = !app.useProject().config.clientTeamCreationEnabled;
 
   // Store user in ref for callbacks to access latest value without creating new callbacks
   const userRef = useRef(stackUser);
@@ -104,9 +105,10 @@ function StackAuthContextProvider({
     redirectToLogin,
     logout,
     provider: 'stack' as const,
+    workspaceCreationDisabled,
     getSelectedTeam,
     listPermissions,
-  }), [stackUser, getAccessToken, redirectToLogin, logout, getSelectedTeam, listPermissions]);
+  }), [stackUser, workspaceCreationDisabled, getAccessToken, redirectToLogin, logout, getSelectedTeam, listPermissions]);
 
   return (
     <AuthContext.Provider value={contextValue}>

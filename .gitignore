@@ -31,3 +31,9 @@ node_modules/
 .superpowers/
 docs/superpowers/
 .gstack/
+
+# Local Enterprise development overlays (source lives in the ee submodule).
+/api/ee
+/api/tests/_enterprise
+/ui/src/ee.ts
+/ui/src/enterprise/

@@ -63,8 +63,9 @@ jobs:
     steps:
       - name: Checkout repo (with pipecat submodule)
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Fetch public Pipecat dependency
+        run: git submodule update --init --recursive -- pipecat
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v5

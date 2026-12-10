@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from api.routes import organization_usage
+from api.services.auth.depends import get_user
 
 
 @pytest.mark.asyncio
@@ -190,7 +191,7 @@ def test_invalid_billing_filters_return_422(monkeypatch, query):
     )
     app = FastAPI()
     app.include_router(organization_usage.router)
-    app.dependency_overrides[organization_usage.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         provider_id="provider-123",
         selected_organization_id=42,
     )
@@ -222,7 +223,7 @@ def test_unresolvable_billing_timezone_falls_back_to_utc(monkeypatch, timezone):
     )
     app = FastAPI()
     app.include_router(organization_usage.router)
-    app.dependency_overrides[organization_usage.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         provider_id="provider-123", selected_organization_id=42
     )
 
@@ -255,7 +256,7 @@ def _billing_client(monkeypatch, mode="saas", organization_id=42, **mps_methods)
         monkeypatch.setattr(organization_usage.mps_service_key_client, name, method)
     app = FastAPI()
     app.include_router(organization_usage.router)
-    app.dependency_overrides[organization_usage.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         provider_id="provider-123", selected_organization_id=organization_id
     )
     return TestClient(app)

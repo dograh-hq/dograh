@@ -9,6 +9,7 @@ from pydantic import ValidationError as PydanticValidationError
 from api.mcp_server.auth import authenticate_mcp_request, builder_mcp_operation
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import CreateToolRequest
+from api.services.authz.permissions import Perm
 from api.services.tool_management import ToolManagementError, create_tool_for_user
 
 
@@ -50,7 +51,7 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
     - `create_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     try:
         parsed_request = CreateToolRequest.model_validate(request)

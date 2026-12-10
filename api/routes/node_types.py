@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from api.db.models import UserModel
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
 from api.services.workflow.node_specs import (
     SPEC_VERSION,
     NodeSpec,
@@ -58,7 +58,7 @@ class NodeTypesResponse(BaseModel):
     ),
 )
 async def list_node_types(
-    _user: UserModel = Depends(get_user),
+    _user: UserModel = Depends(require()),
 ) -> NodeTypesResponse:
     """List every registered NodeSpec.
 
@@ -83,7 +83,7 @@ async def list_node_types(
 )
 async def get_node_type(
     name: str,
-    _user: UserModel = Depends(get_user),
+    _user: UserModel = Depends(require()),
 ) -> NodeSpec:
     spec = get_spec(name)
     if spec is None:

@@ -17,6 +17,7 @@ export interface AuthContextType {
   logout: () => Promise<void>;
   provider: string;
   // Stack-specific (optional)
+  workspaceCreationDisabled?: boolean;
   getSelectedTeam?: () => unknown;
   listPermissions?: (team?: unknown) => Promise<Array<{ id: string }>>;
 }

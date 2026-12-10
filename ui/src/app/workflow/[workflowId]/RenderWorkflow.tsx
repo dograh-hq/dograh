@@ -19,8 +19,10 @@ import { HireExpertNudge } from "@/components/lead-forms/HireExpertNudge";
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAccess } from "@/context/AccessContext";
 import { useOnboarding } from '@/context/OnboardingContext';
 import { UnsavedChangesProvider, useUnsavedChangesContext } from '@/context/UnsavedChangesContext';
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from '@/lib/apiError';
 import { WorkflowConfigurations } from '@/types/workflow-configurations';
 
@@ -144,6 +146,12 @@ function WorkflowEditor({
     // would use the previous settings.
     const [settingsSaving, setSettingsSaving] = useState(false);
     const [builderBusy, setBuilderBusy] = useState(false);
+    // A member whose role cannot edit agents gets the canvas read-only. The
+    // API refuses their saves regardless; this keeps the editor from offering
+    // changes that cannot be kept.
+    const { can } = useAccess();
+    const canEdit = can(Perm.WORKFLOWS_WRITE);
+    const canRun = can(Perm.CALLS_CREATE);
     const [documents, setDocuments] = useState<DocumentResponseSchema[] | undefined>(undefined);
     const [tools, setTools] = useState<ToolResponse[] | undefined>(undefined);
     const [recordings, setRecordings] = useState<RecordingResponseSchema[]>([]);
@@ -480,6 +488,9 @@ function WorkflowEditor({
     }, [activeVersionId, versions, currentVersionNumber, currentVersionStatus, initialSelectedVersion]);
 
     const testerDisabledReason = useMemo(() => {
+        if (!canRun) {
+            return "Your role in this workspace does not allow starting test calls.";
+        }
         if (builderBusy) {
             return "Wait for the builder to finish updating your agent.";
         }
@@ -496,7 +507,7 @@ function WorkflowEditor({
             return "Resolve the current validation errors before starting another test.";
         }
         return null;
-    }, [builderBusy, isDirty, isViewingHistoricalVersion, settingsSaving, workflowValidationErrors.length]);
+    }, [builderBusy, canRun, isDirty, isViewingHistoricalVersion, settingsSaving, workflowValidationErrors.length]);
 
     const handleOpenTester = useCallback(() => {
         if (window.innerWidth >= 1280) {
@@ -614,10 +625,10 @@ function WorkflowEditor({
     // Cmd+S, node edit dialogs, stale doc/tool cleanup, etc.
     // Uses the save response to immediately update version label and hasDraft.
     const guardedSaveWorkflow = useCallback(async (updateWorkflowDefinition?: boolean) => {
-        if (isViewingHistoricalVersion || builderBusy) return;
+        if (isViewingHistoricalVersion || builderBusy || !canEdit) return;
         const result = await saveWorkflow(updateWorkflowDefinition);
         if (result) await applySavedVersion(result);
-    }, [saveWorkflow, isViewingHistoricalVersion, builderBusy, applySavedVersion]);
+    }, [saveWorkflow, isViewingHistoricalVersion, builderBusy, canEdit, applySavedVersion]);
 
     const renameWorkflow = useCallback(async (newName: string) => {
         // The header doesn't render the pencil until the page has mounted with
@@ -648,7 +659,7 @@ function WorkflowEditor({
         tools,
         updateTool,
         recordings,
-        readOnly: isViewingHistoricalVersion || builderBusy,
+        readOnly: isViewingHistoricalVersion || builderBusy || !canEdit,
     }), [
         guardedSaveWorkflow,
         documents,
@@ -657,6 +668,7 @@ function WorkflowEditor({
         recordings,
         isViewingHistoricalVersion,
         builderBusy,
+        canEdit,
     ]);
 
     return (
@@ -700,7 +712,7 @@ function WorkflowEditor({
                                 onDelete={onDelete}
                                 nodeTypes={nodeTypes}
                                 edgeTypes={edgeTypes}
-                                onConnect={isViewingHistoricalVersion ? undefined : onConnect}
+                                onConnect={isViewingHistoricalVersion || !canEdit ? undefined : onConnect}
                                 minZoom={0.2}
                                 onInit={(instance) => {
                                     rfInstance.current = instance;
@@ -711,11 +723,11 @@ function WorkflowEditor({
                                 }}
                                 defaultEdgeOptions={defaultEdgeOptions}
                                 defaultViewport={initialFlow?.viewport}
-                                nodesDraggable={!isViewingHistoricalVersion && !builderBusy}
-                                nodesConnectable={!isViewingHistoricalVersion && !builderBusy}
-                                edgesReconnectable={!isViewingHistoricalVersion && !builderBusy}
+                                nodesDraggable={!isViewingHistoricalVersion && !builderBusy && canEdit}
+                                nodesConnectable={!isViewingHistoricalVersion && !builderBusy && canEdit}
+                                edgesReconnectable={!isViewingHistoricalVersion && !builderBusy && canEdit}
                                 zoomOnDoubleClick={false}
-                                deleteKeyCode={isViewingHistoricalVersion || builderBusy ? null : "Backspace"}
+                                deleteKeyCode={isViewingHistoricalVersion || builderBusy || !canEdit ? null : "Backspace"}
                             >
                                 <Background
                                     variant={BackgroundVariant.Dots}
@@ -724,8 +736,8 @@ function WorkflowEditor({
                                     color="#94a3b8"
                                 />
 
-                                {/* Top-right controls (hidden when viewing history) */}
-                                {!isViewingHistoricalVersion && (
+                                {/* Top-right controls (hidden when viewing history or read-only) */}
+                                {!isViewingHistoricalVersion && canEdit && (
                                     <Panel position="top-right">
                                         <TooltipProvider>
                                             <div className="flex flex-col gap-2">
@@ -802,7 +814,7 @@ function WorkflowEditor({
                                         </TooltipContent>
                                     </Tooltip>
 
-                                    {!isViewingHistoricalVersion && (
+                                    {!isViewingHistoricalVersion && canEdit && (
                                         <Tooltip>
                                             <TooltipTrigger asChild>
                                                 <Button
@@ -834,7 +846,7 @@ function WorkflowEditor({
                             </div>
 
                             {/* Editor views cover the canvas while keeping it mounted. */}
-                            {!isViewingHistoricalVersion && (
+                            {!isViewingHistoricalVersion && canEdit && (
                                 <EditorSetup
                                     view={editorView}
                                     onViewChange={setEditorView}

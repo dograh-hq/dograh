@@ -29,7 +29,8 @@ from api.schemas.tool import (
     UpdateToolRequest,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.tool_management import (
     ToolManagementError,
     build_tool_response,
@@ -103,7 +104,7 @@ def validate_status(status: str) -> None:
 async def list_tools(
     status: str | None = None,
     category: str | None = None,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> list[ToolResponse]:
     """
     List all tools for the user's organization.
@@ -143,7 +144,7 @@ async def list_tools(
 )
 async def create_tool(
     request: CreateToolRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolResponse:
     """
     Create a new tool.
@@ -163,7 +164,7 @@ async def create_tool(
 @router.get("/{tool_uuid}")
 async def get_tool(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> ToolResponse:
     """
     Get a specific tool by UUID.
@@ -192,7 +193,7 @@ async def get_tool(
 @router.post("/{tool_uuid}/mcp/refresh")
 async def refresh_mcp_tools(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> McpRefreshResponse:
     """Re-discover an MCP tool's server catalog and overwrite the cached
     ``definition.config.discovered_tools``. Server down → 200 with error
@@ -207,7 +208,7 @@ async def refresh_mcp_tools(
 async def test_tool(
     tool_uuid: str,
     request: ToolTestRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolTestResponse:
     """Execute an HTTP API tool with sample LLM and preset parameters."""
     if not user.selected_organization_id:
@@ -355,7 +356,7 @@ def _hint_for_status_code(
 async def update_tool(
     tool_uuid: str,
     request: UpdateToolRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolResponse:
     """
     Update a tool.
@@ -410,7 +411,7 @@ async def update_tool(
 @router.delete("/{tool_uuid}")
 async def delete_tool(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> dict:
     """
     Archive (soft delete) a tool.
@@ -437,7 +438,7 @@ async def delete_tool(
 @router.post("/{tool_uuid}/unarchive")
 async def unarchive_tool(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolResponse:
     """
     Unarchive a tool (restore from archived state).

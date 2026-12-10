@@ -9,6 +9,7 @@ from pydantic import ValidationError as PydanticValidationError
 from api.mcp_server.auth import authenticate_mcp_request, builder_mcp_operation
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import UpdateToolRequest
+from api.services.authz.permissions import Perm
 from api.services.tool_management import (
     ToolManagementError,
     get_tool_for_user,
@@ -33,7 +34,7 @@ async def get_tool(tool_uuid: str) -> dict[str, Any]:
     - `tool_not_found` — no such tool in this organization.
     - `organization_required` — the API key user has no selected organization.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
 
     try:
         tool = await get_tool_for_user(tool_uuid, user)
@@ -71,7 +72,7 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
     - `update_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     try:
         parsed_request = UpdateToolRequest.model_validate(request)

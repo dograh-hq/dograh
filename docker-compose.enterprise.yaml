@@ -1,0 +1,8 @@
+# Layer over docker-compose.yaml with a matched pair of immutable image references.
+services:
+  api:
+    image: ${EE_API_IMAGE:?Set the Enterprise API image including its digest}
+    environment:
+      DOGRAH_LICENSE_KEY: ${DOGRAH_LICENSE_KEY:-}
+  ui:
+    image: ${EE_UI_IMAGE:?Set the Enterprise UI image including its digest}

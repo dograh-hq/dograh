@@ -56,7 +56,7 @@ echo "Setting up pipecat as a git submodule..."
 
 if [ "$DEV_MODE" -eq 0 ]; then
     echo "Initializing git submodules..."
-    git submodule update --init --recursive
+    git submodule update --init --recursive -- pipecat
 fi
 
 # Use uv (https://github.com/astral-sh/uv) for ~5-10x faster installs.

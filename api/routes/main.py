@@ -35,6 +35,8 @@ from api.routes.workflow_builder import router as workflow_builder_router
 from api.routes.workflow_embed import router as workflow_embed_router
 from api.routes.workflow_recording import router as workflow_recording_router
 from api.routes.workflow_text_chat import router as workflow_text_chat_router
+from api.routes.workspace import router as workspace_router
+from api.services.enterprise import enterprise
 from api.services.integrations import all_routers
 
 router = APIRouter(
@@ -73,8 +75,15 @@ router.include_router(auth_router)
 router.include_router(node_types_router)
 router.include_router(agent_stream_router)
 
+router.include_router(workspace_router)
+
 for _integration_router in all_routers():
     router.include_router(_integration_router)
+
+# Enterprise routes (licence, invitations, role changes). Absent in an
+# open-source-only build.
+for _enterprise_router in enterprise().routers:
+    router.include_router(_enterprise_router)
 
 
 class HealthResponse(BaseModel):

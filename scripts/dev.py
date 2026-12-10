@@ -886,7 +886,7 @@ def ensure_submodule() -> None:
     status = out(["git", "submodule", "status", "pipecat"])
     if status.startswith("-") or not (ROOT / "pipecat" / "pyproject.toml").exists():
         step("Fetching the pipecat submodule")
-        run(["git", "submodule", "update", "--init", "--recursive"])
+        run(["git", "submodule", "update", "--init", "--recursive", "--", "pipecat"])
     elif status.startswith("+"):
         warn(
             "pipecat is checked out at a different commit than this branch records (left as is)"

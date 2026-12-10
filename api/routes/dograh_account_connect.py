@@ -28,10 +28,11 @@ from api.schemas.dograh_account_connect import (
 )
 from api.services.auth.depends import (
     VerifiedStackIdentity,
-    get_user_with_selected_organization,
     get_verified_stack_identity,
     get_verified_stack_user,
 )
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.dograh_account_connect import (
     confirm_email_connect,
     get_dograh_account_status,
@@ -61,7 +62,7 @@ def _require_self_hosted() -> None:
 )
 async def email_start(
     request: EmailConnectStartRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ):
     _require_self_hosted()
     return await start_email_connect(
@@ -80,7 +81,7 @@ async def email_start(
 )
 async def email_verify(
     request: EmailConnectVerifyRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ):
     _require_self_hosted()
     return await verify_email_connect(
@@ -97,7 +98,7 @@ async def email_verify(
 )
 async def email_confirm(
     request: EmailConnectConfirmRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ):
     _require_self_hosted()
     return await confirm_email_connect(
@@ -114,7 +115,7 @@ async def email_confirm(
     operation_id="get_dograh_account_status",
 )
 async def get_status(
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
 ) -> DograhAccountStatus:
     return await get_dograh_account_status(user.selected_organization_id)
 
@@ -126,7 +127,7 @@ async def get_status(
 )
 async def start(
     request: AccountConnectStartRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ) -> AccountConnectStart:
     _require_self_hosted()
     return await start_account_connect(
@@ -144,7 +145,7 @@ async def start(
 )
 async def poll(
     request: AccountConnectPollRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ) -> AccountConnectPoll:
     _require_self_hosted()
     await require_connect_owner(
@@ -159,6 +160,7 @@ async def poll(
     "/requests/{user_code}",
     response_model=AccountConnectRequest,
     operation_id="get_dograh_account_connect_request",
+    dependencies=[Depends(require(Perm.CREDENTIALS_MANAGE))],
 )
 async def get_request(
     user_code: str, user: UserModel = Depends(get_verified_stack_user)
@@ -175,6 +177,7 @@ async def get_request(
     "/requests/{user_code}/approve",
     response_model=AccountConnectDecision,
     operation_id="approve_dograh_account_connect_request",
+    dependencies=[Depends(require(Perm.CREDENTIALS_MANAGE))],
 )
 async def approve(
     user_code: str,
@@ -195,6 +198,7 @@ async def approve(
     "/requests/{user_code}/deny",
     response_model=AccountConnectDecision,
     operation_id="deny_dograh_account_connect_request",
+    dependencies=[Depends(require(Perm.CREDENTIALS_MANAGE))],
 )
 async def deny(
     user_code: str, user: UserModel = Depends(get_verified_stack_user)

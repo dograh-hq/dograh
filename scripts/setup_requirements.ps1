@@ -38,7 +38,7 @@ Write-Host "Setting up pipecat as a git submodule..."
 
 if (-not $Dev) {
     Write-Host "Initializing git submodules..."
-    git submodule update --init --recursive
+    git submodule update --init --recursive -- pipecat
 }
 
 # Use uv (https://github.com/astral-sh/uv) for ~5-10x faster installs.

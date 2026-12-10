@@ -20,7 +20,7 @@
       "version": "24"
     }
   },
-  "initializeCommand": "git submodule update --init --recursive",
+  "initializeCommand": "git submodule update --init --recursive -- pipecat",
   "postCreateCommand": "bash .devcontainer/scripts/post-create.sh",
   "postStartCommand": "bash .devcontainer/scripts/post-start.sh",
   "forwardPorts": [

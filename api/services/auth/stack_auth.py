@@ -2,6 +2,7 @@ import os
 from typing import Any
 
 import aiohttp
+from fastapi import HTTPException
 
 
 class StackAuthUserSearchError(Exception):
@@ -120,58 +121,62 @@ class StackAuth:
     # Team & user management helpers
     # ------------------------------------------------------------------
 
-    # async def create_team(
-    #     self,
-    #     access_token: str,
-    #     display_name: str,
-    #     profile_image_url: str | None = None,
-    #     client_metadata: dict | None = None,
-    # ) -> dict:
-    #     """Create a new team for the authenticated user and return the API response."""
-    #     token = self._strip_bearer(access_token)
-    #     if token is None:
-    #         raise ValueError("Access token required to create team")
-
-    #     url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/teams"
-    #     headers = {
-    #         "x-stack-access-type": "server",
-    #         "x-stack-project-id": self.project_id,
-    #         "x-stack-secret-server-key": self.secret_server_key,
-    #         "x-stack-access-token": token,
-    #         "Content-Type": "application/json",
-    #     }
-
-    #     payload: dict = {
-    #         "display_name": display_name,
-    #         "creator_user_id": "me",
-    #     }
-    #     if profile_image_url is not None:
-    #         payload["profile_image_url"] = profile_image_url
-    #     if client_metadata is not None:
-    #         payload["client_metadata"] = client_metadata
-
-    #     async with aiohttp.ClientSession() as session:
-    #         async with session.post(url, headers=headers, json=payload) as response:
-    #             return await response.json()
-
-    # async def update_user(self, access_token: str, data: dict) -> dict:
-    #     """Patch the current user with supplied data and return the API response."""
-    #     token = self._strip_bearer(access_token)
-    #     if token is None:
-    #         raise ValueError("Access token required to update user")
-
-    #     url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/users/me"
-    #     headers = {
-    #         "x-stack-access-type": "server",
-    #         "x-stack-project-id": self.project_id,
-    #         "x-stack-secret-server-key": self.secret_server_key,
-    #         "x-stack-access-token": token,
-    #         "Content-Type": "application/json",
-    #     }
-
-    #     async with aiohttp.ClientSession() as session:
-    #         async with session.patch(url, headers=headers, json=data) as response:
-    #             return await response.json()
+    async def workspace_request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None,
+        *,
+        token: str | None,
+        already_done: str | None = None,
+    ) -> dict:
+        """Use the caller's Stack permissions when a client access token is supplied."""
+        headers = {"x-stack-project-id": self.project_id}
+        if token:
+            headers.update(
+                {
+                    "x-stack-access-type": "client",
+                    "x-stack-publishable-client-key": os.environ[
+                        "STACK_PUBLISHABLE_CLIENT_KEY"
+                    ],
+                    "x-stack-access-token": self._strip_bearer(token),
+                }
+            )
+        else:
+            headers.update(
+                {
+                    "x-stack-access-type": "server",
+                    "x-stack-secret-server-key": self.secret_server_key,
+                }
+            )
+        url = os.environ["STACK_AUTH_API_URL"] + "/api/v1" + path
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=10)
+            ) as session:
+                async with session.request(
+                    method, url, headers=headers, json=body, allow_redirects=False
+                ) as response:
+                    if 200 <= response.status < 300 and (
+                        method == "DELETE" or response.status == 204
+                    ):
+                        return {}
+                    data = await response.json()
+                    if not 200 <= response.status < 300:
+                        if already_done and data.get("code") == already_done:
+                            return {}
+                        raise HTTPException(
+                            status_code=response.status
+                            if response.status in (400, 403, 404, 409)
+                            else 502,
+                            detail=data.get("message")
+                            or "Stack could not update the workspace.",
+                        )
+                    return data
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise HTTPException(
+                status_code=502, detail="Could not reach Stack to update the workspace."
+            ) from exc
 
 
 stackauth = StackAuth()

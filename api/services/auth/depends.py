@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -9,11 +10,17 @@ from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent
 from api.services.auth.stack_auth import stackauth
+from api.services.authz.permissions import Role
 from api.services.mps_billing import ensure_signup_grant
 from api.services.organization_bootstrap import ensure_organization_bootstrapped
 from api.services.posthog_client import capture_event, set_person_properties
 from api.services.posthog_tenant import identify_account, tenant_groups
 from api.utils.auth import decode_jwt_token
+
+# Set on the user object returned by ``get_user``: the caller's role in their
+# selected organization (None when they have no workspace). Read by
+# ``api.services.authz.context``; routes never look at it directly.
+ORGANIZATION_ROLE_ATTR = "organization_role"
 
 
 async def require_local_auth() -> None:
@@ -28,10 +35,35 @@ async def require_local_auth() -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
+@dataclass(frozen=True, repr=False)
+class StackWorkspaceSession:
+    provider_id: str
+    access_token: str
+    verified_email: str | None
+
+
+workspace_session: ContextVar[StackWorkspaceSession | None] = ContextVar(
+    "stack_workspace_session", default=None
+)
+
+
 async def get_user(
     authorization: Annotated[str | None, Header()] = None,
     x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
 ) -> UserModel:
+    return await _authenticate_user(authorization, x_api_key, allow_teamless=False)
+
+
+async def get_workspace_user(
+    authorization: Annotated[str | None, Header()] = None,
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+) -> UserModel:
+    """Workspace discovery, creation and invitation acceptance also serve teamless users."""
+    return await _authenticate_user(authorization, x_api_key, allow_teamless=True)
+
+
+async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
+    workspace_session.set(None)
     # ------------------------------------------------------------------
     # Check if API key is provided (takes precedence)
     # ------------------------------------------------------------------
@@ -60,7 +92,7 @@ async def get_user(
     if not selected_team_id and stack_user.get("selected_team"):
         selected_team_id = stack_user["selected_team"].get("id")
 
-    if not selected_team_id:
+    if not selected_team_id and not allow_teamless:
         raise HTTPException(status_code=400, detail="No team selected")
 
     # ------------------------------------------------------------------
@@ -78,8 +110,10 @@ async def get_user(
             "primary_email"
         )
         if stack_email and user_model.email != stack_email:
-            await db_client.update_user_email(user_model.id, stack_email)
-            user_model.email = stack_email
+            existing = await db_client.get_user_by_email(stack_email)
+            if existing is None or existing.id == user_model.id:
+                await db_client.update_user_email(user_model.id, stack_email)
+                user_model.email = stack_email
 
         if user_was_created:
             capture_event(
@@ -97,6 +131,14 @@ async def get_user(
         )
 
     # ------------------------------------------------------------------
+    workspace_session.set(
+        StackWorkspaceSession(stack_user["id"], authorization, stack_email or None)
+    )
+    if not selected_team_id:
+        user_model.selected_organization_id = None
+        setattr(user_model, ORGANIZATION_ROLE_ATTR, None)
+        return user_model
+
     # 4. Persist Organization (team) and mapping in local database
     # ------------------------------------------------------------------
 
@@ -118,10 +160,26 @@ async def get_user(
                 stack_user=stack_user,
             )
 
+        # Stack owns the team name; mirror it so workspaces have a display name.
+        team_name = _stack_team_name(stack_user)
+        if team_name and getattr(organization, "name", None) != team_name:
+            await db_client.set_organization_name_if_changed(organization.id, team_name)
+
+        # Stack decides who is on the team; the role lives in our membership
+        # row. A member we have not seen before gets a row now: owner if they
+        # are the first member, otherwise the organization's default role.
+        role = await db_client.get_membership_role(user_model.id, organization.id)
+        if role is None:
+            role = await db_client.join_organization(
+                user_model.id,
+                organization.id,
+                default_role=getattr(organization, "default_member_role", None)
+                or Role.ADMIN.value,
+            )
+        setattr(user_model, ORGANIZATION_ROLE_ATTR, role)
+
         # Check if user's selected organization differs from the current organization
         if user_model.selected_organization_id != organization.id:
-            await db_client.add_user_to_organization(user_model.id, organization.id)
-
             # Update user's selected organization
             await db_client.update_user_selected_organization(
                 user_model.id, organization.id
@@ -343,6 +401,8 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
+    await _resolve_local_membership(user)
+
     # Deliberately outside the try above: a provisioning failure must not be
     # reported to the user as an expired token.
     if user.selected_organization_id:
@@ -352,6 +412,30 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
         )
 
     return user
+
+
+async def _resolve_local_membership(user: UserModel) -> None:
+    """Check the user still belongs to their selected workspace and load their role.
+
+    The token only proves who the user is. If they were removed from the
+    workspace they had selected, move them to another one they belong to, or
+    to none; they must never keep acting in a workspace they left.
+    """
+    role = None
+    if user.selected_organization_id:
+        role = await db_client.get_membership_role(
+            user.id, user.selected_organization_id
+        )
+        if role is None:
+            memberships = await db_client.list_user_memberships(user.id)
+            fallback = memberships[0] if memberships else None
+            new_organization_id = fallback.organization_id if fallback else None
+            await db_client.update_user_selected_organization(
+                user.id, new_organization_id
+            )
+            user.selected_organization_id = new_organization_id
+            role = fallback.role if fallback else None
+    setattr(user, ORGANIZATION_ROLE_ATTR, role)
 
 
 async def _handle_api_key_auth(api_key: str) -> UserModel:
@@ -374,8 +458,23 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
     if not user:
         raise HTTPException(status_code=401, detail="API key owner not found")
 
+    # An API key acts as the person who created it, with the role they hold
+    # in the key's organization *now*. Once they leave the organization (or
+    # lose a permission) the key does too.
+    role = None
+    if api_key_model.organization_id:
+        role = await db_client.get_membership_role(
+            user.id, api_key_model.organization_id
+        )
+        if role is None:
+            raise HTTPException(
+                status_code=401,
+                detail="API key owner is no longer a member of this organization",
+            )
+
     # Set the organization context to the API key's organization
     user.selected_organization_id = api_key_model.organization_id
+    setattr(user, ORGANIZATION_ROLE_ATTR, role)
 
     logger.debug(
         f"Authenticated via API key: {api_key_model.key_prefix}... "

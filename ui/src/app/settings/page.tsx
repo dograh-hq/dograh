@@ -14,6 +14,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { LicenseSection } from "@/ee";
 
 export default function SettingsPage() {
   return (
@@ -81,6 +82,7 @@ export default function SettingsPage() {
           <CallEventsSection />
         </CardContent>
       </Card>
+      <LicenseSection />
     </PageLayout>
   );
 }

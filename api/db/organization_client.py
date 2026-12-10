@@ -128,22 +128,20 @@ class OrganizationClient(BaseDBClient):
             return bool(result.scalar())
 
     async def add_user_to_organization(
-        self, user_id: int, organization_id: int
+        self, user_id: int, organization_id: int, *, role: str
     ) -> None:
-        """Ensure that a user is linked to an organization (many-to-many).
+        """Ensure that a user is linked to an organization with ``role``.
 
-        The association is created only if it does not already exist.
+        The association is created only if it does not already exist; an
+        existing membership keeps the role it has.
         Uses INSERT ... ON CONFLICT DO NOTHING to handle race conditions.
         """
         async with self.async_session() as session:
-            # Use PostgreSQL's INSERT ... ON CONFLICT DO NOTHING
-            # This handles race conditions at the database level
-
             stmt = insert(organization_users_association).values(
-                user_id=user_id, organization_id=organization_id
+                user_id=user_id, organization_id=organization_id, role=role
             )
-            # ON CONFLICT DO NOTHING - if another request already inserted, this becomes a no-op
-            # The primary key constraint on (user_id, organization_id) will trigger the conflict
+            # The primary key on (user_id, organization_id) triggers the
+            # conflict when another request already inserted the row.
             stmt = stmt.on_conflict_do_nothing()
 
             await session.execute(stmt)

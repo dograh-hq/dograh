@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   TrendingUp,
   UserRound,
+  Users,
   Workflow,
   Wrench,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import React from "react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { SidebarTeamSwitcher } from "@/components/layout/SidebarTeamSwitcher";
+import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import ThemeToggle from "@/components/ThemeSwitcher";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,10 +57,12 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { useLeadForms } from "@/context/LeadFormsContext";
 import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsContext";
 import { useLatestReleaseVersion } from "@/hooks/useLatestReleaseVersion";
+import { Perm, type Permission } from "@/lib/access/permissions";
 import type { LocalUser } from "@/lib/auth";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -68,6 +72,12 @@ type SidebarNavItem = {
   url: string;
   icon: LucideIcon;
   showsTelephonyWarning?: boolean;
+  /**
+   * Workspace permission the page needs. Members without it do not see the
+   * link. Configuration pages ask for the permission to change things: a
+   * member who may only look gets nothing useful from a page of edit forms.
+   */
+  permission?: Permission;
 };
 
 type SidebarNavSection = {
@@ -93,52 +103,62 @@ const NAV_SECTIONS: SidebarNavSection[] = [
       {
         title: "Voice Agents",
         url: "/workflow",
+        permission: Perm.WORKFLOWS_READ,
         icon: Workflow,
       },
       {
         title: "Providers",
         url: "/provider-connections",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: Plug,
       },
       {
         title: "Models",
         url: "/model-configurations",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: Brain,
       },
       {
         title: "Telephony",
         url: "/telephony-configurations",
+        permission: Perm.TELEPHONY_MANAGE,
         icon: Phone,
         showsTelephonyWarning: true,
       },
       {
         title: "Tools",
         url: "/tools",
+        permission: Perm.WORKFLOWS_READ,
         icon: Wrench,
       },
       {
         title: "Credentials",
         url: "/credentials",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: ShieldCheck,
       },
       {
         title: "Files",
         url: "/files",
+        permission: Perm.WORKFLOWS_READ,
         icon: Database,
       },
       {
         title: "Campaigns",
         url: "/campaigns",
+        permission: Perm.CAMPAIGNS_READ,
         icon: Megaphone,
       },
       {
         title: "Recordings",
         url: "/recordings",
+        permission: Perm.WORKFLOWS_READ,
         icon: AudioLines,
       },
       {
         title: "Developers",
         url: "/api-keys",
+        permission: Perm.API_KEYS_MANAGE,
         icon: Key,
       },
     ],
@@ -149,18 +169,26 @@ const NAV_SECTIONS: SidebarNavSection[] = [
       {
         title: "Agent Runs",
         url: "/usage",
+        permission: Perm.CALLS_READ,
         icon: TrendingUp,
       },
       {
         title: "Billing",
         url: "/billing",
+        permission: Perm.BILLING_READ,
         icon: CircleDollarSign,
       },
       {
         title: "Reports",
         url: "/reports",
+        permission: Perm.CALLS_READ,
         icon: FileText,
-      }
+      },
+      {
+        title: "Workspace",
+        url: "/workspace",
+        icon: Users,
+      },
     ],
   },
 ];
@@ -170,6 +198,7 @@ export function AppSidebar() {
   const router = useRouter();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { provider, logout, user } = useAuth();
+  const { can } = useAccess();
   const { config } = useAppConfig();
   const { openHireExpert } = useLeadForms();
   const {
@@ -191,6 +220,11 @@ export function AppSidebar() {
   );
 
   const isActive = (path: string) => pathname.startsWith(path);
+
+  const navSections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) => !item.permission || can(item.permission)),
+  })).filter((section) => section.items.length > 0);
 
   const handleMobileNavClick = () => {
     if (isMobile) {
@@ -390,15 +424,14 @@ export function AppSidebar() {
           </SidebarTrigger>
         </div>
 
-        {provider === "stack" && (
-          <div className={cn("mt-3 notranslate", isCollapsed && "hidden")} translate="no">
-            <SidebarTeamSwitcher />
-          </div>
-        )}
+        <div className={cn("mt-3 notranslate", isCollapsed && "hidden")} translate="no">
+          {/* Stack owns teams on hosted; Dograh owns workspaces with local auth. */}
+          {provider === "stack" ? <SidebarTeamSwitcher /> : <WorkspaceSwitcher />}
+        </div>
       </SidebarHeader>
 
       <SidebarContent className={cn("notranslate", isCollapsed && "px-0")} translate="no">
-        {NAV_SECTIONS.map((section, index) => (
+        {navSections.map((section, index) => (
           <SidebarGroup
             key={section.label ?? "overview"}
             className={index === 0 ? "mt-2" : "mt-6"}

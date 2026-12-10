@@ -1,0 +1,61 @@
+"""The single seam between the open-source core and ``api.ee``.
+
+Enterprise code lives under ``api/ee`` and is licensed separately. Core code
+must not import it directly: it loads it here, once, and afterwards only sees
+what the package registered (a licence provider and extra routers). When the
+package is absent, as in an open-source-only build, nothing is registered and
+every enterprise feature is simply off.
+"""
+
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Protocol
+
+from fastapi import APIRouter
+from loguru import logger
+
+if TYPE_CHECKING:
+    from api.services.entitlements import LicenseStatus
+
+ENTERPRISE_PACKAGE = "api.ee"
+
+
+class LicenseProvider(Protocol):
+    async def status(self) -> "LicenseStatus": ...
+
+
+@dataclass
+class EnterpriseRegistry:
+    license_provider: LicenseProvider | None = None
+    routers: list[APIRouter] = field(default_factory=list)
+
+    def set_license_provider(self, provider: LicenseProvider) -> None:
+        self.license_provider = provider
+
+    def add_router(self, router: APIRouter) -> None:
+        self.routers.append(router)
+
+
+_registry: EnterpriseRegistry | None = None
+
+
+def enterprise() -> EnterpriseRegistry:
+    """Return the registry, loading ``api.ee`` the first time it is needed."""
+    global _registry
+    if _registry is not None:
+        return _registry
+    registry = EnterpriseRegistry()
+    try:
+        module = importlib.import_module(ENTERPRISE_PACKAGE)
+    except ModuleNotFoundError as exc:
+        # Only "the ee package itself is missing" means an open-source build.
+        # A missing dependency *inside* ee is a real error and must surface.
+        if exc.name != ENTERPRISE_PACKAGE:
+            raise
+        logger.info("Enterprise package not present; enterprise features are off")
+    else:
+        module.register(registry)
+    _registry = registry
+    return registry

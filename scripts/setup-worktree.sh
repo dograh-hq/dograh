@@ -49,7 +49,7 @@ exec > >(tee "$LOG") 2>&1
 echo "=== setup-worktree $(date '+%Y-%m-%d %H:%M:%S')  [$(basename "$ROOT")] ==="
 
 echo "==> [1/4] pipecat submodule (init/update for this worktree)..."
-git submodule update --init --recursive
+git submodule update --init --recursive -- pipecat
 
 echo "==> [2/4] isolated venv (python $PYVER)..."
 if [ -x venv/bin/python ]; then

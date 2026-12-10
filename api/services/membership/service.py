@@ -1,0 +1,376 @@
+"""Workspace membership operations shared by both auth providers.
+
+Who may be *added* to a workspace is an enterprise concern and lives in
+``api.ee``. Everything here must keep working without a licence: seeing who
+is in a workspace, switching between workspaces you already belong to, and,
+because it is a security control, removing people.
+"""
+
+from fastapi import HTTPException
+from loguru import logger
+
+from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE
+from api.db import db_client
+from api.db.membership_client import LastOwnerError, MembershipNotFoundError
+from api.db.models import UserModel
+from api.schemas.membership import (
+    AccessContextResponse,
+    LicenseSummary,
+    MemberResponse,
+    RoleInfo,
+    WorkspaceProfileResponse,
+    WorkspaceSummary,
+)
+from api.services.auth.depends import ORGANIZATION_ROLE_ATTR, workspace_session
+from api.services.auth.stack_auth import stackauth
+from api.services.authz.context import AuthContext
+from api.services.authz.permissions import (
+    ROLE_DESCRIPTIONS,
+    ROLE_ORDER,
+    ROLE_PERMISSIONS,
+    Perm,
+    Role,
+    can_grant_role,
+    parse_role,
+    permissions_for_role,
+)
+from api.services.entitlements import (
+    ERROR_CODE_HEADER,
+    LicenseState,
+    enabled_features,
+    license_status,
+)
+from api.services.membership.naming import (
+    clean_workspace_name,
+    display_workspace_name,
+)
+
+LAST_OWNER_MESSAGE = (
+    "A workspace needs at least one owner. Make someone else an owner first."
+)
+
+
+def audit(
+    event: str, *, actor_user_id: int | None, organization_id: int, **details
+) -> None:
+    """Record a membership change.
+
+    One structured log line per change today; the audit log will be built on
+    the same events.
+    """
+    logger.bind(
+        audit_event=event,
+        actor_user_id=actor_user_id,
+        organization_id=organization_id,
+        **details,
+    ).info(
+        f"audit {event} org={organization_id} actor={actor_user_id} "
+        + " ".join(f"{key}={value}" for key, value in details.items())
+    )
+
+
+def manages_membership() -> bool:
+    """Whether Dograh, rather than the auth provider, owns team membership."""
+    return AUTH_PROVIDER == "local"
+
+
+def require_dograh_managed_membership() -> None:
+    if not manages_membership():
+        raise HTTPException(
+            status_code=409,
+            detail=("Use the workspace switcher to select your Stack team."),
+            headers={ERROR_CODE_HEADER: "membership_managed_by_provider"},
+        )
+
+
+def stack_session(user: UserModel) -> str:
+    session = workspace_session.get()
+    if not session or session.provider_id != user.provider_id:
+        raise HTTPException(
+            status_code=403, detail="Sign in with Stack to manage this workspace."
+        )
+    return session.access_token
+
+
+async def _stack_removal(context: AuthContext, target_user_id: int):
+    if manages_membership():
+        return None
+    token = stack_session(context.user)
+    org = await db_client.get_organization_by_id(context.organization_id)
+
+    target = "me"
+    if target_user_id != context.user.id:
+        member = await db_client.get_user_by_id(target_user_id)
+        if member is None:
+            raise HTTPException(status_code=404, detail="Member not found")
+        target = member.provider_id
+
+    async def remove_from_stack():
+        await stackauth.workspace_request(
+            "DELETE",
+            f"/team-memberships/{org.provider_id}/{target}",
+            {},
+            token=token,
+            already_done="TEAM_MEMBERSHIP_NOT_FOUND",
+        )
+
+    return remove_from_stack
+
+
+def parse_assignable_role(value: str) -> Role:
+    role = parse_role(value)
+    if role is None:
+        raise HTTPException(status_code=422, detail=f"Unknown role: {value}")
+    return role
+
+
+def ensure_can_grant(context: AuthContext, role: Role) -> None:
+    """Nobody may hand out, or take away, a role above their own."""
+    if not can_grant_role(context.permissions, role):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Your role does not allow managing the {role.value} role.",
+            headers={ERROR_CODE_HEADER: "permission_denied"},
+        )
+
+
+def list_roles(context: AuthContext) -> list[RoleInfo]:
+    return [
+        RoleInfo(
+            role=role.value,
+            description=ROLE_DESCRIPTIONS[role],
+            permissions=sorted(p.value for p in ROLE_PERMISSIONS[role]),
+            assignable=can_grant_role(context.permissions, role),
+        )
+        for role in ROLE_ORDER
+    ]
+
+
+async def get_access_context(user: UserModel) -> AccessContextResponse:
+    """Describe the user's workspaces, role and what is switched on.
+
+    Works for a user who belongs to no workspace, so the UI can tell them so.
+    """
+    memberships = await db_client.list_user_memberships(user.id)
+    workspaces = [
+        WorkspaceSummary(
+            id=m.organization_id,
+            stack_team_id=None if manages_membership() else m.organization_provider_id,
+            name=display_workspace_name(m.organization_name, m.organization_id),
+            role=m.role,
+        )
+        for m in memberships
+    ]
+    organization_id = user.selected_organization_id
+    current = next((w for w in workspaces if w.id == organization_id), None)
+    # Trust the role authentication resolved over the list above: they are read
+    # a moment apart, and the authenticated one is what the API will enforce.
+    role = getattr(user, ORGANIZATION_ROLE_ATTR, None)
+    if current is not None and role is not None:
+        current = current.model_copy(update={"role": role})
+
+    status = await license_status()
+    return AccessContextResponse(
+        user_id=user.id,
+        email=user.email,
+        auth_provider=AUTH_PROVIDER,
+        deployment_mode=DEPLOYMENT_MODE,
+        workspace=current,
+        permissions=sorted(
+            p.value for p in permissions_for_role(current.role if current else None)
+        ),
+        workspaces=workspaces,
+        features=sorted(f.value for f in await enabled_features(organization_id)),
+        manages_membership=manages_membership(),
+        license=(
+            None
+            if status.state is LicenseState.NONE
+            else LicenseSummary(
+                state=status.state.value,
+                expires_at=status.expires_at,
+                grace_ends_at=status.grace_ends_at,
+            )
+        ),
+    )
+
+
+async def list_members(context: AuthContext) -> list[MemberResponse]:
+    directory = None
+    stack_emails = {}
+    if not manages_membership() and workspace_session.get():
+        token = stack_session(context.user)
+        org = await db_client.get_organization_by_id(context.organization_id)
+
+        async def load_directory():
+            response = await stackauth.workspace_request(
+                "GET",
+                f"/team-member-profiles?team_id={org.provider_id}",
+                None,
+                token=token,
+            )
+            return {
+                p["user_id"]: p.get("display_name")
+                for p in response["items"]
+                if p["team_id"] == org.provider_id
+            }
+
+        directory = await db_client.import_stack_team_members(
+            org.id, org.default_member_role, load_directory
+        )
+        if directory:
+            # Client profiles define which members the caller can see. Only server
+            # profiles include the user's primary email.
+            profiles = await stackauth.workspace_request(
+                "GET",
+                f"/team-member-profiles?team_id={org.provider_id}",
+                None,
+                token=None,
+            )
+            stack_emails = {
+                profile["user_id"]: profile["user"].get("primary_email")
+                for profile in profiles["items"]
+                if profile["team_id"] == org.provider_id
+                and profile["user_id"] in directory
+            }
+    members = await db_client.list_organization_members(context.organization_id)
+    return [
+        MemberResponse(
+            user_id=m.user_id,
+            email=stack_emails.get(m.provider_id, m.email),
+            display_name=directory.get(m.provider_id) if directory else None,
+            role=m.role,
+            joined_at=m.joined_at,
+            is_you=m.user_id == context.user.id,
+        )
+        for m in members
+        if directory is None or m.provider_id in directory
+    ]
+
+
+async def switch_workspace(user: UserModel, organization_id: int) -> WorkspaceSummary:
+    """Select another workspace the user already belongs to."""
+    require_dograh_managed_membership()
+    role = await db_client.get_membership_role(user.id, organization_id)
+    organization = (
+        await db_client.get_organization_by_id(organization_id) if role else None
+    )
+    if role is None or organization is None:
+        # Same answer whether the workspace does not exist or is not theirs.
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    await db_client.update_user_selected_organization(user.id, organization_id)
+    return WorkspaceSummary(
+        id=organization.id,
+        name=display_workspace_name(organization.name, organization.id),
+        role=role,
+    )
+
+
+async def remove_member(context: AuthContext, target_user_id: int) -> None:
+    if target_user_id == context.user.id:
+        raise HTTPException(
+            status_code=400, detail="Use 'Leave workspace' to remove yourself."
+        )
+    target_role = await db_client.get_membership_role(
+        target_user_id, context.organization_id
+    )
+    if target_role is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    # An unknown stored role grants nothing, so anyone who manages members may
+    # remove its holder.
+    parsed = parse_role(target_role)
+    if parsed is not None:
+        ensure_can_grant(context, parsed)
+    try:
+        await db_client.remove_organization_member(
+            context.organization_id,
+            target_user_id,
+            before_commit=await _stack_removal(context, target_user_id),
+        )
+    except MembershipNotFoundError:
+        raise HTTPException(status_code=404, detail="Member not found")
+    except LastOwnerError:
+        raise HTTPException(status_code=409, detail=LAST_OWNER_MESSAGE)
+    audit(
+        "member_removed",
+        actor_user_id=context.user.id,
+        organization_id=context.organization_id,
+        target_user_id=target_user_id,
+        previous_role=target_role,
+    )
+
+
+async def leave_workspace(context: AuthContext) -> None:
+    try:
+        await db_client.remove_organization_member(
+            context.organization_id,
+            context.user.id,
+            before_commit=await _stack_removal(context, context.user.id),
+        )
+    except MembershipNotFoundError:
+        raise HTTPException(status_code=404, detail="Member not found")
+    except LastOwnerError:
+        raise HTTPException(status_code=409, detail=LAST_OWNER_MESSAGE)
+    audit(
+        "member_left",
+        actor_user_id=context.user.id,
+        organization_id=context.organization_id,
+        previous_role=context.role,
+    )
+
+
+async def get_workspace_profile(context: AuthContext) -> WorkspaceProfileResponse:
+    organization = await db_client.get_organization_by_id(context.organization_id)
+    if organization is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    return _profile(organization)
+
+
+async def update_workspace_profile(
+    context: AuthContext, *, name: str | None, default_member_role: str | None
+) -> WorkspaceProfileResponse:
+    cleaned_name = None
+    if name is not None:
+        try:
+            cleaned_name = clean_workspace_name(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    if default_member_role is not None:
+        role = parse_assignable_role(default_member_role)
+        ensure_can_grant(context, role)
+        if not context.has(Perm.MEMBERS_MANAGE):
+            raise HTTPException(
+                status_code=403,
+                detail="Your role does not allow changing the default member role.",
+                headers={ERROR_CODE_HEADER: "permission_denied"},
+            )
+    if cleaned_name and not manages_membership():
+        org = await db_client.get_organization_by_id(context.organization_id)
+        await stackauth.workspace_request(
+            "PATCH",
+            f"/teams/{org.provider_id}",
+            {"display_name": cleaned_name},
+            token=stack_session(context.user),
+        )
+    organization = await db_client.update_organization_profile(
+        context.organization_id,
+        name=cleaned_name,
+        default_member_role=default_member_role,
+    )
+    if organization is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    audit(
+        "workspace_updated",
+        actor_user_id=context.user.id,
+        organization_id=context.organization_id,
+        name=cleaned_name,
+        default_member_role=default_member_role,
+    )
+    return _profile(organization)
+
+
+def _profile(organization) -> WorkspaceProfileResponse:
+    return WorkspaceProfileResponse(
+        id=organization.id,
+        name=display_workspace_name(organization.name, organization.id),
+        default_member_role=organization.default_member_role,
+    )

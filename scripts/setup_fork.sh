@@ -91,7 +91,7 @@ echo ""
 ###############################################################################
 
 echo -e "${BLUE}[2/4] Initializing pipecat submodule${NC}"
-git submodule update --init --recursive
+git submodule update --init --recursive -- pipecat
 echo -e "${GREEN}✓ submodules initialized${NC}"
 echo ""
 

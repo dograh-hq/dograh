@@ -9,7 +9,13 @@ from pydantic import BaseModel, Field
 
 from api.db import db_client
 from api.enums import StorageBackend
-from api.services.auth.depends import get_user
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
+from api.services.authz.permissions import Perm
 from api.services.storage import get_storage_for_backend, storage_fs
 
 
@@ -41,6 +47,22 @@ router = APIRouter(prefix="/s3", tags=["s3"])
 
 
 ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base")
+
+
+def _permission_for_key(key: str) -> Perm:
+    """What reading a storage key needs, by the kind of file it is.
+
+    Anything that is not a known org-scoped building block is a call artifact
+    (a transcript or recording of a real call), which is call content.
+    """
+    prefix = key.split("/", 1)[0]
+    if _extract_org_id_from_key(key) is not None:
+        if prefix == "campaigns":
+            return Perm.CAMPAIGNS_READ
+        # knowledge_base/... and recordings/{org}/{recording_id}/... are
+        # things agents are built from.
+        return Perm.WORKFLOWS_READ
+    return Perm.CALLS_CONTENT_READ
 
 
 def _extract_org_id_from_key(key: str) -> Optional[int]:
@@ -177,7 +199,8 @@ async def get_signed_url(
             "When omitted the backend is inferred from the resource."
         ),
     ] = None,
-    user=Depends(get_user),
+    user=Depends(require()),
+    context: AuthContext = Depends(get_auth_context),
 ):
     """Return a short-lived signed URL for a file stored on S3 / MinIO.
 
@@ -193,6 +216,11 @@ async def get_signed_url(
     # ------------------------------------------------------------------
     # 1. Authorize
     # ------------------------------------------------------------------
+    # Superusers may fetch any organization's files for support; a workspace
+    # role only describes what someone may do in their own workspace.
+    if not user.is_superuser:
+        ensure_permission(context, _permission_for_key(key))
+
     workflow_run = None
 
     org_id = _extract_org_id_from_key(key)
@@ -245,7 +273,7 @@ async def get_signed_url(
 )
 async def get_file_metadata(
     key: Annotated[str, Query(description="S3 object key")],
-    user=Depends(get_user),
+    user=Depends(require(Perm.CALLS_READ)),
 ):
     """Get file metadata including creation timestamp for debugging.
 
@@ -299,7 +327,7 @@ async def get_file_metadata(
 )
 async def get_presigned_upload_url(
     request: PresignedUploadUrlRequest,
-    user=Depends(get_user),
+    user=Depends(require(Perm.CAMPAIGNS_WRITE)),
 ):
     """Generate a presigned PUT URL for direct CSV file upload to S3/MinIO.
 

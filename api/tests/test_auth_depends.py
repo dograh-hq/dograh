@@ -19,6 +19,8 @@ def _patch_get_user_dependencies(
     capture_calls,
     person_calls,
     user_was_created=False,
+    membership_role="owner",
+    joined_role="admin",
 ):
     monkeypatch.setattr(auth_depends, "AUTH_PROVIDER", "stack")
     monkeypatch.setattr(
@@ -38,7 +40,17 @@ def _patch_get_user_dependencies(
     )
     monkeypatch.setattr(
         auth_depends.db_client,
-        "add_user_to_organization",
+        "get_membership_role",
+        AsyncMock(return_value=membership_role),
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "join_organization",
+        AsyncMock(return_value=joined_role),
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "set_organization_name_if_changed",
         AsyncMock(),
     )
     monkeypatch.setattr(
@@ -297,13 +309,30 @@ async def test_get_user_succeeds_when_bootstrap_cannot_complete(monkeypatch):
     assert result.selected_organization_id == 42
 
 
-def _patch_oss_auth_dependencies(monkeypatch, *, user, bootstrap):
+def _patch_oss_auth_dependencies(
+    monkeypatch, *, user, bootstrap, membership_role="owner", memberships=()
+):
     monkeypatch.setattr(auth_depends, "AUTH_PROVIDER", "local")
     monkeypatch.setattr(auth_depends, "decode_jwt_token", lambda token: {"sub": "7"})
     monkeypatch.setattr(
         auth_depends.db_client,
         "get_user_by_id",
         AsyncMock(return_value=user),
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "get_membership_role",
+        AsyncMock(return_value=membership_role),
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "list_user_memberships",
+        AsyncMock(return_value=list(memberships)),
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "update_user_selected_organization",
+        AsyncMock(),
     )
     monkeypatch.setattr(auth_depends, "ensure_organization_bootstrapped", bootstrap)
 
@@ -474,3 +503,143 @@ def test_sync_created_organization_without_provider_id_sends_no_group(
     )
 
     assert capture_calls[0][1]["groups"] == {}
+
+
+# ---------------------------------------------------------------------------
+# Membership and role resolution
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_oss_auth_loads_the_role_of_the_selected_workspace(monkeypatch):
+    user = SimpleNamespace(id=7, provider_id="oss-user-1", selected_organization_id=42)
+    _patch_oss_auth_dependencies(
+        monkeypatch, user=user, bootstrap=AsyncMock(), membership_role="viewer"
+    )
+
+    result = await auth_depends.get_user(authorization="Bearer token")
+
+    assert result.organization_role == "viewer"
+    auth_depends.db_client.update_user_selected_organization.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_oss_auth_moves_a_removed_member_to_another_workspace(monkeypatch):
+    """A valid token must not keep someone in a workspace they were removed from."""
+    user = SimpleNamespace(id=7, provider_id="oss-user-1", selected_organization_id=42)
+    bootstrap = AsyncMock()
+    other = SimpleNamespace(organization_id=9, role="editor")
+    _patch_oss_auth_dependencies(
+        monkeypatch,
+        user=user,
+        bootstrap=bootstrap,
+        membership_role=None,
+        memberships=[other],
+    )
+
+    result = await auth_depends.get_user(authorization="Bearer token")
+
+    assert result.selected_organization_id == 9
+    assert result.organization_role == "editor"
+    auth_depends.db_client.update_user_selected_organization.assert_awaited_once_with(
+        7, 9
+    )
+    bootstrap.assert_awaited_once_with(9, created_by="oss-user-1")
+
+
+@pytest.mark.asyncio
+async def test_oss_auth_leaves_a_removed_member_with_no_workspace(monkeypatch):
+    user = SimpleNamespace(id=7, provider_id="oss-user-1", selected_organization_id=42)
+    bootstrap = AsyncMock()
+    _patch_oss_auth_dependencies(
+        monkeypatch, user=user, bootstrap=bootstrap, membership_role=None
+    )
+
+    result = await auth_depends.get_user(authorization="Bearer token")
+
+    assert result.selected_organization_id is None
+    assert result.organization_role is None
+    bootstrap.assert_not_awaited()
+
+
+def _patch_api_key_auth(monkeypatch, *, user, membership_role):
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "validate_api_key",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                created_by=user.id, organization_id=42, key_prefix="dgr_test"
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client, "get_user_by_id", AsyncMock(return_value=user)
+    )
+    monkeypatch.setattr(
+        auth_depends.db_client,
+        "get_membership_role",
+        AsyncMock(return_value=membership_role),
+    )
+
+
+@pytest.mark.asyncio
+async def test_api_key_acts_with_its_creators_current_role(monkeypatch):
+    user = SimpleNamespace(id=7, selected_organization_id=3)
+    _patch_api_key_auth(monkeypatch, user=user, membership_role="editor")
+
+    result = await auth_depends.get_user(x_api_key="dgr_key")
+
+    assert result.selected_organization_id == 42
+    assert result.organization_role == "editor"
+    auth_depends.db_client.get_membership_role.assert_awaited_once_with(7, 42)
+
+
+@pytest.mark.asyncio
+async def test_api_key_stops_working_when_its_creator_leaves(monkeypatch):
+    user = SimpleNamespace(id=7, selected_organization_id=3)
+    _patch_api_key_auth(monkeypatch, user=user, membership_role=None)
+
+    with pytest.raises(HTTPException) as exc:
+        await auth_depends.get_user(x_api_key="dgr_key")
+
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_stack_member_seen_for_the_first_time_gets_a_membership(monkeypatch):
+    stack_user = {
+        "id": "stack-user-2",
+        "selected_team_id": "team-1",
+        "selected_team": {"id": "team-1", "display_name": "Acme"},
+        "primary_email_verified": False,
+    }
+    user = SimpleNamespace(
+        id=8, provider_id="stack-user-2", selected_organization_id=42, email=None
+    )
+    organization = SimpleNamespace(
+        id=42, provider_id="team-1", name="Old name", default_member_role="viewer"
+    )
+    _patch_get_user_dependencies(
+        monkeypatch,
+        stack_user=stack_user,
+        user=user,
+        organization=organization,
+        org_was_created=False,
+        bootstrap=AsyncMock(return_value=True),
+        group_calls=[],
+        capture_calls=[],
+        person_calls=[],
+        membership_role=None,
+        joined_role="viewer",
+    )
+
+    result = await auth_depends.get_user(authorization="Bearer token")
+
+    assert result.organization_role == "viewer"
+    auth_depends.db_client.join_organization.assert_awaited_once_with(
+        8, 42, default_role="viewer"
+    )
+    # Stack owns the team name; ours follows it.
+    auth_depends.db_client.set_organization_name_if_changed.assert_awaited_once_with(
+        42, "Acme"
+    )

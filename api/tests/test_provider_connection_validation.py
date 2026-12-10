@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 
 from api.routes import model_connections as routes
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.depends import get_user
 from api.services.configuration import check_validity
 
 
@@ -59,8 +59,8 @@ async def api(monkeypatch):
     monkeypatch.setattr(check_validity.openai, "OpenAI", probe)
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=7, provider_id="user-7")
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=7, provider_id="user-7"
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

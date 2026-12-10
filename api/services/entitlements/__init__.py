@@ -1,0 +1,128 @@
+"""What this installation, and each organization on it, is entitled to use.
+
+Core code asks one question, ``has_feature(organization_id, Feature.X)``, and
+never looks at licence keys or billing plans itself:
+
+* Hosted (``DEPLOYMENT_MODE != "oss"``): every organization gets workspaces,
+  invitations and the built-in roles. Per-organization enterprise features
+  will come from MPS.
+* Self-hosted: features come from the enterprise licence, verified by
+  ``api.ee``. Without a licence (or without the ee package) none are on, and
+  the product behaves as it did before workspaces existed: one workspace per
+  user, who owns it.
+
+A feature being off only blocks *changing* things (inviting, assigning roles,
+creating workspaces). Memberships and roles that already exist keep being
+honoured, so a lapsed licence never locks anyone out.
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+
+from fastapi import HTTPException
+
+from api.constants import DEPLOYMENT_MODE
+from api.services.enterprise import enterprise
+
+ERROR_CODE_HEADER = "X-Dograh-Error-Code"
+
+
+class Feature(str, Enum):
+    MULTI_WORKSPACE = "multi_workspace"
+    MEMBER_INVITES = "member_invites"
+    ROLE_ASSIGNMENT = "role_assignment"
+    SSO_OIDC = "sso_oidc"
+    AUDIT_LOG = "audit_log"
+    CUSTOM_ROLES = "custom_roles"
+
+
+FEATURE_LABELS: dict[Feature, str] = {
+    Feature.MULTI_WORKSPACE: "Multiple workspaces",
+    Feature.MEMBER_INVITES: "Inviting members",
+    Feature.ROLE_ASSIGNMENT: "Member roles",
+    Feature.SSO_OIDC: "Single sign-on",
+    Feature.AUDIT_LOG: "Audit log",
+    Feature.CUSTOM_ROLES: "Custom roles",
+}
+
+CLOUD_DEFAULT_FEATURES: frozenset[Feature] = frozenset(
+    {Feature.MULTI_WORKSPACE, Feature.MEMBER_INVITES, Feature.ROLE_ASSIGNMENT}
+)
+
+
+class LicenseState(str, Enum):
+    NONE = "none"  # no licence configured
+    ACTIVE = "active"
+    EXPIRING = "expiring"  # valid, inside the warning window
+    GRACE = "grace"  # expired, still honoured during the grace period
+    EXPIRED = "expired"  # past the grace period
+    INVALID = "invalid"  # could not be verified
+
+
+@dataclass(frozen=True)
+class LicenseStatus:
+    state: LicenseState = LicenseState.NONE
+    customer: str | None = None
+    # Features named by the licence, whether or not they are currently on.
+    licensed_features: frozenset[Feature] = frozenset()
+    limits: dict[str, int] = field(default_factory=dict)
+    expires_at: datetime | None = None
+    grace_ends_at: datetime | None = None
+    source: str | None = None  # "env" or "database"
+    error: str | None = None
+
+    @property
+    def enabled_features(self) -> frozenset[Feature]:
+        """Features that are on right now."""
+        if self.state in (
+            LicenseState.ACTIVE,
+            LicenseState.EXPIRING,
+            LicenseState.GRACE,
+        ):
+            return self.licensed_features
+        return frozenset()
+
+
+def is_hosted() -> bool:
+    return DEPLOYMENT_MODE != "oss"
+
+
+async def license_status() -> LicenseStatus:
+    """The self-hosted licence status. Always ``NONE`` on hosted."""
+    provider = enterprise().license_provider
+    if is_hosted() or provider is None:
+        return LicenseStatus()
+    return await provider.status()
+
+
+async def enabled_features(organization_id: int | None = None) -> frozenset[Feature]:
+    # ``organization_id`` is unused today: hosted entitlements are the same for
+    # every organization, and a self-hosted licence covers the installation.
+    # It is part of the interface because per-organization enterprise flags
+    # (hosted) will need it.
+    if is_hosted():
+        return CLOUD_DEFAULT_FEATURES if enterprise().license_provider else frozenset()
+    return (await license_status()).enabled_features
+
+
+async def has_feature(organization_id: int | None, feature: Feature) -> bool:
+    return feature in await enabled_features(organization_id)
+
+
+def feature_not_licensed(feature: Feature) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail=(
+            "A Dograh Enterprise licence is needed for this "
+            f"({FEATURE_LABELS[feature].lower()}). "
+            "Use the Enterprise images and activate your licence in Platform Settings."
+        ),
+        headers={ERROR_CODE_HEADER: "feature_not_licensed"},
+    )
+
+
+async def require_feature(organization_id: int | None, feature: Feature) -> None:
+    """Raise 403 ``feature_not_licensed`` unless the feature is on."""
+    if not await has_feature(organization_id, feature):
+        raise feature_not_licensed(feature)

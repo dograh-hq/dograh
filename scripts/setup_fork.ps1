@@ -90,7 +90,7 @@ Write-Host ''
 ###############################################################################
 
 Write-Host '[2/4] Initializing pipecat submodule' -ForegroundColor Blue
-git submodule update --init --recursive
+git submodule update --init --recursive -- pipecat
 Write-Host 'OK submodules initialized' -ForegroundColor Green
 Write-Host ''
 

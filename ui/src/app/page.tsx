@@ -67,6 +67,7 @@ export default async function Home() {
     try {
       // For Stack provider, get the token and permissions
       if (authProvider === 'stack' && 'getAuthJson' in user) {
+        if (!user.selectedTeam) redirect("/workspace");
         logger.debug('[HomePage] Getting auth token from Stack user...');
         const token = await user.getAuthJson();
         logger.debug('[HomePage] Got auth token:', { hasToken: !!token?.accessToken });

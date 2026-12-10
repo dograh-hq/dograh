@@ -8,7 +8,9 @@ import { OSS_TOKEN_COOKIE } from '@/lib/auth/cookies';
 // `/embed` serves the public website widget (e.g. /embed/dograh-widget.js),
 // which must be fetchable without a session cookie so third-party sites can
 // embed it — otherwise the middleware 307-redirects the asset to /auth/login.
-const PUBLIC_PATHS = ['/auth/login', '/auth/signup', '/embed', '/get-service-key', '/connect'];
+// `/invite` is the page an invitation link opens; the invited person may not
+// have an account yet, and the invitation token is what protects it.
+const PUBLIC_PATHS = ['/auth/login', '/auth/signup', '/embed', '/get-service-key', '/connect', '/invite'];
 
 let cachedAuthProvider: string | null = null;
 
@@ -41,6 +43,33 @@ async function fetchAuthProvider(): Promise<string> {
   return 'unknown';
 }
 
+const HOST_PATTERN = /^[a-z0-9.-]+(:\d{1,5})?$/i;
+
+/**
+ * The origin the browser used to reach this deployment.
+ *
+ * Behind a reverse proxy `request.url` carries the address Next listens on
+ * (e.g. localhost:3000), not the public host, so a redirect built from it
+ * sends the user somewhere that does not exist for them. Middleware redirects
+ * must be absolute, so rebuild the origin from the headers the proxy passes
+ * on, falling back to `request.url` when they are missing or malformed.
+ */
+export function publicOrigin(request: NextRequest): string {
+  const first = (name: string) =>
+    request.headers.get(name)?.split(',')[0]?.trim() || null;
+
+  const host = first('x-forwarded-host') ?? first('host');
+  if (!host || !HOST_PATTERN.test(host)) {
+    return request.nextUrl.origin;
+  }
+  const forwardedProto = first('x-forwarded-proto')?.toLowerCase();
+  const proto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : request.nextUrl.protocol.replace(':', '');
+  return `${proto}://${host}`;
+}
+
 export async function middleware(request: NextRequest) {
   const authProvider = await fetchAuthProvider();
 
@@ -63,7 +92,7 @@ export async function middleware(request: NextRequest) {
 
   // If no token, redirect to login
   if (!token) {
-    const loginUrl = new URL('/auth/login', request.url);
+    const loginUrl = new URL('/auth/login', publicOrigin(request));
     return NextResponse.redirect(loginUrl);
   }
 

@@ -36,6 +36,7 @@ from api.constants import REDIS_URL
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE, MPSUnavailableError
 from api.mcp_server import mcp
 from api.routes.main import router as main_router
+from api.services.entitlements import ERROR_CODE_HEADER
 from api.services.pipecat.prompt_cache import close_prompt_cache
 from api.services.pipecat.recording_audio_cache import handle_recording_cache_sync
 from api.services.pipecat.tracing_config import (
@@ -167,7 +168,9 @@ app.add_middleware(
     allow_credentials=cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Workflow-Run-Id"],
+    # The error code lets the UI tell a role or licence refusal from other 403s
+    # when it is served from a different origin than the API.
+    expose_headers=["X-Workflow-Run-Id", ERROR_CODE_HEADER],
 )
 
 

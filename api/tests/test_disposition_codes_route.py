@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from pipecat.utils.enums import EndTaskReason
 
 from api.routes.organization import router
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.depends import get_user
 from api.services.workflow.disposition_codes import (
     END_TASK_REASON_DISPOSITION_CODES,
     SYSTEM_DISPOSITION_CODES,
@@ -17,8 +17,8 @@ from api.services.workflow.disposition_extraction import DEFAULT_DISPOSITION_COD
 def _make_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(id=1, selected_organization_id=11)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        id=1, selected_organization_id=11
     )
     return app
 

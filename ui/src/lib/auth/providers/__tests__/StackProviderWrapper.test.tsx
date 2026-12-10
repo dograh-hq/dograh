@@ -17,6 +17,7 @@ const stackState = vi.hoisted(() => ({
 
 vi.mock("@stackframe/stack", () => {
   class MockStackClientApp {
+    useProject = () => ({ config: { clientTeamCreationEnabled: false } });
     useUser = vi.fn(() => stackState.user);
 
     constructor(

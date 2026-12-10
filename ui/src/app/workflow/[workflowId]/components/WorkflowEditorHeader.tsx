@@ -26,7 +26,9 @@ import {
     PopoverTrigger,
 } from "@/components/ui/popover";
 import { useSidebar } from "@/components/ui/sidebar";
+import { useAccess } from "@/context/AccessContext";
 import { useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
+import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
 import { PublishWorkflowPopover } from "./PublishWorkflowPopover";
@@ -95,6 +97,13 @@ export const WorkflowEditorHeader = ({
 
     const hasValidationErrors = workflowValidationErrors.length > 0;
     const isCallDisabled = isDirty || hasValidationErrors || savingSettings;
+
+    // What the signed-in member's role allows. The API enforces these; here
+    // they only keep controls that would be refused off the screen.
+    const { can } = useAccess();
+    const canEdit = can(Perm.WORKFLOWS_WRITE);
+    const canPublish = can(Perm.WORKFLOWS_PUBLISH);
+    const canRun = can(Perm.CALLS_CREATE);
 
     const handleSave = async () => {
         setSavingWorkflow(true);
@@ -272,7 +281,7 @@ export const WorkflowEditorHeader = ({
                                 </span>
                                 <span className="hidden md:inline">{workflowName}</span>
                             </h1>
-                            {!isViewingHistoricalVersion && (
+                            {!isViewingHistoricalVersion && canEdit && (
                                 <button
                                     ref={renameButtonRef}
                                     type="button"
@@ -290,6 +299,14 @@ export const WorkflowEditorHeader = ({
 
             {/* Right section: Version + status + tester/call actions + save */}
             <div className="flex items-center gap-3">
+                {/* Read-only banner for members whose role cannot edit agents */}
+                {!canEdit && !isViewingHistoricalVersion && (
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-blue-500/30 bg-blue-500/10">
+                        <Eye className="w-4 h-4 text-blue-400" />
+                        <span className="text-sm text-blue-400">Read only</span>
+                    </div>
+                )}
+
                 {/* Read-only banner when viewing a historical version */}
                 {isViewingHistoricalVersion && (
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-blue-500/30 bg-blue-500/10">
@@ -376,7 +393,7 @@ export const WorkflowEditorHeader = ({
                 )}
 
                 {/* Publish button (only when on draft with no unsaved changes) */}
-                {!isViewingHistoricalVersion && hasDraft && (
+                {!isViewingHistoricalVersion && hasDraft && canPublish && (
                     <PublishWorkflowPopover
                         key={workflowId}
                         workflowId={workflowId}
@@ -385,7 +402,7 @@ export const WorkflowEditorHeader = ({
                     />
                 )}
 
-                {!isViewingHistoricalVersion && (
+                {!isViewingHistoricalVersion && canRun && (
                     <Button
                         variant="outline"
                         className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
@@ -397,17 +414,19 @@ export const WorkflowEditorHeader = ({
                     </Button>
                 )}
 
-                <Button
-                    variant="outline"
-                    className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
-                    onClick={onTestAgentClick}
-                >
-                    <Bot className="w-4 h-4" />
-                    Test Agent
-                </Button>
+                {canRun && (
+                    <Button
+                        variant="outline"
+                        className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
+                        onClick={onTestAgentClick}
+                    >
+                        <Bot className="w-4 h-4" />
+                        Test Agent
+                    </Button>
+                )}
 
                 {/* Save button (only shown when editing the draft) */}
-                {!isViewingHistoricalVersion && showSave && (
+                {!isViewingHistoricalVersion && showSave && canEdit && (
                     <Button
                         onClick={handleSave}
                         disabled={!isDirty || savingWorkflow}

@@ -38,7 +38,7 @@ afterEach(() => {
 it('doubles embedded quotes in the downloaded Daily Reports CSV', async () => {
   const createObjectURL = vi.fn<(blob: NodeBlob) => string>(() => 'blob:daily-report');
   vi.stubGlobal('Blob', NodeBlob);
-  vi.stubGlobal('URL', class extends URL { static createObjectURL = createObjectURL; });
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL }));
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
   render(<ReportsPage />);

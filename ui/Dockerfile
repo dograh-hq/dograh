@@ -1,6 +1,10 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build
 # Stage 1: Dependencies
+FROM scratch AS dograh_edition
+COPY config/community/api /api
+COPY ui/src/ee /ui/ee
+
 FROM node:22-alpine AS deps
 WORKDIR /app
 
@@ -34,6 +38,7 @@ COPY ui/sentry.server.config.ts ./
 COPY ui/postcss.config.mjs ./
 COPY ui/public ./public
 COPY ui/src ./src
+COPY --from=dograh_edition /ui/ee/ ./src/ee/
 
 # Set build-time environment variables (needed for Next.js build)
 ENV NEXT_PUBLIC_NODE_ENV="oss"

@@ -10,6 +10,7 @@ from loguru import logger
 from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.workflow_run_artifacts import (
     TranscriptDownloadError,
     download_run_transcript_text,
@@ -39,7 +40,7 @@ async def list_calls(
         disposition: Filter to a specific mapped_call_disposition value,
             e.g. "connected" or "no_answer". Omit to return all dispositions.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.CALLS_READ)
 
     limit = max(1, min(limit, 100))
 
@@ -75,7 +76,7 @@ async def get_call_transcript(call_id: int) -> str:
     Args:
         call_id: The call id from list_calls (the run's integer PK).
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.CALLS_CONTENT_READ)
 
     run = await db_client.get_workflow_run(
         run_id=call_id,

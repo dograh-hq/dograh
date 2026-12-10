@@ -12,7 +12,8 @@ from api.schemas.workflow_builder import (
     BuilderSession,
     BuilderTurnRequest,
 )
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.workflow.builder import (
     open_workflow_builder,
     save_builder_draft,
@@ -25,7 +26,7 @@ from api.services.workflow.builder_runtime.execution import (
     stream_builder_run,
 )
 
-BuilderUser = Annotated[UserModel, Depends(get_user)]
+BuilderUser = Annotated[UserModel, Depends(require(Perm.WORKFLOWS_WRITE))]
 
 router = APIRouter(prefix="/workflow/builder", tags=["Workflow Builder"])
 

@@ -86,6 +86,19 @@ if (response.error) {
 
 Use `detailFromError` from `@/lib/apiError` to turn the error into a string — never render `error.detail` directly. FastAPI returns `detail` as a string for `HTTPException` but as an **array** of `{ msg, loc, ... }` objects for 422 validation errors; passing that array to React (`{error}`) crashes the page with "Objects are not valid as a React child". The helper normalizes both shapes and takes an optional fallback message.
 
+### Permissions and Enterprise UI
+
+`useAccess()` (`src/context/AccessContext.tsx`) exposes the signed-in member's workspace, role, permissions and enabled features:
+
+```tsx
+const { can, hasFeature } = useAccess();
+{can(Perm.WORKFLOWS_WRITE) && <Button onClick={save}>Save</Button>}
+```
+
+Use it to hide or disable controls a role cannot use. It is presentation only: the API enforces permissions, and a refused request shows a toast automatically. Permission and feature names live in `src/lib/access/permissions.ts` and mirror the backend.
+
+`src/ee` provides the Community fallback. Enterprise builds overlay the private `ee/ui/ee` entry point. Import it from `"@/ee"` only (ESLint rejects deeper imports).
+
 ## Development
 
 ```bash

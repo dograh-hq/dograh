@@ -44,7 +44,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
-          submodules: true
+
+      - name: Fetch public Pipecat dependency
+        run: git submodule update --init --recursive -- pipecat
 
       - name: Compute tag
         id: tag

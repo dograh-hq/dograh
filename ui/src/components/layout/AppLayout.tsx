@@ -10,11 +10,13 @@ import { NewUserOnboarding } from "@/components/onboarding/NewUserOnboarding";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { PostHogEvent } from "@/constants/posthog-events";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { LeadFormsProvider } from "@/context/LeadFormsContext";
 
 import { AppSidebar } from "./AppSidebar";
 import { GitHubStarBadge } from "./GitHubStarBadge";
+import { NoWorkspace } from "./NoWorkspace";
 
 function AppHeader() {
   const { toggleSidebar } = useSidebar();
@@ -97,7 +99,12 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   // Check if current route should have sidebar
   // Hide sidebar for root (/), /handler routes (Stack Auth routes), and /auth routes
-  const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth") && !pathname.startsWith("/get-service-key") && pathname !== "/connect";
+  const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth") && !pathname.startsWith("/invite/") && !pathname.startsWith("/get-service-key") && pathname !== "/connect";
+
+  // Someone removed from their last workspace can sign in but has nothing to
+  // open: every page would only show errors.
+  const { access, ready } = useAccess();
+  const hasNoWorkspace = ready && access !== null && access.workspace === null;
 
   // Only match the exact editor page /workflow/<id>, not sub-routes like /workflow/<id>/runs
   const isWorkflowEditor = /^\/workflow\/\d+$/.test(pathname);
@@ -119,7 +126,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
               {/* Main content area */}
               <main className="app-surface flex-1">
-                {children}
+                {hasNoWorkspace && pathname !== "/workspace" ? <NoWorkspace /> : children}
               </main>
             </SidebarInset>
           </div>

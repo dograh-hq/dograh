@@ -391,6 +391,9 @@ async def test_hosted_signup_grant_does_not_require_verified_email(
         "get_or_create_organization_by_provider_id",
         AsyncMock(return_value=(organization, False)),
     )
+    monkeypatch.setattr(
+        depends.db_client, "get_membership_role", AsyncMock(return_value="owner")
+    )
     monkeypatch.setattr(depends, "ensure_organization_bootstrapped", AsyncMock())
     grant = AsyncMock()
     monkeypatch.setattr(depends, "ensure_signup_grant", grant)

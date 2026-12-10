@@ -33,6 +33,7 @@ from api.services.call_concurrency import (
 )
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony import ws_auth
+from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_all_telephony_providers,
@@ -282,6 +283,8 @@ async def initiate_call(
     except Exception as e:
         await mark_workflow_run_failed(workflow_run_id, f"Failed to initiate call: {e}")
         await call_concurrency.release_workflow_run_slot(workflow_run_id)
+        if isinstance(e, CallInitiationUncertainError):
+            raise HTTPException(status_code=502, detail=str(e)) from e
         raise
 
     # Store provider metadata and caller_number in workflow run context

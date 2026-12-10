@@ -68,6 +68,10 @@ class SIPConnectivityDetails:
     regions: list[SIPRegionDetails]
 
 
+class CallInitiationUncertainError(ConnectionError):
+    """The carrier may have placed the call despite an inconclusive response."""
+
+
 class ProviderPhoneNumberLookupError(Exception):
     """The provider could not determine whether it owns a phone number.
 

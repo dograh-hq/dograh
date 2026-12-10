@@ -1054,15 +1054,45 @@ async def test_pipeline_setup_error_finalizes_and_hangs_up():
     socket.send_json_frame.assert_awaited_once_with({"type": "end_call"})
 
 
-async def test_control_queue_closes_at_capacity(monkeypatch):
+@pytest.mark.parametrize(
+    ("last", "code", "reason"),
+    [
+        ('{"type":"mark"}', 1013, "Frame queue full"),
+        ("x" * 65, 1009, "Frame too large"),
+    ],
+)
+@pytest.mark.parametrize("send_fails", [False, True])
+async def test_socket_limit_ends_call_and_discards_queue(
+    monkeypatch, last, code, reason, send_fails
+):
     import api.services.telephony.providers.dial.websocket as dial_ws
 
     monkeypatch.setattr(dial_ws, "_MAX_BUFFERED_FRAMES", 2)
-    fake = _FakeSocket([{"type": "websocket.receive", "text": '{"type":"mark"}'}] * 3)
-    fake.close = AsyncMock()
+    monkeypatch.setattr(dial_ws, "_MAX_FRAME_BYTES", 64)
+    fake = _FakeSocket(
+        [
+            {"type": "websocket.receive", "text": text}
+            for text in ['{"type":"media"}', '{"type":"mark"}', last]
+        ]
+    )
+    actions = []
+
+    async def send(text):
+        actions.append(json.loads(text))
+        if send_fails:
+            raise ConnectionError()
+
+    async def close(code, reason):
+        actions.append((code, reason))
+
+    fake.send_text = send
+    fake.close = close
     socket = DialWebSocket(fake)
-    await asyncio.wait_for(socket._pump(), 1)
-    fake.close.assert_awaited_once_with(code=1009, reason="Frame queue full")
+    socket.start()
+    await asyncio.wait_for(socket._pump_task, 1)
+    assert actions == [{"type": "end_call"}, (code, reason)]
+    assert await socket.receive() == {"type": "websocket.disconnect", "code": code}
+    assert socket._media_count == 0
 
 
 async def test_early_answer_waits_for_idempotent_replay(monkeypatch):

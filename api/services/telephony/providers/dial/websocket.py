@@ -61,15 +61,13 @@ class DialWebSocket:
                     if text
                     else len(message.get("bytes") or b"")
                 ) > _MAX_FRAME_BYTES:
-                    await self._websocket.close(code=1009, reason="Frame too large")
-                    self._enqueue(dict(_DISCONNECT))
+                    await self._reject(1009, "Frame too large")
                     return
                 if text and await self._answer_ping(text):
                     continue
 
                 if len(self._buffer) >= _MAX_BUFFERED_FRAMES:
-                    await self._websocket.close(code=1009, reason="Frame queue full")
-                    self._enqueue(dict(_DISCONNECT))
+                    await self._reject(1013, "Frame queue full")
                     return
                 self._enqueue(message)
         except asyncio.CancelledError:
@@ -79,6 +77,19 @@ class DialWebSocket:
             # to the reader as an ordinary disconnect.
             logger.debug(f"Dial socket pump stopped: {e}")
             self._enqueue(dict(_DISCONNECT))
+
+    async def _reject(self, code: int, reason: str) -> None:
+        self._buffer.clear()
+        self._media_count = 0
+        try:
+            await self.send_json_frame({"type": "end_call"})
+        except Exception as exc:
+            logger.debug(f"Could not send Dial end_call: {exc}")
+        try:
+            await self._websocket.close(code=code, reason=reason)
+        except Exception as exc:
+            logger.debug(f"Could not close rejected Dial socket: {exc}")
+        self._enqueue({"type": "websocket.disconnect", "code": code})
 
     async def _answer_ping(self, text: str) -> bool:
         if "ping_pong" not in text:

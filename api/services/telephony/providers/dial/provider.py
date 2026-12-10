@@ -23,6 +23,7 @@ from loguru import logger
 from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumber,
     ProviderPhoneNumberLookupError,
@@ -121,9 +122,13 @@ class DialProvider(TelephonyProvider):
                         status_code=exc.status_code, detail=str(exc)
                     ) from exc
                 if attempt + 1 == attempts:
-                    raise ConnectionError("Dial call outcome is uncertain") from exc
+                    raise CallInitiationUncertainError(
+                        "Dial call outcome is uncertain"
+                    ) from exc
         else:
-            raise ConnectionError("Dial did not return a call id")
+            raise CallInitiationUncertainError(
+                "Dial call outcome is uncertain: no call id returned"
+            )
 
         logger.info(f"Dial call {call_id} placed for workflow run {workflow_run_id}")
         return CallInitiationResult(

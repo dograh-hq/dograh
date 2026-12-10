@@ -17,8 +17,8 @@ last `<user_request>` is the one to act on.
 ## How telephony works in Dograh
 
 - A telephony configuration connects one provider account: Twilio, Vonage,
-  Plivo, Telnyx, Cloudonix, Exotel, Vobiz, WhatsApp calling, an Asterisk PBX,
-  or Dograh's own SIP. An organisation can have several.
+  Plivo, Telnyx, Cloudonix, Exotel, Vobiz, Dial, WhatsApp calling, an Asterisk
+  PBX, or Dograh's own SIP. An organisation can have several.
 - One configuration is the default for outbound calls. A call triggered
   through the API fails with "Telephony provider not configured" when no
   default is set.

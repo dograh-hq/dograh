@@ -1,14 +1,16 @@
 """Lint rules with fix-it messages for authored workflows.
 
 These catch what the graph validator accepts but a live call gets wrong: a
-template the renderer does not understand is spoken aloud as written. Errors
-block a preview; warnings are returned beside it. ``render_spoken`` shows every
-greeting and transition speech as a caller would hear it.
+template the renderer cannot render is spoken aloud as written. Errors block a
+preview; warnings are returned beside it. ``render_spoken`` shows every greeting
+and transition speech as a caller would hear it.
 """
 
 import re
 from typing import Any
 
+from api.services.workflow.workflow_graph import extract_template_variables
+from api.utils.jinja_engine import uses_jinja, validate_jinja_syntax
 from api.utils.template_renderer import (
     TEMPLATE_VAR_PATTERN,
     is_builtin_variable,
@@ -17,12 +19,19 @@ from api.utils.template_renderer import (
 
 _PLACEHOLDER = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 _FULL = re.compile(rf"^{TEMPLATE_VAR_PATTERN}$")
-_BLOCK = re.compile(r"\{%.*?%\}", re.DOTALL)
-_CALL = re.compile(
-    r"^(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<quote>['\"]?)(?P<value>.*?)(?P=quote)\s*\)$",
-    re.DOTALL,
-)
 _QUOTED = re.compile(r"^(['\"])(?P<value>.*)\1$", re.DOTALL)
+# A filter that changes a value's case or spacing and supplies no fallback.
+_NO_FALLBACK_FILTER = re.compile(r"^(upper|lower|title|trim)\s*\(\s*\)$")
+# On its own after `|`, without parentheses, a filter's name is fallback text.
+_FILTER_NAMES = {"default", "d", "fallback", "upper", "lower", "title", "trim"}
+
+_SUPPORTED = (
+    "Supported: `{{variable}}`; a fallback as `{{variable | fallback text}}` or "
+    "`{{variable | default('fallback text')}}`; `{% if %}`, `{% elif %}`, "
+    "`{% else %}` and `{% endif %}` with comparisons and `and`, `or`, `not`; "
+    "and the filters `default`, `fallback`, `upper`, `lower`, `title` and "
+    "`trim`. Loops, assignments, arithmetic and function calls are not."
+)
 
 # Text in these fields is spoken exactly as rendered, with no model in between.
 _SPOKEN_NODE_FIELDS = ("greeting",)
@@ -59,57 +68,52 @@ def _check_template(text: str) -> tuple[list[str], list[str]]:
     """Errors and warnings for one string's template syntax."""
     errors: list[str] = []
     warnings: list[str] = []
-    for block in _BLOCK.findall(text):
-        errors.append(
-            f"`{block}` is a Jinja block, which is not supported and would be "
-            "read out as written. Describe the condition in the prompt instead, "
-            "or use a fallback such as `{{first_name | there}}`."
-        )
+    jinja = uses_jinja(text)
+    if jinja:
+        valid, reason = validate_jinja_syntax(text)
+        if not valid:
+            # The renderer falls back to plain placeholders for text it cannot
+            # compile, so everything else in it reaches the caller untouched.
+            detail = (reason or "invalid template").rstrip(".")
+            errors.append(
+                f"This is not a template Dograh can render ({detail}), so it "
+                f"would be read out as written. {_SUPPORTED}"
+            )
+            return errors, warnings
     for placeholder in _PLACEHOLDER.findall(text):
         match = _FULL.match(placeholder)
-        if match is None:
-            errors.append(
-                f"`{placeholder}` is not a supported placeholder and would be "
-                "read out as written. Use `{{variable}}` or, with a fallback, "
-                "`{{variable | fallback text}}`. Expressions are not supported."
-            )
+        if match is None or not match.group(2):
             continue
         variable = match.group(1).strip()
-        fallback = match.group(2).strip() if match.group(2) else None
-        if fallback is None or (fallback == "fallback" and match.group(3)):
+        fallback = match.group(2).strip()
+        if fallback == "fallback" and match.group(3):
             continue
-        if call := _CALL.match(fallback):
-            value = call.group("value").strip()
-            fixed = f"{{{{{variable} | {value}}}}}" if value else f"{{{{{variable}}}}}"
-            errors.append(
-                f"`{placeholder}` uses Jinja filter syntax. The text after `|` "
-                f"is used exactly as written when the value is missing, so this "
-                f"would say “{fallback}”. Write `{fixed}`."
-            )
-        elif quoted := _QUOTED.match(fallback):
+        if quoted := _QUOTED.match(fallback):
             warnings.append(
                 f"`{placeholder}` has quotes around its fallback, and the quotes "
                 f"become part of the text. Write "
                 f"`{{{{{variable} | {quoted.group('value')}}}}}`."
             )
-        elif fallback in {"default", "fallback"}:
+        elif not jinja and fallback in _FILTER_NAMES:
             warnings.append(
                 f"`{placeholder}` would say the word “{fallback}” when the value "
-                f"is missing. Put the fallback text itself after `|`."
+                f"is missing. Put the fallback text itself after `|`, or add "
+                f"parentheses to use it as a filter: "
+                f"`{{{{{variable} | {fallback}()}}}}`."
             )
-    if text.count("{{") > len(_PLACEHOLDER.findall(text)):
-        errors.append(
-            "A `{{` is never closed with `}}`, so it would be read out as written."
-        )
     return errors, warnings
 
 
 def _variables(text: str) -> list[tuple[str, bool]]:
-    """(variable, has a fallback) for each well-formed placeholder."""
+    """(variable, has a fallback) for each `{{variable}}` placeholder."""
     found = []
     for placeholder in _PLACEHOLDER.findall(text):
         if match := _FULL.match(placeholder):
-            found.append((match.group(1).strip(), match.group(2) is not None))
+            filter_text = (match.group(2) or "").strip()
+            has_fallback = bool(filter_text) and not _NO_FALLBACK_FILTER.match(
+                filter_text
+            )
+            found.append((match.group(1).strip(), has_fallback))
     return found
 
 
@@ -147,7 +151,8 @@ def lint_workflow(payload: dict) -> tuple[list[dict], list[dict]]:
             warnings.extend(
                 _issue(kind, item_id, name, field, m) for m in found_warnings
             )
-            if field in spoken:
+            # Inside `{% if %}` a value may already be guarded by the condition.
+            if field in spoken and not found_errors and "{%" not in text:
                 for variable, has_fallback in _variables(text):
                     if has_fallback or is_builtin_variable(variable):
                         continue
@@ -215,7 +220,11 @@ def _unreachable(payload: dict) -> list[dict]:
 def _sample_context(text: str) -> dict:
     """A value for every variable, so the rendered text shows where each lands."""
     context: dict = {}
-    for variable, _ in _variables(text):
+    # Placeholders give the full path; the parser adds names that appear only
+    # in a condition, such as `{% if first_name %}`.
+    paths = [variable for variable, _ in _variables(text)]
+    paths += sorted(extract_template_variables(text) - set(paths))
+    for variable in paths:
         if is_builtin_variable(variable):
             continue
         parts = variable.split(".")
@@ -225,7 +234,7 @@ def _sample_context(text: str) -> dict:
             if not isinstance(target, dict):
                 break
         else:
-            target[parts[-1]] = f"[{parts[-1]}]"
+            target.setdefault(parts[-1], f"[{parts[-1]}]")
     return context
 
 
@@ -240,10 +249,16 @@ def render_spoken(payload: dict) -> list[dict]:
     def add(where: str, text: str):
         if not text or not text.strip():
             return
-        entry = {"where": where, "with_sample_values": text}
-        if "{{" in text:
-            entry["with_sample_values"] = render_template(text, _sample_context(text))
-            entry["with_values_missing"] = render_template(text, {})
+        if "{{" not in text and "{%" not in text:
+            rendered.append({"where": where, "with_sample_values": text})
+            return
+        entry = {"where": where}
+        sample = render_template(text, _sample_context(text))
+        # A stand-in cannot satisfy a condition that compares a value, such as
+        # `{% if visits > 3 %}`, so an empty rendering there says nothing.
+        if sample or "{%" not in text:
+            entry["with_sample_values"] = sample
+        entry["with_values_missing"] = render_template(text, {})
         rendered.append(entry)
 
     for _, data, name in _nodes(payload):

@@ -103,10 +103,18 @@ editing and do not ask the user to review or save.
 Prompts, greetings and transition speech can contain `{{variable}}`.
 
 - A value that may be missing needs a fallback: `{{first_name | there}}`. The
-  text after `|` is used exactly as written when the value is empty.
-- This is not Jinja. `{{first_name | default('there')}}`, quotes around the
-  fallback, `{% if %}` blocks and expressions such as `{{a or b}}` are not
-  supported and would be spoken aloud as written.
+  text after `|` is used exactly as written when the value is empty, so quotes
+  around it would be spoken. `{{first_name | default('there')}}` does the same.
+- Text can depend on a value:
+  `{% if first_name %}Hi {{first_name}}{% else %}Hi there{% endif %}`.
+  Conditions can compare (`==`, `!=`, `<`, `<=`, `>`, `>=`) and combine with
+  `and`, `or` and `not`; `{% elif %}` and `{% else %}` work.
+- The filters are `default`, `fallback`, `upper`, `lower`, `title` and `trim`.
+  On a placeholder that stands alone a filter needs parentheses:
+  `{{first_name | upper()}}`. Without them the word is the fallback text.
+- Loops, assignments, arithmetic and function calls are not supported. Text
+  the renderer cannot render is spoken aloud as written, and validation
+  rejects it.
 - Nested values use dots: `{{initial_context.order_id}}`,
   `{{gathered_context.city}}`.
 - A greeting is spoken exactly as rendered. Check the rendered text that

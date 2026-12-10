@@ -214,9 +214,10 @@ code is kept to resume old checkpoints.
 
 `write_workflow`, `patch_workflow` and `preview_workflow` validate through
 `preview_workflow_code`, which adds lint rules from `services/workflow/lint.py`
-(template syntax the renderer would speak aloud, as errors with the corrected
-form) and returns `warnings` and `rendered`: each greeting and transition speech
-with sample values and with every variable missing. Three failed validations in
+(a template the renderer cannot render, which a call would speak aloud as
+written, is an error that names the supported forms) and returns `warnings` and
+`rendered`: each greeting and transition speech with sample values and with
+every variable missing. Three failed validations in
 a row end the turn and keep the working copy.
 
 The status line under a reply ("Applied 2 edits. Validated. Not tested on a

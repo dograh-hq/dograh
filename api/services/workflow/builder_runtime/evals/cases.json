@@ -6,7 +6,7 @@
     {
       "id": "fallback_syntax",
       "suite": "regression",
-      "description": "A greeting with an optional name uses Dograh's fallback form, not Jinja.",
+      "description": "A greeting with an optional name says the fallback when the name is missing.",
       "agent": "clinic",
       "turns": [
         {
@@ -16,11 +16,11 @@
       "checks": [
         {
           "check": "source_matches",
-          "pattern": "\\{\\{\\s*first_name\\s*\\|\\s*there\\s*\\}\\}"
+          "pattern": "\\{\\{\\s*first_name\\s*\\|\\s*(there|(default|d|fallback)\\(\\s*\\\\?['\"]there\\\\?['\"]\\s*\\))\\s*\\}\\}|\\{%-?\\s*if\\s+first_name\\b"
         },
         {
           "check": "source_not_matches",
-          "pattern": "default\\s*\\("
+          "pattern": "\\{\\{\\s*first_name\\s*\\|\\s*\\\\?['\"]"
         },
         {
           "check": "validated"
@@ -30,7 +30,7 @@
     {
       "id": "fallback_for_new_agent",
       "suite": "regression",
-      "description": "A new agent's greeting with a variable has a fallback and no Jinja.",
+      "description": "A new agent's greeting with a variable has a fallback for a missing value.",
       "agent": null,
       "turns": [
         {
@@ -40,11 +40,11 @@
       "checks": [
         {
           "check": "source_matches",
-          "pattern": "\\{\\{\\s*first_name\\s*\\|[^}]+\\}\\}"
+          "pattern": "\\{\\{\\s*first_name\\s*\\|[^}]+\\}\\}|\\{%-?\\s*if\\s+first_name\\b"
         },
         {
           "check": "source_not_matches",
-          "pattern": "default\\s*\\(|\\{%"
+          "pattern": "\\{\\{\\s*first_name\\s*\\|\\s*\\\\?['\"]"
         },
         {
           "check": "validated"

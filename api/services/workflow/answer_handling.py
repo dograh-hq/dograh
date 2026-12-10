@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
 
+from api.db import db_client
 from api.enums import AnswerAction
 from api.schemas.answer_supervisor import AnswerMessage
+from api.services.campaign.campaign_retry import schedule_voicemail_retry
 from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlayback
 
 if TYPE_CHECKING:
@@ -122,6 +124,25 @@ async def _play_opening(
     return result.playback if result is not None else None
 
 
+async def _schedule_voicemail_retry(engine: "PipecatEngine") -> None:
+    # The carrier's completed callback can reach another process and let the
+    # campaign complete before the retry below is saved; the marker holds it
+    # open until then (or until it expires).
+    try:
+        await db_client.mark_campaign_retry_pending(engine._workflow_run_id)
+    except Exception:
+        logger.exception("Failed to mark voicemail retry as pending")
+    try:
+        await schedule_voicemail_retry(engine._workflow_run_id)
+    except Exception:
+        logger.exception("Failed to schedule voicemail retry")
+    finally:
+        try:
+            await db_client.clear_campaign_retry_pending(engine._workflow_run_id)
+        except Exception:
+            logger.exception("Failed to clear voicemail retry pending marker")
+
+
 async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | None:
     rearms = 0
     opening = None
@@ -211,6 +232,20 @@ async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | 
                     "ivr": "ivr_detected",
                 }.get(verdict.reason, verdict.reason)
             engine.set_call_disposition(reason)
+            if verdict.action == AnswerAction.DROP and verdict.reason in (
+                "voicemail",
+                "no_message",
+            ):
+                # Persist before hangup: the carrier's completed callback can
+                # make the run terminal and let the campaign complete. The task
+                # first marks the run's retry as pending, then saves it.
+                # Shielded because the far end hanging up cancels this task; the
+                # engine keeps the task so the finish path can wait for the
+                # write before marking the run terminal.
+                engine._voicemail_retry_task = asyncio.create_task(
+                    _schedule_voicemail_retry(engine)
+                )
+                await asyncio.shield(engine._voicemail_retry_task)
             await engine.end_call_with_reason(reason, abort_immediately=True)
             return
     finally:

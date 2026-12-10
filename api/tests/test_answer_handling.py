@@ -22,8 +22,26 @@ from api.services.pipecat.processors.answer_supervisor import (
     AnswerVerdict,
 )
 from api.services.pipecat.speech_playback import PlaybackOutcome
+from api.services.workflow import answer_handling
 from api.services.workflow.answer_handling import _speak_screening, handle_answer
 from api.services.workflow.pipecat_engine import NodeOpeningResult, PipecatEngine
+
+
+@pytest.fixture(autouse=True)
+def voicemail_retry(monkeypatch):
+    retry = AsyncMock()
+    monkeypatch.setattr(answer_handling, "schedule_voicemail_retry", retry)
+    return retry
+
+
+@pytest.fixture(autouse=True)
+def retry_marker(monkeypatch):
+    marker = SimpleNamespace(
+        mark_campaign_retry_pending=AsyncMock(),
+        clear_campaign_retry_pending=AsyncMock(),
+    )
+    monkeypatch.setattr(answer_handling, "db_client", marker)
+    return marker
 
 
 def make_call(verdicts, **settings):
@@ -240,6 +258,232 @@ async def test_voicemail_drop_verdict_ignores_message_and_records_drop(message):
             "screening_rearms": 0,
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason,subtype,disposition",
+    [
+        ("voicemail", MachineSubtype.VOICEMAIL, "voicemail_detected"),
+        ("no_message", MachineSubtype.NO_MESSAGE, "voicemail_no_message"),
+    ],
+)
+async def test_dropped_voicemail_schedules_retry_before_hangup(
+    voicemail_retry, reason, subtype, disposition
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, reason, subtype)]
+    )
+    voicemail_retry.side_effect = lambda *_: (
+        engine.end_call_with_reason.assert_not_awaited()
+    )
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    voicemail_retry.assert_awaited_once_with(1)
+    assert engine.end_call_with_reason.call_args.args[0] == disposition
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        AnswerVerdict(
+            AnswerAction.LEAVE_MESSAGE, "voicemail", MachineSubtype.VOICEMAIL
+        ),
+        AnswerVerdict(AnswerAction.DROP, "ivr", MachineSubtype.IVR),
+    ],
+)
+async def test_left_message_or_ivr_is_not_retried_as_voicemail(
+    voicemail_retry, retry_marker, verdict
+):
+    engine, supervisor, _ = make_call(
+        [verdict],
+        voicemail_action="leave_message",
+        voicemail_message=AnswerMessage(text="Please call us back."),
+    )
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    engine.end_call_with_reason.assert_awaited_once()
+    voicemail_retry.assert_not_awaited()
+    retry_marker.mark_campaign_retry_pending.assert_not_awaited()
+    retry_marker.clear_campaign_retry_pending.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_pending_marker_is_written_before_hangup_and_cleared_after_save(
+    voicemail_retry, retry_marker
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    order = []
+
+    def record(name):
+        async def step(*_, **__):
+            order.append(name)
+
+        return step
+
+    retry_marker.mark_campaign_retry_pending.side_effect = record("mark")
+    voicemail_retry.side_effect = record("save")
+    retry_marker.clear_campaign_retry_pending.side_effect = record("clear")
+    engine.end_call_with_reason.side_effect = record("hangup")
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    assert order == ["mark", "save", "clear", "hangup"]
+    retry_marker.mark_campaign_retry_pending.assert_awaited_once_with(1)
+    retry_marker.clear_campaign_retry_pending.assert_awaited_once_with(1)
+
+
+@pytest.mark.asyncio
+async def test_failed_marker_write_still_saves_retry_and_hangs_up(
+    voicemail_retry, retry_marker
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    retry_marker.mark_campaign_retry_pending.side_effect = RuntimeError("db down")
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    voicemail_retry.assert_awaited_once_with(1)
+    assert engine.end_call_with_reason.call_args.args[0] == "voicemail_detected"
+    retry_marker.clear_campaign_retry_pending.assert_awaited_once_with(1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("save_error", [None, RuntimeError("retry insert failed")])
+async def test_retry_pending_marker_is_cleared_whether_the_save_works_or_fails(
+    voicemail_retry, retry_marker, save_error
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    voicemail_retry.side_effect = save_error
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    retry_marker.clear_campaign_retry_pending.assert_awaited_once_with(1)
+    assert engine.end_call_with_reason.call_args.args[0] == "voicemail_detected"
+
+
+@pytest.mark.asyncio
+async def test_failed_marker_clear_does_not_stop_hangup(retry_marker):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    retry_marker.clear_campaign_retry_pending.side_effect = RuntimeError("db down")
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    retry_marker.clear_campaign_retry_pending.assert_awaited_once_with(1)
+    assert engine.end_call_with_reason.call_args.args[0] == "voicemail_detected"
+    await asyncio.wait_for(engine.finish_voicemail_retry(), 1)
+
+
+@pytest.mark.asyncio
+async def test_hangup_during_marker_write_still_saves_retry(
+    voicemail_retry, retry_marker
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    marking, hung_up, finish = (asyncio.Event() for _ in range(3))
+
+    async def slow_mark(_):
+        marking.set()
+        await finish.wait()
+
+    retry_marker.mark_campaign_retry_pending.side_effect = slow_mark
+    supervisor.wait_closed = AsyncMock(side_effect=hung_up.wait)
+    running = asyncio.create_task(handle_answer(engine, supervisor))
+    await asyncio.wait_for(marking.wait(), 1)
+    hung_up.set()
+    await asyncio.wait_for(running, 1)
+    finish.set()
+    await asyncio.wait_for(engine.finish_voicemail_retry(), 1)
+    voicemail_retry.assert_awaited_once_with(1)
+    retry_marker.clear_campaign_retry_pending.assert_awaited_once_with(1)
+    assert engine._gathered_context["call_disposition"] == "voicemail_detected"
+
+
+@pytest.mark.asyncio
+async def test_hangup_during_retry_write_keeps_retry_and_disposition(voicemail_retry):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    writing, hung_up, finish, saved = (asyncio.Event() for _ in range(4))
+
+    async def slow_write(_):
+        writing.set()
+        await finish.wait()
+        saved.set()
+
+    voicemail_retry.side_effect = slow_write
+    supervisor.wait_closed = AsyncMock(side_effect=hung_up.wait)
+    running = asyncio.create_task(handle_answer(engine, supervisor))
+    await asyncio.wait_for(writing.wait(), 1)
+    hung_up.set()
+    await asyncio.wait_for(running, 1)
+    finish.set()
+    await asyncio.wait_for(saved.wait(), 1)
+    assert engine._gathered_context["call_disposition"] == "voicemail_detected"
+
+
+@pytest.mark.asyncio
+async def test_failed_voicemail_retry_still_hangs_up(voicemail_retry):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    voicemail_retry.side_effect = RuntimeError("retry insert failed")
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    assert engine.end_call_with_reason.call_args.args[0] == "voicemail_detected"
+    await asyncio.wait_for(engine.finish_voicemail_retry(), 1)
+
+
+@pytest.mark.asyncio
+async def test_finish_waits_for_retry_still_saving_after_hangup(voicemail_retry):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    writing, hung_up, finish, saved = (asyncio.Event() for _ in range(4))
+
+    async def slow_write(_):
+        writing.set()
+        await finish.wait()
+        saved.set()
+
+    voicemail_retry.side_effect = slow_write
+    supervisor.wait_closed = AsyncMock(side_effect=hung_up.wait)
+    running = asyncio.create_task(handle_answer(engine, supervisor))
+    await asyncio.wait_for(writing.wait(), 1)
+    hung_up.set()
+    await asyncio.wait_for(running, 1)
+    finishing = asyncio.create_task(engine.finish_voicemail_retry())
+    done, _ = await asyncio.wait({finishing}, timeout=0.05)
+    assert not done
+    finish.set()
+    await asyncio.wait_for(finishing, 1)
+    assert saved.is_set()
+
+
+@pytest.mark.asyncio
+async def test_finish_does_not_wait_forever_for_a_stuck_retry(voicemail_retry):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    writing, hung_up = asyncio.Event(), asyncio.Event()
+
+    async def stuck_write(_):
+        writing.set()
+        await asyncio.Event().wait()
+
+    voicemail_retry.side_effect = stuck_write
+    supervisor.wait_closed = AsyncMock(side_effect=hung_up.wait)
+    running = asyncio.create_task(handle_answer(engine, supervisor))
+    await asyncio.wait_for(writing.wait(), 1)
+    hung_up.set()
+    await asyncio.wait_for(running, 1)
+    await asyncio.wait_for(engine.finish_voicemail_retry(timeout=0.05), 1)
+    assert not engine._voicemail_retry_task.done()
+    engine._voicemail_retry_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_finish_voicemail_retry_returns_when_no_retry_was_started():
+    engine, _, _ = make_call([])
+    await asyncio.wait_for(engine.finish_voicemail_retry(), 1)
 
 
 @pytest.mark.asyncio

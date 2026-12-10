@@ -151,15 +151,6 @@ async def _ensure_webhook(
         ),
         None,
     )
-    if stale:
-        try:
-            await client.delete_webhook(stale["id"])
-            logger.info(
-                f"[Dial] removed call-status webhook {stale['id']} for an old URL"
-            )
-        except DialAPIError as e:
-            logger.warning(f"[Dial] could not remove stale webhook {stale['id']}: {e}")
-
     if existing:
         webhook_id = existing["id"]
         secret = credentials.get("webhook_secret")
@@ -179,6 +170,12 @@ async def _ensure_webhook(
         raise _setup_error(
             "Dial did not return a signing secret for the call-status webhook."
         )
+    if stale:
+        try:
+            await client.delete_webhook(stale["id"])
+        except DialAPIError as exc:
+            if exc.status_code != 404:
+                raise
     return {**credentials, "webhook_id": webhook_id, "webhook_secret": secret}
 
 

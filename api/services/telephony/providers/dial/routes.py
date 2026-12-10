@@ -39,6 +39,7 @@ from api.services.telephony.status_processor import (
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
+from .client import DialAPIError, DialClient
 from .provider import PROVIDER_NAME, DialProvider
 from .signatures import SIGNATURE_HEADER, verify_dial_signature
 from .websocket import DialWebSocket
@@ -49,9 +50,9 @@ router = APIRouter()
 _HANDSHAKE_TIMEOUT_SECONDS = 10
 
 # An outbound call can be answered before the run that placed it has stored
-# the returned call id. Wait briefly for that write rather than drop the call.
-_OUTBOUND_RUN_LOOKUP_ATTEMPTS = 20
-_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS = 0.25
+# the returned call id. Allow both 15 s REST attempts plus time for the write.
+_OUTBOUND_RUN_LOOKUP_ATTEMPTS = 36
+_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS = 1
 
 _STATUS_EVENT_TYPES = frozenset({"call.ended", "call.status_changed"})
 
@@ -76,22 +77,11 @@ async def dial_media_socket(websocket: WebSocket, account_id: str, call_id: str)
     await websocket.accept()
 
     socket = DialWebSocket(websocket)
-    socket.start()
     try:
-        frame = await socket.receive_json_frame(_HANDSHAKE_TIMEOUT_SECONDS)
-        if (
-            not frame
-            or frame.get("type") != "call_connected"
-            or frame.get("call_id") != call_id
-        ):
-            logger.warning(f"[Dial] call {call_id}: no valid call_connected frame")
-            await socket.close(code=4400, reason="Expected call_connected")
-            return
-
         # Authenticate before anything else, against every configuration that
         # claims this Dial account. From here on a rejection can end the call
         # in-band instead of leaving Dial to retry a socket that will not work.
-        configs = await _configs_for_account(account_id)
+        configs = await _configs_for_account(account_id) if signature else []
         if not any(
             verify_dial_signature(
                 (c.credentials or {}).get("audio_signing_secret"), signature, call_id
@@ -100,6 +90,17 @@ async def dial_media_socket(websocket: WebSocket, account_id: str, call_id: str)
         ):
             logger.warning(f"[Dial] call {call_id}: unauthenticated media socket")
             await socket.close(code=4401, reason="Unauthorized")
+            return
+
+        socket.start()
+        frame = await socket.receive_json_frame(_HANDSHAKE_TIMEOUT_SECONDS)
+        if (
+            not frame
+            or frame.get("type") != "call_connected"
+            or frame.get("call_id") != call_id
+        ):
+            logger.warning(f"[Dial] call {call_id}: no valid call_connected frame")
+            await _hang_up(socket, 4400, "Expected call_connected")
             return
 
         if frame.get("reconnect"):
@@ -111,7 +112,9 @@ async def dial_media_socket(websocket: WebSocket, account_id: str, call_id: str)
 
         direction = frame.get("direction")
         if direction == "outbound":
-            await _serve_outbound(socket, account_id, call_id, signature)
+            await _serve_outbound(
+                socket, account_id, call_id, signature, frame.get("instruction")
+            )
         elif direction == "inbound":
             await _serve_inbound(socket, account_id, call_id, signature, frame)
         else:
@@ -131,18 +134,23 @@ async def dial_media_socket(websocket: WebSocket, account_id: str, call_id: str)
         await socket.stop()
 
 
-async def _find_run_for_call(call_id: str):
+async def _find_run_for_call(call_id: str, instruction: object):
     """The run that placed ``call_id``, waiting briefly for it to be stored.
 
     ``initiate_call`` stores the Dial call id only after ``POST /calls``
     returns, so a socket or a webhook can arrive for a call whose run does not
     know its id yet.
     """
-    for attempt in range(_OUTBOUND_RUN_LOOKUP_ATTEMPTS):
+    attempts = (
+        _OUTBOUND_RUN_LOOKUP_ATTEMPTS
+        if DialProvider.run_id_from_instruction(instruction)
+        else 1
+    )
+    for attempt in range(attempts):
         run = await db_client.get_workflow_run_by_call_id(call_id)
         if run:
             return run
-        if attempt + 1 < _OUTBOUND_RUN_LOOKUP_ATTEMPTS:
+        if attempt + 1 < attempts:
             await asyncio.sleep(_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS)
     return None
 
@@ -155,9 +163,13 @@ async def _provider_for_run(run) -> Optional[DialProvider]:
 
 
 async def _serve_outbound(
-    socket: DialWebSocket, account_id: str, call_id: str, signature: Optional[str]
+    socket: DialWebSocket,
+    account_id: str,
+    call_id: str,
+    signature: Optional[str],
+    instruction: object,
 ) -> None:
-    run = await _find_run_for_call(call_id)
+    run = await _find_run_for_call(call_id, instruction)
 
     if not run:
         # Not a call Dograh placed (e.g. one made from the Dial dashboard
@@ -338,15 +350,22 @@ async def _run_pipeline(
 
     # run_pipeline_telephony moves the run to 'running' and releases its
     # concurrency slot when the pipeline ends.
-    await run_pipeline_telephony(
-        socket,
-        provider_name=PROVIDER_NAME,
-        workflow_id=workflow_id,
-        workflow_run_id=workflow_run_id,
-        organization_id=organization_id,
-        call_id=call_id,
-        transport_kwargs={"call_id": call_id},
-    )
+    try:
+        await run_pipeline_telephony(
+            socket,
+            provider_name=PROVIDER_NAME,
+            workflow_id=workflow_id,
+            workflow_run_id=workflow_run_id,
+            organization_id=organization_id,
+            call_id=call_id,
+            transport_kwargs={"call_id": call_id},
+        )
+    except Exception as exc:
+        logger.exception(f"[Dial] pipeline failed for run {workflow_run_id}")
+        await mark_workflow_run_failed(
+            workflow_run_id, f"Dial pipeline failed: {exc}", only_if_unfinished=True
+        )
+        await _hang_up(socket, 1011, "Pipeline failed")
 
 
 async def _configs_for_account(account_id: str) -> List[Any]:
@@ -373,12 +392,17 @@ async def dial_events(account_id: str, request: Request):
 
     signature = request.headers.get(SIGNATURE_HEADER)
     configs = await _configs_for_account(account_id)
-    if not any(
-        verify_dial_signature(
-            (c.credentials or {}).get("webhook_secret"), signature, raw_body
-        )
-        for c in configs
-    ):
+    config = next(
+        (
+            c
+            for c in configs
+            if verify_dial_signature(
+                (c.credentials or {}).get("webhook_secret"), signature, raw_body
+            )
+        ),
+        None,
+    )
+    if config is None:
         logger.warning(f"[Dial] rejected unsigned or mis-signed event for {account_id}")
         raise HTTPException(status_code=404, detail="Not found")
 
@@ -397,21 +421,54 @@ async def dial_events(account_id: str, request: Request):
     if not call_id:
         return {"status": "ignored"}
 
-    if data.get("direction") == "outbound":
-        run = await _find_run_for_call(call_id)
-        if not run:
-            # A call that fails at once can report call.ended before the run
-            # that placed it has stored its id. Answering 2xx would drop the
-            # only signal that closes that run, so ask Dial to retry: it
-            # redelivers with backoff (https://docs.getdial.ai/documentation/platform/webhooks#retries).
-            logger.warning(
-                f"[Dial] call.ended for {call_id} arrived before its run; retrying"
+    run = await db_client.get_workflow_run_by_call_id(call_id)
+    if not run and data.get("direction") == "outbound":
+        # The signed event omits the instruction. The provider's call record
+        # carries our run marker even before the initiating worker stores the ID.
+        client = DialClient(config.credentials["api_key"])
+        try:
+            record = await client.get_call(call_id)
+        except DialAPIError as exc:
+            raise HTTPException(
+                status_code=503, detail="Call lookup unavailable"
+            ) from exc
+        run_id = DialProvider.run_id_from_instruction(record.get("instruction"))
+        if run_id is None:
+            return {"status": "ignored"}
+        # Configs can share a Dial account. Match against a configuration in
+        # the authenticated account before asking the carrier to redeliver.
+        recovery_pending = False
+        for candidate in configs:
+            pending = await db_client.get_workflow_run(
+                run_id, organization_id=candidate.organization_id
             )
-            raise HTTPException(status_code=503, detail="Workflow run not found yet")
-    else:
-        # Inbound runs are created before the pipeline starts, so a missing run
-        # means Dograh never accepted the call: nothing to close.
+            if (
+                pending
+                and not pending.is_completed
+                and (pending.initial_context or {}).get("telephony_configuration_id")
+                == candidate.id
+                and not (pending.gathered_context or {}).get("call_id")
+            ):
+                if not (pending.gathered_context or {}).get(
+                    "call_initiation_uncertain"
+                ):
+                    raise HTTPException(
+                        status_code=503, detail="Call initiation pending"
+                    )
+                if event_type == "call.ended":
+                    token = record["instruction"].rsplit(".", 1)[-1]
+                    if not token or token != pending.gathered_context.get(
+                        "call_recovery_token"
+                    ):
+                        break
+                    recovery_pending = not await db_client.bind_uncertain_dial_call(
+                        run_id, candidate.organization_id, candidate.id, token, call_id
+                    )
+                break
+        # The call ID may have been committed during the remote lookup.
         run = await db_client.get_workflow_run_by_call_id(call_id)
+        if recovery_pending and run is None:
+            raise HTTPException(status_code=503, detail="Call recovery pending")
     if not run or (run.initial_context or {}).get("provider") != PROVIDER_NAME:
         return {"status": "ignored"}
 

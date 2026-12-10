@@ -7,7 +7,7 @@ A frame serializer cannot answer it — ``deserialize`` has no way to write —
 and nothing reads the socket at all while the run is being resolved and the
 pipeline is starting, which can take longer than Dial's deadline.
 
-So one pump task owns ``receive()`` from the moment the socket is accepted:
+So one pump task owns ``receive()`` after the socket is authenticated:
 it echoes every ``ping_pong`` immediately and queues everything else for
 whoever reads next — the route's handshake, then pipecat's input transport.
 While nobody is reading, only the most recent frames are kept, so the
@@ -23,8 +23,10 @@ from fastapi import WebSocket
 from loguru import logger
 
 # ~1 s of 20 ms media frames. Older audio is dropped while nobody reads;
-# control frames (dtmf, mark, call_ended, ...) are always kept.
+# preserve control frames within the total queue budget.
 _MAX_BUFFERED_MEDIA_FRAMES = 50
+_MAX_BUFFERED_FRAMES = 128
+_MAX_FRAME_BYTES = 16 * 1024
 
 _DISCONNECT = {"type": "websocket.disconnect", "code": 1006}
 
@@ -54,9 +56,19 @@ class DialWebSocket:
                     return
 
                 text = message.get("text")
+                if (
+                    len(text.encode("utf-8"))
+                    if text
+                    else len(message.get("bytes") or b"")
+                ) > _MAX_FRAME_BYTES:
+                    await self._reject(1009, "Frame too large")
+                    return
                 if text and await self._answer_ping(text):
                     continue
 
+                if len(self._buffer) >= _MAX_BUFFERED_FRAMES:
+                    await self._reject(1013, "Frame queue full")
+                    return
                 self._enqueue(message)
         except asyncio.CancelledError:
             raise
@@ -65,6 +77,19 @@ class DialWebSocket:
             # to the reader as an ordinary disconnect.
             logger.debug(f"Dial socket pump stopped: {e}")
             self._enqueue(dict(_DISCONNECT))
+
+    async def _reject(self, code: int, reason: str) -> None:
+        self._buffer.clear()
+        self._media_count = 0
+        try:
+            await self.send_json_frame({"type": "end_call"})
+        except Exception as exc:
+            logger.debug(f"Could not send Dial end_call: {exc}")
+        try:
+            await self._websocket.close(code=code, reason=reason)
+        except Exception as exc:
+            logger.debug(f"Could not close rejected Dial socket: {exc}")
+        self._enqueue({"type": "websocket.disconnect", "code": code})
 
     async def _answer_ping(self, text: str) -> bool:
         if "ping_pong" not in text:

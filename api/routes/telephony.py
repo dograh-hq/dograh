@@ -33,6 +33,7 @@ from api.services.call_concurrency import (
 )
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony import ws_auth
+from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_all_telephony_providers,
@@ -49,7 +50,10 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEventType,
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import mark_workflow_run_failed
+from api.services.workflow_run_failure import (
+    mark_workflow_run_failed,
+    record_uncertain_outbound_call,
+)
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_helper import (
     generic_hangup_response,
@@ -279,6 +283,11 @@ async def initiate_call(
             from_number=from_number,
             **keywords,
         )
+    except CallInitiationUncertainError as e:
+        await record_uncertain_outbound_call(
+            workflow_run_id, provider.PROVIDER_NAME, telephony_configuration_id, e
+        )
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         await mark_workflow_run_failed(workflow_run_id, f"Failed to initiate call: {e}")
         await call_concurrency.release_workflow_run_slot(workflow_run_id)

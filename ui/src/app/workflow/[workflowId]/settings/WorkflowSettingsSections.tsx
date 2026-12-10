@@ -1421,6 +1421,11 @@ export type WorkflowSettingsSectionsProps = WorkflowSettingsState & {
     workflowUuid?: string | null;
     /** Section ids to leave out. */
     hide?: string[];
+    /**
+     * A form copies the saved values when it mounts. Changing a section's key
+     * mounts its form again, to take values that were saved elsewhere.
+     */
+    formKey?: (section: string) => number;
 };
 
 export function WorkflowSettingsSections({
@@ -1428,6 +1433,7 @@ export function WorkflowSettingsSections({
     workflowName,
     workflowUuid,
     hide = [],
+    formKey,
     workflowConfigurations,
     defaultCallDispositions,
     defaultAnswerClassifierPrompt,
@@ -1485,6 +1491,7 @@ export function WorkflowSettingsSections({
                         <>
                             {show("general") && (
                                 <GeneralSection
+                                    key={formKey?.("general")}
                                     workflowConfigurations={resolved}
                                     defaultCallDispositions={defaultCallDispositions}
                                     workflowName={workflowName}
@@ -1495,6 +1502,7 @@ export function WorkflowSettingsSections({
 
                             {show("models") && (
                                 <WorkflowModelConfiguration
+                                    key={formKey?.("models")}
                                     workflowConfigurations={resolved}
                                     workflowName={workflowName}
                                     onSave={saveWorkflowConfigurations}
@@ -1503,16 +1511,18 @@ export function WorkflowSettingsSections({
 
                             {show("variables") && (
                                 <TemplateVariablesSection
+                                    key={formKey?.("variables")}
                                     templateContextVariables={templateContextVariables}
                                     onSave={saveTemplateContextVariables}
                                 />
                             )}
 
-                            {show("dictionary") && <DictionarySection dictionary={dictionary} onSave={saveDictionary} />}
-                            {show("prompt-caching") && <PromptCachingSection workflowConfigurations={resolved} onSave={value => saveWorkflowConfigurations(value, workflowName)} />}
+                            {show("dictionary") && <DictionarySection key={formKey?.("dictionary")} dictionary={dictionary} onSave={saveDictionary} />}
+                            {show("prompt-caching") && <PromptCachingSection key={formKey?.("prompt-caching")} workflowConfigurations={resolved} onSave={value => saveWorkflowConfigurations(value, workflowName)} />}
 
                             {show("voicemail") && (
                                 <VoicemailSection
+                                    key={formKey?.("voicemail")}
                                     defaultAnswerClassifierPrompt={defaultAnswerClassifierPrompt}
                                     workflowConfigurations={resolved}
                                     workflowName={workflowName}

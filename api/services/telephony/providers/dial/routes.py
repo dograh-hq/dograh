@@ -437,6 +437,7 @@ async def dial_events(account_id: str, request: Request):
             return {"status": "ignored"}
         # Configs can share a Dial account. Match against a configuration in
         # the authenticated account before asking the carrier to redeliver.
+        recovery_pending = False
         for candidate in configs:
             pending = await db_client.get_workflow_run(
                 run_id, organization_id=candidate.organization_id
@@ -456,12 +457,18 @@ async def dial_events(account_id: str, request: Request):
                     )
                 if event_type == "call.ended":
                     token = record["instruction"].rsplit(".", 1)[-1]
-                    await db_client.bind_uncertain_dial_call(
+                    if not token or token != pending.gathered_context.get(
+                        "call_recovery_token"
+                    ):
+                        break
+                    recovery_pending = not await db_client.bind_uncertain_dial_call(
                         run_id, candidate.organization_id, candidate.id, token, call_id
                     )
                 break
         # The call ID may have been committed during the remote lookup.
         run = await db_client.get_workflow_run_by_call_id(call_id)
+        if recovery_pending and run is None:
+            raise HTTPException(status_code=503, detail="Call recovery pending")
     if not run or (run.initial_context or {}).get("provider") != PROVIDER_NAME:
         return {"status": "ignored"}
 

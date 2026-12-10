@@ -1108,3 +1108,64 @@ async def test_early_answer_waits_for_idempotent_replay(monkeypatch):
         )
         is run
     )
+
+
+@pytest.mark.parametrize(
+    ("matching_token", "concurrently_bound", "expected"),
+    [
+        (True, False, 503),
+        (True, True, 200),
+        (False, False, 200),
+    ],
+)
+def test_terminal_event_when_recovery_claim_fails(
+    matching_token, concurrently_bound, expected
+):
+    token = "a" * 32
+    pending = _run(
+        is_completed=False,
+        gathered_context={
+            "call_initiation_uncertain": True,
+            "call_recovery_token": token if matching_token else "b" * 32,
+        },
+    )
+    body, headers = _signed_event(
+        {
+            "type": "call.ended",
+            "data": {"callId": CALL_ID, "direction": "outbound", "status": "completed"},
+        }
+    )
+    with (
+        patch("api.services.telephony.providers.dial.routes.db_client") as db,
+        patch.object(
+            dial_package.DialClient,
+            "get_call",
+            AsyncMock(
+                return_value={
+                    "instruction": f"Conversation handled by a Dograh voice agent. Run 901.{token}"
+                }
+            ),
+        ),
+        patch(
+            "api.services.telephony.providers.dial.routes.get_telephony_provider_for_run",
+            AsyncMock(return_value=_provider()),
+        ),
+        patch(
+            "api.services.telephony.providers.dial.routes._process_status_update",
+            new_callable=AsyncMock,
+        ) as process,
+    ):
+        db.list_active_telephony_configurations_by_provider = AsyncMock(
+            return_value=[_config()]
+        )
+        db.get_workflow_run_by_call_id = AsyncMock(
+            side_effect=[None, _run() if concurrently_bound else None]
+        )
+        db.get_workflow_run = AsyncMock(return_value=pending)
+        db.bind_uncertain_dial_call = AsyncMock(return_value=False)
+        response = TestClient(_app()).post(
+            f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
+        )
+    assert response.status_code == expected
+    assert db.bind_uncertain_dial_call.await_count == int(matching_token)
+    assert process.await_count == int(concurrently_bound)

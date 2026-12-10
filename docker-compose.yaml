@@ -217,6 +217,9 @@ services:
       ENABLE_ARI_MANAGER: "${ENABLE_ARI_MANAGER:-true}"
       ENABLE_CAMPAIGN_ORCHESTRATOR: "${ENABLE_CAMPAIGN_ORCHESTRATOR:-true}"
 
+      # Seconds a silent end node waits before the call ends anyway.
+      END_NODE_SPEECH_START_TIMEOUT_SECONDS: "${END_NODE_SPEECH_START_TIMEOUT_SECONDS:-6}"
+
       # Scrape /api/v1/metrics on each worker's own port. See deploy/observability.
       ENABLE_PROMETHEUS_METRICS: "${ENABLE_PROMETHEUS_METRICS:-false}"
       DOGRAH_DEVOPS_SECRET: "${DOGRAH_DEVOPS_SECRET:-}"

@@ -364,9 +364,10 @@ class WorkflowClient(BaseDBClient):
         If no draft exists, a new one is created with the next version number.
 
         ``expected_workflow_configurations`` is the settings document the
-        caller built its change from. When the draft's settings are no longer
-        that document, the save is refused instead of overwriting whatever
-        was saved in between.
+        caller built its change from: the draft's, or the published version's
+        when there is no draft. When those settings are no longer that
+        document, the save is refused instead of overwriting whatever was
+        saved, published or discarded in between.
         """
         async with self.async_session() as session:
             organization_id = await self._lock_workflow_model_catalog(
@@ -395,25 +396,8 @@ class WorkflowClient(BaseDBClient):
                 )
             )
             draft = result.scalars().first()
-
-            if draft:
-                if (
-                    expected_workflow_configurations is not None
-                    and (draft.workflow_configurations or {})
-                    != expected_workflow_configurations
-                ):
-                    raise ValueError(
-                        "The agent's settings changed since they were read. "
-                        "Read them again and retry."
-                    )
-                # Update existing draft in place
-                if workflow_definition is not None:
-                    draft.workflow_json = workflow_definition
-                if workflow_configurations is not None:
-                    draft.workflow_configurations = workflow_configurations
-                if template_context_variables is not None:
-                    draft.template_context_variables = template_context_variables
-            else:
+            published = None
+            if draft is None:
                 # Get current published to use as base for unspecified fields
                 pub_result = await session.execute(
                     select(WorkflowDefinitionModel).where(
@@ -423,6 +407,29 @@ class WorkflowClient(BaseDBClient):
                 )
                 published = pub_result.scalars().first()
 
+            if expected_workflow_configurations is not None:
+                # The settings a reader is given: the draft's, else the
+                # published version's, else the workflow's own.
+                current = (
+                    draft or published or await session.get(WorkflowModel, workflow_id)
+                )
+                if (
+                    current.workflow_configurations or {}
+                ) != expected_workflow_configurations:
+                    raise ValueError(
+                        "The agent's settings changed since they were read. "
+                        "Read them again and retry."
+                    )
+
+            if draft:
+                # Update existing draft in place
+                if workflow_definition is not None:
+                    draft.workflow_json = workflow_definition
+                if workflow_configurations is not None:
+                    draft.workflow_configurations = workflow_configurations
+                if template_context_variables is not None:
+                    draft.template_context_variables = template_context_variables
+            else:
                 next_version = await self._next_version_number(session, workflow_id)
 
                 draft = WorkflowDefinitionModel(

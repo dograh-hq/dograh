@@ -397,6 +397,108 @@ async def test_a_change_is_refused_when_the_settings_were_saved_meanwhile(
     }
 
 
+async def test_a_change_is_refused_when_other_settings_were_published_meanwhile(
+    world, as_user, db_session, monkeypatch
+):
+    # The agent has no draft, so the change is built from the published
+    # version and would start a new draft.
+    assert await db_session.get_draft_version(world.workflow.id) is None
+    policy = service.apply_external_pbx_mapping_policy
+
+    async def teammate_publishes_first(document, **kwargs):
+        await db_session.save_workflow_draft(
+            workflow_id=world.workflow.id,
+            workflow_configurations={"max_user_idle_timeout": 40.0},
+        )
+        await db_session.publish_workflow_draft(world.workflow.id)
+        return await policy(document, **kwargs)
+
+    monkeypatch.setattr(
+        service, "apply_external_pbx_mapping_policy", teammate_publishes_first
+    )
+    with pytest.raises(HTTPException) as refused:
+        await service.apply_agent_settings_update(
+            organization_id=world.org.id,
+            workflow_id=world.workflow.id,
+            changes={"ambient_noise_configuration.volume": 0.5},
+        )
+    assert refused.value.status_code == 409
+    # No draft was laid over what the teammate published.
+    assert await db_session.get_draft_version(world.workflow.id) is None
+    workflow = await db_session.get_workflow(
+        world.workflow.id, organization_id=world.org.id
+    )
+    assert workflow.released_definition.workflow_configurations == {
+        "max_user_idle_timeout": 40.0
+    }
+
+
+async def test_an_approved_change_is_saved_on_top_of_an_unrelated_one(
+    world, as_user, db_session
+):
+    as_user(world.user)
+    changes = {"tts.connection": "ElevenLabs"}
+    shown = (
+        await update_agent_settings(
+            workflow_id=world.workflow.id, changes=changes, dry_run=True
+        )
+    )["changes"]
+    # While the preview is being read, a teammate changes settings it is not
+    # about. It still does exactly what it showed.
+    await update_agent_settings(
+        workflow_id=world.workflow.id,
+        changes={"max_call_duration": 450, "llm.model": "gpt-4.1-mini"},
+    )
+
+    saved = await update_agent_settings(
+        workflow_id=world.workflow.id, changes=changes, expected_changes=shown
+    )
+
+    assert saved["updated"] is True and saved["changes"] == shown
+    stored = await stored_configurations(db_session, world.workflow.id)
+    assert stored["max_call_duration"] == 450
+    override = stored["model_configuration_override"]
+    assert override["llm"]["settings"] == {"model": "gpt-4.1-mini"}
+    assert override["tts"]["provider_connection_uuid"] == world.eleven.uuid
+
+
+async def test_an_approved_change_is_refused_when_it_would_now_do_something_else(
+    world, as_user, db_session
+):
+    as_user(world.user)
+    changes = {"tts.connection": "ElevenLabs"}
+    shown = (
+        await update_agent_settings(
+            workflow_id=world.workflow.id, changes=changes, dry_run=True
+        )
+    )["changes"]
+    assert {"alloy"} == {c["from"] for c in shown if c["field"] == "tts.voice"}
+    # A teammate picks another voice. Switching provider would now replace
+    # that voice, which the preview never showed.
+    await update_agent_settings(
+        workflow_id=world.workflow.id, changes={"tts.voice": "nova"}
+    )
+    stored = await stored_configurations(db_session, world.workflow.id)
+
+    with pytest.raises(HTTPException) as refused:
+        await update_agent_settings(
+            workflow_id=world.workflow.id, changes=changes, expected_changes=shown
+        )
+
+    assert refused.value.status_code == 409
+    assert "Nothing was saved" in refused.value.detail
+    assert await stored_configurations(db_session, world.workflow.id) == stored
+    # Without a preview to hold it to, the same save goes through.
+    saved = await update_agent_settings(workflow_id=world.workflow.id, changes=changes)
+    assert saved["updated"] is True
+
+    # A change that is already in place needs no save and is not an error.
+    again = await update_agent_settings(
+        workflow_id=world.workflow.id, changes=changes, expected_changes=shown
+    )
+    assert again["updated"] is False
+
+
 async def test_switching_provider_resets_that_services_settings(
     world, as_user, db_session
 ):
@@ -819,6 +921,7 @@ async def test_tools_are_registered_and_callable_through_the_mcp_client(
                 "workflow_id",
                 "changes",
                 "dry_run",
+                "expected_changes",
             }
             assert update.input_schema["required"] == ["workflow_id", "changes"]
             assert tools["get_agent_settings"].annotations.read_only_hint is True
@@ -851,6 +954,23 @@ async def test_tools_are_registered_and_callable_through_the_mcp_client(
                 },
             )
             assert saved.data["updated"] is True
+
+            # A preview survives the trip to the client and back as the
+            # changes the save is held to, whatever the values are.
+            switch = {"tts.connection": "ElevenLabs", "tts.speed": 1.1}
+            shown = await client.call_tool(
+                "update_agent_settings",
+                {"workflow_id": world.workflow.id, "changes": switch, "dry_run": True},
+            )
+            held = await client.call_tool(
+                "update_agent_settings",
+                {
+                    "workflow_id": world.workflow.id,
+                    "changes": switch,
+                    "expected_changes": shown.data["changes"],
+                },
+            )
+            assert held.data["updated"] is True
 
             settings = await client.call_tool(
                 "get_agent_settings", {"workflow_id": world.workflow.id}

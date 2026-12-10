@@ -87,7 +87,10 @@ async def list_voices_and_models(
 
 @traced_tool
 async def update_agent_settings(
-    workflow_id: int, changes: dict[str, Any], dry_run: bool = False
+    workflow_id: int,
+    changes: dict[str, Any],
+    dry_run: bool = False,
+    expected_changes: list[dict[str, Any]] | None = None,
 ) -> dict:
     """Change an agent's voice, speech or model settings.
 
@@ -114,6 +117,9 @@ async def update_agent_settings(
             `<kind>.connection` takes a connection uuid or name from
             list_voices_and_models.
         dry_run: When true, validate and report the changes without saving.
+        expected_changes: The `changes` list a dry run returned. When given,
+            the save is refused if it would now change anything else, because
+            the settings were changed in between. Run the dry run again.
     """
     user = await authenticate_mcp_request()
     organization_id = require_organization(user)
@@ -127,4 +133,5 @@ async def update_agent_settings(
         organization_id=organization_id,
         workflow_id=workflow_id,
         changes=changes,
+        expected_changes=expected_changes,
     )

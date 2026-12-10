@@ -195,11 +195,62 @@ async def test_settings_change_shows_old_and_new_values_before_anything_is_saved
     assert card["details"] == [{"label": "Voice", "before": "luna", "after": "aria"}]
     assert card["warning"] == "Aria speaks English only."
     current = await conversation.decide("approve")
-    assert current["pending"][0]["arguments"]["dry_run"] is False
+    # The save is held to the changes the card showed.
+    assert current["pending"][0]["arguments"] == {
+        "workflow_id": 41,
+        "changes": {"tts.voice": "aria"},
+        "dry_run": False,
+        "expected_changes": [
+            {"field": "tts.voice", "label": "Voice", "from": "luna", "to": "aria"}
+        ],
+    }
     final = await conversation.relay({"updated": True, "changes": []})
     assert final["messages"][-1]["receipt"] == "Changed voice and model settings."
     assert final["changes"] == {"settings_changed": 1}
     assert final["proposal"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_settings_change_that_moved_while_its_card_was_open_is_shown_again():
+    def change(call_id):
+        return tool_call(
+            "update_agent_settings",
+            {
+                "changes": {"tts.connection": "ElevenLabs"},
+                "plain_language": "Switches the voice to ElevenLabs.",
+            },
+            call_id,
+        )
+
+    provider = {"field": "tts.connection", "label": "Provider", "from": "a", "to": "b"}
+    voice = {"field": "tts.voice", "label": "Voice", "from": "nova", "to": "rachel"}
+    conversation = Conversation(
+        [LOAD_VOICE, change("first"), change("second"), AIMessage(content="Done.")]
+    )
+    await conversation.step(message="Use ElevenLabs", current_workflow=SAVED)
+    await conversation.relay({"valid": True, "changes": [provider]})
+    current = await conversation.decide("approve")
+    assert current["pending"][0]["arguments"]["expected_changes"] == [provider]
+    # A teammate changed the voice meanwhile, so the save is refused.
+    current = await conversation.relay(
+        {
+            "error": "The agent's settings changed since this change was previewed.",
+            "error_kind": "fixable",
+            "error_code": "http_409",
+        }
+    )
+    # Nothing is reported as changed, and the model asks again: a new dry
+    # run, then a card with what the change does now.
+    assert current["changes"] == {}
+    assert current["pending"][0]["arguments"]["dry_run"] is True
+    current = await conversation.relay({"valid": True, "changes": [provider, voice]})
+    card = current["pending"][0]
+    assert card["kind"] == "approval"
+    assert [item["label"] for item in card["details"]] == ["Provider", "Voice"]
+    current = await conversation.decide("approve")
+    assert current["pending"][0]["arguments"]["expected_changes"] == [provider, voice]
+    final = await conversation.relay({"updated": True, "changes": [provider, voice]})
+    assert final["changes"] == {"settings_changed": 1}
 
 
 @pytest.mark.asyncio

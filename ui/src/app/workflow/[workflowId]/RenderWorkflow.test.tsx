@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
         rfInstance: { current: null },
         nodes: [], edges: [], workflowValidationErrors: [],
         workflowName: 'Agent', isDirty: false, templateContextVariables: {},
-        setNodes: vi.fn(), setEdges: vi.fn(), setIsDirty: vi.fn(), setIsAddNodePanelOpen: vi.fn(),
+        setNodes: vi.fn(), setEdges: vi.fn(), setIsDirty: vi.fn(), setIsAddNodePanelOpen: vi.fn(), loadSaved: vi.fn(),
     },
 }));
 vi.mock('@xyflow/react/dist/style.css', () => ({}));
@@ -99,12 +99,16 @@ beforeEach(() => {
 it('refreshes the canvas and draft version after saving a retained builder session', async () => {
     mocks.query = 'view=builder';
     const nodes = [{ id: 'updated', data: { name: 'Updated step' } }];
-    mocks.workflow.mockResolvedValue({ data: { workflow_definition: { nodes, edges: [] }, version_number: 22, version_status: 'draft' } });
+    const saved = { name: 'Agent', workflow_definition: { nodes, edges: [] }, workflow_configurations: { max_call_duration: 600 }, version_number: 22, version_status: 'draft' };
+    mocks.workflow.mockResolvedValue({ data: saved });
     render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" initialVersionNumber={21} initialVersionStatus="published" user={{ id: '1' }} />);
     expect(screen.getByRole('button', { name: 'View: builder' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Builder saved' }));
     await waitFor(() => expect(mocks.state.setNodes).toHaveBeenCalledWith(nodes));
     expect(mocks.state.setEdges).toHaveBeenCalledWith([]);
+    // Settings the assistant changed are taken too, so a later save in the
+    // editor does not send the old ones back.
+    expect(mocks.state.loadSaved).toHaveBeenCalledWith(saved);
     expect(mocks.state.setIsDirty).toHaveBeenCalledWith(false);
     expect(screen.getByTestId('version-label').textContent).toContain('v22');
     expect(mocks.replace).not.toHaveBeenCalled();

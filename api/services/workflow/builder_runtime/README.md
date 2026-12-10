@@ -146,7 +146,11 @@ off unless `BUILDER_CALL_TRANSCRIPTS_ENABLED=true`.
 
 An approval is bound to the exact arguments: on resume LangGraph replays the tool
 call with the checkpointed arguments. A settings change is first run as a dry run
-so the card can show old and new values.
+so the card can show old and new values, and the save is held to those changes:
+if the settings moved while the card was open and the change would now do
+anything else, it is refused and the model asks again with a new card. A saved
+settings change sends the same `saved` event as a saved draft, so the page
+showing the agent reloads what it holds.
 
 ## Context
 

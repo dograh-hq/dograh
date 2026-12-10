@@ -1,13 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-import { assistantPage } from './assistantContext';
+import { AGENT_SAVED_EVENT, assistantPage } from './assistantContext';
 import { AssistantLauncher } from './AssistantLauncher';
 
-const mocks = vi.hoisted(() => ({ pathname: '/tools', mounted: vi.fn() }));
+const mocks = vi.hoisted(() => ({ pathname: '/tools', mounted: vi.fn(), props: {} as { onSaved?: () => Promise<void> } }));
 vi.mock('next/navigation', () => ({ usePathname: () => mocks.pathname }));
 vi.mock('@/components/workflow-builder/WorkflowBuilder', () => ({
-    WorkflowBuilder: (props: Record<string, unknown>) => { mocks.mounted(); return <div data-testid="assistant">{JSON.stringify(props)}</div>; },
+    WorkflowBuilder: (props: Record<string, unknown>) => { mocks.mounted(); mocks.props = props; return <div data-testid="assistant">{JSON.stringify(props)}</div>; },
 }));
 
 beforeEach(() => { mocks.pathname = '/tools'; });
@@ -61,4 +61,17 @@ it('starts the panel afresh when the page moves to another agent', () => {
     expect(JSON.parse(second.textContent ?? '').workflowId).toBe(13);
     // A new element, not the old one updated in place.
     expect(second).not.toBe(first);
+});
+
+it('tells the page which agent the assistant saved a change to', async () => {
+    mocks.pathname = '/workflow/12/settings';
+    render(<AssistantLauncher />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Dograh' }));
+    const heard = vi.fn();
+    window.addEventListener(AGENT_SAVED_EVENT, heard);
+    try {
+        await mocks.props.onSaved?.();
+        expect(heard).toHaveBeenCalledOnce();
+        expect((heard.mock.calls[0][0] as CustomEvent<number>).detail).toBe(12);
+    } finally { window.removeEventListener(AGENT_SAVED_EVENT, heard); }
 });

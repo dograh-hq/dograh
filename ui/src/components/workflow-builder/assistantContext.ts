@@ -40,6 +40,13 @@ const SECTIONS: Array<[RegExp, AssistantSection]> = [
     [/^\/overview(\/|$)/, 'home'],
 ];
 
+/**
+ * Sent on `window` when the assistant beside a page saved a change to an
+ * agent; `detail` is the agent's id. A page that keeps that agent's saved
+ * values in memory listens for it and loads them again.
+ */
+export const AGENT_SAVED_EVENT = 'dograh:agent-saved';
+
 /** The section the user is in, and the agent the page is about, if any. */
 export type AssistantPage = { kind: AssistantSection; workflow_id?: number };
 

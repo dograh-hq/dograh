@@ -889,17 +889,35 @@ async def preview_agent_settings_update(
 
 
 async def apply_agent_settings_update(
-    *, organization_id: int, workflow_id: int, changes: dict
+    *,
+    organization_id: int,
+    workflow_id: int,
+    changes: dict,
+    expected_changes: list[dict] | None = None,
 ) -> dict:
     """Validate a settings change and save it to the agent's draft.
 
     Same validation and errors as ``preview_agent_settings_update``. The save
     is the one the settings form uses: the configuration document is replaced
     on the agent's draft, leaving the published version untouched.
+
+    ``expected_changes`` is the ``changes`` list of the preview someone
+    approved. The save is refused with a 409 when it would now change anything
+    else, so nobody approves one change and gets another.
     """
     plan = await _plan_update(organization_id, workflow_id, changes)
     if not plan.changes:
         return {"updated": False, "changes": [], "warnings": plan.warnings}
+    if expected_changes is not None and plan.changes != expected_changes:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The agent's settings changed since this change was previewed, "
+                "so it would no longer do what the preview showed. Nothing was "
+                "saved. Call update_agent_settings again for the changes as "
+                "they are now."
+            ),
+        )
 
     try:
         document = await apply_external_pbx_mapping_policy(

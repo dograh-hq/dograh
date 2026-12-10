@@ -415,10 +415,18 @@ async def _builder_turn(
                         for item in pending
                     ]
                 )
-                results = {
-                    item["id"]: output
-                    for item, output in zip(pending, outputs, strict=True)
-                }
+                results = {}
+                for item, output in zip(pending, outputs, strict=True):
+                    results[item["id"]] = output
+                    if item["tool_name"] == "update_agent_settings" and output.get(
+                        "updated"
+                    ):
+                        # A page showing this agent holds its settings and
+                        # would save the old ones back unless it reloads.
+                        yield {
+                            "type": "saved",
+                            "workflow_id": item["arguments"]["workflow_id"],
+                        }
                 body = {
                     "request_id": str(uuid5(request.request_id, state["checkpoint"])),
                     "checkpoint": state["checkpoint"],

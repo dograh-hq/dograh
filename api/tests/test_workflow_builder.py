@@ -275,6 +275,56 @@ async def test_turn_relays_reads_concurrently_and_keeps_results_matched():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments, output, told",
+    [
+        ({"dry_run": False}, {"updated": True}, True),
+        # A preview, a save that changed nothing and a refused save leave the
+        # agent as the page already has it.
+        ({"dry_run": True}, {"valid": True, "changes": []}, False),
+        ({"dry_run": False}, {"updated": False}, False),
+        ({"dry_run": False}, {"error": "refused", "error_kind": "fixable"}, False),
+    ],
+)
+async def test_a_saved_settings_change_tells_the_page_to_reload(
+    arguments, output, told
+):
+    user = SimpleNamespace(id=3, selected_organization_id=27)
+    session_id = uuid4()
+    pending = [
+        {
+            "id": "settings",
+            "kind": "mcp",
+            "tool_name": "update_agent_settings",
+            "arguments": {"workflow_id": 41, "changes": {"a": 1}, **arguments},
+        }
+    ]
+    with (
+        patch(
+            "api.services.workflow.builder.local_step",
+            AsyncMock(
+                side_effect=[
+                    {"id": str(session_id), "checkpoint": "write", "pending": pending},
+                    {"id": str(session_id), "checkpoint": "done", "pending": []},
+                ]
+            ),
+        ),
+        patch(
+            "api.services.workflow.builder.call_builder_tool",
+            AsyncMock(return_value=output),
+        ),
+    ):
+        events = [
+            event
+            async for event in builder_turn(
+                user, session_id, BuilderTurnRequest(request_id=uuid4())
+            )
+        ]
+    assert events[-1]["type"] == "done", events
+    assert ({"type": "saved", "workflow_id": 41} in events) is told
+
+
+@pytest.mark.asyncio
 async def test_browser_cannot_supply_mcp_results_or_call_write_tools():
     client = AsyncMock()
     for name in ("create_workflow", "save_workflow", "delete_workflow"):

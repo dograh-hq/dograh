@@ -1129,6 +1129,10 @@ def update_agent_settings(
                 "workflow_id": workflow_id,
                 "changes": changes,
                 "dry_run": False,
+                # The user approved these changes and no others. If the
+                # settings moved while the card was open, the save is refused
+                # and the model asks again with a new card.
+                "expected_changes": preview.get("changes", []),
             },
         }
     )

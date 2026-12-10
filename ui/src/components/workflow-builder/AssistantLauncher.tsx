@@ -7,7 +7,7 @@ import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { assistantPage } from '@/components/workflow-builder/assistantContext';
+import { AGENT_SAVED_EVENT, assistantPage } from '@/components/workflow-builder/assistantContext';
 import { WorkflowBuilder } from '@/components/workflow-builder/WorkflowBuilder';
 import { PostHogEvent } from '@/constants/posthog-events';
 
@@ -35,7 +35,8 @@ export function AssistantLauncher() {
                 <SheetTitle className="sr-only">Dograh assistant</SheetTitle>
                 <SheetDescription className="sr-only">Ask about your agents, calls and setup, or describe what you need.</SheetDescription>
                 {/* Keyed by agent, so an earlier conversation being read is not carried to the next agent's page. */}
-                {open && <WorkflowBuilder key={page.workflow_id ?? 'account'} surface="assistant" workflowId={page.workflow_id ?? undefined} />}
+                {open && <WorkflowBuilder key={page.workflow_id ?? 'account'} surface="assistant" workflowId={page.workflow_id ?? undefined}
+                    onSaved={async () => { window.dispatchEvent(new CustomEvent(AGENT_SAVED_EVENT, { detail: page.workflow_id })); }} />}
             </SheetContent>
         </Sheet>
     </>;

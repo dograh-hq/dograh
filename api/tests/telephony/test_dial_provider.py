@@ -565,7 +565,11 @@ def test_socket_with_a_bad_signature_is_closed_without_touching_runs():
     pipeline.assert_not_awaited()
 
 
-def test_reconnect_is_hung_up():
+@pytest.mark.parametrize(
+    ("frame", "close_code"),
+    [(_connected(reconnect=True), 4409), ({"type": "unexpected"}, 4400)],
+)
+def test_authenticated_invalid_connection_is_hung_up(frame, close_code):
     with patch("api.services.telephony.providers.dial.routes.db_client") as db:
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
@@ -574,11 +578,11 @@ def test_reconnect_is_hung_up():
             f"/api/v1/telephony/dial/ws/{ACCOUNT_ID}/{CALL_ID}",
             headers=_signed_headers(),
         ) as ws:
-            ws.send_json(_connected(reconnect=True))
+            ws.send_json(frame)
             assert ws.receive_json() == {"type": "end_call"}
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_text()
-    assert exc.value.code == 4409
+    assert exc.value.code == close_code
 
 
 def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
@@ -802,6 +806,21 @@ async def test_save_replaces_a_stored_webhook_that_points_at_an_old_url():
     assert saved["webhook_secret"] == "secret-for-wh_2"
     assert ("delete_webhook", "wh_1") in fake.calls
     assert not [c for c in fake.calls if c[0] == "create_webhook"]
+
+
+async def test_save_succeeds_when_stale_webhook_was_already_deleted():
+    fake = _FakeDialClient(
+        webhooks=[{"id": "wh_1", "targetUrl": "https://old.example/events"}]
+    )
+    fake.delete_webhook = AsyncMock(
+        side_effect=DialAPIError("not found", status_code=404)
+    )
+    client_patch, endpoints_patch = _patch_setup(fake)
+    with client_patch, endpoints_patch:
+        saved = await dial_package._ensure_dial_setup(_credentials())
+    fake.delete_webhook.assert_awaited_once_with("wh_1")
+    assert saved["webhook_id"] == "wh_new"
+    assert saved["webhook_secret"]
 
 
 def test_config_loader_does_not_read_numbers_from_credentials():

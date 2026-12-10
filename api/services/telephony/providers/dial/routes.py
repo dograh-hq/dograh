@@ -100,7 +100,7 @@ async def dial_media_socket(websocket: WebSocket, account_id: str, call_id: str)
             or frame.get("call_id") != call_id
         ):
             logger.warning(f"[Dial] call {call_id}: no valid call_connected frame")
-            await socket.close(code=4400, reason="Expected call_connected")
+            await _hang_up(socket, 4400, "Expected call_connected")
             return
 
         if frame.get("reconnect"):

@@ -171,7 +171,11 @@ async def _ensure_webhook(
             "Dial did not return a signing secret for the call-status webhook."
         )
     if stale:
-        await client.delete_webhook(stale["id"])
+        try:
+            await client.delete_webhook(stale["id"])
+        except DialAPIError as exc:
+            if exc.status_code != 404:
+                raise
     return {**credentials, "webhook_id": webhook_id, "webhook_secret": secret}
 
 

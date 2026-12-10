@@ -63,6 +63,7 @@ def test_cache_report_and_tuner_use_consistent_gross_input(llm, percentage, tota
         workflow_id=2,
         definition_id=None,
         created_at=None,
+        call_type="outbound",
         initial_context={},
         gathered_context={},
         public_access_token=None,

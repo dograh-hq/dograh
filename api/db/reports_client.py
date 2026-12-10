@@ -1,10 +1,11 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import String, and_, func, select
+from sqlalchemy import String, and_, case, func, select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import WorkflowModel, WorkflowRunModel
+from api.enums import CallType
 
 
 class ReportsClient(BaseDBClient):
@@ -56,6 +57,16 @@ class ReportsClient(BaseDBClient):
                             ),
                             "'",
                             "",
+                        ),
+                        # Inbound runs have no phone_number: the caller is the
+                        # customer. NULL for outbound runs.
+                        case(
+                            (
+                                WorkflowRunModel.call_type == CallType.INBOUND.value,
+                                WorkflowRunModel.initial_context[
+                                    "caller_number"
+                                ].as_string(),
+                            )
                         ),
                         func.replace(
                             func.replace(

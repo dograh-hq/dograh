@@ -241,7 +241,7 @@ class WorkflowRunClient(BaseDBClient):
                     .joinedload(WorkflowModel.user)
                     .joinedload(UserModel.selected_organization),
                 )
-                .order_by(order_clause)
+                .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -420,7 +420,9 @@ class WorkflowRunClient(BaseDBClient):
             # Get paginated results with filters and sorting
             order_clause = get_workflow_run_order_clause(sort_by, sort_order)
             result = await session.execute(
-                base_query.order_by(order_clause).limit(limit).offset(offset)
+                base_query.order_by(order_clause, WorkflowRunModel.id.desc())
+                .limit(limit)
+                .offset(offset)
             )
             runs = [
                 WorkflowRunResponseSchema.model_validate(

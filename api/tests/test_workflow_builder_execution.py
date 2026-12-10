@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 
+from api.enums import PostHogEvent
 from api.schemas.workflow_builder import BuilderSession, BuilderTurnRequest
 from api.services.workflow import builder
 from api.services.workflow.builder_runtime import execution
@@ -79,6 +80,12 @@ async def test_disconnect_does_not_cancel_worker_or_prevent_existing_draft_save(
     request = BuilderTurnRequest(
         request_id=uuid4(), message="Change greeting", workflow_id=41
     )
+    # An agent's conversation is created by opening the builder on it.
+    with pytest.raises(HTTPException) as unopened:
+        await execution.admit_builder_turn(USER, session_id, request)
+    assert unopened.value.status_code == 404
+    assert not builder_execution.rows
+    await builder_execution.open_conversation(USER, session_id, workflow_id=41)
     run = await execution.admit_builder_turn(USER, session_id, request)
     stream = execution.stream_builder_run(USER, session_id, run["id"])
     assert '"type": "run"' in await anext(stream)
@@ -253,3 +260,206 @@ async def test_queued_run_reports_waiting_without_a_worker(
         assert "Thinking about your agent" in await anext(stream)
     finally:
         await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_first_message_creates_and_titles_the_conversation_once(
+    builder_execution, monkeypatch
+):
+    monkeypatch.setattr(execution, "enqueue_builder_run", AsyncMock())
+    session_id = uuid4()
+    request = BuilderTurnRequest(
+        request_id=uuid4(), message="Build a receptionist for a dental clinic"
+    )
+    run = await execution.admit_builder_turn(USER, session_id, request)
+    row = builder_execution.conversations[str(session_id)]
+    assert (row["organization_id"], row["user_id"]) == (7, 3)
+    assert row["title"] == "Build a receptionist for a dental clinic"
+    assert row["workflow_id"] is None and row["status"] == "open"
+    started = [
+        call.kwargs
+        for call in builder_execution.analytics.await_args_list
+        if call.kwargs["event"] == PostHogEvent.BUILDER_CONVERSATION_STARTED
+    ]
+    assert [item["properties"]["session_id"] for item in started] == [str(session_id)]
+    # A retried admission returns the same run and is not counted again.
+    assert await execution.admit_builder_turn(USER, session_id, request) == run
+    run["status"] = "completed"
+    await execution.admit_builder_turn(
+        USER, session_id, BuilderTurnRequest(request_id=uuid4(), message="Shorter")
+    )
+    assert row["title"] == "Build a receptionist for a dental clinic"
+    assert builder_execution.analytics.await_count == len(started)
+
+
+@pytest.mark.asyncio
+async def test_ended_conversation_refuses_new_turns_but_replays_an_admitted_one(
+    builder_execution, monkeypatch
+):
+    monkeypatch.setattr(execution, "enqueue_builder_run", AsyncMock())
+    session_id = uuid4()
+    request = BuilderTurnRequest(request_id=uuid4(), message="Build an agent")
+    run = await execution.admit_builder_turn(USER, session_id, request)
+    run["status"] = "completed"
+    builder_execution.conversations[str(session_id)]["status"] = "closed"
+    with pytest.raises(HTTPException) as ended:
+        await execution.admit_builder_turn(
+            USER, session_id, BuilderTurnRequest(request_id=uuid4(), message="More")
+        )
+    assert ended.value.status_code == 409
+    assert "Start a new conversation" in ended.value.detail
+    assert len(builder_execution.rows) == 1
+    # The request that was already admitted is still answered with its run.
+    assert await execution.admit_builder_turn(USER, session_id, request) == run
+
+
+@pytest.mark.asyncio
+async def test_session_requires_a_conversation_and_reports_its_run(
+    builder_execution, monkeypatch
+):
+    monkeypatch.setattr(execution, "enqueue_builder_run", AsyncMock())
+    session_id = uuid4()
+    with pytest.raises(HTTPException) as missing:
+        await execution.session_with_execution(USER, session_id)
+    assert missing.value.status_code == 404
+    run = await execution.admit_builder_turn(
+        USER, session_id, BuilderTurnRequest(request_id=uuid4(), message="Build")
+    )
+    loaded = BuilderSession(id=session_id, checkpoint="current")
+    monkeypatch.setattr(builder, "load_session", AsyncMock(return_value=loaded))
+    session = await execution.session_with_execution(USER, session_id)
+    assert session.active_run_id == UUID(run["id"]) and session.run_status == "queued"
+    assert session.conversation.title == "Build"
+    assert session.conversation.read_only is False
+    # Another organisation or user never sees it, even with the session id.
+    for actor in (
+        SimpleNamespace(id=3, selected_organization_id=8),
+        SimpleNamespace(id=4, selected_organization_id=7),
+    ):
+        with pytest.raises(HTTPException) as hidden:
+            await execution.session_with_execution(actor, session_id)
+        assert hidden.value.status_code == 404
+    run["status"] = "completed"
+    session = await execution.session_with_execution(USER, session_id)
+    assert session.active_run_id is None and session.run_status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_finished_turn_stores_the_transcript_and_reports_what_it_could_not_do(
+    builder_execution, monkeypatch
+):
+    session_id = uuid4()
+    finished = BuilderSession(
+        id=session_id,
+        checkpoint="final",
+        messages=[
+            {"id": "1", "role": "user", "content": "Send an SMS after the call"},
+            {
+                "id": "2",
+                "role": "assistant",
+                "content": "Dograh cannot send SMS.",
+                "receipt": "No changes made.",
+            },
+        ],
+        receipts=[
+            {"kind": "pack_loaded", "pack": "telephony", "implicit": True},
+            {"kind": "unsupported_request", "category": "integrations"},
+            {"kind": "rejected", "action": "create_tool"},
+        ],
+    )
+
+    async def turn(*args):
+        yield {"type": "session", "session": finished.model_dump(mode="json")}
+        yield {"type": "done"}
+
+    monkeypatch.setattr(builder, "builder_turn", turn)
+    run = await execution.admit_builder_turn(
+        USER,
+        session_id,
+        BuilderTurnRequest(request_id=uuid4(), message="Send an SMS after the call"),
+    )
+    await asyncio.wait_for(asyncio.gather(*builder_execution.tasks), timeout=5)
+    assert run["status"] == "completed"
+    row = builder_execution.conversations[str(session_id)]
+    assert [item["content"] for item in row["transcript"]] == [
+        "Send an SMS after the call",
+        "Dograh cannot send SMS.",
+    ]
+    assert row["summary"].startswith("First request: Send an SMS after the call")
+    # The session the browser receives names its conversation.
+    sent = builder_execution.events[run["id"]][-2]["event"]["session"]
+    assert sent["conversation"]["title"] == "Send an SMS after the call"
+    reported = {
+        call.kwargs["event"]: call.kwargs["properties"]
+        for call in builder_execution.analytics.await_args_list
+    }
+    assert reported[PostHogEvent.BUILDER_UNSUPPORTED_REQUEST]["category"] == (
+        "integrations"
+    )
+    assert reported[PostHogEvent.BUILDER_APPROVAL_REJECTED]["action"] == "create_tool"
+    assert reported[PostHogEvent.BUILDER_PACK_LOADED] == {
+        "session_id": str(session_id),
+        "pack": "telephony",
+        "implicit": True,
+    }
+    # Nothing was built, so no agent is reported.
+    assert PostHogEvent.BUILDER_AGENT_BUILT not in reported
+
+
+@pytest.mark.asyncio
+async def test_a_message_refused_while_another_runs_leaves_the_conversation_alone(
+    builder_execution, monkeypatch
+):
+    monkeypatch.setattr(execution, "enqueue_builder_run", AsyncMock())
+    session_id = uuid4()
+    await execution.admit_builder_turn(
+        USER, session_id, BuilderTurnRequest(request_id=uuid4(), message="Build it")
+    )
+    row = builder_execution.conversations[str(session_id)]
+    row["title"] = ""
+    touched = row["last_activity_at"]
+    counted = builder_execution.analytics.await_count
+    with pytest.raises(HTTPException) as busy:
+        await execution.admit_builder_turn(
+            USER,
+            session_id,
+            BuilderTurnRequest(request_id=uuid4(), message="And a goodbye"),
+        )
+    assert busy.value.status_code == 409
+    # Not titled, not counted as started, and its idle timer did not move.
+    assert row["title"] == "" and row["last_activity_at"] == touched
+    assert builder_execution.analytics.await_count == counted
+
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_before_its_first_checkpoint_still_shows_the_request(
+    builder_execution, monkeypatch
+):
+    session_id = uuid4()
+    started = asyncio.Event()
+
+    async def turn(*args):
+        started.set()
+        await asyncio.Event().wait()
+        yield {}
+
+    monkeypatch.setattr(builder, "builder_turn", turn)
+    monkeypatch.setattr(
+        builder,
+        "load_session",
+        AsyncMock(side_effect=HTTPException(404, "Builder session not found")),
+    )
+    request = BuilderTurnRequest(request_id=uuid4(), message="Build a receptionist")
+    run = await execution.admit_builder_turn(USER, session_id, request)
+    await started.wait()
+    await execution.cancel_run(USER, session_id, UUID(run["id"]))
+    await asyncio.wait_for(asyncio.gather(*builder_execution.tasks), timeout=3)
+    assert run["status"] == "cancelled"
+    # History is titled by this request, so it has to show it.
+    assert builder_execution.conversations[str(session_id)]["transcript"] == [
+        {
+            "id": str(request.request_id),
+            "role": "user",
+            "content": "Build a receptionist",
+        }
+    ]

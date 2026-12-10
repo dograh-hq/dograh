@@ -1,5 +1,6 @@
 from api.db.agent_trigger_client import AgentTriggerClient
 from api.db.api_key_client import APIKeyClient
+from api.db.builder_conversation_client import BuilderConversationClient
 from api.db.builder_run_client import BuilderRunClient
 from api.db.campaign_client import CampaignClient
 from api.db.embed_token_client import EmbedTokenClient
@@ -28,6 +29,7 @@ from api.db.workflow_template_client import WorkflowTemplateClient
 
 
 class DBClient(
+    BuilderConversationClient,
     BuilderRunClient,
     WorkflowBuilderClient,
     ModelConnectionClient,

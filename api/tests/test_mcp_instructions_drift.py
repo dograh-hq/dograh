@@ -32,13 +32,12 @@ from api.services import tool_management as tool_management_module
 from api.services.workflow.authoring import authoring_stage
 from api.services.workflow.authoring.contracts import AuthoringStage
 from api.services.workflow.builder import BUILDER_TOOLS
+from api.services.workflow.builder_runtime import registry
 from api.services.workflow.builder_runtime.agent import (
-    ALLOWED_TOOLS,
-    ITERATION_MCP_TOOLS,
-    STAGE_MCP_TOOLS,
+    LOCAL_TOOLS,
     builder_instructions,
-    local_tools,
 )
+from api.services.workflow.builder_runtime.prompt import toolkit_howto
 
 # Every registered MCP tool name starts with one of these verbs. A
 # backticked snake_case token in the guide whose leading word is a verb is
@@ -164,21 +163,44 @@ async def test_guide_only_references_registered_tools():
 
 @pytest.mark.asyncio
 async def test_builder_guide_only_references_available_tools():
-    registered = {tool.name for tool in await mcp.list_tools()}
-    relayed = ALLOWED_TOOLS - {"preview_workflow", "test_workflow_scenario"}
-    assert relayed <= registered & BUILDER_TOOLS
-    for stage, stage_tools in STAGE_MCP_TOOLS.items():
-        for iteration in (False, True):
-            available = stage_tools | {
-                tool.name for tool in local_tools(stage, iteration=iteration)
-            }
-            if iteration and stage in ("build", "review"):
-                available |= ITERATION_MCP_TOOLS
-            referenced = _referenced_tool_names(
-                builder_instructions(stage, iteration=iteration)
-            )
-            assert referenced
-            assert not referenced - available, (stage, referenced - available)
+    tools = await mcp.list_tools()
+    registered = {tool.name for tool in tools}
+    specs = [tool.to_mcp_tool().model_dump(by_alias=True) for tool in tools]
+    # Everything the builder may relay is a registered tool, and every local
+    # tool the registry names has an implementation.
+    assert registry.relayed_tool_names() == BUILDER_TOOLS
+    assert BUILDER_TOOLS <= registered
+    for pack in registry.PACKS:
+        for tool in pack.tools:
+            assert (tool.name in LOCAL_TOOLS) == (tool.source == "local"), tool.name
+    # A deployment with every tool registered offers every pack.
+    assert registry.available_packs(registered) == list(registry.PACKS)
+
+    def always(holder: str) -> set[str]:
+        return {
+            tool.name
+            for name in registry.always_loaded(holder)
+            for tool in registry.pack_tools(name, registered)
+        }
+
+    # A system prompt is read before anything loads, so it may name only the
+    # tools its specialist always has. None names another specialist's tools.
+    for item in registry.SPECIALISTS:
+        referenced = _referenced_tool_names(builder_instructions(specs, item.name))
+        assert referenced, item.name
+        assert not referenced - always(item.name), (
+            item.name,
+            referenced - always(item.name),
+        )
+    # A toolkit's instructions are read by the specialist that loads it. They
+    # may name the toolkit's own tools and the ones that specialist always has.
+    for item in registry.SPECIALISTS:
+        for name in item.toolkits:
+            own = {tool.name for tool in registry.pack_tools(name, registered)}
+            referenced = _referenced_tool_names(toolkit_howto(name, item.name))
+            assert referenced, name
+            allowed = own | always(item.name)
+            assert not referenced - allowed, (name, referenced - allowed)
 
 
 @pytest.mark.asyncio

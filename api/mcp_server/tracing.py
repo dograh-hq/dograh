@@ -33,8 +33,22 @@ R = TypeVar("R")
 _TRACER = trace.get_tracer("dograh.mcp")
 
 
-def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
+def traced_tool(fn=None, *, sensitive: bool = False):
     """Wrap an MCP tool so each invocation produces a span.
+
+    ``@traced_tool(sensitive=True)`` is for a tool that returns call data.
+    Its output is left out of the trace whoever calls it: the in-app assistant
+    or an outside MCP client.
+    """
+    if fn is None:
+        return lambda tool: _traced(tool, sensitive=sensitive)
+    return _traced(fn, sensitive=sensitive)
+
+
+def _traced(
+    fn: Callable[..., Awaitable[R]], *, sensitive: bool
+) -> Callable[..., Awaitable[R]]:
+    """The span around one tool.
 
     Captures tool name, input kwargs, output, and exceptions. Stacks
     below `@mcp.tool` so FastMCP sees the wrapped function when
@@ -70,6 +84,13 @@ def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
                 span.record_exception(e)
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 raise
+            if sensitive:
+                # Call data stays out of traces; record only that it was read.
+                span.set_attribute(
+                    "langfuse.observation.output",
+                    trace_json({"omitted": "call data is not traced"}),
+                )
+                return result
             span.set_attribute(
                 "langfuse.observation.output",
                 trace_json(result),
@@ -84,4 +105,5 @@ def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
                 )
             return result
 
+    wrapper.sensitive = sensitive
     return wrapper

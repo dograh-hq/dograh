@@ -9,6 +9,7 @@ import React, { ReactNode } from "react";
 import { NewUserOnboarding } from "@/components/onboarding/NewUserOnboarding";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { AssistantLauncher } from "@/components/workflow-builder/AssistantLauncher";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { LeadFormsProvider } from "@/context/LeadFormsContext";
@@ -28,6 +29,7 @@ function AppHeader() {
         <Link href="/" className="text-lg font-bold md:hidden">Dograh</Link>
       </div>
       <div className="flex items-center gap-3">
+        <AssistantLauncher />
         <Button variant="ghost" size="sm" asChild>
           <a
             href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g"

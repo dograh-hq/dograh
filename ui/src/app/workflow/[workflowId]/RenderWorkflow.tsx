@@ -173,6 +173,7 @@ function WorkflowEditor({
         widgetTextDefaults,
         dictionary,
         saveDictionary,
+        loadSaved,
         onConnect,
         onEdgesChange,
         onNodesChange,
@@ -453,10 +454,11 @@ function WorkflowEditor({
         await refreshTools();
         setNodes((response.data.workflow_definition.nodes ?? []) as FlowNode[]);
         setEdges((response.data.workflow_definition.edges ?? []) as FlowEdge[]);
+        loadSaved(response.data);
         setIsDirty(false);
         await applySavedVersion({ versionNumber: response.data.version_number ?? undefined, versionStatus: response.data.version_status ?? undefined });
         toast.success('Agent updated');
-    }, [workflowId, setNodes, setEdges, setIsDirty, applySavedVersion, refreshTools]);
+    }, [workflowId, setNodes, setEdges, loadSaved, setIsDirty, applySavedVersion, refreshTools]);
 
     // Compute version label for the header.
     // Uses currentVersionNumber/Status which update immediately from save responses,

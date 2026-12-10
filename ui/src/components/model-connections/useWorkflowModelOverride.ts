@@ -121,10 +121,15 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
     useEffect(() => { if (!latest.current.spec) setPending(null); }, [workflowConfigurations]);
 
     // Saved custom settings can be replaced by a preset from outside this
-    // form (the assistant does it). The form then shows the preset, not a
-    // custom draft whose first edit would save over that choice.
+    // form (the assistant does it). The form then shows the preset, and an
+    // edit to the replaced settings that was still waiting is dropped, so
+    // nothing here saves over that choice.
     const custom = binding.kind === "custom";
-    useEffect(() => { if (!custom) setCustomizing(false); }, [custom]);
+    useEffect(() => {
+        if (custom) return;
+        clearWaiting();
+        setCustomizing(false);
+    }, [custom, clearWaiting]);
 
     /** Switch to custom settings, starting from scratch. */
     const startCustom = useCallback(() => {

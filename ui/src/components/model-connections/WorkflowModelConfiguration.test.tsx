@@ -122,19 +122,29 @@ describe("workflow model configuration", () => {
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
         rerender(saveAt(0)[0]);
         expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
-        // The assistant makes the agent follow Support.
+        // One more edit is waiting to save when the assistant makes the agent
+        // follow Support.
+        fireEvent.change(llmModel(), { target: { value: "model-y" } });
         rerender(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "Support" } }));
         expect(tab("Preset configuration").getAttribute("aria-selected")).toBe("true");
         expect(screen.getByRole("status").textContent).toBe("Following Support.");
+        // The waiting edit belonged to the settings that were replaced, so it
+        // is dropped and not saved over the preset.
+        await new Promise(resolve => setTimeout(resolve, 600));
         expect(onSave).toHaveBeenCalledOnce();
     });
 
-    it("keeps an unsaved custom draft open while other settings are saved", () => {
-        const { onSave, rerender } = renderCard();
+    it("keeps a custom edit that is waiting to save while other settings are saved, and saves it on top of them", async () => {
+        const { onSave, saveAt, rerender } = renderCard();
         fireEvent.mouseDown(tab("Custom"));
+        fireEvent.change(llmModel(), { target: { value: "model-z" } });
+        // Another setting is saved before the edit is.
         rerender(resolveWorkflowConfigurations({ dictionary: "customer name", max_call_duration: 600 }));
         expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
-        expect(onSave).not.toHaveBeenCalled();
+        expect(llmModel().value).toBe("model-z");
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
+        expect(saveAt(0)[0].max_call_duration).toBe(600);
+        expect(saveAt(0)[0].model_configuration_override).toEqual(customFromScratch);
     });
 
     it("shows a saved patch as custom settings and re-saves them in full", async () => {

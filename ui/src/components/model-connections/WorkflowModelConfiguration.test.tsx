@@ -115,6 +115,38 @@ describe("workflow model configuration", () => {
         expect(saveAt(1)[0].model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
     });
 
+    it("shows the preset when custom settings are replaced by one from outside the form", async () => {
+        const { onSave, saveAt, rerender } = renderCard();
+        fireEvent.mouseDown(tab("Custom"));
+        fireEvent.change(llmModel(), { target: { value: "model-z" } });
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
+        rerender(saveAt(0)[0]);
+        expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
+        // One more edit is waiting to save when the assistant makes the agent
+        // follow Support.
+        fireEvent.change(llmModel(), { target: { value: "model-y" } });
+        rerender(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "Support" } }));
+        expect(tab("Preset configuration").getAttribute("aria-selected")).toBe("true");
+        expect(screen.getByRole("status").textContent).toBe("Following Support.");
+        // The waiting edit belonged to the settings that were replaced, so it
+        // is dropped and not saved over the preset.
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(onSave).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a custom edit that is waiting to save while other settings are saved, and saves it on top of them", async () => {
+        const { onSave, saveAt, rerender } = renderCard();
+        fireEvent.mouseDown(tab("Custom"));
+        fireEvent.change(llmModel(), { target: { value: "model-z" } });
+        // Another setting is saved before the edit is.
+        rerender(resolveWorkflowConfigurations({ dictionary: "customer name", max_call_duration: 600 }));
+        expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
+        expect(llmModel().value).toBe("model-z");
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
+        expect(saveAt(0)[0].max_call_duration).toBe(600);
+        expect(saveAt(0)[0].model_configuration_override).toEqual(customFromScratch);
+    });
+
     it("shows a saved patch as custom settings and re-saves them in full", async () => {
         const { onSave, saveAt } = renderCard({ model_configuration_override: { model_configuration_uuid: "Support", tts: { settings: { voice: "Alice" } } } });
         expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
@@ -159,6 +191,17 @@ describe("workflow model configuration", () => {
         await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
         expect(saveAt(1)[0].model_configuration_override).toEqual(customFromScratch);
         await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    });
+
+    it("drops a failed edit and its error when the custom settings are replaced from outside the form", async () => {
+        const { onSave, rerender } = renderCard({ model_configuration_override: { model_configuration_uuid: "Support", tts: { settings: { voice: "Alice" } } } });
+        onSave.mockRejectedValueOnce(new Error("Provider connection not found"));
+        fireEvent.change(llmModel(), { target: { value: "model-z" } });
+        await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Provider connection not found"));
+        rerender(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "Support" } }));
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("status").textContent).toBe("Following Support.");
+        expect(onSave).toHaveBeenCalledOnce();
     });
 
     it("keeps legacy inline settings until a configuration is chosen", async () => {

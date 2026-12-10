@@ -101,4 +101,13 @@ Deploying your own build instead of contributing upstream? See [Deployments](/de
 
 Public checkouts need only the Pipecat submodule. The optional `ee/` gitlink pins the private Enterprise sources used in the matching Enterprise release. Both public Dockerfiles build Community by default, even if a developer has checked out EE. Licensed customers install the prebuilt API and UI images with `docker-compose.enterprise.yaml`.
 
+On a self-hosted installation, complete the standard Docker setup first. From the deployment directory, use the registry address, pull credentials and digest-pinned `images.env` supplied with the subscription. Preserve the installation's existing Compose project and profiles.
+
+```sh
+docker login "$REGISTRY_HOST" -u "$REGISTRY_USER" --password-stdin < customer-pull-password
+docker compose --env-file .env --env-file images.env -f docker-compose.yaml -f docker-compose.enterprise.yaml up -d
+```
+
+Activate the signed licence in **Platform Settings → Licence**. The registry checks the subscription on downloads, including updates. Already-downloaded images can restart after expiry. Once the runtime licence and its grace period expire, existing memberships continue to work and new workspace creation, invitations and role changes are disabled.
+
 Dograh developers with private repository access can run `git submodule update --init -- ee` followed by `scripts/enterprise-dev.sh enterprise`. Restart the worktree after changing editions. The private repository's README includes the local registry, licence and expiry test.

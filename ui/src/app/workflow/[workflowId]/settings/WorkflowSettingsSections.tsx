@@ -1424,7 +1424,9 @@ export type WorkflowSettingsSectionsProps = WorkflowSettingsState & {
     /**
      * The forms that copy the saved settings when they mount are mounted again
      * when the number for their section changes, to take settings that were
-     * saved elsewhere. The model and variables forms hold no such copy.
+     * saved elsewhere. Two forms are never mounted again: the model form reads
+     * the settings from props, and the variables form copies the template
+     * variables, which a reload does not change.
      */
     formKey?: (section: string) => number;
 };

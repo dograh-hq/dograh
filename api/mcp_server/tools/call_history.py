@@ -9,6 +9,12 @@ from loguru import logger
 
 from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
+from api.mcp_server.tools._call_views import (
+    call_error,
+    parse_call_type,
+    parse_since,
+    require_organization,
+)
 from api.mcp_server.tracing import traced_tool
 from api.services.workflow_run_artifacts import (
     TranscriptDownloadError,
@@ -22,13 +28,19 @@ async def list_calls(
     limit: int = 10,
     min_duration_seconds: float = 30.0,
     disposition: str | None = None,
+    failed_only: bool = False,
+    since: str | None = None,
+    call_type: str | None = None,
 ) -> list[dict]:
     """List completed voice calls for a workflow, newest first.
 
-    Returns id, call_type, duration_seconds, disposition, and created_at
-    for each call. The id is the call identifier — pass it straight to
-    get_call_transcript, and it doubles as the Axiom `extra.run_id`
-    correlator. Excludes text-chat sessions and incomplete runs.
+    Returns id, call_type, duration_seconds, disposition, created_at, error
+    and agent_version for each call. The id is the call identifier — pass it
+    straight to get_call or get_call_transcript, and it doubles as the Axiom
+    `extra.run_id` correlator. `error` is a one-line reason when the call
+    failed or was rejected, else null. `agent_version` is the version number
+    of the agent the call ran with, else null. Excludes text-chat sessions and
+    incomplete runs.
 
     Args:
         workflow_id: The workflow (agent) ID to query.
@@ -36,19 +48,31 @@ async def list_calls(
         min_duration_seconds: Exclude calls shorter than this (default 30s).
             Runs with no recorded duration are also excluded whenever this
             is > 0; pass 0 to include all calls regardless of duration.
+            A rejected call has zero duration, so pass 0 to see those.
         disposition: Filter to a specific mapped_call_disposition value,
             e.g. "connected" or "no_answer". Omit to return all dispositions.
+        failed_only: Only calls that failed or were rejected. Ignores
+            min_duration_seconds, because such calls are usually zero-length.
+        since: Only calls created at or after this ISO date or datetime,
+            e.g. "2026-01-31" or "2026-01-31T09:00:00Z" (UTC when no offset).
+        call_type: "inbound" or "outbound". Omit for both.
     """
     user = await authenticate_mcp_request()
+    organization_id = require_organization(user)
 
     limit = max(1, min(limit, 100))
 
     runs = await db_client.list_voice_runs_for_workflow(
         workflow_id=workflow_id,
-        organization_id=user.selected_organization_id,
+        organization_id=organization_id,
         limit=limit,
-        min_duration_seconds=min_duration_seconds,
+        # A rejected call is recorded with zero duration, so a duration floor
+        # would hide exactly the calls `failed_only` asks for.
+        min_duration_seconds=0 if failed_only else min_duration_seconds,
         disposition_filter=disposition,
+        failed_only=failed_only,
+        since=parse_since(since),
+        call_type=parse_call_type(call_type),
     )
 
     return [
@@ -58,13 +82,15 @@ async def list_calls(
             "duration_seconds": r["duration_seconds"],
             "disposition": r["disposition"],
             "created_at": r["created_at"],
+            "error": call_error(r),
+            "agent_version": r["agent_version"],
         }
         for r in runs
     ]
 
 
 @traced_tool
-async def get_call_transcript(call_id: int) -> str:
+async def get_call_transcript(call_id: int, workflow_id: int | None = None) -> str:
     """Fetch the speaker-labeled transcript for a single call.
 
     Returns the transcript as a plain-text string. Returns an empty string
@@ -74,15 +100,22 @@ async def get_call_transcript(call_id: int) -> str:
 
     Args:
         call_id: The call id from list_calls (the run's integer PK).
+        workflow_id: Optional agent id. When given, the call must belong to
+            this agent or the result is a 404.
     """
     user = await authenticate_mcp_request()
+    organization_id = require_organization(user)
 
     run = await db_client.get_workflow_run(
         run_id=call_id,
-        organization_id=user.selected_organization_id,
+        organization_id=organization_id,
     )
     if not run:
         raise HTTPException(status_code=404, detail=f"Call {call_id} not found")
+    if workflow_id is not None and run.workflow_id != workflow_id:
+        raise HTTPException(
+            status_code=404, detail=f"Call {call_id} not found for this agent"
+        )
 
     try:
         return await download_run_transcript_text(

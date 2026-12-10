@@ -14,3 +14,10 @@ async def process_builder_run(ctx, run_id: str):
 async def sweep_builder_runs(ctx):
     for run_id in await db_client.recoverable_builder_runs():
         await enqueue_builder_run(run_id)
+
+
+async def sweep_builder_checkpoints(ctx):
+    """Closed conversations keep their transcript; old checkpoints are deleted."""
+    from api.services.workflow.builder_runtime.conversations import sweep_checkpoints
+
+    await sweep_checkpoints()

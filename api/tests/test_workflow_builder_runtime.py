@@ -8,9 +8,6 @@ import httpx
 import pytest
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
-from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
 
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -23,48 +20,24 @@ from api.services.workflow.builder_runtime.agent import (
     build_agent,
     builder_instructions,
 )
+from api.services.workflow.builder_runtime.context import INLINE_RESULT_CHARACTERS
 from api.services.workflow.builder_runtime.model import BuilderChatModel
+from api.services.workflow.builder_runtime.registry import HARNESS_VERSION
 from api.services.workflow.builder_runtime.schemas import BuilderStep, validate_answers
 from api.services.workflow.builder_runtime.service import run_step
-from api.tests.support.workflow_authoring import BRIEF
+from api.tests.support.builder_harness import (
+    PREVIEW_OK,
+    Conversation,
+    ScriptedModel,
+    brief_call,
+    spec,
+    tool_call,
+)
+from api.tests.test_workflow_builder import VALID_CODE
 
 
-class ScriptedModel(BuilderChatModel):
-    replies: list[AIMessage] = Field(default_factory=list)
-    seen: list = Field(default_factory=list)
-    seen_tools: list = Field(default_factory=list)
-
-    async def _agenerate(self, messages, **kwargs):
-        self.seen.append(messages)
-        self.seen_tools.append(kwargs.get("tools", []))
-        return ChatResult(generations=[ChatGeneration(message=self.replies.pop(0))])
-
-
-def tool_call(name, args, call_id):
-    return AIMessage(
-        content="",
-        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
-    )
-
-
-async def approve_plan(graph, config, session_id, current):
-    pending = current["pending"][0]
-    assert pending["kind"] == "plan_approval"
-    return await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(
-            request_id=uuid4(),
-            checkpoint=current["checkpoint"],
-            resume={
-                pending["id"]: {
-                    "decision": "approve",
-                    "brief_revision": pending["brief_revision"],
-                }
-            },
-        ),
-    )
+def results(conversation, index=-1):
+    return [json.loads(m.content) for m in conversation.model.tool_results(index)]
 
 
 @pytest.mark.asyncio
@@ -81,127 +54,83 @@ async def test_unavailable_tools_are_rejected_even_if_the_model_calls_them():
         "task": {"description": "Read files", "subagent_type": "general-purpose"},
         "write_todos": {"todos": []},
         "list_docs": {},
-        "read_doc": {"path": "README.md"},
-        "search_docs": {"query": "Dograh"},
         "read_artifact": {"id": "example"},
-        "create_workflow": {},
+        "create_workflow": {"code": VALID_CODE},
+        "save_workflow": {"workflow_id": 41, "code": VALID_CODE},
     }
-    model = ScriptedModel(
-        organization_id=12,
-        user_id="3",
-        replies=[
+    # Even an expanded MCP catalog cannot introduce these tools into the graph.
+    conversation = Conversation(
+        [
             *[tool_call(name, args, name) for name, args in forbidden.items()],
             AIMessage(content="Please provide the business information to include."),
         ],
+        specs=[spec(name) for name in ["list_node_types", *forbidden]],
     )
-    # Even an expanded MCP catalog cannot introduce these tools into the graph.
-    specs = [
-        {"name": name, "inputSchema": {"type": "object", "properties": {}}}
-        for name in ["list_node_types", *forbidden]
-    ]
-    session_id = uuid4()
-    graph = build_agent(model, InMemorySaver(), specs)
-    config = {"configurable": {"thread_id": str(session_id)}}
-    result = await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(request_id=uuid4(), message="Build an agent"),
-    )
+    result = await conversation.step(message="Build an agent")
+    # Nothing was relayed to the platform and nothing is left to run.
     assert not result["pending"]
     assert not result["can_continue"]
-    for tools in model.seen_tools:
-        assert {item["function"]["name"] for item in tools} == {
-            "ask_questions",
-            "submit_brief",
-            "read_conversation",
-        }
-    responses = {
-        message.tool_call_id: message
-        for message in model.seen[-1]
-        if isinstance(message, ToolMessage)
-    }
+    for index in range(len(conversation.model.seen)):
+        assert forbidden.keys().isdisjoint(conversation.model.tool_names(index))
+    assert "list_node_types" in conversation.model.tool_names()
+    responses = {m.tool_call_id: m for m in conversation.model.tool_results()}
     assert set(responses) == set(forbidden)
-    assert all(message.status == "error" for message in responses.values())
-    assert "not a valid tool" in responses["read_file"].content
-    assert not (await graph.aget_state(config)).values.get("files")
-
-
-def test_read_conversation_executes_against_its_fake_snapshot():
-    # read_conversation builds a bare SimpleNamespace for present(), which reads
-    # snapshot.next; without it the tool crashed the builder step in prod (503).
-    from api.services.workflow.builder_runtime.agent import read_conversation
-
-    state = {
-        "messages": [
-            HumanMessage(content="hello there", id="1"),
-            AIMessage(content="hi back", id="2"),
-        ]
-    }
-    out = read_conversation.invoke({"state": state})
-    messages = json.loads(out["content"])
-    assert [m["content"] for m in messages] == ["hello there", "hi back"]
+    for name, message in responses.items():
+        refusal = json.loads(message.content)
+        assert message.status == "error"
+        assert refusal["error_code"] == "unknown_tool"
+        assert refusal["error_kind"] == "fixable"
+        # The refusal says what can be used instead.
+        assert name not in refusal["loaded_tools"]
+        assert "hand_over" in refusal["error"]
+    assert (await conversation.state()).get("working_code") is None
 
 
 @pytest.mark.asyncio
 async def test_large_tool_results_remain_readable_without_file_tools():
-    model = ScriptedModel(
-        organization_id=12,
-        user_id="3",
-        replies=[
-            tool_call("submit_brief", {"brief": BRIEF}, "brief"),
+    conversation = Conversation(
+        [
+            brief_call(),
             tool_call("get_voice_prompting_guide", {}, "guide"),
-            tool_call(
-                "request_clarification",
-                {"reason": "What greeting should we use?"},
-                "clarify",
-            ),
             AIMessage(content="What greeting should we use?"),
-        ],
+        ]
     )
-    specs = [
-        {
-            "name": "get_voice_prompting_guide",
-            "inputSchema": {"type": "object", "properties": {}},
-        }
-    ]
-    session_id = uuid4()
-    config = {"configurable": {"thread_id": str(session_id)}}
-    graph = build_agent(model, InMemorySaver(), specs)
-    first = await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(request_id=uuid4(), message="Build an agent"),
-    )
-    first = await approve_plan(graph, config, session_id, first)
-    content = (
-        "Full guidance. " * 7000
-    )  # Exceeds the default tool-result offload threshold.
-    await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(
-            request_id=uuid4(),
-            checkpoint=first["checkpoint"],
-            resume={first["pending"][0]["id"]: {"content": content}},
-        ),
-    )
-    response = next(
-        message
-        for message in model.seen[-2]
-        if isinstance(message, ToolMessage) and message.tool_call_id == "guide"
-    )
-    preview = json.loads(response.content)
+    await conversation.step(message="Build an agent")
+    await conversation.approve()
+    assert conversation.pending_tool() == "get_voice_prompting_guide"
+    # Exceeds what is shown to the model inline.
+    content = "".join(f"Guidance {index}. " for index in range(7000))
+    await conversation.relay({"content": content})
+    preview = results(conversation)[-1]
+    shown = conversation.model.tool_results()[-1].content
     assert preview["truncated"]
-    assert len(response.content) < 9000
-    state = (await graph.aget_state(config)).values
-    assert (
-        json.loads(state["tool_results"][preview["result_id"]]["content"])["content"]
-        == content
+    assert len(shown) < INLINE_RESULT_CHARACTERS + 1000
+    stored = (await conversation.state())["tool_results"][preview["result_id"]]
+    full = stored["content"]
+    assert json.loads(full)["content"] == content
+    assert preview["preview"] == full[:INLINE_RESULT_CHARACTERS]
+    # The rest is read page by page from the stored result, not from a file.
+    conversation.model.replies.extend(
+        [
+            tool_call(
+                "read_tool_result",
+                {
+                    "result_id": preview["result_id"],
+                    "offset": preview["next_offset"],
+                    "limit": 2000,
+                },
+                "page",
+            ),
+            tool_call("read_tool_result", {"result_id": "unknown"}, "missing"),
+            AIMessage(content="Read the rest."),
+        ]
     )
-    assert not state.get("files")
+    await conversation.step(message="Read the rest of the guide")
+    page, missing = results(conversation)[-2:]
+    start = preview["next_offset"]
+    assert page["content"] == full[start : start + 2000]
+    assert page["next_offset"] == start + 2000 and page["characters"] == len(full)
+    assert missing["error_code"] == "unknown_result"
 
 
 @pytest.mark.asyncio
@@ -213,133 +142,85 @@ async def test_questions_mcp_proposal_and_replay_survive_rebuilding_agent():
         "options": ["Inbound", "Outbound"],
         "allow_custom": False,
     }
-    model = ScriptedModel(
-        model_name="test",
-        organization_id=12,
-        user_id="3",
-        replies=[
+    conversation = Conversation(
+        [
             tool_call("ask_questions", {"questions": [question]}, "question"),
-            tool_call("submit_brief", {"brief": BRIEF}, "brief"),
+            brief_call(),
             tool_call("get_voice_prompting_guide", {}, "guide"),
             tool_call(
-                "propose_workflow",
-                {
-                    "candidate": {
-                        "code": "workflow source",
-                        "summary": "An inbound receptionist",
-                    }
-                },
-                "proposal",
+                "write_workflow",
+                {"code": "workflow source", "expected_revision": ""},
+                "draft",
             ),
-        ],
+            AIMessage(content="An inbound receptionist"),
+        ]
     )
-    saver = InMemorySaver()
-    specs = [
-        {
-            "name": "get_voice_prompting_guide",
-            "description": "Voice guidance",
-            "inputSchema": {"type": "object", "properties": {}},
-        }
-    ]
-    session_id = uuid4()
-    config = {"configurable": {"thread_id": str(session_id)}}
+    model, saver, specs = conversation.model, conversation.saver, conversation.specs
+    config, session_id = conversation.config, conversation.session
     graph = build_agent(model, saver, specs)
-    first_request = BuilderStep(request_id=uuid4(), message="Build a receptionist")
+    first_request = BuilderStep(
+        request_id=uuid4(),
+        message="Build a receptionist",
+        capability="builder",
+        tools=specs,
+    )
     first = await run_step(graph, config, session_id, first_request)
     assert first["pending"][0]["kind"] == "questions"
-    assert len(model.replies) == 3
+    assert len(model.replies) == 4
     # Idempotent replay does not invoke the model again.
     assert await run_step(graph, config, session_id, first_request) == first
+    assert len(model.replies) == 4
     # A fresh graph represents a different worker restoring persisted state.
     graph = build_agent(model, saver, specs)
     assert (await run_step(graph, config, session_id, None))["pending"] == first[
         "pending"
     ]
-    answer_id = first["pending"][0]["id"]
+    conversation.current = first
     with pytest.raises(HTTPException) as invalid:
-        await run_step(
-            graph,
-            config,
-            session_id,
-            BuilderStep(
-                request_id=uuid4(),
-                checkpoint=first["checkpoint"],
-                resume={answer_id: {"direction": ["Invalid"]}},
-            ),
-        )
+        await conversation.resume({"direction": ["Invalid"]})
     assert invalid.value.status_code == 422
-    second = await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(
-            request_id=uuid4(),
-            checkpoint=first["checkpoint"],
-            resume={answer_id: {"direction": ["Inbound"]}},
-        ),
-    )
-    second = await approve_plan(graph, config, session_id, second)
-    assert second["pending"][0]["tool_name"] == "get_voice_prompting_guide"
-    third = await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(
-            request_id=uuid4(),
-            checkpoint=second["checkpoint"],
-            resume={second["pending"][0]["id"]: {"topics": []}},
-        ),
-    )
-    assert third["pending"][0]["tool_name"] == "preview_workflow"
-    preview = {
-        "valid": True,
-        "name": "Receptionist",
-        "code": "workflow source",
-        "workflow": {"nodes": [], "edges": []},
-    }
-    final = await run_step(
-        graph,
-        config,
-        session_id,
-        BuilderStep(
-            request_id=uuid4(),
-            checkpoint=third["checkpoint"],
-            resume={third["pending"][0]["id"]: preview},
-        ),
-    )
+    second = await conversation.resume({"direction": ["Inbound"]})
+    assert second["pending"][0]["kind"] == "plan_approval"
+    await conversation.approve()
+    assert conversation.pending_tool() == "get_voice_prompting_guide"
+    await conversation.relay({"topics": []})
+    assert conversation.pending_tool() == "preview_workflow"
+    final = await conversation.validate("workflow source")
     assert final["proposal"]["name"] == "Receptionist"
+    assert final["proposal"]["code"] == "workflow source"
     assert not final["can_continue"]
     assert final["messages"][-1]["content"] == final["proposal"]["summary"]
-    assert any(
-        builder_instructions() in str(message.content)
-        for message in model.seen[0]
-        if message.type == "system"
+    assert not model.replies
+    # Every model call, planning or building, starts from the builder's
+    # instructions.
+    assert all(
+        messages[0].type == "system"
+        and messages[0].content == builder_instructions(specs, "builder")
+        for messages in model.seen
     )
 
 
 @pytest.mark.asyncio
 async def test_stale_checkpoint_and_other_owner_do_not_modify_thread():
-    saver = InMemorySaver()
-    model = ScriptedModel(
-        model_name="test",
-        organization_id=12,
-        user_id="3",
-        replies=[AIMessage(content="Hello")],
+    conversation = Conversation(
+        [AIMessage(content="Hello"), AIMessage(content="Never sent")], specs=[]
     )
-    graph = build_agent(model, saver, [])
-    session_id = uuid4()
-    config = {"configurable": {"thread_id": f"12:3:{session_id}"}}
-    await run_step(
-        graph, config, session_id, BuilderStep(request_id=uuid4(), message="Hi")
-    )
-    with pytest.raises(HTTPException) as stale:
-        await run_step(
-            graph,
-            config,
-            session_id,
-            BuilderStep(request_id=uuid4(), message="Overwrite", checkpoint=None),
-        )
-    assert stale.value.status_code == 409
+    conversation.config = {
+        "configurable": {"thread_id": f"12:3:{conversation.session}"}
+    }
+    first = await conversation.step(message="Hi")
+    graph, session_id = conversation.graph, conversation.session
+    for checkpoint in (None, "an-older-checkpoint"):
+        with pytest.raises(HTTPException) as stale:
+            await run_step(
+                graph,
+                conversation.config,
+                session_id,
+                BuilderStep(
+                    request_id=uuid4(), message="Overwrite", checkpoint=checkpoint
+                ),
+            )
+        assert stale.value.status_code == 409
     with pytest.raises(HTTPException) as missing:
         await run_step(
             graph,
@@ -348,6 +229,33 @@ async def test_stale_checkpoint_and_other_owner_do_not_modify_thread():
             None,
         )
     assert missing.value.status_code == 404
+    # The thread is exactly as the first request left it.
+    assert await run_step(graph, conversation.config, session_id, None) == first
+    assert len(conversation.model.seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_checkpoint_from_another_harness_version_is_read_only():
+    conversation = Conversation(
+        [AIMessage(content="Hello"), AIMessage(content="Never sent")], specs=[]
+    )
+    await conversation.step(message="Hi")
+    # A conversation started before a deploy that changed tools or state.
+    await conversation.graph.aupdate_state(
+        conversation.config, {"harness_version": HARNESS_VERSION - 1}
+    )
+    older = await run_step(
+        conversation.graph, conversation.config, conversation.session, None
+    )
+    assert older["harness_version"] == HARNESS_VERSION - 1
+    # It can still be read, but nothing resumes or extends it.
+    assert [m["content"] for m in older["messages"]] == ["Hi", "Hello"]
+    conversation.current = older
+    with pytest.raises(HTTPException) as refused:
+        await conversation.step(message="Carry on")
+    assert refused.value.status_code == 409
+    assert "Start a new conversation" in refused.value.detail
+    assert len(conversation.model.seen) == 1
 
 
 def test_multiselect_and_custom_answers():
@@ -363,6 +271,10 @@ def test_multiselect_and_custom_answers():
     assert validate_answers(questions, answers) == answers
     with pytest.raises(ValueError):
         validate_answers(questions, {"fields": []})
+    # The whole card can be skipped, but not answered in part.
+    assert validate_answers(questions, {"skipped": True}) == {"skipped": True}
+    with pytest.raises(ValueError):
+        validate_answers(questions, {"fields": ["Name"], "skipped": True})
 
 
 @pytest.fixture
@@ -698,20 +610,29 @@ async def test_postgres_checkpoint_survives_connections_and_excludes_concurrent_
                 },
                 "ask",
             ),
-            tool_call("submit_brief", {"brief": BRIEF}, "brief"),
+            brief_call(),
             tool_call(
-                "propose_workflow",
-                {"candidate": {"code": "source", "summary": "Receptionist"}},
-                "candidate",
+                "write_workflow", {"code": "source", "expected_revision": ""}, "draft"
             ),
+            AIMessage(content="Receptionist"),
         ],
     )
     session_id = uuid4()
     thread = f"workflow-builder:1:1:{session_id}"
     config = {"configurable": {"thread_id": thread}}
+
+    def resume(current, answer):
+        return BuilderStep(
+            request_id=uuid4(),
+            checkpoint=current["checkpoint"],
+            resume={current["pending"][0]["id"]: answer},
+        )
+
     try:
         async with db_client.builder_checkpointer(thread) as saver:
-            request = BuilderStep(request_id=uuid4(), message="Build an agent")
+            request = BuilderStep(
+                request_id=uuid4(), message="Build an agent", capability="builder"
+            )
             first = await run_step(
                 build_agent(model, saver, []), config, session_id, request
             )
@@ -724,25 +645,23 @@ async def test_postgres_checkpoint_survives_connections_and_excludes_concurrent_
             assert restored["pending"] == first["pending"]
             assert await run_step(graph, config, session_id, request) == restored
             candidate = await run_step(
-                graph,
-                config,
-                session_id,
-                BuilderStep(
-                    request_id=uuid4(),
-                    checkpoint=restored["checkpoint"],
-                    resume={restored["pending"][0]["id"]: {"goal": ["Qualify leads"]}},
-                ),
+                graph, config, session_id, resume(restored, {"goal": ["Qualify leads"]})
             )
             assert candidate["pending"][0]["kind"] == "plan_approval"
-        # Restore the approval across connections before any Builder inference.
+        # Restore the approval across connections before anything is built.
         async with db_client.builder_checkpointer(thread) as saver:
             graph = build_agent(model, saver, [])
             restored_plan = await run_step(graph, config, session_id, None)
             assert restored_plan["pending"] == candidate["pending"]
             assert len(model.seen) == 2
-            candidate = await approve_plan(graph, config, session_id, restored_plan)
+            candidate = await run_step(
+                graph,
+                config,
+                session_id,
+                resume(restored_plan, {"decision": "approve", "brief_revision": 1}),
+            )
             assert candidate["pending"][0]["tool_name"] == "preview_workflow"
-            assert candidate["proposal"] is None
+            assert candidate["proposal"] is None and candidate["mode"] == "build"
         # Restore the validated-source interrupt across another pooled connection.
         async with db_client.builder_checkpointer(thread) as saver:
             graph = build_agent(model, saver, [])
@@ -750,30 +669,20 @@ async def test_postgres_checkpoint_survives_connections_and_excludes_concurrent_
                 graph,
                 config,
                 session_id,
-                BuilderStep(
-                    request_id=uuid4(),
-                    checkpoint=candidate["checkpoint"],
-                    resume={
-                        candidate["pending"][0]["id"]: {
-                            "valid": True,
-                            "name": "Receptionist",
-                            "code": "source",
-                            "workflow": {"nodes": [], "edges": []},
-                        }
-                    },
-                ),
+                resume(candidate, {**PREVIEW_OK, "code": "source"}),
             )
             assert not final["can_continue"]
             assert final["proposal"]["code"] == "source"
+            assert final["harness_version"] == HARNESS_VERSION
             values = (await graph.aget_state(config)).values
             assert values["proposal"]["brief_revision"] == values["brief_revision"] == 1
-            assert values["review"] is None
-            assert not values["review_messages"]
-            assert values["plan_messages"] and values["build_messages"]
-            assert not values.get("plan_conversation_messages")
+            assert values["working_code"] == "source"
             assert any(
                 message["content"] == "What should it do?: Qualify leads"
                 for message in final["messages"]
+            )
+            assert final["messages"][-1]["receipt"] == (
+                "Wrote the agent. Validated. Not tested on a call."
             )
         async with db_client.builder_checkpointer(thread) as saver:
             assert (

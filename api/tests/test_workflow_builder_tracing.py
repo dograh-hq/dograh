@@ -35,6 +35,31 @@ def _captured_traces(monkeypatch):
     provider.shutdown()
 
 
+@pytest.fixture(name="conversation")
+def _conversation(monkeypatch):
+    """The stored conversation a turn reads its trace context from."""
+    row = {"id": str(uuid4()), "turn_trace": None}
+
+    async def get(conversation_id, **scope):
+        return dict(row) if conversation_id == row["id"] else None
+
+    async def update(conversation_id, *, organization_id, user_id, **fields):
+        row.update(fields)
+        return dict(row)
+
+    monkeypatch.setattr(builder.db_client, "get_builder_conversation", get)
+    monkeypatch.setattr(builder.db_client, "update_builder_conversation", update)
+    return row
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_conversation(monkeypatch):
+    # Turns in this module run without a database unless a test stores a row.
+    monkeypatch.setattr(
+        builder.db_client, "get_builder_conversation", AsyncMock(return_value=None)
+    )
+
+
 @pytest.mark.asyncio
 async def test_concurrent_tool_calls_join_scoped_turns_and_keep_full_previews(
     captured_traces,
@@ -224,3 +249,248 @@ def test_expected_rejections_are_warnings_and_restore_org_context(
         assert span.status.status_code.name == "UNSET"
     finally:
         org_id_var.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_answers_approvals_and_recoveries_join_the_trace_their_message_opened(
+    captured_traces, conversation, monkeypatch
+):
+    user = SimpleNamespace(id=1, selected_organization_id=2)
+    session_id = conversation["id"]
+    idle = {"id": session_id, "checkpoint": "idle", "pending": []}
+    plan = {"id": "plan", "kind": "plan_approval"}
+
+    async def turn(steps, **request):
+        monkeypatch.setattr(builder, "local_step", AsyncMock(side_effect=steps))
+        events = [
+            event
+            async for event in builder.builder_turn(
+                user, session_id, BuilderTurnRequest(request_id=uuid4(), **request)
+            )
+        ]
+        assert events[-1]["type"] == "done", events
+        return captured_traces.get_finished_spans()[-1]
+
+    message = await turn([idle], message="Build an agent")
+    assert message.parent is None
+    assert conversation["turn_trace"] == tracing.trace_parent(message)
+    approval = await turn(
+        [{**idle, "pending": [plan]}, idle],
+        approval={"interrupt_id": "plan", "decision": "approve", "brief_revision": 1},
+    )
+    recovery = await turn([idle], checkpoint="idle")
+    for joined in (approval, recovery):
+        assert joined.context.trace_id == message.context.trace_id
+        assert joined.parent.span_id == message.context.span_id
+        assert joined.context.span_id != message.context.span_id
+    # Only a message starts a turn, so only a message moves the stored context.
+    assert conversation["turn_trace"] == tracing.trace_parent(message)
+    following = await turn([idle], message="Now change the greeting")
+    assert following.parent is None
+    assert following.context.trace_id != message.context.trace_id
+    assert conversation["turn_trace"] == tracing.trace_parent(following)
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [None, "", "not-a-trace-context", f"00-{'0' * 32}-{'0' * 16}-01", "00-zz-zz-01"],
+)
+def test_missing_or_malformed_trace_context_starts_a_new_trace(captured_traces, parent):
+    with tracing.builder_trace(
+        user=SimpleNamespace(id=3, selected_organization_id=7),
+        session_id=uuid4(),
+        operation="turn",
+        input={},
+        parent=parent,
+    ):
+        pass
+    (span,) = captured_traces.get_finished_spans()
+    assert span.parent is None
+    assert span.attributes["langfuse.trace.name"] == "workflow_builder.turn"
+
+
+def test_trace_output_is_this_turns_reply_and_states_mode_packs_and_receipts(
+    captured_traces,
+):
+    earlier = [
+        {"id": "1", "role": "user", "content": "Build a receptionist"},
+        {"id": "2", "role": "assistant", "content": "Your receptionist is ready."},
+        {"id": "3", "role": "user", "content": "Add a calculator"},
+    ]
+    card = {"id": "card", "kind": "approval", "action": "create_tool"}
+    with tracing.builder_trace(
+        user=SimpleNamespace(id=3, selected_organization_id=7),
+        session_id=uuid4(),
+        operation="turn",
+        input={},
+    ) as span:
+        tracing.record_turn_event(
+            span,
+            {
+                "type": "session",
+                "session": {
+                    "messages": earlier,
+                    "pending": [card],
+                    "checkpoint": "waiting",
+                    "mode": "build",
+                    "loaded_packs": ["tools_integrations"],
+                },
+            },
+        )
+        waiting = dict(span.attributes)
+        tracing.record_turn_event(
+            span,
+            {
+                "type": "session",
+                "session": {
+                    "messages": [
+                        *earlier,
+                        {"id": "4", "role": "assistant", "content": "Added it."},
+                    ],
+                    "pending": [],
+                    "checkpoint": "done",
+                    "mode": "build",
+                    "loaded_packs": ["tools_integrations"],
+                    "receipts": [{"kind": "tool_created", "name": "Calculator"}],
+                },
+            },
+        )
+    # A turn that stops at a card has not replied yet: the earlier reply is
+    # not reported as this turn's output.
+    stopped = json.loads(waiting["langfuse.observation.output"])
+    assert waiting["builder.outcome"] == "waiting_for_approval"
+    assert stopped["message"] is None and stopped["approvals"] == [card]
+    (root,) = captured_traces.get_finished_spans()
+    output = json.loads(root.attributes["langfuse.observation.output"])
+    assert output["message"] == "Added it." and output["outcome"] == "completed"
+    assert (
+        root.attributes["langfuse.trace.output"]
+        == (root.attributes["langfuse.observation.output"])
+    )
+    assert root.attributes["builder.mode"] == "build"
+    assert root.attributes["builder.loaded_packs"] == ("tools_integrations",)
+    assert json.loads(root.attributes["builder.receipts"]) == [
+        {"kind": "tool_created", "name": "Calculator"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_token_usage_and_tool_errors_are_separate_trace_fields(
+    captured_traces, monkeypatch
+):
+    from langchain_core.messages import HumanMessage
+
+    from api.services.workflow.builder import call_builder_tool
+    from api.services.workflow.builder_runtime import model as adapter
+
+    def completion(**usage):
+        return {"choices": [{"message": {"content": "Hello"}}], "usage": usage}
+
+    monkeypatch.setattr(adapter, "builder_service_key", AsyncMock(return_value="key"))
+    monkeypatch.setattr(
+        adapter.mps_service_key_client,
+        "create_agent_builder_completion",
+        AsyncMock(
+            side_effect=[
+                completion(
+                    prompt_tokens=1000,
+                    completion_tokens=40,
+                    prompt_tokens_details={"cached_tokens": 600},
+                ),
+                completion(
+                    prompt_tokens=1200,
+                    completion_tokens=60,
+                    cache_read_input_tokens=900,
+                    cache_creation_input_tokens=300,
+                ),
+                {"choices": [{"message": {"content": "No usage reported"}}]},
+            ]
+        ),
+    )
+    model = adapter.BuilderChatModel(organization_id=7, user_id="3")
+    failing = AsyncMock()
+    failing.call_tool.return_value = SimpleNamespace(
+        is_error=True,
+        content=[
+            SimpleNamespace(text="Error calling tool 'get_tool': 404: No such tool")
+        ],
+    )
+    # Outside a builder trace there is nothing to add to, and nothing fails.
+    tracing.record_usage({"prompt_tokens": 5})
+    tracing.record_tool_error("fixable", "http_404")
+    with tracing.builder_trace(
+        user=SimpleNamespace(id=3, selected_organization_id=7),
+        session_id=uuid4(),
+        operation="turn",
+        input={},
+    ):
+        for _ in range(3):
+            await model.ainvoke([HumanMessage(content="Hello")])
+        for _ in range(2):
+            failure = await call_builder_tool(failing, "get_tool", {"tool_uuid": "x"})
+            assert failure["error_code"] == "http_404"
+    (root,) = captured_traces.get_finished_spans()
+    usage = {
+        key.removeprefix("builder.usage."): value
+        for key, value in root.attributes.items()
+        if key.startswith("builder.usage.")
+    }
+    assert usage == {
+        "model_calls": 2,
+        "prompt_tokens": 2200,
+        "completion_tokens": 100,
+        "cached_tokens": 1500,
+        "cache_write_tokens": 300,
+    }
+    assert json.loads(root.attributes["builder.tool_errors"]) == {"fixable:http_404": 2}
+
+
+@pytest.mark.asyncio
+async def test_call_data_is_read_but_never_copied_into_traces(captured_traces):
+    from api.services.workflow.builder import call_builder_tool
+
+    said = "My card number is 4111 1111 1111 1111"
+
+    @mcp_tracing.traced_tool
+    async def get_call(call_id: int):
+        return {"timeline": [{"speaker": "caller", "text": said}]}
+
+    @mcp_tracing.traced_tool
+    async def list_tools():
+        return {"tools": ["Calculator"]}
+
+    class Relay:
+        """Runs the tool the way the in-process MCP client does."""
+
+        raise_on_error = []
+
+        async def call_tool(self, name, arguments, raise_on_error=True):
+            self.raise_on_error.append(raise_on_error)
+            data = await {"get_call": get_call, "list_tools": list_tools}[name](
+                **arguments
+            )
+            return SimpleNamespace(is_error=False, data=data, content=[])
+
+    with tracing.builder_trace(
+        user=SimpleNamespace(id=3, selected_organization_id=7),
+        session_id=uuid4(),
+        operation="turn",
+        input={},
+    ):
+        # The model still receives what the caller said.
+        result = await call_builder_tool(Relay(), "get_call", {"call_id": 12})
+        assert result["timeline"][0]["text"] == said
+        await call_builder_tool(Relay(), "list_tools", {})
+    assert Relay.raise_on_error == [False, False]
+    assert tracing.sensitive_tool_output.get() is False
+    spans = {span.name: span for span in captured_traces.get_finished_spans()}
+    call = spans["mcp.get_call"]
+    assert json.loads(call.attributes["langfuse.observation.output"]) == {
+        "omitted": "call data is not traced"
+    }
+    assert json.loads(call.attributes["langfuse.observation.input"]) == {"call_id": 12}
+    assert all(said not in str(span.attributes) for span in spans.values())
+    # Other tools are traced in full.
+    assert json.loads(
+        spans["mcp.list_tools"].attributes["langfuse.observation.output"]
+    ) == {"tools": ["Calculator"]}

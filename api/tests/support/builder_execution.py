@@ -1,10 +1,12 @@
 """Durable worker orchestration with an in-memory repository for HTTP tests.
 
-Database locking, admission and receipts are covered separately against PostgreSQL.
+Database locking, admission, receipts and conversation storage are covered
+separately against PostgreSQL.
 """
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,6 +14,138 @@ import pytest
 
 from api.db.workflow_builder import BuilderBusy
 from api.services.workflow.builder_runtime import execution
+from api.services.workflow.builder_runtime.registry import HARNESS_VERSION
+
+
+def _conversation_store(monkeypatch):
+    """Conversation rows and agent memory, private to their owner like the real client."""
+    rows, memory = {}, {}
+
+    def owned(row, organization_id, user_id):
+        return row["organization_id"] == organization_id and row["user_id"] == user_id
+
+    async def create(
+        *,
+        conversation_id,
+        organization_id,
+        user_id,
+        harness_version,
+        workflow_id=None,
+        continued_from=None,
+        title="",
+    ):
+        row = rows.get(str(conversation_id))
+        if row is None:
+            now = datetime.now(UTC)
+            row = rows[str(conversation_id)] = dict(
+                id=str(conversation_id),
+                organization_id=organization_id,
+                user_id=user_id,
+                workflow_id=workflow_id,
+                title=title,
+                summary=None,
+                harness_version=harness_version,
+                status="open",
+                continued_from=continued_from,
+                turn_trace=None,
+                start_revision=None,
+                start_definition=None,
+                end_revision=None,
+                undo_definition=None,
+                changes={},
+                transcript=None,
+                created_at=now,
+                last_activity_at=now,
+                closed_at=None,
+                checkpoints_deleted_at=None,
+            )
+        elif not owned(row, organization_id, user_id):
+            raise ValueError("Conversation belongs to someone else")
+        return dict(row)
+
+    async def get(conversation_id, *, organization_id, user_id):
+        row = rows.get(str(conversation_id))
+        return dict(row) if row and owned(row, organization_id, user_id) else None
+
+    async def update(conversation_id, *, organization_id, user_id, **fields):
+        row = rows.get(str(conversation_id))
+        if row is None or not owned(row, organization_id, user_id):
+            return None
+        row.update(fields)
+        return dict(row)
+
+    async def listed(
+        *, organization_id, user_id, workflow_id, limit=30, started_only=True
+    ):
+        found = [
+            dict(row)
+            for row in rows.values()
+            if owned(row, organization_id, user_id)
+            and row["workflow_id"] == workflow_id
+            and (not started_only or row["title"] or row["harness_version"] == 1)
+        ]
+        found.sort(key=lambda row: row["last_activity_at"], reverse=True)
+        return found[:limit]
+
+    async def opened(workflow_id, *, organization_id, user_id):
+        found = await listed(
+            organization_id=organization_id,
+            user_id=user_id,
+            workflow_id=workflow_id,
+            started_only=False,
+        )
+        return next((row for row in found if row["status"] == "open"), None)
+
+    async def close(workflow_id, *, organization_id, user_id, except_id=None):
+        for row in rows.values():
+            if (
+                owned(row, organization_id, user_id)
+                and row["workflow_id"] == workflow_id
+                and row["status"] == "open"
+                and row["id"] != except_id
+            ):
+                row.update(status="closed", closed_at=datetime.now(UTC))
+
+    async def get_memory(workflow_id, *, organization_id):
+        stored = memory.get((organization_id, workflow_id))
+        return dict(stored or {"notes": {}, "checklist": [], "updated_at": None})
+
+    async def save_memory(workflow_id, *, organization_id, notes=None, checklist=None):
+        stored = memory.setdefault(
+            (organization_id, workflow_id), {"notes": {}, "checklist": []}
+        )
+        if notes is not None:
+            stored["notes"] = notes
+        if checklist is not None:
+            stored["checklist"] = checklist
+        stored["updated_at"] = datetime.now(UTC)
+        return dict(stored)
+
+    for name, method in {
+        "create_builder_conversation": create,
+        "get_builder_conversation": get,
+        "update_builder_conversation": update,
+        "list_builder_conversations": listed,
+        "open_builder_conversation": opened,
+        "close_builder_conversations": close,
+        "get_builder_agent_memory": get_memory,
+        "save_builder_agent_memory": save_memory,
+    }.items():
+        monkeypatch.setattr(execution.db_client, name, method)
+
+    async def open_for(user, session_id, workflow_id=None, **fields):
+        """A conversation as opening the builder leaves it, before any message."""
+        await create(
+            conversation_id=str(session_id),
+            organization_id=user.selected_organization_id,
+            user_id=user.id,
+            harness_version=HARNESS_VERSION,
+            workflow_id=workflow_id,
+        )
+        rows[str(session_id)].update(fields)
+        return rows[str(session_id)]
+
+    return rows, memory, open_for
 
 
 @pytest.fixture(name="builder_execution")
@@ -120,7 +254,19 @@ async def builder_execution(monkeypatch):
     monkeypatch.setattr(
         execution, "builder_service_key", AsyncMock(return_value="test-service-key")
     )
-    yield SimpleNamespace(rows=rows, events=events, tasks=tasks, enqueue=enqueue)
+    # Product analytics is best-effort and must not reach a network in tests.
+    monkeypatch.setattr(execution, "capture_tenant_event", AsyncMock())
+    conversations, memory, open_conversation = _conversation_store(monkeypatch)
+    yield SimpleNamespace(
+        rows=rows,
+        events=events,
+        tasks=tasks,
+        enqueue=enqueue,
+        conversations=conversations,
+        memory=memory,
+        open_conversation=open_conversation,
+        analytics=execution.capture_tenant_event,
+    )
     for task in tasks:
         if not task.done():
             task.cancel()

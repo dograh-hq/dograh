@@ -1,7 +1,8 @@
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import Float, cast, func
+from sqlalchemy import Float, String, case, cast, func, or_
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -48,6 +49,106 @@ def merge_run_extra(stored_extra: dict | None, extra: dict) -> dict:
     ):
         updates.pop("workflow_completion")
     return {**stored_extra, **updates}
+
+
+# Mechanical outcomes that mean the call itself broke, as opposed to one that
+# simply was not answered (busy, no-answer, canceled). Recorded on a run as
+# `call_status` and, until a business outcome refines it, `call_disposition`.
+FAILED_CALL_STATUSES = ("error", "failed", "pipeline_error", "unexpected_error")
+
+# Upper bound on the rows one call-statistics read aggregates over.
+MAX_CALL_STATS_ROWS = 2000
+
+_PIPELINE_ERROR_EVENT = "rtf-pipeline-error"
+
+
+def _voice_run_modes() -> list[str]:
+    # Allowlist of real voice modes, derived from the enum so new transports
+    # are picked up automatically. A denylist misses the historical uppercase
+    # "CHAT" value (WorkflowRunMode.CHAT).
+    return [
+        m.value
+        for m in WorkflowRunMode
+        if m not in (WorkflowRunMode.TEXTCHAT, WorkflowRunMode.CHAT)
+    ]
+
+
+def _json_text(column, *path: str | int):
+    """`column -> a -> b ->> c` as text, safe to select as well as filter on."""
+    expression = column
+    for key in path[:-1]:
+        expression = expression.op("->")(key)
+    return expression.op("->>", return_type=String())(path[-1])
+
+
+def _failed_run_condition():
+    """Runs that were rejected before starting or ended on an error."""
+    return or_(
+        _json_text(WorkflowRunModel.gathered_context, "error").isnot(None),
+        _json_text(WorkflowRunModel.gathered_context, "call_status").in_(
+            FAILED_CALL_STATUSES
+        ),
+        _json_text(WorkflowRunModel.gathered_context, "call_disposition").in_(
+            FAILED_CALL_STATUSES
+        ),
+    )
+
+
+def _voice_run_filters(
+    workflow_id: int,
+    organization_id: int,
+    *,
+    min_duration_seconds: float = 0,
+    disposition_filter: Optional[str] = None,
+    failed_only: bool = False,
+    since: Optional[datetime] = None,
+    call_type: Optional[str] = None,
+) -> list:
+    """WHERE clauses shared by the call list and the call statistics."""
+    filters = [
+        WorkflowRunModel.workflow_id == workflow_id,
+        WorkflowModel.organization_id == organization_id,
+        WorkflowRunModel.is_completed.is_(True),
+        WorkflowRunModel.mode.in_(_voice_run_modes()),
+    ]
+    if min_duration_seconds > 0:
+        filters.append(
+            cast(
+                WorkflowRunModel.usage_info.op("->>")("call_duration_seconds"),
+                Float,
+            )
+            >= min_duration_seconds
+        )
+    if disposition_filter:
+        filters.append(
+            WorkflowRunModel.gathered_context.op("->>")("mapped_call_disposition")
+            == disposition_filter
+        )
+    if failed_only:
+        filters.append(_failed_run_condition())
+    if since is not None:
+        filters.append(WorkflowRunModel.created_at >= since)
+    if call_type:
+        filters.append(WorkflowRunModel.call_type == call_type)
+    return filters
+
+
+def _pipeline_errors(events: object) -> list[dict]:
+    """Payloads of the pipeline-error events in a run's persisted event log."""
+    if not isinstance(events, list):
+        return []
+    return [
+        event.get("payload") or {}
+        for event in events
+        if isinstance(event, dict) and event.get("type") == _PIPELINE_ERROR_EVENT
+    ]
+
+
+def _duration_value(value: object) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 class WorkflowRunClient(BaseDBClient):
@@ -661,6 +762,9 @@ class WorkflowRunClient(BaseDBClient):
         limit: int = 10,
         min_duration_seconds: float = 30.0,
         disposition_filter: Optional[str] = None,
+        failed_only: bool = False,
+        since: Optional[datetime] = None,
+        call_type: Optional[str] = None,
     ) -> List[dict]:
         """Return completed voice runs for a workflow, scoped to an org.
 
@@ -670,69 +774,161 @@ class WorkflowRunClient(BaseDBClient):
         When ``min_duration_seconds > 0``, runs whose ``usage_info`` has no
         ``call_duration_seconds`` are also excluded (an unknown duration
         cannot be confirmed to meet the threshold). Pass 0 to include every
-        completed voice run regardless of recorded duration.
+        completed voice run regardless of recorded duration, including the
+        zero-duration runs a rejected call leaves behind.
+
+        ``failed_only`` keeps runs that were rejected before starting or that
+        ended on an error (see ``FAILED_CALL_STATUSES``). ``since`` keeps runs
+        created at or after that instant, and ``call_type`` is "inbound" or
+        "outbound".
 
         Returns dicts with: id (the run PK, also the Axiom `extra.run_id`
         correlator), call_type, duration_seconds, disposition, created_at,
-        transcript_url, storage_backend.
+        transcript_url, storage_backend, agent_version (the version number of
+        the definition the run was bound to), and the recorded failure facts
+        call_status, call_disposition, recorded_error, telephony_error_code,
+        telephony_sip_code and pipeline_errors.
         """
-        # Allowlist of real voice modes, derived from the enum so new
-        # transports are picked up automatically. A denylist misses the
-        # historical uppercase "CHAT" value (WorkflowRunMode.CHAT).
-        voice_modes = [
-            m.value
-            for m in WorkflowRunMode
-            if m not in (WorkflowRunMode.TEXTCHAT, WorkflowRunMode.CHAT)
-        ]
         async with self.async_session() as session:
             query = (
-                select(WorkflowRunModel)
+                select(WorkflowRunModel, WorkflowDefinitionModel.version_number)
                 .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .outerjoin(
+                    WorkflowDefinitionModel,
+                    WorkflowRunModel.definition_id == WorkflowDefinitionModel.id,
+                )
                 .where(
-                    WorkflowRunModel.workflow_id == workflow_id,
-                    WorkflowModel.organization_id == organization_id,
-                    WorkflowRunModel.is_completed == True,
-                    WorkflowRunModel.mode.in_(voice_modes),
+                    *_voice_run_filters(
+                        workflow_id,
+                        organization_id,
+                        min_duration_seconds=min_duration_seconds,
+                        disposition_filter=disposition_filter,
+                        failed_only=failed_only,
+                        since=since,
+                        call_type=call_type,
+                    )
                 )
             )
-
-            if min_duration_seconds > 0:
-                query = query.where(
-                    cast(
-                        WorkflowRunModel.usage_info.op("->>")("call_duration_seconds"),
-                        Float,
-                    )
-                    >= min_duration_seconds
-                )
-
-            if disposition_filter:
-                query = query.where(
-                    WorkflowRunModel.gathered_context.op("->>")(
-                        "mapped_call_disposition"
-                    )
-                    == disposition_filter
-                )
 
             result = await session.execute(
-                query.order_by(WorkflowRunModel.created_at.desc()).limit(limit)
+                query.order_by(
+                    WorkflowRunModel.created_at.desc(), WorkflowRunModel.id.desc()
+                ).limit(limit)
             )
-            rows = result.scalars().all()
 
-            return [
+            runs = []
+            for run, version_number in result.all():
+                gathered_context = run.gathered_context or {}
+                runs.append(
+                    {
+                        "id": run.id,
+                        "call_type": run.call_type,
+                        "duration_seconds": (run.usage_info or {}).get(
+                            "call_duration_seconds"
+                        ),
+                        "disposition": gathered_context.get("mapped_call_disposition"),
+                        "created_at": (
+                            run.created_at.isoformat() if run.created_at else None
+                        ),
+                        "transcript_url": run.transcript_url,
+                        "storage_backend": run.storage_backend,
+                        "agent_version": version_number,
+                        "call_status": gathered_context.get("call_status"),
+                        "call_disposition": gathered_context.get("call_disposition"),
+                        "recorded_error": gathered_context.get("error"),
+                        "telephony_error_code": gathered_context.get(
+                            "telephony_error_code"
+                        ),
+                        "telephony_sip_code": gathered_context.get(
+                            "telephony_sip_code"
+                        ),
+                        "pipeline_errors": _pipeline_errors(
+                            (run.logs or {}).get("realtime_feedback_events")
+                        ),
+                    }
+                )
+            return runs
+
+    async def get_voice_run_outcomes_for_workflow(
+        self,
+        workflow_id: int,
+        organization_id: int,
+        since: Optional[datetime] = None,
+        limit: int = MAX_CALL_STATS_ROWS,
+    ) -> dict:
+        """Per-call outcome facts for a workflow's completed voice runs.
+
+        Feeds call statistics, so it reads only the handful of values an
+        aggregate needs instead of whole run rows: the event log of a long call
+        is large, and only failed runs have theirs loaded (for the pipeline
+        error that ended them).
+
+        Returns ``{"total": <matching runs>, "rows": [...]}`` with the newest
+        ``limit`` runs. Each row has: id, call_type, duration_seconds,
+        disposition, call_disposition, call_status, recorded_error,
+        telephony_error_code, telephony_sip_code, end_node (the node the last
+        logged event was stamped with), last_new_node (the last entry of
+        ``nodes_visited``) and pipeline_errors.
+        """
+        filters = _voice_run_filters(workflow_id, organization_id, since=since)
+        context = WorkflowRunModel.gathered_context
+        events = WorkflowRunModel.logs.op("->")("realtime_feedback_events")
+        async with self.async_session() as session:
+            total = await session.scalar(
+                select(func.count(WorkflowRunModel.id))
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(*filters)
+            )
+            result = await session.execute(
+                select(
+                    WorkflowRunModel.id,
+                    WorkflowRunModel.call_type,
+                    _json_text(WorkflowRunModel.usage_info, "call_duration_seconds"),
+                    _json_text(context, "mapped_call_disposition"),
+                    _json_text(context, "call_disposition"),
+                    _json_text(context, "call_status"),
+                    _json_text(context, "error"),
+                    _json_text(context, "telephony_error_code"),
+                    _json_text(context, "telephony_sip_code"),
+                    _json_text(events, -1, "node_name"),
+                    _json_text(context, "nodes_visited", -1),
+                    case((_failed_run_condition(), events), else_=None),
+                )
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(*filters)
+                .order_by(
+                    WorkflowRunModel.created_at.desc(), WorkflowRunModel.id.desc()
+                )
+                .limit(limit)
+            )
+            rows = [
                 {
-                    "id": run.id,
-                    "call_type": run.call_type,
-                    "duration_seconds": (run.usage_info or {}).get(
-                        "call_duration_seconds"
-                    ),
-                    "disposition": (run.gathered_context or {}).get(
-                        "mapped_call_disposition"
-                    ),
-                    "created_at": (
-                        run.created_at.isoformat() if run.created_at else None
-                    ),
-                    "transcript_url": run.transcript_url,
-                    "storage_backend": run.storage_backend,
+                    "id": run_id,
+                    "call_type": call_type,
+                    "duration_seconds": _duration_value(duration),
+                    "disposition": disposition,
+                    "call_disposition": call_disposition,
+                    "call_status": call_status,
+                    "recorded_error": recorded_error,
+                    "telephony_error_code": telephony_error_code,
+                    "telephony_sip_code": telephony_sip_code,
+                    "end_node": end_node,
+                    "last_new_node": last_new_node,
+                    "pipeline_errors": _pipeline_errors(failed_events),
                 }
-                for run in rows
+                for (
+                    run_id,
+                    call_type,
+                    duration,
+                    disposition,
+                    call_disposition,
+                    call_status,
+                    recorded_error,
+                    telephony_error_code,
+                    telephony_sip_code,
+                    end_node,
+                    last_new_node,
+                    failed_events,
+                ) in result.all()
             ]
+            return {"total": total or 0, "rows": rows}

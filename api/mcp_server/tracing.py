@@ -26,7 +26,10 @@ from opentelemetry.context import Context
 from opentelemetry.trace import Status, StatusCode
 
 from api.services.observability.trace_payloads import trace_json
-from api.services.workflow.builder_runtime.tracing import current_builder_trace
+from api.services.workflow.builder_runtime.tracing import (
+    current_builder_trace,
+    sensitive_tool_output,
+)
 
 R = TypeVar("R")
 
@@ -70,6 +73,13 @@ def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
                 span.record_exception(e)
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 raise
+            if sensitive_tool_output.get():
+                # Call data stays out of traces; record only that it was read.
+                span.set_attribute(
+                    "langfuse.observation.output",
+                    trace_json({"omitted": "call data is not traced"}),
+                )
+                return result
             span.set_attribute(
                 "langfuse.observation.output",
                 trace_json(result),

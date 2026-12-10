@@ -14,6 +14,7 @@ from api.enums import PostHogEvent
 from api.schemas.workflow_builder import BuilderSession, BuilderTurnRequest
 from api.services.posthog_tenant import capture_tenant_event
 
+from . import conversations
 from .model import builder_service_key
 
 ACTIVE = {"queued", "running"}
@@ -45,10 +46,34 @@ async def admit_builder_turn(
         raise HTTPException(403, "Select an organization first")
     # Refuse before anything is stored: without a Dograh key the run could only fail.
     await builder_service_key(user.selected_organization_id)
-    if request.workflow_id is not None:
-        from api.services.workflow.builder import load_builder_workflow
-
-        await load_builder_workflow(user, session_id, request.workflow_id)
+    replayed = await db_client.get_builder_run(
+        str(request.request_id), **_scope(user, session_id)
+    )
+    if replayed is None:
+        # A retried admission must not be refused because its first attempt
+        # already moved the conversation on.
+        first_message = request.message is not None and not (
+            await db_client.get_builder_conversation(
+                str(session_id),
+                organization_id=user.selected_organization_id,
+                user_id=user.id,
+            )
+            or {}
+        ).get("title")
+        await conversations.for_turn(user, session_id, request)
+        if first_message:
+            try:
+                await capture_tenant_event(
+                    distinct_id=str(user.provider_id),
+                    event=PostHogEvent.BUILDER_CONVERSATION_STARTED,
+                    organization_id=user.selected_organization_id,
+                    properties={
+                        "session_id": str(session_id),
+                        "workflow_id": request.workflow_id,
+                    },
+                )
+            except Exception:  # noqa: BLE001 -- analytics is best-effort
+                logger.warning("Builder conversation analytics failed")
     try:
         run = await db_client.admit_builder_run(
             **_scope(user, session_id), request=request.model_dump(mode="json")
@@ -128,15 +153,17 @@ async def stream_builder_run(user, session_id: UUID, run_id: str, after: int = 0
 async def session_with_execution(
     user, session_id: UUID, session: BuilderSession | None = None
 ) -> BuilderSession:
-    from api.services.workflow.builder import load_session
+    from api.services.workflow.builder import conversation_session
 
     run = await db_client.latest_builder_run(**_scope(user, session_id))
-    try:
-        session = session or await load_session(user, session_id)
-    except HTTPException as exc:
-        if exc.status_code != 404 or run is None:
-            raise
-        session = BuilderSession(id=session_id)
+    row = await db_client.get_builder_conversation(
+        str(session_id),
+        organization_id=user.selected_organization_id,
+        user_id=user.id,
+    )
+    if row is None:
+        raise HTTPException(404, "Builder session not found")
+    session = session or await conversation_session(user, row)
     if run:
         session.active_run_id = UUID(run["id"]) if run["status"] in ACTIVE else None
         session.run_status = run["status"]
@@ -155,6 +182,7 @@ async def execute_builder_run(run_id: str) -> None:
     """ARQ entry: identity and work come from admitted data, never job arguments."""
     from api.services.workflow.builder import (
         builder_turn,
+        conversation_session,
         load_session,
         save_builder_draft,
     )
@@ -209,6 +237,22 @@ async def execute_builder_run(run_id: str) -> None:
                     "Builder analytics event {} failed for run {}", event, run_id
                 )
 
+        async def publish(session: BuilderSession) -> None:
+            """Store the transcript, then send the session with its conversation."""
+            await conversations.record_session(
+                actor, session_id, session.model_dump(mode="json")
+            )
+            row = await db_client.get_builder_conversation(
+                str(session_id),
+                organization_id=actor.selected_organization_id,
+                user_id=actor.id,
+            )
+            if row is not None:
+                session = await conversation_session(actor, row, session=session)
+            await db_client.append_builder_event(
+                run_id, {"type": "session", "session": session.model_dump(mode="json")}
+            )
+
         async def failed(event):
             # A failed inference may still have checkpointed the user input or
             # completed tools. Send that checkpoint before the terminal error.
@@ -217,10 +261,7 @@ async def execute_builder_run(run_id: str) -> None:
             except Exception:  # noqa: BLE001 -- preserve the original failure if checkpoint storage is unavailable
                 logger.warning("Could not refresh failed builder run {}", run_id)
             else:
-                await db_client.append_builder_event(
-                    run_id,
-                    {"type": "session", "session": session.model_dump(mode="json")},
-                )
+                await publish(session)
             await db_client.append_builder_event(run_id, event, status="failed")
             await track(
                 PostHogEvent.BUILDER_ERROR,
@@ -236,10 +277,7 @@ async def execute_builder_run(run_id: str) -> None:
                 if exc.status_code != 404:
                     raise
             else:
-                await db_client.append_builder_event(
-                    run_id,
-                    {"type": "session", "session": session.model_dump(mode="json")},
-                )
+                await publish(session)
             await db_client.append_builder_event(
                 run_id,
                 {
@@ -267,13 +305,7 @@ async def execute_builder_run(run_id: str) -> None:
                     if current.pending and any(
                         p.kind != "mcp" for p in current.pending
                     ):
-                        await db_client.append_builder_event(
-                            run_id,
-                            {
-                                "type": "session",
-                                "session": current.model_dump(mode="json"),
-                            },
-                        )
+                        await publish(current)
                         await db_client.append_builder_event(
                             run_id, {"type": "done"}, status="completed"
                         )
@@ -338,9 +370,28 @@ async def execute_builder_run(run_id: str) -> None:
                     workflow_id=request.workflow_id,
                     saved_draft=saved_draft,
                 )
-            await db_client.append_builder_event(
-                run_id, {"type": "session", "session": session.model_dump(mode="json")}
-            )
+            if not session.can_continue and not session.pending:
+                # The turn is over: report what it could not do and what the
+                # user turned down, so gaps are measured and not guessed.
+                for item in session.receipts:
+                    if item.get("kind") == "unsupported_request":
+                        await track(
+                            PostHogEvent.BUILDER_UNSUPPORTED_REQUEST,
+                            category=item.get("category"),
+                            is_edit=is_edit,
+                        )
+                    elif item.get("kind") == "rejected":
+                        await track(
+                            PostHogEvent.BUILDER_APPROVAL_REJECTED,
+                            action=item.get("action"),
+                        )
+                    elif item.get("kind") == "pack_loaded":
+                        await track(
+                            PostHogEvent.BUILDER_PACK_LOADED,
+                            pack=item.get("pack"),
+                            implicit=bool(item.get("implicit")),
+                        )
+            await publish(session)
             await db_client.append_builder_event(
                 run_id, {"type": "done"}, status="completed"
             )

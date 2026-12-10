@@ -897,7 +897,9 @@ async def test_transfer_wait_is_extended_for_an_introduction():
         ),
         patch(
             "api.services.workflow.pipecat_engine_custom_tools.prepare_transfer_introduction",
-            AsyncMock(return_value="https://host/api/v1/telephony/twilio/transfer-audio/tok"),
+            AsyncMock(
+                return_value="https://host/api/v1/telephony/twilio/transfer-audio/tok"
+            ),
         ),
     ):
         await handler(params)

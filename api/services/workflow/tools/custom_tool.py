@@ -19,6 +19,7 @@ from api.errors.failure import (
     redact_failure_message,
 )
 from api.services.configuration.masking import mask_key
+from api.services.workflow.workflow_graph import non_ascii_function_name
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import (
     render_body_template,
@@ -39,6 +40,8 @@ TYPE_MAP = {
 
 def custom_tool_function_name(name: str) -> str:
     """Return the LLM function name generated for a custom tool."""
+    if hashed_name := non_ascii_function_name(name):
+        return hashed_name
     function_name = re.sub(r"[^a-z0-9_]", "_", name.lower())
     return re.sub(r"_+", "_", function_name).strip("_")
 

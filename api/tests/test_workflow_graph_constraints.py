@@ -18,6 +18,7 @@ re-pinned here.
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from api.services.workflow.audit import audit_definition
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.workflow_graph import (
     WorkflowGraph,
+    transition_tool_name,
     validate_unique_transition_tool_names,
 )
 
@@ -222,6 +224,69 @@ def test_workflow_graph_rejects_duplicate_transition_tool_names():
     assert {error["id"] for error in errors} == {"edge-1", "edge-2"}
     assert all(error["field"] == "data.label" for error in errors)
     assert all('"go_to_sales"' in error["message"] for error in errors)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ("是", "否"),
+        ("बिक्री", "सहायता"),
+        ("Да!", "Нет"),
+        ("Sales बिक्री", "Sales सहायता"),
+        ("Sí", "Si"),
+        ("1 बिक्री", "2 बिक्री"),
+        ("ग्राहक सहायता " * 10, "ग्राहक सहायता " * 11),
+        ("Información " * 10, "Información " * 11),
+    ],
+)
+def test_non_latin_transition_labels_get_distinct_valid_tool_names(labels):
+    errors = validate_unique_transition_tool_names(
+        [("edge-1", "start-1", labels[0]), ("edge-2", "start-1", labels[1])]
+    )
+
+    assert errors == []
+    for label in labels:
+        assert re.fullmatch(r"[a-z][a-z0-9_]{0,63}", transition_tool_name(label))
+
+
+def test_long_accented_label_is_cut_but_stays_distinct_and_deterministic():
+    label = "Información " * 10
+    same_start = label + "ventas"
+
+    tool_name = transition_tool_name(label)
+
+    # The readable part is cut at 55 characters, which fills the 64-character limit.
+    assert tool_name.startswith("informacion_" * 4 + "informa_")
+    assert re.fullmatch(r"[a-z][a-z0-9_]{0,63}", tool_name)
+    assert len(tool_name) == 64
+    assert transition_tool_name(label) == tool_name
+    # The cut-off tail is the only difference, so the hash alone keeps them apart.
+    assert transition_tool_name(same_start)[:-8] == tool_name[:-8]
+    assert transition_tool_name(same_start) != tool_name
+
+
+def test_decomposed_accents_get_the_same_tool_name_as_precomposed_ones():
+    precomposed = "Caf\u00e9"
+    decomposed = "Cafe\u0301"
+
+    assert precomposed != decomposed
+    assert transition_tool_name(decomposed) == transition_tool_name(precomposed)
+    assert re.fullmatch(r"cafe_[0-9a-f]{8}", transition_tool_name(decomposed))
+
+
+@pytest.mark.parametrize(
+    ("label", "tool_name"),
+    [
+        ("Go to sales", "go_to_sales"),
+        ("Yes!", "yes_"),
+        ("  Call-back  ", "__call_back__"),
+        ("Don’t know", "don_t_know"),
+        ("Yes — book", "yes___book"),
+        ("Done ✅", "done__"),
+    ],
+)
+def test_transition_names_without_non_ascii_letters_are_unchanged(label, tool_name):
+    assert transition_tool_name(label) == tool_name
 
 
 def test_duplicate_transition_tool_names_are_scoped_to_source_node():

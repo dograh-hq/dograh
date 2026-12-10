@@ -1,4 +1,6 @@
+import hashlib
 import re
+import unicodedata
 from collections import Counter
 from typing import Dict, Iterable, List, Set
 
@@ -23,8 +25,35 @@ _SYSTEM_VARIABLES = CAMPAIGN_SUPPLIED_VARIABLES | {
 }
 
 
+def non_ascii_function_name(name: str) -> str | None:
+    """Return an LLM function name for a name with non-ASCII letters or digits.
+
+    The ASCII-only sanitisers erase those, so Hindi or Chinese names became
+    underscores or "". Returns ``None`` for any other name, leaving its function
+    name as it was. Accents are dropped from the readable part and a hash of the
+    full name keeps different names distinct. The result starts with a letter
+    and is at most 64 characters of ``[a-z0-9_]``, as LLM providers require.
+    """
+    name = unicodedata.normalize("NFC", name)
+    if not any(char.isalnum() and not char.isascii() for char in name):
+        return None
+    name = name.lower()
+    folded = "".join(
+        char
+        for char in unicodedata.normalize("NFKD", name)
+        if not unicodedata.combining(char)
+    )
+    readable = re.sub(r"[^a-z0-9]+", "_", folded).strip("_")
+    if not readable[:1].isalpha():
+        readable = f"fn_{readable}"
+    digest = hashlib.sha256(name.encode()).hexdigest()[:8]
+    return f"{readable[:55].rstrip('_')}_{digest}"
+
+
 def transition_tool_name(label: str) -> str:
     """Return the LLM function name generated for a transition edge."""
+    if hashed_name := non_ascii_function_name(label):
+        return hashed_name
     return re.sub(r"[^a-z0-9]", "_", label.lower())
 
 

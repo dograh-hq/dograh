@@ -16,9 +16,16 @@ _TIMEOUT = aiohttp.ClientTimeout(total=15)
 class DialAPIError(Exception):
     """A Dial REST call failed. ``status_code`` is None when no response arrived."""
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        code: Optional[str] = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
 def _error_text(payload: Any) -> str:
@@ -65,10 +72,19 @@ class DialClient:
                     except ValueError:
                         payload = {"error": (await response.text())[:300]}
                     if response.status >= 400:
+                        error = (
+                            payload.get("error") if isinstance(payload, dict) else None
+                        )
+                        code = error.get("code") if isinstance(error, dict) else error
                         raise DialAPIError(
                             f"Dial API {method} {path} returned {response.status}: "
                             f"{_error_text(payload)}",
                             status_code=response.status,
+                            code=(
+                                payload.get("code", code)
+                                if isinstance(payload, dict)
+                                else None
+                            ),
                         )
                     return payload if isinstance(payload, dict) else {}
         except aiohttp.ClientError as e:

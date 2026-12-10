@@ -467,7 +467,8 @@ class WorkflowRunClient(BaseDBClient):
         annotations: dict | None = None,
         extra: dict | None = None,
         model_configuration_snapshot: dict | None = None,
-    ) -> WorkflowRunModel:
+        only_if_unfinished: bool = False,
+    ) -> WorkflowRunModel | None:
         """Merge supplied fields under a row lock.
 
         Pass only changed context keys, not a previously read context snapshot;
@@ -483,6 +484,8 @@ class WorkflowRunClient(BaseDBClient):
             run = result.scalars().first()
             if not run:
                 raise ValueError(f"Workflow run with ID {run_id} not found")
+            if only_if_unfinished and run.is_completed:
+                return None
             if model_configuration_snapshot:
                 # Replaced wholesale: the pre-call fetch re-resolves the run's
                 # whole setup, so a merge would mix two credential selections.

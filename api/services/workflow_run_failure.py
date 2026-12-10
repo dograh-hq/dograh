@@ -23,7 +23,9 @@ from api.services.workflow.disposition_mapping import map_disposition
 from api.tasks.function_names import FunctionNames
 
 
-async def mark_workflow_run_failed(workflow_run_id: int, error_message: str) -> None:
+async def mark_workflow_run_failed(
+    workflow_run_id: int, error_message: str, *, only_if_unfinished: bool = False
+) -> None:
     """Complete the run with a user-visible error and notify integrations.
 
     Best-effort: callers invoke this while rejecting a call, so a bookkeeping
@@ -48,7 +50,8 @@ async def mark_workflow_run_failed(workflow_run_id: int, error_message: str) -> 
             await db_client.get_organization_id_by_workflow_run_id(workflow_run_id),
             error_disposition,
         )
-        await db_client.update_workflow_run(
+        updated = await db_client.update_workflow_run(
+            only_if_unfinished=only_if_unfinished,
             run_id=workflow_run_id,
             is_completed=True,
             state=WorkflowRunState.COMPLETED.value,
@@ -63,6 +66,8 @@ async def mark_workflow_run_failed(workflow_run_id: int, error_message: str) -> 
             },
             logs={"realtime_feedback_events": [failure_event]},
         )
+        if only_if_unfinished and updated is None:
+            return
     except Exception as e:  # noqa: BLE001 - bookkeeping must remain best-effort
         logger.error(f"Failed to record failure on workflow run {workflow_run_id}: {e}")
         return

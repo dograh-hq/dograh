@@ -14,6 +14,7 @@ from the markup-response carriers:
 """
 
 import json
+import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -101,14 +102,28 @@ class DialProvider(TelephonyProvider):
             f"dograh-run-{workflow_run_id}" if workflow_run_id is not None else None
         )
 
-        try:
-            call = await self._client().make_call(body, idempotency_key=idempotency_key)
-        except DialAPIError as e:
-            raise HTTPException(status_code=e.status_code or 502, detail=str(e)) from e
+        if workflow_run_id is not None:
+            body["outboundInstruction"] = (
+                f"{_OUTBOUND_INSTRUCTION} Run {workflow_run_id}."
+            )
 
-        call_id = call.get("id")
-        if not call_id:
-            raise HTTPException(status_code=502, detail="Dial did not return a call id")
+        client = self._client()
+        attempts = 2 if idempotency_key else 1
+        for attempt in range(attempts):
+            try:
+                call = await client.make_call(body, idempotency_key=idempotency_key)
+                call_id = call.get("id")
+                if call_id:
+                    break
+            except DialAPIError as exc:
+                if exc.status_code is not None and exc.code != "idempotency_conflict":
+                    raise HTTPException(
+                        status_code=exc.status_code, detail=str(exc)
+                    ) from exc
+                if attempt + 1 == attempts:
+                    raise ConnectionError("Dial call outcome is uncertain") from exc
+        else:
+            raise ConnectionError("Dial did not return a call id")
 
         logger.info(f"Dial call {call_id} placed for workflow run {workflow_run_id}")
         return CallInitiationResult(
@@ -118,6 +133,15 @@ class DialProvider(TelephonyProvider):
             provider_metadata={"call_id": call_id},
             raw_response=call,
         )
+
+    @staticmethod
+    def run_id_from_instruction(instruction: object) -> int | None:
+        if not isinstance(instruction, str):
+            return None
+        match = re.fullmatch(
+            re.escape(_OUTBOUND_INSTRUCTION) + r" Run ([1-9][0-9]{0,9})\.", instruction
+        )
+        return int(match[1]) if match else None
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         return await self._client().get_call(call_id)

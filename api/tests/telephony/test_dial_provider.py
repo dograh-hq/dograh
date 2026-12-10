@@ -877,12 +877,19 @@ def test_outbound_call_ended_before_its_run_is_stored_is_retried():
     with (
         patch("api.services.telephony.providers.dial.routes.db_client") as db,
         patch(
-            "api.services.telephony.providers.dial.routes._OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS",
-            0,
+            "api.services.telephony.providers.dial.client.DialClient.get_call",
+            AsyncMock(
+                return_value={
+                    "instruction": "Conversation handled by a Dograh voice agent. Run 901."
+                }
+            ),
         ),
     ):
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
+        )
+        db.get_workflow_run = AsyncMock(
+            return_value=_run(is_completed=False, gathered_context={})
         )
         db.get_workflow_run_by_call_id = AsyncMock(return_value=None)
         response = TestClient(_app()).post(
@@ -904,8 +911,12 @@ def test_outbound_call_ended_waits_for_a_run_stored_moments_later():
     with (
         patch("api.services.telephony.providers.dial.routes.db_client") as db,
         patch(
-            "api.services.telephony.providers.dial.routes._OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS",
-            0,
+            "api.services.telephony.providers.dial.client.DialClient.get_call",
+            AsyncMock(
+                return_value={
+                    "instruction": "Conversation handled by a Dograh voice agent. Run 901."
+                }
+            ),
         ),
         patch(
             "api.services.telephony.providers.dial.routes.get_telephony_provider_for_run",
@@ -919,7 +930,10 @@ def test_outbound_call_ended_waits_for_a_run_stored_moments_later():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(side_effect=[None, None, _run()])
+        db.get_workflow_run = AsyncMock(
+            return_value=_run(is_completed=False, gathered_context={"call_id": CALL_ID})
+        )
+        db.get_workflow_run_by_call_id = AsyncMock(side_effect=[None, _run()])
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
@@ -933,3 +947,115 @@ def test_dial_runs_count_as_telephony_in_history_filters():
 
     assert WorkflowRunMode.DIAL.value == DialProvider.PROVIDER_NAME
     assert "dial" in WORKFLOW_RUN_MODES_BY_CHANNEL["telephony"]
+
+
+async def test_lost_response_replays_same_key_and_recovers_call():
+    make_call = AsyncMock(side_effect=[DialAPIError("timeout"), {"id": CALL_ID}])
+    with patch.object(dial_package.DialClient, "make_call", make_call):
+        result = await _provider().initiate_call("+14155550123", "unused", 42)
+    assert result.call_id == CALL_ID
+    first, second = make_call.await_args_list
+    assert first == second
+    assert first.kwargs["idempotency_key"] == "dograh-run-42"
+    assert (
+        DialProvider.run_id_from_instruction(first.args[0]["outboundInstruction"]) == 42
+    )
+
+
+async def test_lost_responses_remain_uncertain():
+    with patch.object(
+        dial_package.DialClient,
+        "make_call",
+        AsyncMock(side_effect=DialAPIError("timeout")),
+    ):
+        with pytest.raises(ConnectionError):
+            await _provider().initiate_call("+14155550123", "unused", 42)
+
+
+def test_dashboard_event_acknowledged_without_retry():
+    body, headers = _signed_event(
+        {"type": "call.ended", "data": {"callId": CALL_ID, "direction": "outbound"}}
+    )
+    with (
+        patch("api.services.telephony.providers.dial.routes.db_client") as db,
+        patch.object(
+            dial_package.DialClient,
+            "get_call",
+            AsyncMock(return_value={"instruction": "A dashboard call"}),
+        ),
+    ):
+        db.list_active_telephony_configurations_by_provider = AsyncMock(
+            return_value=[_config()]
+        )
+        db.get_workflow_run_by_call_id = AsyncMock(return_value=None)
+        response = TestClient(_app()).post(
+            f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
+        )
+    assert response.status_code == 200
+    assert response.json() == {"status": "ignored"}
+    db.get_workflow_run.assert_not_called()
+
+
+async def test_missing_replacement_secret_keeps_old_webhook():
+    fake = _FakeDialClient(
+        webhooks=[{"id": "wh_1", "targetUrl": "https://old.example/events"}],
+        created_secret="",
+        fetched_secret="",
+    )
+    client_patch, endpoints_patch = _patch_setup(fake)
+    with client_patch, endpoints_patch, pytest.raises(HTTPException):
+        await dial_package._ensure_dial_setup(_credentials())
+    assert ("delete_webhook", "wh_1") not in fake.calls
+
+
+async def test_pipeline_setup_error_finalizes_and_hangs_up():
+    from api.services.telephony.providers.dial.routes import _run_pipeline
+
+    socket = AsyncMock()
+    with (
+        patch(
+            "api.services.pipecat.run_pipeline.run_pipeline_telephony",
+            AsyncMock(side_effect=ValueError("invalid model")),
+        ),
+        patch(
+            "api.services.telephony.providers.dial.routes.mark_workflow_run_failed",
+            new_callable=AsyncMock,
+        ) as fail,
+    ):
+        await _run_pipeline(
+            socket,
+            workflow_id=33,
+            workflow_run_id=901,
+            organization_id=11,
+            call_id=CALL_ID,
+        )
+    fail.assert_awaited_once_with(
+        901, "Dial pipeline failed: invalid model", only_if_unfinished=True
+    )
+    socket.send_json_frame.assert_awaited_once_with({"type": "end_call"})
+
+
+async def test_control_queue_closes_at_capacity(monkeypatch):
+    import api.services.telephony.providers.dial.websocket as dial_ws
+
+    monkeypatch.setattr(dial_ws, "_MAX_BUFFERED_FRAMES", 2)
+    fake = _FakeSocket([{"type": "websocket.receive", "text": '{"type":"mark"}'}] * 3)
+    fake.close = AsyncMock()
+    socket = DialWebSocket(fake)
+    await asyncio.wait_for(socket._pump(), 1)
+    fake.close.assert_awaited_once_with(code=1009, reason="Frame queue full")
+
+
+async def test_early_answer_waits_for_idempotent_replay(monkeypatch):
+    import api.services.telephony.providers.dial.routes as routes
+
+    monkeypatch.setattr(routes, "_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS", 0)
+    run = _run()
+    lookup = AsyncMock(side_effect=[None, None, run])
+    monkeypatch.setattr(routes.db_client, "get_workflow_run_by_call_id", lookup)
+    assert (
+        await routes._find_run_for_call(
+            CALL_ID, "Conversation handled by a Dograh voice agent. Run 901."
+        )
+        is run
+    )

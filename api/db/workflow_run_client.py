@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import Float, cast, func
@@ -468,6 +469,7 @@ class WorkflowRunClient(BaseDBClient):
         extra: dict | None = None,
         model_configuration_snapshot: dict | None = None,
         only_if_unfinished: bool = False,
+        expected_recovery_token: str | None = None,
     ) -> WorkflowRunModel | None:
         """Merge supplied fields under a row lock.
 
@@ -485,6 +487,13 @@ class WorkflowRunClient(BaseDBClient):
             if not run:
                 raise ValueError(f"Workflow run with ID {run_id} not found")
             if only_if_unfinished and run.is_completed:
+                return None
+            if expected_recovery_token is not None and (
+                run.state != WorkflowRunState.INITIALIZED.value
+                or (run.gathered_context or {}).get("call_recovery_token")
+                != expected_recovery_token
+                or (run.gathered_context or {}).get("call_id")
+            ):
                 return None
             if model_configuration_snapshot:
                 # Replaced wholesale: the pre-call fetch re-resolves the run's
@@ -629,6 +638,25 @@ class WorkflowRunClient(BaseDBClient):
                 )
             )
             return result.scalars().first()
+
+    async def list_stale_uncertain_outbound_calls(self, cutoff: datetime):
+        token = WorkflowRunModel.gathered_context["call_recovery_token"].as_string()
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel.id, token)
+                .where(
+                    WorkflowRunModel.campaign_id.is_(None),
+                    WorkflowRunModel.mode == WorkflowRunMode.DIAL.value,
+                    WorkflowRunModel.state == WorkflowRunState.INITIALIZED.value,
+                    WorkflowRunModel.is_completed.is_(False),
+                    WorkflowRunModel.logs["outbound_uncertain_at"].as_string()
+                    <= cutoff.isoformat(),
+                    token.is_not(None),
+                )
+                .order_by(WorkflowRunModel.id)
+                .limit(100)
+            )
+            return result.all()
 
     async def bind_uncertain_dial_call(
         self,

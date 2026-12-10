@@ -471,7 +471,7 @@ async def test_call_data_is_read_but_never_copied_into_traces(captured_traces):
 
     said = "My card number is 4111 1111 1111 1111"
 
-    @mcp_tracing.traced_tool
+    @mcp_tracing.traced_tool(sensitive=True)
     async def get_call(call_id: int):
         return {"timeline": [{"speaker": "caller", "text": said}]}
 
@@ -501,16 +501,33 @@ async def test_call_data_is_read_but_never_copied_into_traces(captured_traces):
         result = await call_builder_tool(Relay(), "get_call", {"call_id": 12})
         assert result["timeline"][0]["text"] == said
         await call_builder_tool(Relay(), "list_tools", {})
+    # The same tool called by an outside MCP client, with no builder turn.
+    assert (await get_call(call_id=13))["timeline"][0]["text"] == said
     assert Relay.raise_on_error == [False, False]
-    assert tracing.sensitive_tool_output.get() is False
-    spans = {span.name: span for span in captured_traces.get_finished_spans()}
-    call = spans["mcp.get_call"]
-    assert json.loads(call.attributes["langfuse.observation.output"]) == {
-        "omitted": "call data is not traced"
+    spans = captured_traces.get_finished_spans()
+    calls = [span for span in spans if span.name == "mcp.get_call"]
+    assert len(calls) == 2
+    for call in calls:
+        assert json.loads(call.attributes["langfuse.observation.output"]) == {
+            "omitted": "call data is not traced"
+        }
+    assert json.loads(calls[0].attributes["langfuse.observation.input"]) == {
+        "call_id": 12
     }
-    assert json.loads(call.attributes["langfuse.observation.input"]) == {"call_id": 12}
-    assert all(said not in str(span.attributes) for span in spans.values())
+    assert all(said not in str(span.attributes) for span in spans)
     # Other tools are traced in full.
-    assert json.loads(
-        spans["mcp.list_tools"].attributes["langfuse.observation.output"]
-    ) == {"tools": ["Calculator"]}
+    (listed,) = [span for span in spans if span.name == "mcp.list_tools"]
+    assert json.loads(listed.attributes["langfuse.observation.output"]) == {
+        "tools": ["Calculator"]
+    }
+
+
+def test_every_tool_the_registry_calls_sensitive_is_traced_that_way():
+    from api.mcp_server.tools import call_debugging, call_history
+    from api.services.workflow.builder_runtime.registry import PACKS
+
+    names = {tool.name for pack in PACKS for tool in pack.tools if tool.sensitive}
+    assert names
+    for name in names:
+        tool = getattr(call_history, name, None) or getattr(call_debugging, name)
+        assert tool.sensitive is True, name

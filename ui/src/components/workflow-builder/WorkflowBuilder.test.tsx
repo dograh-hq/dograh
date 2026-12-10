@@ -276,8 +276,10 @@ it('shows a queued request as waiting instead of thinking', async () => {
     await screen.findByText('Build a receptionist');
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the greeting' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    await screen.findByText('Your request is queued. Waiting for the builder to start…');
-    expect(screen.queryByText('Thinking…')).toBeNull();
+    const queued = await screen.findByText('Your request is queued. Waiting for the builder to start…');
+    // The queued message is the whole status line: nothing beside it claims work has started.
+    expect(queued.textContent).toBe('Your request is queued. Waiting for the builder to start…');
+    expect(screen.queryByText(/Working|Thinking/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
     finish();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull());
@@ -520,13 +522,16 @@ it('offers a new conversation when the server says this one has ended', async ()
         return { stream: (async function* () {})() };
     });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: 'This conversation has ended. Start a new conversation to continue.' }), { status: 409, headers: { 'Content-Type': 'application/json' } })));
-    render(<WorkflowBuilder workflowId={41} />);
-    await screen.findByText('Build a receptionist');
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the goodbye' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('has ended');
-    expect(screen.getByRole('button', { name: 'Start a new conversation' })).toBeTruthy();
-    vi.unstubAllGlobals();
+    try {
+        render(<WorkflowBuilder workflowId={41} />);
+        await screen.findByText('Build a receptionist');
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the goodbye' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+        expect((await screen.findByRole('alert')).textContent).toContain('has ended');
+        expect(screen.getByRole('button', { name: 'Start a new conversation' })).toBeTruthy();
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });
 
 const empty = { ...session, messages: [], proposal: null };
@@ -584,11 +589,20 @@ it('returns to the remembered assistant conversation, or starts a new one when i
     expect(mocks.get.mock.calls[0][0].path).toEqual({ session_id: 'remembered' });
     first.unmount();
 
-    mocks.get.mockResolvedValue({ error: { detail: 'Builder session not found' } });
+    mocks.get.mockResolvedValue({ error: { detail: 'Builder session not found' }, response: { status: 404 } });
     render(<WorkflowBuilder surface="assistant" />);
     await screen.findByText('How can I help?');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(window.localStorage.getItem('dograh.assistant.session:7:1')).toBeNull();
+});
+
+it('keeps the remembered conversation and says so when it cannot be loaded right now', async () => {
+    window.localStorage.setItem('dograh.assistant.session:7:1', 'remembered');
+    mocks.get.mockResolvedValue({ error: { detail: 'The server is restarting' }, response: { status: 503 } });
+    render(<WorkflowBuilder surface="assistant" />);
+    expect((await screen.findByRole('alert')).textContent).toContain('The server is restarting');
+    // Not mistaken for a conversation that no longer exists.
+    expect(window.localStorage.getItem('dograh.assistant.session:7:1')).toBe('remembered');
 });
 
 it('shows bold in a reply as bold, and leaves what the user typed as typed', async () => {

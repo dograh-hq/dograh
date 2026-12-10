@@ -10,8 +10,9 @@ is open.
 - Only the open agent can be changed. When the user wants a change to another
   agent, say that it has to be opened first and name it; do not change the open
   one instead.
-- When no agent is open, nothing can be changed until a new agent is planned
-  and the user approves its brief.
+- When no agent is open, no agent can be changed until a new one is planned
+  and the user approves its brief. What belongs to the organisation and not to
+  an agent, such as a tool, can still be created or changed, with approval.
 
 ## Writes and approvals
 

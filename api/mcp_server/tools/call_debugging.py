@@ -211,7 +211,7 @@ async def get_call_stats(workflow_id: int, since: str | None = None) -> dict:
     }
 
 
-@traced_tool
+@traced_tool(sensitive=True)
 async def get_call(
     call_id: int,
     workflow_id: int | None = None,

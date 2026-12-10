@@ -10,8 +10,8 @@ open the agent.
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, not_, or_, select, text, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import array, insert
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
@@ -57,70 +57,19 @@ def _thread(row: BuilderConversationModel) -> str:
     return f"workflow-builder:{row.organization_id}:{row.user_id}:{row.id}"
 
 
-async def _lock(session, key: str) -> None:
-    """Hold a named lock until the transaction ends."""
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key}
-    )
-
-
-def admission_lock_key(organization_id: int, user_id: int, session_id: str) -> str:
-    """Shared by run admission and conversation deletion, so they take turns."""
-    return f"builder-admission:{organization_id}:{user_id}:{session_id}"
-
-
-def _merged_notes(notes: dict | None, base: dict, stored: dict) -> dict | None:
-    """The stored notes with the sections the writer changed, or None if none."""
-    if notes is None:
-        return None
-    changed = {
-        key
-        for key in set(notes) | set(base)
-        # A section that is absent and one that is empty are the same thing.
-        if (notes.get(key) or "") != (base.get(key) or "")
-    }
-    if not changed:
-        return None
-    merged = dict(stored)
-    for key in changed:
-        merged[key] = notes.get(key) or ""
-    return merged
-
-
-def _item(item: dict) -> tuple:
-    """What a checklist item says, whatever optional keys it carries."""
-    return (item.get("text"), item.get("kind") or "other", item.get("status") or "open")
-
-
-def _merged_checklist(checklist: list | None, base: list, stored: list) -> list | None:
-    """The writer's checklist, keeping the stored copy of items it left alone."""
-    if checklist is None:
-        return None
-    before = {item.get("id"): _item(item) for item in base}
-    if [(item.get("id"), _item(item)) for item in checklist] == list(before.items()):
-        return None
-    now = {item.get("id"): item for item in stored}
-    merged = [
-        now[item.get("id")]
-        if item.get("id") in now and before.get(item.get("id")) == _item(item)
-        else item
-        for item in checklist
-    ]
-    kept = {item.get("id") for item in merged}
-    # Items someone else added since the writer read the list.
-    merged += [
-        item
-        for item in stored
-        if item.get("id") not in kept and item.get("id") not in before
-    ]
-    return merged
-
-
 class BuilderConversationClient(BaseDBClient):
     def _owned(self, organization_id: int, user_id: int):
         return (
             BuilderConversationModel.organization_id == organization_id,
             BuilderConversationModel.user_id == user_id,
+        )
+
+    def _open(self, workflow_id: int, organization_id: int, user_id: int):
+        """The user's open conversations for an agent."""
+        return (
+            BuilderConversationModel.workflow_id == workflow_id,
+            BuilderConversationModel.status == "open",
+            *self._owned(organization_id, user_id),
         )
 
     async def create_builder_conversation(
@@ -192,11 +141,7 @@ class BuilderConversationClient(BaseDBClient):
         async with self.async_session() as session:
             row = await session.scalar(
                 select(BuilderConversationModel)
-                .where(
-                    BuilderConversationModel.workflow_id == workflow_id,
-                    BuilderConversationModel.status == "open",
-                    *self._owned(organization_id, user_id),
-                )
+                .where(*self._open(workflow_id, organization_id, user_id))
                 .order_by(BuilderConversationModel.last_activity_at.desc())
                 .limit(1)
             )
@@ -227,17 +172,16 @@ class BuilderConversationClient(BaseDBClient):
             )
             if owner != organization_id:
                 raise ValueError("Workflow not found")
-            await _lock(
-                session,
-                f"builder-conversation:{organization_id}:{user_id}:{workflow_id}",
+            # Held until commit, so two callers decide one after the other.
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {
+                    "key": f"builder-conversation:{organization_id}:{user_id}:{workflow_id}"
+                },
             )
             newest = await session.scalar(
                 select(BuilderConversationModel)
-                .where(
-                    BuilderConversationModel.workflow_id == workflow_id,
-                    BuilderConversationModel.status == "open",
-                    *self._owned(organization_id, user_id),
-                )
+                .where(*self._open(workflow_id, organization_id, user_id))
                 .order_by(BuilderConversationModel.last_activity_at.desc())
                 .limit(1)
             )
@@ -245,11 +189,7 @@ class BuilderConversationClient(BaseDBClient):
                 return _conversation(newest)
             await session.execute(
                 update(BuilderConversationModel)
-                .where(
-                    BuilderConversationModel.workflow_id == workflow_id,
-                    BuilderConversationModel.status == "open",
-                    *self._owned(organization_id, user_id),
-                )
+                .where(*self._open(workflow_id, organization_id, user_id))
                 .values(status="closed", closed_at=datetime.now(UTC))
             )
             row = BuilderConversationModel(
@@ -345,11 +285,7 @@ class BuilderConversationClient(BaseDBClient):
         async with self.async_session() as session:
             statement = (
                 update(BuilderConversationModel)
-                .where(
-                    BuilderConversationModel.workflow_id == workflow_id,
-                    BuilderConversationModel.status == "open",
-                    *self._owned(organization_id, user_id),
-                )
+                .where(*self._open(workflow_id, organization_id, user_id))
                 .values(status="closed", closed_at=datetime.now(UTC))
             )
             if except_id is not None:
@@ -381,13 +317,9 @@ class BuilderConversationClient(BaseDBClient):
     ) -> bool:
         """Remove the transcript, checkpoints and run history. The agent is untouched."""
         async with self.async_session() as session:
-            # Admission holds the same lock while it checks that the
-            # conversation exists, so a turn is admitted before this delete
-            # (and refuses it) or after (and is refused).
-            await _lock(
-                session,
-                admission_lock_key(organization_id, user_id, str(conversation_id)),
-            )
+            # Admission reads this row under a shared lock, so a turn is
+            # admitted before this delete (and refuses it below) or after it
+            # (and finds no conversation).
             row = await session.scalar(
                 select(BuilderConversationModel)
                 .where(
@@ -437,17 +369,13 @@ class BuilderConversationClient(BaseDBClient):
                         # Without a stored transcript the checkpoint is the
                         # only copy of the conversation.
                         BuilderConversationModel.transcript.is_not(None),
-                        # A draft that was never saved as an agent exists only
-                        # in its checkpoint, and "Continue" reads it from
-                        # there. It is kept until the user deletes the
-                        # conversation.
+                        # A draft never saved as an agent exists only in its
+                        # checkpoint, which "Continue" reads. It is kept until
+                        # the user deletes the conversation.
                         or_(
                             BuilderConversationModel.workflow_id.is_not(None),
-                            not_(
-                                or_(
-                                    BuilderConversationModel.changes.has_key("drafts"),
-                                    BuilderConversationModel.changes.has_key("edits"),
-                                )
+                            ~BuilderConversationModel.changes.has_any(
+                                array(["drafts", "edits"])
                             ),
                         ),
                     )
@@ -485,14 +413,11 @@ class BuilderConversationClient(BaseDBClient):
         organization_id: int,
         notes: dict | None = None,
         checklist: list | None = None,
-        base: dict | None = None,
     ) -> dict:
-        """Write the given parts; a part left as None keeps its stored value.
+        """Set the given note sections and, when given, replace the checklist.
 
-        ``base`` is the memory the writer started from. With it, only what the
-        writer changed is written, onto what is stored now: a note section or
-        checklist item it left alone keeps whatever someone else saved in the
-        meantime. Without it the given parts replace the stored ones.
+        Note sections are merged into the stored ones in one statement, so two
+        writers that change different sections both keep their change.
         """
         async with self.async_session() as session:
             owner = await session.scalar(
@@ -502,37 +427,24 @@ class BuilderConversationClient(BaseDBClient):
             )
             if owner != organization_id:
                 raise ValueError("Workflow not found")
-            await _lock(session, f"builder-memory:{workflow_id}")
-            row = await session.scalar(
-                select(BuilderAgentMemoryModel).where(
-                    BuilderAgentMemoryModel.workflow_id == workflow_id,
-                    BuilderAgentMemoryModel.organization_id == organization_id,
-                )
-            )
-            if base is not None:
-                notes = _merged_notes(
-                    notes, base.get("notes") or {}, dict(row.notes or {}) if row else {}
-                )
-                checklist = _merged_checklist(
-                    checklist,
-                    base.get("checklist") or [],
-                    list(row.checklist or []) if row else [],
-                )
-            values: dict = {}
-            if notes is not None:
+            values: dict = {"updated_at": datetime.now(UTC)}
+            if notes:
                 values["notes"] = notes
             if checklist is not None:
                 values["checklist"] = checklist
-            if values or base is None:
-                values["updated_at"] = datetime.now(UTC)
-                statement = insert(BuilderAgentMemoryModel).values(
-                    workflow_id=workflow_id, organization_id=organization_id, **values
+            statement = insert(BuilderAgentMemoryModel).values(
+                workflow_id=workflow_id, organization_id=organization_id, **values
+            )
+            changes = dict(values)
+            if notes:
+                changes["notes"] = BuilderAgentMemoryModel.notes.op("||")(
+                    statement.excluded.notes
                 )
-                await session.execute(
-                    statement.on_conflict_do_update(
-                        index_elements=["workflow_id"], set_=values
-                    )
+            await session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=["workflow_id"], set_=changes
                 )
+            )
             await session.commit()
         return await self.get_builder_agent_memory(
             workflow_id, organization_id=organization_id

@@ -44,7 +44,9 @@ async def get_telephony_status(workflow_id: int | None = None) -> dict:
     calls to, or null). `agent`, only when workflow_id is given:
     can_receive_inbound, receive_inbound_reason, inbound_numbers,
     can_place_outbound, place_outbound_reason and outbound_configuration_id;
-    each reason is null when its boolean is true.
+    each reason is null when its boolean is true. The inbound fields are this
+    agent's. The outbound ones are the organization's: every agent places
+    outbound calls through the same configuration.
 
     Phone numbers are shown in full: they are the organisation's own numbers.
     Credentials are never returned.
@@ -52,7 +54,7 @@ async def get_telephony_status(workflow_id: int | None = None) -> dict:
     Args:
         workflow_id: Optional agent id. When given, the result includes
             `agent` with whether that agent can receive inbound calls and
-            place outbound calls.
+            whether the organization can place outbound calls.
     """
     user = await authenticate_mcp_request()
     organization_id = require_organization(user)

@@ -121,7 +121,7 @@ async def test_invalid_or_secret_bearing_definitions_never_reach_the_user():
     assert final["pending"] == []
     invalid, secret = results(conversation)[1:]
     assert invalid["error_code"] == "invalid_arguments" and invalid["details"]
-    assert secret["error_code"] in {"secret_in_definition", "invalid_arguments"}
+    assert secret["error_code"] == "secret_in_definition"
     assert "abcdefghijklmnopqrstuvwxyz123" not in json.dumps(final["messages"])
 
 

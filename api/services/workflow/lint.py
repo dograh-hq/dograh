@@ -87,6 +87,14 @@ def _check_template(text: str) -> tuple[list[str], list[str]]:
         variable = match.group(1).strip()
         fallback = match.group(2).strip()
         if fallback == "fallback" and match.group(3):
+            # The older `fallback:text` form: the text after the colon is used.
+            fallback = match.group(3).strip()
+        elif fallback == "fallback" and not jinja:
+            # With nothing after it the renderer says the variable's own name.
+            warnings.append(
+                f"`{placeholder}` would say “{variable.title()}” when the value "
+                f"is missing. Put the fallback text itself after `|`."
+            )
             continue
         if quoted := _QUOTED.match(fallback):
             warnings.append(
@@ -94,7 +102,7 @@ def _check_template(text: str) -> tuple[list[str], list[str]]:
                 f"become part of the text. Write "
                 f"`{{{{{variable} | {quoted.group('value')}}}}}`."
             )
-        elif not jinja and fallback in _FILTER_NAMES:
+        elif not jinja and not match.group(3) and fallback in _FILTER_NAMES:
             warnings.append(
                 f"`{placeholder}` would say the word “{fallback}” when the value "
                 f"is missing. Put the fallback text itself after `|`, or add "
@@ -115,6 +123,27 @@ def _variables(text: str) -> list[tuple[str, bool]]:
             )
             found.append((match.group(1).strip(), has_fallback))
     return found
+
+
+_MISSING = "\ufffcmissing\ufffc"
+
+
+def _spoken_when_missing(text: str, variable: str) -> bool:
+    """Whether a bare `{{variable}}` is still reached when no value is supplied.
+
+    `{% if first_name %}Hi {{first_name}}{% endif %}` never reaches it;
+    `{% if vip %}Hi {{first_name}}{% endif %}` does. Every other variable is
+    given a sample value, so only this one's absence decides the branch.
+    """
+    marked = re.sub(r"\{\{\s*" + re.escape(variable) + r"\s*\}\}", _MISSING, text)
+    context = _sample_context(text)
+    *parents, leaf = variable.split(".")
+    target = context
+    for part in parents:
+        target = target.get(part) if isinstance(target, dict) else None
+    if isinstance(target, dict):
+        target.pop(leaf, None)
+    return _MISSING in str(render_template(marked, context))
 
 
 def _nodes(payload: dict):
@@ -151,10 +180,12 @@ def lint_workflow(payload: dict) -> tuple[list[dict], list[dict]]:
             warnings.extend(
                 _issue(kind, item_id, name, field, m) for m in found_warnings
             )
-            # Inside `{% if %}` a value may already be guarded by the condition.
-            if field in spoken and not found_errors and "{%" not in text:
+            if field in spoken and not found_errors:
                 for variable, has_fallback in _variables(text):
                     if has_fallback or is_builtin_variable(variable):
+                        continue
+                    # A condition around the value can be its fallback.
+                    if "{%" in text and not _spoken_when_missing(text, variable):
                         continue
                     warnings.append(
                         _issue(

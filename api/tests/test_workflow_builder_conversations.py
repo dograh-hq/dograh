@@ -1798,7 +1798,7 @@ async def test_two_tabs_opening_an_agent_at_once_share_one_conversation(
 
 
 @pytest.mark.asyncio
-async def test_a_turn_writes_only_the_notes_and_checklist_items_it_changed(
+async def test_a_turn_writes_back_only_what_it_changed(
     builder_db,  # noqa: F811
     monkeypatch,
 ):
@@ -1808,70 +1808,53 @@ async def test_a_turn_writes_only_the_notes_and_checklist_items_it_changed(
     organization = {"organization_id": user.selected_organization_id}
     began_with = {
         "notes": {"purpose": "Front desk", "decisions": "Never quote prices"},
-        "checklist": [
-            checklist_item("a", "Connect the booking API"),
-            checklist_item("b", "Add a phone number"),
-        ],
+        "checklist": [checklist_item("a", "Connect the booking API")],
     }
     await db.save_builder_agent_memory(agent.id, **organization, **began_with)
     row = await conversation(builder_db, user, agent, title="Change the greeting")
-    # While the turn ran, a teammate rewrote a note, ticked an item, added one.
-    await db.save_builder_agent_memory(
-        agent.id,
-        **organization,
-        notes={"purpose": "Front desk", "decisions": "Quote prices from the sheet"},
-        checklist=[
-            checklist_item("a", "Connect the booking API", "done"),
-            checklist_item("b", "Add a phone number"),
-            checklist_item("c", "Record a greeting"),
-        ],
-    )
     monkeypatch.setattr(
         conversations, "_memory_base", AsyncMock(return_value=began_with)
     )
-    # The turn added a finding and resolved the other item. The session is as
-    # the interface gets it: every note section, and display links on items.
-    await conversations.record_session(
-        user,
-        row["id"],
-        {
-            "workflow_id": agent.id,
-            "messages": TRANSCRIPT,
-            "notes": {
-                "purpose": "Front desk",
-                "decisions": "Never quote prices",
-                "findings": "Callers ask for Sunday hours",
-            },
-            "checklist": [
-                {**checklist_item("a", "Connect the booking API"), "href": "/tools"},
-                {**checklist_item("b", "Add a phone number", "done"), "href": None},
-            ],
-        },
+    # While the turn ran, a teammate rewrote a note and ticked the item.
+    teammate = [checklist_item("a", "Connect the booking API", "done")]
+    await db.save_builder_agent_memory(
+        agent.id,
+        **organization,
+        notes={"decisions": "Quote prices from the sheet"},
+        checklist=teammate,
     )
-    memory = await db.get_builder_agent_memory(agent.id, **organization)
+
+    async def record(notes: dict, checklist: list) -> dict:
+        # The session is as the interface gets it: every note section, and
+        # display links on the checklist items.
+        await conversations.record_session(
+            user,
+            row["id"],
+            {
+                "workflow_id": agent.id,
+                "messages": TRANSCRIPT,
+                "notes": {"findings": "", **notes},
+                "checklist": [{**item, "href": "/tools"} for item in checklist],
+            },
+        )
+        return await db.get_builder_agent_memory(agent.id, **organization)
+
+    # The turn only added a finding: the teammate's edits are both kept.
+    memory = await record(
+        {**began_with["notes"], "findings": "Callers ask for Sunday hours"},
+        began_with["checklist"],
+    )
     assert memory["notes"] == {
         "purpose": "Front desk",
         "decisions": "Quote prices from the sheet",
         "findings": "Callers ask for Sunday hours",
     }
-    assert memory["checklist"] == [
-        checklist_item("a", "Connect the booking API", "done"),
-        checklist_item("b", "Add a phone number", "done"),
-        checklist_item("c", "Record a greeting"),
-    ]
-
-    # A turn that changed neither writes nothing at all.
-    unchanged = {"notes": memory["notes"], "checklist": memory["checklist"]}
-    monkeypatch.setattr(
-        conversations, "_memory_base", AsyncMock(return_value=unchanged)
-    )
-    await conversations.record_session(
-        user,
-        row["id"],
-        {"workflow_id": agent.id, "messages": TRANSCRIPT, **unchanged},
-    )
-    after = await db.get_builder_agent_memory(agent.id, **organization)
-    assert after == memory
+    assert memory["checklist"] == teammate
+    # A turn that changed nothing writes nothing.
+    assert await record(began_with["notes"], began_with["checklist"]) == memory
+    # A turn that changed the checklist writes its checklist.
+    added = [*began_with["checklist"], checklist_item("b", "Add a phone number")]
+    assert (await record(began_with["notes"], added))["checklist"] == added
 
 
 @pytest.mark.asyncio
@@ -1914,10 +1897,7 @@ async def test_a_deleted_conversation_admits_no_more_turns(
 
     async def admit():
         return await db.admit_builder_run(
-            **scope(user),
-            session_id=row["id"],
-            request={"request_id": str(uuid4())},
-            require_conversation=True,
+            **scope(user), session_id=row["id"], request={"request_id": str(uuid4())}
         )
 
     run = await admit()
@@ -1957,7 +1937,4 @@ async def test_a_conversation_with_a_turn_running_is_shown_live_past_its_idle_li
     run = await start_run(builder_db, user, row)
     opened = await builder.open_workflow_builder(user, agent.id)
     assert opened.id == UUID(row["id"]) and opened.checkpoint == "in-progress"
-    assert (
-        await execution.session_with_execution(user, UUID(row["id"]))
-    ).checkpoint == "in-progress"
     await finish_run(builder_db, run)

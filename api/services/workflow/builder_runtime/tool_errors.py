@@ -58,18 +58,12 @@ def from_tool_failure(name: str, message: str) -> dict:
     text = (message or "").strip()
     if match := _HTTP_ERROR.search(text):
         status, detail = int(match.group(1)), match.group(2).strip()[:_MAX_MESSAGE]
-        if status >= 500:
+        if status in {408, 429} or status >= 500:
             # A server error's detail can carry internals (a stack trace, a
-            # subprocess's stderr), so it is never passed on.
+            # subprocess's stderr), so it is not passed on.
             return tool_error(
-                "The tool failed on the server. This is not a problem with "
-                "the arguments.",
-                kind=TRANSIENT,
-                code=f"http_{status}",
-            )
-        if status in {408, 429}:
-            return tool_error(
-                detail or "The tool is temporarily unavailable.",
+                (detail if status < 500 else "")
+                or "The tool is temporarily unavailable.",
                 kind=TRANSIENT,
                 code=f"http_{status}",
             )

@@ -22,7 +22,7 @@ from api.services.workflow_run_artifacts import (
 )
 
 
-@traced_tool
+@traced_tool(sensitive=True)
 async def list_calls(
     workflow_id: int,
     limit: int = 10,
@@ -89,7 +89,7 @@ async def list_calls(
     ]
 
 
-@traced_tool
+@traced_tool(sensitive=True)
 async def get_call_transcript(call_id: int, workflow_id: int | None = None) -> str:
     """Fetch the speaker-labeled transcript for a single call.
 

@@ -82,7 +82,12 @@ def _json_text(column, *path: str | int):
 
 
 def _failed_run_condition():
-    """Runs that were rejected before starting or ended on an error."""
+    """Runs that were rejected before starting or ended on an error.
+
+    Read from the recorded outcome alone: a call ended by a fatal pipeline
+    error is recorded with the ``pipeline_error`` disposition, so this does
+    not have to parse the event log of every run it scans.
+    """
     return or_(
         _json_text(WorkflowRunModel.gathered_context, "error").isnot(None),
         _json_text(WorkflowRunModel.gathered_context, "call_status").in_(

@@ -45,7 +45,6 @@ from api.services.workflow.builder_runtime.tracing import (
     builder_trace,
     record_tool_error,
     record_turn_event,
-    sensitive_tool_output,
     trace_parent,
 )
 from api.services.workflow.builder_validation import preview_workflow_code
@@ -131,14 +130,10 @@ async def _local_step_events(user, session_id, body):
 
 
 async def conversation_session(
-    user, row: dict, *, session: BuilderSession | None = None, active: bool = False
+    user, row: dict, *, session: BuilderSession | None = None
 ) -> BuilderSession:
-    """A conversation as the interface shows it: live while open, stored once closed.
-
-    ``active`` is a turn still running in it. That keeps it live past its idle
-    limit, so the work in progress is shown and not the last stored transcript.
-    """
-    live = conversations.is_writable(row) or session is not None or active
+    """A conversation as the interface shows it: live while open, stored once closed."""
+    live = session is not None or await conversations.is_live(user, row)
     if session is None and live:
         try:
             session = await load_session(user, UUID(row["id"]))
@@ -182,14 +177,7 @@ async def open_workflow_builder(
     if not user.selected_organization_id:
         raise HTTPException(403, "Select an organization first")
     row = await conversations.open_for_workflow(user, workflow_id, new=new)
-    run = await db_client.latest_builder_run(
-        organization_id=user.selected_organization_id,
-        user_id=user.id,
-        session_id=row["id"],
-    )
-    return await conversation_session(
-        user, row, active=bool(run and run["status"] in conversations.ACTIVE_RUN)
-    )
+    return await conversation_session(user, row)
 
 
 async def load_builder_workflow(user, session_id: UUID, workflow_id: int):
@@ -224,9 +212,7 @@ async def call_builder_tool(
             for key, value in arguments.items()
             if key not in {"stage", "node_type"}
         }
-    entry = tool_entry(name)
     token = builder_mcp_operation.set(operation_id)
-    sensitive = sensitive_tool_output.set(bool(entry and entry.sensitive))
     try:
         result = await client.call_tool(name, arguments, raise_on_error=False)
         if result.is_error:
@@ -250,7 +236,6 @@ async def call_builder_tool(
         record_tool_error(failure["error_kind"], failure["error_code"])
         return failure
     finally:
-        sensitive_tool_output.reset(sensitive)
         builder_mcp_operation.reset(token)
 
 

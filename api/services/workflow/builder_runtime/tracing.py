@@ -55,12 +55,6 @@ current_builder_trace: ContextVar[BuilderTrace | None] = ContextVar(
 )
 
 
-# Set while a tool that returns call data runs, so its output stays out of traces.
-sensitive_tool_output: ContextVar[bool] = ContextVar(
-    "builder_sensitive_tool_output", default=False
-)
-
-
 def builder_trace_metadata() -> dict[str, str]:
     current = current_builder_trace.get()
     return dict(current.metadata) if current else {}

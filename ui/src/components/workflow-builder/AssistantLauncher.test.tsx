@@ -4,10 +4,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { assistantPage } from './assistantContext';
 import { AssistantLauncher } from './AssistantLauncher';
 
-const mocks = vi.hoisted(() => ({ pathname: '/tools' }));
+const mocks = vi.hoisted(() => ({ pathname: '/tools', mounted: vi.fn() }));
 vi.mock('next/navigation', () => ({ usePathname: () => mocks.pathname }));
 vi.mock('@/components/workflow-builder/WorkflowBuilder', () => ({
-    WorkflowBuilder: (props: Record<string, unknown>) => <div data-testid="assistant">{JSON.stringify(props)}</div>,
+    WorkflowBuilder: (props: Record<string, unknown>) => { mocks.mounted(); return <div data-testid="assistant">{JSON.stringify(props)}</div>; },
 }));
 
 beforeEach(() => { mocks.pathname = '/tools'; });
@@ -45,4 +45,20 @@ it('opens with no agent on a general page', () => {
     render(<AssistantLauncher />);
     fireEvent.click(screen.getByRole('button', { name: 'Ask Dograh' }));
     expect(JSON.parse(screen.getByTestId('assistant').textContent ?? '')).toEqual({ surface: 'assistant' });
+});
+
+it('starts the panel afresh when the page moves to another agent', () => {
+    // The panel keeps what it was showing (an earlier conversation being read,
+    // say), so it must not be carried from one agent to the next.
+    mocks.pathname = '/workflow/12/runs';
+    const view = render(<AssistantLauncher />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Dograh' }));
+    expect(JSON.parse(screen.getByTestId('assistant').textContent ?? '').workflowId).toBe(12);
+    const first = screen.getByTestId('assistant');
+    mocks.pathname = '/workflow/13/runs';
+    view.rerender(<AssistantLauncher />);
+    const second = screen.getByTestId('assistant');
+    expect(JSON.parse(second.textContent ?? '').workflowId).toBe(13);
+    // A new element, not the old one updated in place.
+    expect(second).not.toBe(first);
 });

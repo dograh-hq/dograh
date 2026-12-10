@@ -13,11 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from api.db.builder_conversation_client import (
-    _EDITABLE,
-    _merged_checklist,
-    _merged_notes,
-)
+from api.db.builder_conversation_client import _EDITABLE
 from api.db.workflow_builder import BuilderBusy
 from api.services.workflow.builder_runtime import execution
 from api.services.workflow.builder_runtime.registry import HARNESS_VERSION
@@ -142,24 +138,15 @@ def _conversation_store(monkeypatch):
         stored = memory.get((organization_id, workflow_id))
         return deepcopy(stored or {"notes": {}, "checklist": [], "updated_at": None})
 
-    async def save_memory(
-        workflow_id, *, organization_id, notes=None, checklist=None, base=None
-    ):
+    async def save_memory(workflow_id, *, organization_id, notes=None, checklist=None):
         stored = memory.setdefault(
-            (organization_id, workflow_id),
-            {"notes": {}, "checklist": [], "updated_at": None},
+            (organization_id, workflow_id), {"notes": {}, "checklist": []}
         )
-        if base is not None:
-            notes = _merged_notes(notes, base.get("notes") or {}, stored["notes"])
-            checklist = _merged_checklist(
-                checklist, base.get("checklist") or [], stored["checklist"]
-            )
-        if notes is not None:
-            stored["notes"] = notes
+        if notes:
+            stored["notes"] = {**stored["notes"], **notes}
         if checklist is not None:
             stored["checklist"] = checklist
-        if notes is not None or checklist is not None or base is None:
-            stored["updated_at"] = datetime.now(UTC)
+        stored["updated_at"] = datetime.now(UTC)
         return deepcopy(stored)
 
     for name, method in {
@@ -197,7 +184,7 @@ async def builder_execution(monkeypatch):
     def matches(row, scope):
         return all(row[key] == value for key, value in scope.items())
 
-    async def admit(*, request, require_conversation=False, **scope):
+    async def admit(*, request, **scope):
         key = request["request_id"]
         if key in rows:
             if not matches(rows[key], scope):

@@ -10,8 +10,8 @@ async def preview_workflow(code: str) -> dict:
     Returns valid=true, name, code and workflow on success, with `warnings`
     and `rendered`: each greeting and transition speech as a caller would hear
     it, with sample values and with every variable missing. Otherwise returns
-    valid=false and error/errors, each saying how to fix it. Correct the code
-    and retry after validation errors.
+    valid=false and error/errors naming the problem; template errors also say
+    what to write instead. Correct the code and retry after validation errors.
     """
     user = await authenticate_mcp_request()
     return await preview_workflow_code(code, user.selected_organization_id)

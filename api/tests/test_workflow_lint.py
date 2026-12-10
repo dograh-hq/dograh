@@ -124,6 +124,19 @@ def test_odd_but_working_fallbacks_are_warnings_not_errors():
     assert "would say the word “upper”" in case
     assert "`{{city | upper()}}`" in case
 
+    # The older colon form: quotes after it are spoken too, and with nothing
+    # after `fallback` the renderer says the variable's own name.
+    text = 'Hi {{first_name | fallback:"there"}} from {{city | fallback}}.'
+    errors, warnings = lint_workflow(workflow(prompt=text))
+    assert errors == []
+    quoted, named = messages(warnings)
+    assert "quotes become part of the text" in quoted
+    assert "`{{first_name | there}}`" in quoted
+    assert "would say “City”" in named
+    assert render_spoken(workflow(greeting=text))[0]["with_values_missing"] == (
+        'Hi "there" from City.'
+    )
+
 
 def test_a_filter_name_is_a_filter_once_the_text_is_jinja():
     # Beside a block the same text goes through Jinja, where `default` is the
@@ -156,6 +169,16 @@ def test_spoken_text_needs_a_fallback_but_a_prompt_does_not():
         workflow(greeting="{% if first_name %}Hi {{first_name}}.{% endif %} Hello.")
     )
     assert warnings == []
+    # A condition on something else is not, and neither is a block elsewhere.
+    for greeting in (
+        "{% if vip %}Welcome back, {{first_name}}.{% endif %} Hello.",
+        "{% if vip %}Welcome back. {% endif %}Hi {{first_name}}, it is {{city}}.",
+    ):
+        _, warnings = lint_workflow(workflow(greeting=greeting))
+        assert warnings and all(
+            "has no fallback" in message for message in messages(warnings)
+        )
+        assert "`{{first_name}}`" in warnings[0]["message"]
 
 
 def test_supported_forms_are_clean():

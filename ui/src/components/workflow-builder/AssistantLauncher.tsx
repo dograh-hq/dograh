@@ -34,7 +34,8 @@ export function AssistantLauncher() {
             <SheetContent side="right" className="w-full gap-0 overflow-y-auto p-5 pt-12 sm:max-w-2xl">
                 <SheetTitle className="sr-only">Dograh assistant</SheetTitle>
                 <SheetDescription className="sr-only">Ask about your agents, calls and setup, or describe what you need.</SheetDescription>
-                {open && <WorkflowBuilder surface="assistant" workflowId={page.workflow_id ?? undefined} />}
+                {/* Keyed by agent, so an earlier conversation being read is not carried to the next agent's page. */}
+                {open && <WorkflowBuilder key={page.workflow_id ?? 'account'} surface="assistant" workflowId={page.workflow_id ?? undefined} />}
             </SheetContent>
         </Sheet>
     </>;

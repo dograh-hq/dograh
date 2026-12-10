@@ -142,7 +142,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     if (workflowId && !past) data = await openForAgent(false, controller.signal);
                     else {
                         const result = await getBuilderSessionApiV1WorkflowBuilderSessionIdGet({ path: { session_id: id! }, ...await authorized(controller.signal) });
-                        if (result.error) throw new Error(detailFromError(result.error, 'Could not restore this conversation.'));
+                        if (result.error) throw Object.assign(new Error(detailFromError(result.error, 'Could not restore this conversation.')), { status: result.response?.status });
                         if (!result.data) throw new Error('Could not restore this conversation.');
                         data = result.data;
                     }
@@ -153,8 +153,11 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                 } catch (err) {
                     if (controller.signal.aborted) return;
                     // A remembered conversation that is gone is not an error
-                    // for the assistant: it starts a new one.
-                    if (assistant && !workflowId && !past) { setSessionParam(null); setSessionId(createUuid()); }
+                    // for the assistant: it starts a new one. Anything else
+                    // (offline, signed out, a server error) is shown, and the
+                    // conversation stays remembered for the next try.
+                    const gone = (err as { status?: number } | null)?.status === 404;
+                    if (assistant && !workflowId && !past && gone) { setSessionParam(null); setSessionId(createUuid()); }
                     else setError(err instanceof Error ? err.message : 'Could not restore this conversation.');
                 }
                 finally { if (!controller.signal.aborted) setRestoring(false); }

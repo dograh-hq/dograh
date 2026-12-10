@@ -1132,14 +1132,9 @@ def update_agent_settings(
             },
         }
     )
-    # The service answers `updated: false` when every value was already set,
-    # by an earlier request or by someone else while the card was open. That
-    # is not a change, so it is neither reported nor counted.
-    changed = (
-        isinstance(result, dict)
-        and not result.get("error")
-        and bool(result.get("updated"))
-    )
+    # `updated` is false when every value was already set, which is not a
+    # change to report or count.
+    changed = isinstance(result, dict) and bool(result.get("updated"))
     return _result(
         tool_call_id,
         result,

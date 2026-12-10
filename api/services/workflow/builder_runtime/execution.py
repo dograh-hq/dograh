@@ -56,10 +56,7 @@ async def admit_builder_turn(
         row = await conversations.for_turn(user, session_id, request, touch=False)
     try:
         run = await db_client.admit_builder_run(
-            **_scope(user, session_id),
-            request=request.model_dump(mode="json"),
-            # A conversation deleted since the check above takes no more turns.
-            require_conversation=True,
+            **_scope(user, session_id), request=request.model_dump(mode="json")
         )
     except BuilderBusy as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -164,9 +161,7 @@ async def session_with_execution(
     )
     if row is None:
         raise HTTPException(404, "Builder session not found")
-    session = session or await conversation_session(
-        user, row, active=bool(run and run["status"] in ACTIVE)
-    )
+    session = session or await conversation_session(user, row)
     if run:
         session.active_run_id = UUID(run["id"]) if run["status"] in ACTIVE else None
         session.run_status = run["status"]

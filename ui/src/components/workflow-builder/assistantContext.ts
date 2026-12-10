@@ -5,8 +5,16 @@
  * take it. A choice with a link goes to the page where that job is done.
  */
 export type Starter =
-    | { label: string; message: string; capability: string }
+    | { label: string; message: string; capability: StarterSpecialist }
     | { label: string; href: string };
+
+/** The specialists a starting choice can name. */
+export type StarterSpecialist = 'calls' | 'telephony';
+
+/** The sections of the product the assistant can be opened from. */
+export type AssistantSection =
+    | 'agents' | 'calls' | 'telephony' | 'tools' | 'knowledge' | 'models' | 'campaigns' | 'home'
+    | 'call' | 'settings' | 'agent' | 'other';
 
 /** For a conversation about one agent. */
 export const AGENT_STARTERS: Starter[] = [
@@ -21,7 +29,7 @@ export const ACCOUNT_STARTERS: Starter[] = [
     { label: 'Check phone setup', message: 'Is my telephony set up to take and place phone calls? Tell me what is missing.', capability: 'telephony' },
 ];
 
-const SECTIONS: Array<[RegExp, string]> = [
+const SECTIONS: Array<[RegExp, AssistantSection]> = [
     [/^\/workflow$/, 'agents'],
     [/^\/(usage|reports)(\/|$)/, 'calls'],
     [/^\/telephony-configurations(\/|$)/, 'telephony'],
@@ -33,7 +41,7 @@ const SECTIONS: Array<[RegExp, string]> = [
 ];
 
 /** The section the user is in, and the agent the page is about, if any. */
-export type AssistantPage = { kind: string; workflow_id?: number };
+export type AssistantPage = { kind: AssistantSection; workflow_id?: number };
 
 /**
  * Where the user is, for the assistant opened beside a page. It decides which

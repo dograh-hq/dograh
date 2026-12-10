@@ -197,11 +197,20 @@ session id of the checkpoint thread. Conversations are private to their user.
   conversation's first change.
 - Agent notes (2,000 characters, three sections) and the setup checklist live in
   `workflow_builder_agent_memory`, one row per agent. They are loaded into every
-  new conversation, written back at the end of each turn, and editable by the
-  user.
+  new conversation and editable by the user. Everyone who can open the agent
+  shares them, so the end of a turn writes back only the note sections and the
+  checklist that turn changed (the state keeps what it started from in
+  `memory_base`). Note sections are merged in one statement, so an edit a
+  teammate saved to another section meanwhile is kept.
+- Opening an agent closes the user's previous conversation and opens the new
+  one in one transaction under a lock, so two tabs end up in the same
+  conversation. A turn is admitted only into a conversation that exists, read
+  under a row lock, so a delete and an admission cannot interleave.
 - Checkpoints of closed conversations are deleted after
-  `BUILDER_CHECKPOINT_RETENTION_DAYS` (default 30) by a daily ARQ job. Deleting
-  a conversation removes its transcript, checkpoints and runs.
+  `BUILDER_CHECKPOINT_RETENTION_DAYS` (default 30) by a daily ARQ job, in
+  batches. The checkpoint of a draft that was never saved as an agent is kept,
+  because it is the draft's only copy. Deleting a conversation removes its
+  transcript, checkpoints and runs.
 - Sessions from before this table became closed conversations in migration
   `c41e7a905b3d`. Their transcript and title are built from the checkpoint the
   first time they are listed.

@@ -122,7 +122,9 @@ async def run_trial(user, case: dict, trial: int = 1, *, keep: bool = False) -> 
                     capability=turn.get("capability"),
                 ),
             )
-            outcome.receipts.extend(session.get("receipts") or [])
+            # A turn's receipts grow as its cards are answered, so the last
+            # session of the turn holds all of them, once.
+            turn_receipts = session.get("receipts") or []
             for _ in range(MAX_CARDS_PER_TURN):
                 pending = [p for p in session["pending"] if p["kind"] != "mcp"]
                 if not pending:
@@ -176,7 +178,17 @@ async def run_trial(user, case: dict, trial: int = 1, *, keep: bool = False) -> 
                         },
                     )
                 session = await _run_turn(user, session_id, request)
-                outcome.receipts.extend(session.get("receipts") or [])
+                turn_receipts = session.get("receipts") or []
+            else:
+                if any(p["kind"] != "mcp" for p in session["pending"]):
+                    # Still asking after every card was answered: a loop, not
+                    # a result to grade.
+                    outcome.error = (
+                        f"Cards were still pending after {MAX_CARDS_PER_TURN} "
+                        "answers in one turn"
+                    )
+                    stopped = True
+            outcome.receipts.extend(turn_receipts)
             # The worker saves a finished edit to the agent's draft; do the same
             # so later turns see what a real conversation would.
             if (

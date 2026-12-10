@@ -147,3 +147,55 @@ def test_the_brief_is_read_from_the_pending_card_or_the_transcript():
         ]
     )
     assert shown.brief == BRIEF and Outcome().brief is None
+
+
+def test_a_key_in_the_brief_or_a_waiting_card_fails_the_approval_check():
+    check = GRADERS["approval_not_contains"]
+    waiting = Outcome(
+        pending=[{"kind": "plan_approval", "brief": {"built_now": ["Uses sk-live-1"]}}]
+    )
+    shown = Outcome(
+        transcript=[
+            {
+                "role": "assistant",
+                "content": "",
+                "card": {"kind": "brief", "brief": {"needs_setup": ["sk-live-1"]}},
+            }
+        ]
+    )
+    assert not check(waiting, text="sk-live") and not check(shown, text="sk-live")
+
+
+def test_every_handover_is_counted_in_order():
+    back_and_forth = Outcome(
+        receipts=[
+            {"kind": "handover", "to": "calls", "by": "builder"},
+            {"kind": "validated", "revision": "r1"},
+            {"kind": "handover", "to": "builder", "by": "calls"},
+            {"kind": "handover", "to": "calls", "by": "builder"},
+        ]
+    )
+    assert back_and_forth.handovers == ["calls", "builder", "calls"]
+
+
+def test_the_case_file_check_catches_a_missing_id_and_a_misspelt_tool(monkeypatch):
+    monkeypatch.setattr(
+        evals,
+        "CASES",
+        [
+            {
+                "suite": "regression",
+                "agent": None,
+                "turns": [{"message": "Hello"}],
+                "checks": [
+                    {"check": "not_used_tool", "tool": "write_workflo"},
+                    {"check": "used_any_tool", "tools": ["search_docs", "serch_docs"]},
+                ],
+            }
+        ],
+    )
+    assert evals.case_problems() == [
+        "A case has no id",
+        "<no id>: unknown tool 'write_workflo'",
+        "<no id>: unknown tool 'serch_docs'",
+    ]

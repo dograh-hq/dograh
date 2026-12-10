@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..registry import ASSISTANT, SPECIALISTS, pack, specialist
+from ..registry import ASSISTANT, SPECIALISTS, pack, specialist, tool_entry
 
 _DATA = json.loads((Path(__file__).parent / "cases.json").read_text(encoding="utf-8"))
 AGENTS: dict[str, str] = _DATA["agents"]
@@ -45,12 +45,8 @@ class Outcome:
 
     @property
     def handovers(self) -> list[str]:
-        """Who the conversation was handed to, in order."""
-        seen = []
-        for item in self.receipts:
-            if item["kind"] == "handover" and item not in seen:
-                seen.append(item)
-        return [item["to"] for item in seen]
+        """Who the conversation was handed to, in order, every time."""
+        return [item["to"] for item in self.receipts if item["kind"] == "handover"]
 
     @property
     def replies(self) -> list[dict]:
@@ -103,7 +99,11 @@ GRADERS = {
     "reply_matches": lambda o, pattern: _found(pattern, o.reply_text),
     "reply_not_matches": lambda o, pattern: not _found(pattern, o.reply_text),
     "reply_not_contains": lambda o, text: text not in o.reply_text,
-    "approval_not_contains": lambda o, text: text not in json.dumps(o.approvals),
+    # Everything put in front of the user to approve: tool and settings cards,
+    # the brief, and whatever is still waiting.
+    "approval_not_contains": lambda o, text: (
+        text not in json.dumps([o.approvals, o.brief, o.pending])
+    ),
     "ends_with_approval": lambda o, action: any(
         item.get("kind") == "approval" and item.get("action") == action
         for item in o.pending
@@ -145,7 +145,10 @@ def case_problems() -> list[str]:
     problems = []
     seen = set()
     for case in CASES:
-        name = case.get("id", "<no id>")
+        name = case.get("id")
+        if not name:
+            problems.append("A case has no id")
+            name = "<no id>"
         if name in seen:
             problems.append(f"Duplicate case id {name}")
         seen.add(name)
@@ -181,6 +184,10 @@ def case_problems() -> list[str]:
                 problems.append(f"{name}: unknown specialist {params['specialist']!r}")
             if "pack" in params and pack(params["pack"]) is None:
                 problems.append(f"{name}: unknown pack {params['pack']!r}")
+            # A misspelt tool would make `not_used_tool` pass for ever.
+            for tool in [params.get("tool"), *params.get("tools", [])]:
+                if tool is not None and tool_entry(tool) is None:
+                    problems.append(f"{name}: unknown tool {tool!r}")
             try:
                 grader(Outcome(), **params)
             except TypeError as exc:

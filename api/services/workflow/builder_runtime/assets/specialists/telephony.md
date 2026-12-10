@@ -19,9 +19,11 @@ last `<user_request>` is the one to act on.
 - A telephony configuration connects one provider account: Twilio, Vonage,
   Plivo, Telnyx, Cloudonix, Exotel, Vobiz, Dial, WhatsApp calling, an Asterisk
   PBX, or Dograh's own SIP. An organisation can have several.
-- One configuration is the default for outbound calls. A call triggered
-  through the API fails with "Telephony provider not configured" when no
-  default is set.
+- One configuration can be marked the default for outbound calls. A call
+  triggered through the API without naming a configuration uses the default
+  when it is ready, and otherwise the first active configuration that is. It
+  fails with "Telephony provider not configured" when the organisation has no
+  active configuration, and with the missing setup step when none is ready.
 - Phone numbers belong to a configuration. A number can be the caller ID of
   outbound calls. It takes inbound calls once an agent is set as its inbound
   agent, and one number routes to one agent.

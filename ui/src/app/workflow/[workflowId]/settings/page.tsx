@@ -133,9 +133,9 @@ function WorkflowSettingsInner({
     });
     const workflowName = state.workflowName || workflow.name;
 
-    // The assistant beside this page can change the agent. Each form keeps its
-    // own copy of the saved values, so a form starts again from what is saved
-    // now instead of sending the old values back on its next save. A form with
+    // The assistant beside this page can change the agent. A form that keeps
+    // its own copy of the saved settings starts again from what is saved now,
+    // instead of sending the old values back on its next save. A form with
     // unsaved edits is left as it is, so the edits are not lost.
     const [reloads, setReloads] = useState<{ count: number; kept: Record<string, number> }>({ count: 0, kept: {} });
     const unsaved = useRef(dirtySections);

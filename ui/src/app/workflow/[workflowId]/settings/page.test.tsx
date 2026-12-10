@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
     workflow: vi.fn(),
     toast: { error: vi.fn(), info: vi.fn() },
     auth: { user: { id: '1' }, loading: false, redirectToLogin: () => undefined },
-    state: { workflowName: 'Agent', workflowConfigurations: { max_call_duration: 300, dictionary: '' }, loadSaved: vi.fn() },
+    // As in the store: the dictionary is held beside the settings document.
+    state: { workflowName: 'Agent', workflowConfigurations: { max_call_duration: 300, dictionary: '' }, dictionary: '', loadSaved: vi.fn() },
 }));
 vi.mock('next/navigation', () => ({
     useParams: () => ({ workflowId: '12' }),
@@ -35,9 +36,9 @@ function Dictionary({ saved }: { saved: string }) {
     return <input aria-label="Dictionary" value={value} onChange={event => setValue(event.target.value)} />;
 }
 vi.mock('./WorkflowSettingsSections', () => ({
-    WorkflowSettingsSections: ({ workflowConfigurations, formKey }: { workflowConfigurations: Saved; formKey: (section: string) => number }) => <>
+    WorkflowSettingsSections: ({ workflowConfigurations, dictionary, formKey }: { workflowConfigurations: Saved; dictionary: string; formKey: (section: string) => number }) => <>
         <Duration key={`general-${formKey('general')}`} saved={workflowConfigurations.max_call_duration} />
-        <Dictionary key={`dictionary-${formKey('dictionary')}`} saved={workflowConfigurations.dictionary} />
+        <Dictionary key={`dictionary-${formKey('dictionary')}`} saved={dictionary} />
     </>,
 }));
 
@@ -53,7 +54,11 @@ const dictionary = () => (screen.getByLabelText('Dictionary') as HTMLInputElemen
 beforeEach(() => {
     vi.clearAllMocks();
     mocks.state.workflowConfigurations = { max_call_duration: 300, dictionary: '' };
-    mocks.state.loadSaved.mockImplementation(workflow => { mocks.state.workflowConfigurations = workflow.workflow_configurations; });
+    mocks.state.dictionary = '';
+    mocks.state.loadSaved.mockImplementation(workflow => {
+        mocks.state.workflowConfigurations = workflow.workflow_configurations;
+        mocks.state.dictionary = workflow.workflow_configurations.dictionary;
+    });
     mocks.workflow.mockResolvedValue(saved({ max_call_duration: 300, dictionary: '' }));
 });
 

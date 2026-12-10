@@ -193,6 +193,17 @@ describe("workflow model configuration", () => {
         await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     });
 
+    it("drops a failed edit and its error when the custom settings are replaced from outside the form", async () => {
+        const { onSave, rerender } = renderCard({ model_configuration_override: { model_configuration_uuid: "Support", tts: { settings: { voice: "Alice" } } } });
+        onSave.mockRejectedValueOnce(new Error("Provider connection not found"));
+        fireEvent.change(llmModel(), { target: { value: "model-z" } });
+        await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Provider connection not found"));
+        rerender(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "Support" } }));
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("status").textContent).toBe("Following Support.");
+        expect(onSave).toHaveBeenCalledOnce();
+    });
+
     it("keeps legacy inline settings until a configuration is chosen", async () => {
         const { onSave, saveAt } = renderCard({ model_overrides: { llm: { temperature: 0.4 } } });
         expect(screen.getByRole("status").textContent).toContain("custom model settings");

@@ -122,13 +122,14 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
 
     // Saved custom settings can be replaced by a preset from outside this
     // form (the assistant does it). The form then shows the preset, and an
-    // edit to the replaced settings that was still waiting is dropped, so
-    // nothing here saves over that choice.
+    // edit to the replaced settings that was still waiting is dropped with
+    // its error, so nothing here saves over that choice.
     const custom = binding.kind === "custom";
     useEffect(() => {
         if (custom) return;
         clearWaiting();
         setCustomizing(false);
+        setError(null);
     }, [custom, clearWaiting]);
 
     /** Switch to custom settings, starting from scratch. */

@@ -115,6 +115,28 @@ describe("workflow model configuration", () => {
         expect(saveAt(1)[0].model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
     });
 
+    it("shows the preset when custom settings are replaced by one from outside the form", async () => {
+        const { onSave, saveAt, rerender } = renderCard();
+        fireEvent.mouseDown(tab("Custom"));
+        fireEvent.change(llmModel(), { target: { value: "model-z" } });
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
+        rerender(saveAt(0)[0]);
+        expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
+        // The assistant makes the agent follow Support.
+        rerender(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "Support" } }));
+        expect(tab("Preset configuration").getAttribute("aria-selected")).toBe("true");
+        expect(screen.getByRole("status").textContent).toBe("Following Support.");
+        expect(onSave).toHaveBeenCalledOnce();
+    });
+
+    it("keeps an unsaved custom draft open while other settings are saved", () => {
+        const { onSave, rerender } = renderCard();
+        fireEvent.mouseDown(tab("Custom"));
+        rerender(resolveWorkflowConfigurations({ dictionary: "customer name", max_call_duration: 600 }));
+        expect(tab("Custom").getAttribute("aria-selected")).toBe("true");
+        expect(onSave).not.toHaveBeenCalled();
+    });
+
     it("shows a saved patch as custom settings and re-saves them in full", async () => {
         const { onSave, saveAt } = renderCard({ model_configuration_override: { model_configuration_uuid: "Support", tts: { settings: { voice: "Alice" } } } });
         expect(tab("Custom").getAttribute("aria-selected")).toBe("true");

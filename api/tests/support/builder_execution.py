@@ -6,12 +6,18 @@ separately against PostgreSQL.
 
 import asyncio
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from api.db.builder_conversation_client import (
+    _EDITABLE,
+    _merged_checklist,
+    _merged_notes,
+)
 from api.db.workflow_builder import BuilderBusy
 from api.services.workflow.builder_runtime import execution
 from api.services.workflow.builder_runtime.registry import HARNESS_VERSION
@@ -69,6 +75,9 @@ def _conversation_store(monkeypatch):
 
     async def update(conversation_id, *, organization_id, user_id, **fields):
         row = rows.get(str(conversation_id))
+        unknown = set(fields) - _EDITABLE
+        if unknown:
+            raise ValueError(f"Cannot update {sorted(unknown)}")
         if row is None or not owned(row, organization_id, user_id):
             return None
         row.update(fields)
@@ -106,23 +115,56 @@ def _conversation_store(monkeypatch):
             ):
                 row.update(status="closed", closed_at=datetime.now(UTC))
 
+    async def start(
+        workflow_id,
+        *,
+        conversation_id,
+        organization_id,
+        user_id,
+        harness_version,
+        replacing=None,
+    ):
+        newest = await opened(
+            workflow_id, organization_id=organization_id, user_id=user_id
+        )
+        if newest is not None and newest["id"] != replacing:
+            return newest
+        await close(workflow_id, organization_id=organization_id, user_id=user_id)
+        return await create(
+            conversation_id=conversation_id,
+            organization_id=organization_id,
+            user_id=user_id,
+            harness_version=harness_version,
+            workflow_id=workflow_id,
+        )
+
     async def get_memory(workflow_id, *, organization_id):
         stored = memory.get((organization_id, workflow_id))
-        return dict(stored or {"notes": {}, "checklist": [], "updated_at": None})
+        return deepcopy(stored or {"notes": {}, "checklist": [], "updated_at": None})
 
-    async def save_memory(workflow_id, *, organization_id, notes=None, checklist=None):
+    async def save_memory(
+        workflow_id, *, organization_id, notes=None, checklist=None, base=None
+    ):
         stored = memory.setdefault(
-            (organization_id, workflow_id), {"notes": {}, "checklist": []}
+            (organization_id, workflow_id),
+            {"notes": {}, "checklist": [], "updated_at": None},
         )
+        if base is not None:
+            notes = _merged_notes(notes, base.get("notes") or {}, stored["notes"])
+            checklist = _merged_checklist(
+                checklist, base.get("checklist") or [], stored["checklist"]
+            )
         if notes is not None:
             stored["notes"] = notes
         if checklist is not None:
             stored["checklist"] = checklist
-        stored["updated_at"] = datetime.now(UTC)
-        return dict(stored)
+        if notes is not None or checklist is not None or base is None:
+            stored["updated_at"] = datetime.now(UTC)
+        return deepcopy(stored)
 
     for name, method in {
         "create_builder_conversation": create,
+        "start_builder_conversation": start,
         "get_builder_conversation": get,
         "update_builder_conversation": update,
         "list_builder_conversations": listed,
@@ -155,7 +197,7 @@ async def builder_execution(monkeypatch):
     def matches(row, scope):
         return all(row[key] == value for key, value in scope.items())
 
-    async def admit(*, request, **scope):
+    async def admit(*, request, require_conversation=False, **scope):
         key = request["request_id"]
         if key in rows:
             if not matches(rows[key], scope):

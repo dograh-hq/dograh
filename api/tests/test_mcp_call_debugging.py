@@ -1055,3 +1055,26 @@ async def test_call_tools_are_registered_and_callable_through_the_mcp_client(wor
             assert missing.is_error is True
     finally:
         builder_mcp_user.reset(token)
+
+
+def test_a_tool_result_stored_as_text_is_scrubbed_like_the_dictionary_it_was():
+    # Call logs keep a tool's result as `str(result)`, so the key names that
+    # are redacted in a dictionary have to be redacted in its repr too.
+    result = {
+        "token": "customer-session-secret",
+        "session_token": "two words",
+        "credentials": "user:pass",
+        "x-signature": "abc123",
+        "max_tokens": 200,
+        "status": "ok",
+    }
+    as_dict = _call_views.scrub({"result": result})["result"]
+    as_text = _call_views.scrub({"result": str(result)})["result"]
+    for secret in ("customer-session-secret", "two words", "user:pass", "abc123"):
+        assert secret not in str(as_dict)
+        assert secret not in as_text
+    for scrubbed in (str(as_dict), as_text):
+        assert "200" in scrubbed and "ok" in scrubbed
+    # Ordinary talk about tokens is left alone.
+    said = "Use the token system. Tokens: 40 in, 12 out. dograh_token_usage: 52"
+    assert _call_views.redact_secrets_in_text(said) == said

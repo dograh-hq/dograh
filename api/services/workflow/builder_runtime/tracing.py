@@ -168,12 +168,6 @@ def builder_trace(
             token = current_builder_trace.set(scope)
             try:
                 yield span
-                for key, value in scope.usage.items():
-                    span.set_attribute(f"builder.usage.{key}", value)
-                if scope.tool_errors:
-                    span.set_attribute(
-                        "builder.tool_errors", trace_json(scope.tool_errors)
-                    )
             except (asyncio.CancelledError, GeneratorExit):
                 span.set_attribute("builder.outcome", "cancelled")
                 span.set_attribute("langfuse.observation.level", "WARNING")
@@ -192,6 +186,14 @@ def builder_trace(
                 trace_error(span, f"Builder {operation} failed ({type(exc).__name__})")
                 raise
             finally:
+                # Also for a turn that was stopped or failed: the model calls
+                # it made were paid for and belong on its trace.
+                for key, value in scope.usage.items():
+                    span.set_attribute(f"builder.usage.{key}", value)
+                if scope.tool_errors:
+                    span.set_attribute(
+                        "builder.tool_errors", trace_json(scope.tool_errors)
+                    )
                 current_builder_trace.reset(token)
     finally:
         org_id_var.reset(org_token)

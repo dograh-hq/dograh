@@ -293,13 +293,16 @@ TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
 # Agent builder (services/workflow/builder_runtime).
 # A conversation attached to an agent ends after this much idle time; the next
 # visit starts a new one and the old one stays readable in History.
-BUILDER_CONVERSATION_IDLE_HOURS = float(
-    os.getenv("BUILDER_CONVERSATION_IDLE_HOURS", "4")
+# Floored: zero or less would end every conversation the moment it is opened.
+BUILDER_CONVERSATION_IDLE_HOURS = max(
+    0.25, float(os.getenv("BUILDER_CONVERSATION_IDLE_HOURS", "4"))
 )
 # Checkpoints of closed conversations are deleted after this many days. The
 # display transcript is kept until the user deletes the conversation.
-BUILDER_CHECKPOINT_RETENTION_DAYS = int(
-    os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30")
+# Floored: zero or less would delete the checkpoints of a conversation that
+# closed a moment ago.
+BUILDER_CHECKPOINT_RETENTION_DAYS = max(
+    1, int(os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30"))
 )
 # Reading a call transcript sends callers' words to the builder's model
 # provider. Off until the organisation's operator turns it on.
@@ -309,6 +312,7 @@ BUILDER_CALL_TRANSCRIPTS_ENABLED = (
 # Mark the stable prompt prefix for provider-side caching. Verified through
 # the model service on 4 Dec 2026: a repeated call read 9,405 of 9,409 prompt
 # tokens from cache. Set to false if a provider route ever rejects the marker.
+# DOGRAH_PROMPT_CACHE_DISABLED, the global switch, turns this off as well.
 BUILDER_PROMPT_CACHE_ENABLED = (
     os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
 )

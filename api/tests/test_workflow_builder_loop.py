@@ -349,6 +349,50 @@ async def test_three_failed_validations_stop_and_keep_the_working_copy():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("saved_agent", [True, False])
+async def test_a_draft_that_failed_validation_is_kept_and_offered_once_it_passes(
+    saved_agent,
+):
+    failing = [
+        patch_call(),
+        patch_call(EDITED, [{"old_text": "Say goodbye.", "new_text": "Bye."}], "b"),
+        patch_call(
+            EDITED.replace("Say goodbye.", "Bye."),
+            [{"old_text": "Bye.", "new_text": "Goodbye!"}],
+            "c",
+        ),
+    ]
+    check = [tool_call("preview_workflow", {}, "check"), AIMessage(content="Passes.")]
+    if saved_agent:
+        conversation = Conversation([*failing, *check])
+        await open_editor(conversation)
+    else:
+        # The first write is the first of the three failed checks.
+        failing = failing[:2]
+        conversation = Conversation([brief_call(), write_call(), *failing, *check])
+        await conversation.step(message="Build a receptionist")
+        await conversation.approve()
+        await conversation.resume({"valid": False, "error": "Broken"})
+    for _ in failing:
+        current = await conversation.resume({"valid": False, "error": "Broken"})
+    assert current["proposal"] is None and not current["can_continue"]
+    draft = (await conversation.state())["working_code"]
+    assert draft not in ("", VALID_CODE)
+
+    # The agent itself is as it was; only the working copy differs. That is
+    # not a change made elsewhere, so the working copy must survive.
+    await conversation.step(
+        message="Check it again",
+        **({"current_workflow": saved()} if saved_agent else {}),
+    )
+    assert (await conversation.state())["working_code"] == draft
+    final = await conversation.validate(draft)
+    # Now that it passes it is offered, without another edit.
+    assert final["proposal"]["code"] == draft
+    assert "Validated" in final["messages"][-1]["receipt"]
+
+
+@pytest.mark.asyncio
 async def test_invalid_draft_cannot_be_completed_by_a_success_claim():
     conversation = Conversation(
         [patch_call(), AIMessage(content="All done!"), AIMessage(content="It worked!")]
@@ -625,6 +669,9 @@ async def test_a_handoff_cannot_share_a_batch_with_other_tools():
     refused = results(conversation)
     assert [item["error_code"] for item in refused] == ["blocked", "blocked"]
     assert current["pending"][0]["kind"] == "plan_approval"
+    # Only the brief that reached the user is a card; the refused one is not
+    # left in the transcript as a card nobody could approve.
+    assert not any("card" in message for message in current["messages"])
 
 
 @pytest.mark.asyncio
@@ -677,9 +724,7 @@ def test_compaction_keeps_the_opening_whole_exchanges_and_a_stable_cut():
         if message.type == "tool":
             assert history[index - 1].tool_calls[0]["id"] == message.tool_call_id
     summary = history[1].content
-    assert (
-        "User asked: request 0" in summary and "Builder ran: read_workflow" in summary
-    )
+    assert "User asked: request 0" in summary and "Tools run: read_workflow" in summary
     assert "out of date" in summary and "current source" in summary
     # Until the budget is exceeded again the cut does not move, so the prefix
     # the provider cached stays valid.

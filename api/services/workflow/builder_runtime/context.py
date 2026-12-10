@@ -60,7 +60,8 @@ def summarise(messages: list) -> str:
     def flush():
         if tools:
             lines.append(
-                "- Builder ran: "
+                # Whoever had the conversation then; the history is shared.
+                "- Tools run: "
                 + ", ".join(f"{name} ×{count}" for name, count in tools.items())
             )
             tools.clear()
@@ -75,7 +76,7 @@ def summarise(messages: list) -> str:
             text = message.text if hasattr(message, "text") else ""
             if text and not getattr(message, "tool_calls", None):
                 flush()
-                lines.append(f"- Builder replied: {_clip(text)}")
+                lines.append(f"- Reply: {_clip(text)}")
     flush()
     return "\n".join(lines)
 

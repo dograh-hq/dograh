@@ -6,7 +6,12 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select, text, update
 
 from api.db.base_client import BaseDBClient
-from api.db.models import BuilderRunEventModel, BuilderRunModel
+from api.db.builder_conversation_client import admission_lock_key
+from api.db.models import (
+    BuilderConversationModel,
+    BuilderRunEventModel,
+    BuilderRunModel,
+)
 from api.db.workflow_builder import BuilderBusy
 
 ACTIVE = ("queued", "running")
@@ -37,8 +42,15 @@ async def _append_event(
 
 class BuilderRunClient(BaseDBClient):
     async def admit_builder_run(
-        self, *, organization_id: int, user_id: int, session_id: str, request: dict
+        self,
+        *,
+        organization_id: int,
+        user_id: int,
+        session_id: str,
+        request: dict,
+        require_conversation: bool = False,
     ) -> dict:
+        """Admit one turn. ``require_conversation`` refuses a deleted conversation."""
         async with self.async_session() as session:
             # A request ID is global; serialize cross-session collisions too.
             await session.execute(
@@ -47,7 +59,7 @@ class BuilderRunClient(BaseDBClient):
             )
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"builder-admission:{organization_id}:{user_id}:{session_id}"},
+                {"key": admission_lock_key(organization_id, user_id, session_id)},
             )
             existing = await session.get(BuilderRunModel, request["request_id"])
             if existing:
@@ -58,6 +70,15 @@ class BuilderRunClient(BaseDBClient):
                 ) != (organization_id, user_id, session_id):
                     raise ValueError("Request ID belongs to another conversation")
                 return _run(existing)
+            if require_conversation and not await session.scalar(
+                select(BuilderConversationModel.id).where(
+                    BuilderConversationModel.id == session_id,
+                    BuilderConversationModel.organization_id == organization_id,
+                    BuilderConversationModel.user_id == user_id,
+                )
+            ):
+                # Deleted between the caller's check and this one.
+                raise ValueError("This conversation was deleted")
             active = await session.scalar(
                 select(BuilderRunModel.id).where(
                     BuilderRunModel.organization_id == organization_id,

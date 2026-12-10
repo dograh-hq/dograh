@@ -445,6 +445,26 @@ async def test_token_usage_and_tool_errors_are_separate_trace_fields(
     assert json.loads(root.attributes["builder.tool_errors"]) == {"fixable:http_404": 2}
 
 
+def test_a_turn_that_fails_still_reports_what_it_used(captured_traces):
+    with pytest.raises(RuntimeError):
+        with tracing.builder_trace(
+            user=SimpleNamespace(id=3, selected_organization_id=7),
+            session_id=uuid4(),
+            operation="turn",
+            input={},
+        ):
+            tracing.record_usage({"prompt_tokens": 1000, "completion_tokens": 40})
+            tracing.record_tool_error("transient", "tool_failed")
+            raise RuntimeError("the worker lost its connection")
+    (root,) = captured_traces.get_finished_spans()
+    # The model call was paid for whether or not the turn finished.
+    assert root.attributes["builder.usage.prompt_tokens"] == 1000
+    assert root.attributes["builder.usage.completion_tokens"] == 40
+    assert json.loads(root.attributes["builder.tool_errors"]) == {
+        "transient:tool_failed": 1
+    }
+
+
 @pytest.mark.asyncio
 async def test_call_data_is_read_but_never_copied_into_traces(captured_traces):
     from api.services.workflow.builder import call_builder_tool

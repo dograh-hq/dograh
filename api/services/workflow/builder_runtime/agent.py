@@ -144,6 +144,9 @@ class BuilderState(TypedDict, total=False):
     loaded_packs: list[str]
     notes: dict[str, str]
     checklist: list[dict]
+    # The notes and checklist as this turn found them. Only what differs from
+    # it is written back, so a teammate's edit made meanwhile is kept.
+    memory_base: dict
     # What ran in this turn; the status line is built from it.
     receipts: list[dict]
     # Totals for the whole conversation, shown in the history list.
@@ -1129,17 +1132,24 @@ def update_agent_settings(
             },
         }
     )
-    failed = bool(result.get("error")) if isinstance(result, dict) else False
+    # The service answers `updated: false` when every value was already set,
+    # by an earlier request or by someone else while the card was open. That
+    # is not a change, so it is neither reported nor counted.
+    changed = (
+        isinstance(result, dict)
+        and not result.get("error")
+        and bool(result.get("updated"))
+    )
     return _result(
         tool_call_id,
         result,
         messages=messages,
-        receipts=state.get("receipts", [])
-        if failed
-        else add_receipt(state, "settings_changed"),
-        changes=state.get("changes") or {}
-        if failed
-        else bump(state, settings_changed=1),
+        receipts=add_receipt(state, "settings_changed")
+        if changed
+        else state.get("receipts", []),
+        changes=bump(state, settings_changed=1)
+        if changed
+        else state.get("changes") or {},
     )
 
 
@@ -1402,11 +1412,11 @@ def build_agent(model, checkpointer, tool_specs: list[dict]):
             }
         )
         if reply.tool_calls:
-            if any(
-                call["name"] in {"ask_questions", "submit_brief"}
-                for call in reply.tool_calls
-            ):
-                # The cards are drawn from these calls.
+            names = [call["name"] for call in reply.tool_calls]
+            # The cards are drawn from these calls. A brief sent with other
+            # calls is refused as a batch and never reaches the user, so it
+            # must not be drawn as a card they could not approve.
+            if "ask_questions" in names or names == ["submit_brief"]:
                 updates["messages"] = [reply]
             return updates
 

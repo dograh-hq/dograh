@@ -77,8 +77,18 @@ _URL_SECRET_RE = re.compile(
 )
 # "Bearer <token>" with a token-length value, so "the basic plan" survives.
 _AUTH_SCHEME_RE = re.compile(r"(?i)(\b(?:basic|bearer)\s+)[A-Za-z0-9._~+/=-]{16,}")
+# `name: value` and `name=value` inside text, as in a tool result stored as a
+# string. The names are the ones `_SECRET_KEY_RE` redacts as dictionary keys,
+# so `{'token': '...'}` is covered whether it arrives as a dict or as its repr.
+# A quoted value is taken whole, spaces included.
+_SECRET_TEXT_NAMES = (
+    rf"(?:{_SECRET_NAMES}"
+    r"|(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*(?:token|credentials?)"
+    r"|[A-Za-z0-9_-]*signature)"
+)
 _SECRET_ASSIGNMENT_RE = re.compile(
-    rf"(?i)([\"']?(?:{_SECRET_NAMES})[\"']?\s*[:=]\s*[\"']?)([^\s,;\"'}}]+)"
+    rf"(?i)([\"']?{_SECRET_TEXT_NAMES}[\"']?\s*[:=]\s*)"
+    r"(\"[^\"]*\"|'[^']*'|[^\s,;\"'}]+)"
 )
 
 

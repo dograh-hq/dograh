@@ -404,3 +404,62 @@ async def test_finished_turn_stores_the_transcript_and_reports_what_it_could_not
     }
     # Nothing was built, so no agent is reported.
     assert PostHogEvent.BUILDER_AGENT_BUILT not in reported
+
+
+@pytest.mark.asyncio
+async def test_a_message_refused_while_another_runs_leaves_the_conversation_alone(
+    builder_execution, monkeypatch
+):
+    monkeypatch.setattr(execution, "enqueue_builder_run", AsyncMock())
+    session_id = uuid4()
+    await execution.admit_builder_turn(
+        USER, session_id, BuilderTurnRequest(request_id=uuid4(), message="Build it")
+    )
+    row = builder_execution.conversations[str(session_id)]
+    row["title"] = ""
+    touched = row["last_activity_at"]
+    counted = builder_execution.analytics.await_count
+    with pytest.raises(HTTPException) as busy:
+        await execution.admit_builder_turn(
+            USER,
+            session_id,
+            BuilderTurnRequest(request_id=uuid4(), message="And a goodbye"),
+        )
+    assert busy.value.status_code == 409
+    # Not titled, not counted as started, and its idle timer did not move.
+    assert row["title"] == "" and row["last_activity_at"] == touched
+    assert builder_execution.analytics.await_count == counted
+
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_before_its_first_checkpoint_still_shows_the_request(
+    builder_execution, monkeypatch
+):
+    session_id = uuid4()
+    started = asyncio.Event()
+
+    async def turn(*args):
+        started.set()
+        await asyncio.Event().wait()
+        yield {}
+
+    monkeypatch.setattr(builder, "builder_turn", turn)
+    monkeypatch.setattr(
+        builder,
+        "load_session",
+        AsyncMock(side_effect=HTTPException(404, "Builder session not found")),
+    )
+    request = BuilderTurnRequest(request_id=uuid4(), message="Build a receptionist")
+    run = await execution.admit_builder_turn(USER, session_id, request)
+    await started.wait()
+    await execution.cancel_run(USER, session_id, UUID(run["id"]))
+    await asyncio.wait_for(asyncio.gather(*builder_execution.tasks), timeout=3)
+    assert run["status"] == "cancelled"
+    # History is titled by this request, so it has to show it.
+    assert builder_execution.conversations[str(session_id)]["transcript"] == [
+        {
+            "id": str(request.request_id),
+            "role": "user",
+            "content": "Build a receptionist",
+        }
+    ]

@@ -175,6 +175,10 @@ def _first_turn(session_id, request: BuilderStep, mcp_names: set[str]) -> dict:
         "loaded_packs": [],
         "notes": memory.get("notes") or {},
         "checklist": memory.get("checklist") or [],
+        "memory_base": {
+            "notes": memory.get("notes") or {},
+            "checklist": memory.get("checklist") or [],
+        },
         "changes": {},
         "question_cards": 0,
         "history_cut": 0,
@@ -209,9 +213,15 @@ def _later_turn(values: dict, request: BuilderStep, mcp_names: set[str]) -> dict
         update.update(
             workflow_id=workflow["id"], workflow_revision=workflow["revision"]
         )
-        if not workflow.get("unchanged") and workflow["code"] != code:
+        if (
+            not workflow.get("unchanged")
+            and workflow["revision"] != values.get("workflow_revision")
+            and workflow["code"] != code
+        ):
             # Edited on the canvas or by someone else since this conversation
-            # last saved it. The saved agent wins over the working copy.
+            # last read or saved it. The saved agent wins over the working
+            # copy. A working copy that only differs because it was never
+            # saved (it failed validation, say) is not such a change.
             changed_code = code = workflow["code"]
             update.update(edit_history=[], validated_working_copy=None)
     if workflow is not None or values.get("workflow_id"):
@@ -246,10 +256,24 @@ def _later_turn(values: dict, request: BuilderStep, mcp_names: set[str]) -> dict
         mode = "build"
     elif mode == "assist":
         mode = "plan"
+    # A working copy the last turn changed but never got through validation
+    # was not offered or saved. It still counts as a change, so that it is
+    # offered once it passes.
+    working = values.get("working_code")
+    unfinished = (
+        changed_code is None
+        and bool(working)
+        and working != (values.get("previous_code") or "")
+        and (values.get("proposal") or {}).get("code") != working
+    )
     update.update(
         holder=who,
         mode=mode,
-        previous_code=code,
+        memory_base={
+            "notes": update.get("notes", values.get("notes") or {}),
+            "checklist": update.get("checklist", values.get("checklist") or []),
+        },
+        previous_code=values.get("previous_code") if unfinished else code,
         working_code=code,
         agent_messages=[
             HumanMessage(

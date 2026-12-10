@@ -108,7 +108,11 @@ def _tag(tag: str, body: str, **attributes) -> str:
         for key, value in attributes.items()
         if value is not None
     )
-    return f"<{tag}{attrs}>\n{body.strip()}\n</{tag}>"
+    # Text inside cannot close its own wrapper: a request that contains
+    # `</user_request>` stays inside the block. Nothing else is rewritten, so
+    # source code and pasted markup reach the model as written.
+    body = re.sub(rf"(?i)</\s*{re.escape(tag)}", f"</ {tag}", body.strip())
+    return f"<{tag}{attrs}>\n{body}\n</{tag}>"
 
 
 def render_notes(notes: dict | None) -> str:

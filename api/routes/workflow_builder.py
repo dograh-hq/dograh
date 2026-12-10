@@ -94,7 +94,8 @@ async def update_builder_memory(
     return await conversations.update_memory(
         user,
         workflow_id,
-        notes=request.notes.model_dump() if request.notes else None,
+        # Only the sections the request names; the others keep their text.
+        notes=request.notes.model_dump(exclude_unset=True) if request.notes else None,
         checklist=request.checklist,
     )
 

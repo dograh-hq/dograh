@@ -1152,6 +1152,15 @@ async def test_memory_routes_read_edit_notes_and_toggle_checklist_items(
             "findings": "",
         }
         assert edited.json()["checklist"] == memory["checklist"]
+        # A section the request leaves out keeps its text.
+        partial = await browser.patch(
+            path, json={"notes": {"findings": "Callers ask for Sunday hours"}}
+        )
+        assert partial.json()["notes"] == {
+            "purpose": "Front desk for Riverside Dental",
+            "decisions": "Never quote prices",
+            "findings": "Callers ask for Sunday hours",
+        }
         # Notes hold 2,000 characters in total, not per section.
         within = {"purpose": "p" * 1200, "decisions": "d" * 500, "findings": "f" * 300}
         assert (await browser.patch(path, json={"notes": within})).status_code == 200
@@ -1399,21 +1408,42 @@ async def test_expired_checkpoints_are_deleted_only_for_long_closed_conversation
             transcript=TRANSCRIPT,
             last_activity_at=long_ago,
         ),
+        # A draft that was never saved as an agent exists nowhere else, and
+        # continuing the conversation reads it from the checkpoint.
+        "unsaved_draft": await conversation(
+            builder_db,
+            user,
+            title="Build an agent",
+            closed_at=long_ago,
+            changes={"drafts": 1},
+            **closed,
+        ),
+        # A conversation with no agent and no draft has nothing to carry over.
+        "no_agent": await conversation(
+            builder_db, user, title="A question", closed_at=long_ago, **closed
+        ),
     }
     threads = {
         name: await builder_db.uncommitted_checkpoint(user, row["id"])
         for name, row in rows.items()
     }
-    assert await conversations.sweep_checkpoints() == 1
+    assert await conversations.sweep_checkpoints() == 2
     assert {
         name: await builder_db.checkpoint_rows(thread)
         for name, thread in threads.items()
-    } == {"expired": 0, "no_transcript": 3, "recent": 3, "open": 3}
+    } == {
+        "expired": 0,
+        "no_transcript": 3,
+        "recent": 3,
+        "open": 3,
+        "unsaved_draft": 3,
+        "no_agent": 0,
+    }
     expired = await stored(builder_db, user, rows["expired"])
     assert expired["checkpoints_deleted_at"] is not None
     # The conversation itself is kept and still readable.
     assert expired["transcript"] == TRANSCRIPT and expired["title"] == "Old"
-    for name in ("no_transcript", "recent", "open"):
+    for name in ("no_transcript", "recent", "open", "unsaved_draft"):
         kept = await stored(builder_db, user, rows[name])
         assert kept["checkpoints_deleted_at"] is None
     # Each conversation is swept once.
@@ -1726,3 +1756,208 @@ async def test_conversation_storage_works_when_commit_expires_rows(
     ] == "Greeting"
     await conversations.delete(actor, conversation_id)
     assert await db_session.get_builder_conversation(conversation_id, **scope) is None
+
+
+def checklist_item(item_id: str, text: str, status: str = "open") -> dict:
+    return {"id": item_id, "text": text, "kind": "tool", "status": status}
+
+
+@pytest.mark.asyncio
+async def test_two_tabs_opening_an_agent_at_once_share_one_conversation(
+    builder_db,  # noqa: F811
+):
+    db = builder_db.client
+    user = await builder_db.user()
+    agent = await builder_db.agent(user)
+
+    async def start(replacing=None, owner=user):
+        return await db.start_builder_conversation(
+            agent.id,
+            conversation_id=str(uuid4()),
+            harness_version=HARNESS_VERSION,
+            replacing=replacing,
+            **scope(owner),
+        )
+
+    # Both tabs found no conversation. The second is given the first's.
+    first = await start()
+    assert first["status"] == "open" and first["workflow_id"] == agent.id
+    assert (await start())["id"] == first["id"]
+    # Two "New conversation" clicks that both saw the first one.
+    second = await start(first["id"])
+    assert second["id"] != first["id"]
+    assert (await start(first["id"]))["id"] == second["id"]
+    assert (await stored(builder_db, user, first))["status"] == "closed"
+    rows = await db.list_builder_conversations(
+        **scope(user), workflow_id=agent.id, started_only=False
+    )
+    assert [row["id"] for row in rows if row["status"] == "open"] == [second["id"]]
+    # Someone in another organisation cannot open a conversation on it.
+    with pytest.raises(ValueError, match="Workflow not found"):
+        await start(owner=await builder_db.user())
+
+
+@pytest.mark.asyncio
+async def test_a_turn_writes_only_the_notes_and_checklist_items_it_changed(
+    builder_db,  # noqa: F811
+    monkeypatch,
+):
+    db = builder_db.client
+    user = await builder_db.user()
+    agent = await builder_db.agent(user)
+    organization = {"organization_id": user.selected_organization_id}
+    began_with = {
+        "notes": {"purpose": "Front desk", "decisions": "Never quote prices"},
+        "checklist": [
+            checklist_item("a", "Connect the booking API"),
+            checklist_item("b", "Add a phone number"),
+        ],
+    }
+    await db.save_builder_agent_memory(agent.id, **organization, **began_with)
+    row = await conversation(builder_db, user, agent, title="Change the greeting")
+    # While the turn ran, a teammate rewrote a note, ticked an item, added one.
+    await db.save_builder_agent_memory(
+        agent.id,
+        **organization,
+        notes={"purpose": "Front desk", "decisions": "Quote prices from the sheet"},
+        checklist=[
+            checklist_item("a", "Connect the booking API", "done"),
+            checklist_item("b", "Add a phone number"),
+            checklist_item("c", "Record a greeting"),
+        ],
+    )
+    monkeypatch.setattr(
+        conversations, "_memory_base", AsyncMock(return_value=began_with)
+    )
+    # The turn added a finding and resolved the other item. The session is as
+    # the interface gets it: every note section, and display links on items.
+    await conversations.record_session(
+        user,
+        row["id"],
+        {
+            "workflow_id": agent.id,
+            "messages": TRANSCRIPT,
+            "notes": {
+                "purpose": "Front desk",
+                "decisions": "Never quote prices",
+                "findings": "Callers ask for Sunday hours",
+            },
+            "checklist": [
+                {**checklist_item("a", "Connect the booking API"), "href": "/tools"},
+                {**checklist_item("b", "Add a phone number", "done"), "href": None},
+            ],
+        },
+    )
+    memory = await db.get_builder_agent_memory(agent.id, **organization)
+    assert memory["notes"] == {
+        "purpose": "Front desk",
+        "decisions": "Quote prices from the sheet",
+        "findings": "Callers ask for Sunday hours",
+    }
+    assert memory["checklist"] == [
+        checklist_item("a", "Connect the booking API", "done"),
+        checklist_item("b", "Add a phone number", "done"),
+        checklist_item("c", "Record a greeting"),
+    ]
+
+    # A turn that changed neither writes nothing at all.
+    unchanged = {"notes": memory["notes"], "checklist": memory["checklist"]}
+    monkeypatch.setattr(
+        conversations, "_memory_base", AsyncMock(return_value=unchanged)
+    )
+    await conversations.record_session(
+        user,
+        row["id"],
+        {"workflow_id": agent.id, "messages": TRANSCRIPT, **unchanged},
+    )
+    after = await db.get_builder_agent_memory(agent.id, **organization)
+    assert after == memory
+
+
+@pytest.mark.asyncio
+async def test_a_turn_remembers_the_notes_and_checklist_it_started_from(
+    builder_db,  # noqa: F811
+):
+    stored_memory = {
+        "notes": {"purpose": "New"},
+        "checklist": [checklist_item("a", "Connect the booking API", "done")],
+    }
+    request = SimpleNamespace(
+        current_workflow=None,
+        carried_code=None,
+        previous_summary=None,
+        capability=None,
+        message="Hello",
+        memory=stored_memory,
+    )
+    assert service._first_turn(uuid4(), request, set())["memory_base"] == stored_memory
+    earlier = {"notes": {"purpose": "Old"}, "checklist": [], "mode": "assist"}
+    assert service._later_turn(earlier, request, set())["memory_base"] == stored_memory
+    # An agent with nothing stored yet: the conversation's own copy is the start.
+    request.memory = None
+    assert service._later_turn(earlier, request, set())["memory_base"] == {
+        "notes": {"purpose": "Old"},
+        "checklist": [],
+    }
+    # No checkpoint, no base: the turn's copy is then written whole.
+    user = await builder_db.user()
+    assert await conversations._memory_base(user, uuid4()) is None
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_conversation_admits_no_more_turns(
+    builder_db,  # noqa: F811
+):
+    db = builder_db.client
+    user = await builder_db.user()
+    row = await conversation(builder_db, user, title="Build an agent")
+
+    async def admit():
+        return await db.admit_builder_run(
+            **scope(user),
+            session_id=row["id"],
+            request={"request_id": str(uuid4())},
+            require_conversation=True,
+        )
+
+    run = await admit()
+    with pytest.raises(ValueError, match="Stop the builder"):
+        await db.delete_builder_conversation(row["id"], **scope(user))
+    await finish_run(builder_db, run)
+    assert await db.delete_builder_conversation(row["id"], **scope(user)) is True
+    # A message sent from another tab just after the delete is refused.
+    with pytest.raises(ValueError, match="was deleted"):
+        await admit()
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_with_a_turn_running_is_shown_live_past_its_idle_limit(
+    builder_db,  # noqa: F811
+    monkeypatch,
+):
+    user = await builder_db.user()
+    agent = await builder_db.agent(user)
+    row = await conversation(
+        builder_db,
+        user,
+        agent,
+        title="Rewrite the flow",
+        transcript=TRANSCRIPT,
+        last_activity_at=datetime.now(UTC) - IDLE - timedelta(hours=2),
+    )
+    live = builder.BuilderSession(id=UUID(row["id"]), checkpoint="in-progress")
+    monkeypatch.setattr(builder, "load_session", AsyncMock(return_value=live))
+    # Idle and nothing running: what was stored when it ended.
+    shown = await builder.conversation_session(user, row)
+    assert shown.checkpoint != "in-progress"
+    assert [message.content for message in shown.messages] == [
+        item["content"] for item in TRANSCRIPT
+    ]
+    # A turn still running in it: the work in progress.
+    run = await start_run(builder_db, user, row)
+    opened = await builder.open_workflow_builder(user, agent.id)
+    assert opened.id == UUID(row["id"]) and opened.checkpoint == "in-progress"
+    assert (
+        await execution.session_with_execution(user, UUID(row["id"]))
+    ).checkpoint == "in-progress"
+    await finish_run(builder_db, run)

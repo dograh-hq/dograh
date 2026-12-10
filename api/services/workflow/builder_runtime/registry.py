@@ -240,7 +240,11 @@ PACKS: tuple[Pack, ...] = (
                 progress="Looking at your knowledge base…",
             ),
             ToolEntry(
-                "list_recordings", parallel=True, progress="Looking at your recordings…"
+                "list_recordings",
+                parallel=True,
+                # Each recording comes with its transcript: words someone said.
+                untrusted=True,
+                progress="Looking at your recordings…",
             ),
         ),
         evals=("knowledge_binding", "documents_question_goes_to_knowledge"),
@@ -500,7 +504,8 @@ def tool_available(entry: ToolEntry, mcp_names: frozenset[str] | set[str]) -> bo
         return False
     if entry.source == "mcp":
         return entry.name in mcp_names
-    if entry.name in {"create_tool", "update_tool", "update_agent_settings"}:
+    if entry.name in HARNESS_ONLY_MCP_TOOLS:
+        # The harness runs these through the MCP tool of the same name.
         return entry.name in mcp_names
     return True
 

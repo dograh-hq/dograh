@@ -10,7 +10,11 @@ from langchain_core.messages import AIMessage, convert_to_openai_messages
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from api.constants import BUILDER_PROMPT_CACHE_ENABLED, DEPLOYMENT_MODE
+from api.constants import (
+    BUILDER_PROMPT_CACHE_ENABLED,
+    DEPLOYMENT_MODE,
+    is_prompt_cache_disabled,
+)
 from api.errors.failure import (
     ErrorSource,
     classify_exception,
@@ -136,7 +140,7 @@ class BuilderChatModel(BaseChatModel):
             if original.type == "ai":
                 # Preserve provider reasoning/tool metadata across tool turns.
                 converted.update(original.additional_kwargs.get("mps_message", {}))
-        if BUILDER_PROMPT_CACHE_ENABLED:
+        if BUILDER_PROMPT_CACHE_ENABLED and not is_prompt_cache_disabled():
             mark_cache_boundaries(wire)
         try:
             response = await _completion_with_retry(

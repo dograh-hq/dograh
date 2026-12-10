@@ -23,6 +23,7 @@ from api.services.workflow.builder import (
     save_builder_draft,
 )
 from api.services.workflow.builder_runtime.errors import BuilderModelError
+from api.services.workflow.builder_runtime.tool_errors import from_tool_failure
 from api.services.workflow.builder_runtime.working_copy import source_revision
 from api.services.workflow.builder_validation import preview_workflow_code
 from api.tests.support.builder_execution import builder_execution  # noqa: F401
@@ -201,6 +202,20 @@ async def test_relay_returns_typed_failures_instead_of_raising():
     assert "hunter2" not in json.dumps(crash) and "/srv" not in json.dumps(crash)
     broken.call_tool.assert_awaited_once_with("list_tools", {}, raise_on_error=False)
     assert builder_mcp_operation.get() is None
+    # A server error's detail can be a subprocess's stderr. It is not passed on,
+    # while a refusal the caller can act on keeps its message.
+    server = from_tool_failure(
+        "get_workflow_code",
+        "Error calling tool 'get_workflow_code': 500: node: /srv/app/bridge.js:12 "
+        "TypeError at Object.<anonymous>",
+    )
+    assert server["error_kind"] == "transient" and server["error_code"] == "http_500"
+    assert "bridge.js" not in json.dumps(server) and "/srv" not in json.dumps(server)
+    limited = from_tool_failure(
+        "list_calls", "Error calling tool 'list_calls': 429: Slow down for a minute."
+    )
+    assert limited["error_kind"] == "transient"
+    assert limited["error"] == "Slow down for a minute."
 
 
 @pytest.mark.asyncio

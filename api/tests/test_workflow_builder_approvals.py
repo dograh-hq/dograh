@@ -203,6 +203,32 @@ async def test_settings_change_shows_old_and_new_values_before_anything_is_saved
 
 
 @pytest.mark.asyncio
+async def test_a_settings_request_that_changed_nothing_is_not_reported_as_a_change():
+    change = tool_call(
+        "update_agent_settings",
+        {"changes": {"tts.voice": "aria"}, "plain_language": "Switches to Aria."},
+        "settings",
+    )
+    conversation = Conversation(
+        [LOAD_VOICE, change, AIMessage(content="The voice was already Aria.")]
+    )
+    await conversation.step(message="Use the Aria voice", current_workflow=SAVED)
+    await conversation.relay(
+        {
+            "valid": True,
+            "changes": [
+                {"field": "tts.voice", "label": "Voice", "from": "luna", "to": "aria"}
+            ],
+        }
+    )
+    await conversation.decide("approve")
+    # Someone else applied it while the card was open.
+    final = await conversation.relay({"updated": False, "changes": []})
+    assert final["messages"][-1]["receipt"] == "No changes made."
+    assert final["changes"] == {}
+
+
+@pytest.mark.asyncio
 async def test_invalid_settings_are_returned_to_the_model_without_a_card():
     conversation = Conversation(
         [

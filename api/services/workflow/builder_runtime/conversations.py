@@ -162,11 +162,13 @@ async def open_for_workflow(user, workflow_id: int, *, new: bool = False) -> dic
         return await db_client.update_builder_conversation(
             row["id"], **scope, last_activity_at=datetime.now(UTC)
         )
-    await db_client.close_builder_conversations(workflow_id, **scope)
-    return await db_client.create_builder_conversation(
+    # Closing the old one and opening the new one happen together, so two tabs
+    # opening the agent at once end up in the same conversation.
+    return await db_client.start_builder_conversation(
+        workflow_id,
         conversation_id=str(uuid4()),
-        workflow_id=workflow_id,
         harness_version=HARNESS_VERSION,
+        replacing=row["id"] if row else None,
         **scope,
     )
 
@@ -187,8 +189,13 @@ async def previous_for(user, row: dict) -> dict | None:
     return None
 
 
-async def for_turn(user, conversation_id, request) -> dict:
-    """Admit a turn only into a conversation that can still be written to."""
+async def for_turn(user, conversation_id, request, *, touch: bool = True) -> dict:
+    """Admit a turn only into a conversation that can still be written to.
+
+    ``touch=False`` only checks. The caller then calls ``touch_for_turn`` once
+    the turn is admitted, so a refused message neither titles the conversation
+    nor resets its idle timer.
+    """
     scope = _scope(user)
     row = await db_client.get_builder_conversation(str(conversation_id), **scope)
     if row is None:
@@ -215,10 +222,32 @@ async def for_turn(user, conversation_id, request) -> dict:
         raise HTTPException(404, "Workflow builder session not found")
     if not is_writable(row) and not await _has_active_run(user, row["id"]):
         raise HTTPException(409, ENDED)
+    return await touch_for_turn(user, row, request) if touch else row
+
+
+async def touch_for_turn(user, row: dict, request) -> dict:
+    """An admitted turn is activity, and the first message names the conversation."""
     updates: dict = {"last_activity_at": datetime.now(UTC)}
     if request.message is not None and not row["title"]:
         updates["title"] = title_from(request.message)
-    return await db_client.update_builder_conversation(row["id"], **scope, **updates)
+    return (
+        await db_client.update_builder_conversation(
+            row["id"], **_scope(user), **updates
+        )
+        or row
+    )
+
+
+async def _memory_base(user, conversation_id) -> dict | None:
+    """The notes and checklist this turn started from, kept in its checkpoint."""
+    from .service import stored_channel_values
+
+    try:
+        values = await stored_channel_values(conversation_id, **_scope(user)) or {}
+    except Exception:  # noqa: BLE001 -- without it the turn's copy is written whole
+        logger.warning("Could not read builder checkpoint for {}", conversation_id)
+        return None
+    return values.get("memory_base")
 
 
 async def record_session(user, conversation_id, session: dict) -> None:
@@ -236,6 +265,9 @@ async def record_session(user, conversation_id, session: dict) -> None:
             last_activity_at=datetime.now(UTC),
         )
         if session.get("workflow_id"):
+            # Notes and the checklist are shared with everyone who can open
+            # the agent. Only what this turn changed is written, so an edit a
+            # teammate saved while it ran is kept.
             await db_client.save_builder_agent_memory(
                 session["workflow_id"],
                 organization_id=scope["organization_id"],
@@ -244,6 +276,7 @@ async def record_session(user, conversation_id, session: dict) -> None:
                     {key: value for key, value in item.items() if key != "href"}
                     for item in session.get("checklist") or []
                 ],
+                base=await _memory_base(user, conversation_id),
             )
     except Exception:  # noqa: BLE001 -- history is secondary to the turn's own result
         logger.exception("Could not record builder conversation {}", conversation_id)
@@ -420,12 +453,27 @@ async def restore_start(user, conversation_id) -> int:
     )
 
 
+SWEEP_BATCH = 200
+SWEEP_BATCHES = 25
+
+
 async def sweep_checkpoints() -> int:
-    """Retention: closed conversations keep their transcript, not their checkpoints."""
-    return await db_client.expire_builder_checkpoints(
-        closed_before=datetime.now(UTC)
-        - timedelta(days=BUILDER_CHECKPOINT_RETENTION_DAYS)
-    )
+    """Retention: closed conversations keep their transcript, not their checkpoints.
+
+    Works through a backlog in batches, so the first run after a long gap does
+    not leave conversations past their retention for days. The cap keeps one
+    run inside its job timeout; the next run continues.
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=BUILDER_CHECKPOINT_RETENTION_DAYS)
+    total = 0
+    for _ in range(SWEEP_BATCHES):
+        count = await db_client.expire_builder_checkpoints(
+            closed_before=cutoff, limit=SWEEP_BATCH
+        )
+        total += count
+        if count < SWEEP_BATCH:
+            break
+    return total
 
 
 # ---------------------------------------------------------------------------
@@ -535,25 +583,31 @@ async def update_memory(
     notes: dict | None = None,
     checklist: dict[str, str] | None = None,
 ) -> dict:
-    """The user edits notes or ticks checklist items; the next turn reads them."""
+    """The user edits notes or ticks checklist items; the next turn reads them.
+
+    ``notes`` holds only the sections being edited. A section left out, and a
+    checklist item not named, keep what is stored, including what someone else
+    saved a moment ago.
+    """
     scope = _scope(user)
-    current = await get_memory(user, workflow_id)
+    await get_memory(user, workflow_id)  # 404 for an agent that is not theirs
+    current = await db_client.get_builder_agent_memory(
+        workflow_id, organization_id=scope["organization_id"]
+    )
     items = None
     if checklist is not None:
         unknown = set(checklist) - {item["id"] for item in current["checklist"]}
         if unknown:
             raise HTTPException(404, "Checklist item not found")
         items = [
-            {
-                **{key: value for key, value in item.items() if key != "href"},
-                "status": checklist.get(item["id"], item["status"]),
-            }
+            {**item, "status": checklist.get(item["id"], item.get("status", "open"))}
             for item in current["checklist"]
         ]
     await db_client.save_builder_agent_memory(
         workflow_id,
         organization_id=scope["organization_id"],
-        notes=notes,
+        notes={**current["notes"], **notes} if notes is not None else None,
         checklist=items,
+        base=current,
     )
     return await get_memory(user, workflow_id)

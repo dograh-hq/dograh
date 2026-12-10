@@ -49,18 +49,27 @@ async def admit_builder_turn(
     replayed = await db_client.get_builder_run(
         str(request.request_id), **_scope(user, session_id)
     )
+    row = None
     if replayed is None:
         # A retried admission must not be refused because its first attempt
         # already moved the conversation on.
-        first_message = request.message is not None and not (
-            await db_client.get_builder_conversation(
-                str(session_id),
-                organization_id=user.selected_organization_id,
-                user_id=user.id,
-            )
-            or {}
-        ).get("title")
-        await conversations.for_turn(user, session_id, request)
+        row = await conversations.for_turn(user, session_id, request, touch=False)
+    try:
+        run = await db_client.admit_builder_run(
+            **_scope(user, session_id),
+            request=request.model_dump(mode="json"),
+            # A conversation deleted since the check above takes no more turns.
+            require_conversation=True,
+        )
+    except BuilderBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if row is not None:
+        # Only an admitted turn counts: a refused one leaves the title, the
+        # idle timer and the funnel as they were.
+        first_message = request.message is not None and not row["title"]
+        await conversations.touch_for_turn(user, row, request)
         if first_message:
             try:
                 await capture_tenant_event(
@@ -74,14 +83,6 @@ async def admit_builder_turn(
                 )
             except Exception:  # noqa: BLE001 -- analytics is best-effort
                 logger.warning("Builder conversation analytics failed")
-    try:
-        run = await db_client.admit_builder_run(
-            **_scope(user, session_id), request=request.model_dump(mode="json")
-        )
-    except BuilderBusy as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
     if run["status"] in ACTIVE:
         try:
             await enqueue_builder_run(run["id"])
@@ -163,7 +164,9 @@ async def session_with_execution(
     )
     if row is None:
         raise HTTPException(404, "Builder session not found")
-    session = session or await conversation_session(user, row)
+    session = session or await conversation_session(
+        user, row, active=bool(run and run["status"] in ACTIVE)
+    )
     if run:
         session.active_run_id = UUID(run["id"]) if run["status"] in ACTIVE else None
         session.run_status = run["status"]
@@ -276,6 +279,22 @@ async def execute_builder_run(run_id: str) -> None:
             except HTTPException as exc:
                 if exc.status_code != 404:
                     raise
+                if request.message is not None:
+                    # Stopped before the first checkpoint: the request is all
+                    # there is, and history must still show it.
+                    await conversations.record_session(
+                        actor,
+                        session_id,
+                        {
+                            "messages": [
+                                {
+                                    "id": str(request.request_id),
+                                    "role": "user",
+                                    "content": request.message,
+                                }
+                            ]
+                        },
+                    )
             else:
                 await publish(session)
             await db_client.append_builder_event(

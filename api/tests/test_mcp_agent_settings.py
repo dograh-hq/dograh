@@ -362,6 +362,41 @@ async def test_updates_keep_settings_the_form_owns(world, as_user, db_session):
     }
 
 
+async def test_a_change_is_refused_when_the_settings_were_saved_meanwhile(
+    world, as_user, db_session, monkeypatch
+):
+    as_user(world.user)
+    await db_session.save_workflow_draft(
+        workflow_id=world.workflow.id,
+        workflow_configurations={"max_user_idle_timeout": 15.0},
+    )
+    policy = service.apply_external_pbx_mapping_policy
+
+    async def teammate_saves_first(document, **kwargs):
+        # Runs between reading the settings and saving the change.
+        await db_session.save_workflow_draft(
+            workflow_id=world.workflow.id,
+            workflow_configurations={"max_user_idle_timeout": 40.0},
+        )
+        return await policy(document, **kwargs)
+
+    monkeypatch.setattr(
+        service, "apply_external_pbx_mapping_policy", teammate_saves_first
+    )
+    with pytest.raises(HTTPException) as refused:
+        await service.apply_agent_settings_update(
+            organization_id=world.org.id,
+            workflow_id=world.workflow.id,
+            changes={"ambient_noise_configuration.volume": 0.5},
+        )
+    assert refused.value.status_code == 409
+    assert "changed since they were read" in refused.value.detail
+    # The teammate's save is what is stored, untouched.
+    assert await stored_configurations(db_session, world.workflow.id) == {
+        "max_user_idle_timeout": 40.0
+    }
+
+
 async def test_switching_provider_resets_that_services_settings(
     world, as_user, db_session
 ):

@@ -919,9 +919,12 @@ async def apply_agent_settings_update(
             template_context_variables=None,
             workflow_configurations=document,
             organization_id=organization_id,
+            # The change was applied to this document. If someone saved the
+            # settings since, the save is refused, not laid over their change.
+            expected_workflow_configurations=plan.state.configurations,
         )
     except ValueError as exc:
-        # A catalog reference removed between validation and save.
+        # Settings saved, or a catalog reference removed, since validation.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "updated": True,

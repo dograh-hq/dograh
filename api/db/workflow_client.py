@@ -356,11 +356,17 @@ class WorkflowClient(BaseDBClient):
         template_context_variables: dict | None = None,
         expected_workflow_revision: str | None = None,
         workflow_name: str | None = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowDefinitionModel:
         """Create or update a draft version for this workflow.
 
         If a draft already exists, it is updated in place.
         If no draft exists, a new one is created with the next version number.
+
+        ``expected_workflow_configurations`` is the settings document the
+        caller built its change from. When the draft's settings are no longer
+        that document, the save is refused instead of overwriting whatever
+        was saved in between.
         """
         async with self.async_session() as session:
             organization_id = await self._lock_workflow_model_catalog(
@@ -391,6 +397,15 @@ class WorkflowClient(BaseDBClient):
             draft = result.scalars().first()
 
             if draft:
+                if (
+                    expected_workflow_configurations is not None
+                    and (draft.workflow_configurations or {})
+                    != expected_workflow_configurations
+                ):
+                    raise ValueError(
+                        "The agent's settings changed since they were read. "
+                        "Read them again and retry."
+                    )
                 # Update existing draft in place
                 if workflow_definition is not None:
                     draft.workflow_json = workflow_definition
@@ -900,6 +915,7 @@ class WorkflowClient(BaseDBClient):
         workflow_configurations: dict | None,
         user_id: int = None,
         organization_id: int = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowModel:
         """
         Update an existing workflow in the database.
@@ -966,6 +982,7 @@ class WorkflowClient(BaseDBClient):
                 workflow_definition=workflow_definition,
                 workflow_configurations=workflow_configurations,
                 template_context_variables=template_context_variables,
+                expected_workflow_configurations=expected_workflow_configurations,
             )
             # Re-fetch with updated state
             workflow = await self.get_workflow(

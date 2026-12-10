@@ -1,5 +1,9 @@
 from api.services.workflow.workflow_graph import extract_template_variables
-from api.utils.template_renderer import render_template
+from api.utils.template_renderer import (
+    get_ignoring_case,
+    render_body_template,
+    render_template,
+)
 
 
 def test_initial_context_prefix_resolves_against_flat_context():
@@ -315,3 +319,98 @@ def test_text_that_is_not_valid_jinja_keeps_its_legacy_rendering():
     # A filter the sandbox does not allow renders as it did before Jinja.
     legacy = "{{items | default([]) | tojson}}"
     assert render_template({"v": legacy}, context) == {"v": '["a", "b"]'}
+
+
+# Rows queued before column names were kept as written only hold lowercase keys.
+OLD_ROW = {"firstname": "Asha", "phone_number": "+15550001111"}
+
+
+def test_capitalised_placeholder_finds_a_lowercase_only_row():
+    assert render_template("Hi {{firstName}}", OLD_ROW) == "Hi Asha"
+    assert render_template("Hi {{FIRSTNAME}}", OLD_ROW) == "Hi Asha"
+    assert render_template("Hi {{ firstName | fallback:friend }}", OLD_ROW) == "Hi Asha"
+    assert render_template("Hi {{ firstName | friend }}", OLD_ROW) == "Hi Asha"
+
+
+def test_capitalised_placeholder_keeps_its_value_type_in_a_body_template():
+    body = render_body_template({"age": "{{Age}}"}, {"age": 31})
+
+    assert body == {"age": 31}
+
+
+def test_exact_spelling_wins_over_a_differently_cased_key():
+    context = {"firstName": "Exact", "firstname": "Lower"}
+
+    assert render_template("{{firstName}}", context) == "Exact"
+    assert render_template("{{firstname}}", context) == "Lower"
+    assert render_template("{{FIRSTNAME}}", context) == "Lower"
+
+
+def test_missing_name_renders_as_before():
+    context = {"lastname": "Rao", "first_name": "Asha"}
+
+    assert render_template("Hi {{firstName}}!", context) == "Hi !"
+    assert (
+        render_template("Hi {{firstName | fallback:friend}}!", context) == "Hi friend!"
+    )
+    assert render_template("Hi {{firstName | friend}}!", context) == "Hi friend!"
+
+
+def test_empty_exact_value_is_not_replaced_by_another_spelling():
+    for empty in ("", None):
+        context = {"firstName": empty, "firstname": "Asha"}
+
+        assert render_template("[{{firstName}}]", context) == "[]"
+        assert render_template("{{firstName | fallback:friend}}", context) == "friend"
+
+
+def test_only_the_first_name_is_matched_ignoring_case():
+    context = {"customer": {"name": "Asha"}}
+
+    assert render_template("{{Customer.name}}", context) == "Asha"
+    assert render_template("{{customer.Name}}", context) == ""
+    assert render_template("{{customer.Name | fallback:friend}}", context) == "friend"
+
+
+def test_builtin_and_initial_context_names_are_not_matched_ignoring_case():
+    context = {
+        "current_time": "stored",
+        "firstname": "Flat",
+        "initial_context": {"firstname": "Nested"},
+    }
+
+    assert render_template("{{current_time}}", context) != "stored"
+    assert render_template("{{Current_Time}}", context) == ""
+    assert render_template("{{INITIAL_CONTEXT.firstname}}", context) == ""
+    assert render_template("{{initial_context.firstName}}", context) == ""
+
+
+def test_get_ignoring_case_uses_the_one_match():
+    assert get_ignoring_case({"FirstName": "Asha"}, "firstName") == "Asha"
+    assert get_ignoring_case({"firstname": "Asha"}, "FIRSTNAME") == "Asha"
+
+
+def test_get_ignoring_case_prefers_the_lowercase_spelling_among_several():
+    mapping = {"Name": "Title", "name": "Lower", "NAME": "Upper"}
+
+    assert get_ignoring_case(mapping, "nAmE") == "Lower"
+    assert get_ignoring_case(mapping, "NAME") == "Upper"
+
+
+def test_get_ignoring_case_does_not_guess_between_several_without_lowercase():
+    mapping = {"Name": "Title", "NAME": "Upper"}
+
+    assert get_ignoring_case(mapping, "name") is None
+    assert get_ignoring_case(mapping, "nAmE", "missing") == "missing"
+    assert render_template("[{{name}}]", mapping) == "[]"
+
+
+def test_get_ignoring_case_exact_key_wins_even_when_empty():
+    assert get_ignoring_case({"Name": "", "name": "Asha"}, "Name") == ""
+    assert get_ignoring_case({"Name": None, "name": "Asha"}, "Name", "x") is None
+
+
+def test_get_ignoring_case_ignores_non_string_keys_and_misses():
+    assert get_ignoring_case({1: "one", "a": "A"}, "B", "missing") == "missing"
+    assert get_ignoring_case({1: "one"}, 2, "missing") == "missing"
+    assert get_ignoring_case({1: "one"}, "1", "missing") == "missing"

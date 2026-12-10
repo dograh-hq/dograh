@@ -16,6 +16,9 @@ import pytest
 from api.services.campaign.source_sync import CampaignSourceSyncService
 from api.services.campaign.sources import csv as csv_source
 from api.services.telephony.outbound_readiness import requires_e164_destinations
+from api.services.workflow.initial_context import merge_external_initial_context
+from api.services.workflow.prompt_variables import call_variable_context
+from api.utils.template_renderer import render_template
 
 HEADERS = ["phone_number", "name"]
 
@@ -128,6 +131,87 @@ async def test_utf8_bom_is_ignored_in_campaign_csv(csv_content, monkeypatch):
         "phone_number": "+14155550100",
         "customer_name": "Jane",
     }
+
+
+MIXED_CASE_CSV = [
+    ["Phone_Number", "firstName", "Greeting_Override_Type", "Greeting_Override_Text"],
+    ["+14155550100", "Jane", "text", "Hello"],
+]
+
+
+def test_mixed_case_header_satisfies_its_template_variable():
+    headers, rows = MIXED_CASE_CSV[0], MIXED_CASE_CSV[1:]
+    result = CampaignSourceSyncService.validate_source_data(
+        headers, rows, require_e164=True
+    )
+    assert result.is_valid, result.error
+
+    check = CampaignSourceSyncService.validate_template_columns
+    assert check(result.headers, rows, {"firstName", "firstname"}).is_valid
+    assert not check(result.headers, rows, {"FirstName"}).is_valid
+
+
+@pytest.mark.asyncio
+async def test_mixed_case_header_fills_its_template_variable(monkeypatch):
+    db = SimpleNamespace(
+        get_campaign_by_id=AsyncMock(return_value=SimpleNamespace(source_id="k")),
+        bulk_create_queued_runs=AsyncMock(),
+        update_campaign=AsyncMock(),
+    )
+    monkeypatch.setattr(csv_source, "db_client", db)
+    service = csv_source.CSVSyncService()
+    service._fetch_csv_data = AsyncMock(return_value=MIXED_CASE_CSV)
+
+    assert await service.sync_source_data(42) == 1
+    context = db.bulk_create_queued_runs.await_args.args[0][0]["context_variables"]
+    assert context["phone_number"] == "+14155550100"
+    assert context["greeting_override"] == {"type": "text", "text": "Hello"}
+    assert not [key for key in context if key.startswith("Greeting_")]
+    assert (
+        render_template("Hi {{firstName | there}}, {{firstname}}.", context)
+        == "Hi Jane, Jane."
+    )
+
+
+# A row queued before column names were kept as written only holds lowercase
+# keys, and a redial copies those keys into its own queued row.
+OLD_ROW = {"firstname": "Asha", "phone_number": "+15550001111"}
+RETRY_ROW = {
+    **OLD_ROW,
+    "is_retry": True,
+    "retry_attempt": 1,
+    "retry_reason": "voicemail",
+}
+
+
+def _run_initial_context(queued_context):
+    """The initial context of a campaign run, built as the dispatcher builds it."""
+    return {
+        **merge_external_initial_context({}, queued_context),
+        "campaign_id": 7,
+        "called_number": queued_context["phone_number"],
+        "direction": "outbound",
+    }
+
+
+@pytest.mark.parametrize("queued", [OLD_ROW, RETRY_ROW], ids=["first call", "redial"])
+def test_row_queued_before_the_change_fills_a_capitalised_placeholder(queued):
+    initial = _run_initial_context(queued)
+    # The engine renders against the initial context itself, and some
+    # callers against the namespaced form of it.
+    for context in (initial, call_variable_context(initial, {})):
+        assert render_template("Hi {{firstName}}", context) == "Hi Asha"
+        assert (
+            render_template("Hi {{ firstName | fallback:friend }}", context)
+            == "Hi Asha"
+        )
+        assert (
+            render_template('{% if firstName == "Asha" %}yes{% endif %}', context)
+            == "yes"
+        )
+        assert render_template("Hi {{ nickName | fallback:friend }}", context) == (
+            "Hi friend"
+        )
 
 
 # --------------------------------------------------------------------------

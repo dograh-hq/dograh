@@ -74,6 +74,82 @@ def test_render_initial_context_flat_and_nested():
     assert rendered_nested == "Hi NestedUser"
 
 
+# Rows queued before column names were kept as written only hold lowercase keys.
+_OLD_ROW = {"firstname": "Asha", "phone_number": "+15550001111"}
+_GREET = '{% if firstName == "Asha" %}yes{% else %}no{% endif %}'
+
+
+def test_capitalised_field_finds_a_lowercase_only_row():
+    assert render_jinja_string(_GREET, _OLD_ROW) == "yes"
+    assert render_jinja_string("Hi {{ firstName }}", _OLD_ROW) == "Hi Asha"
+    # The run engine also layers the same values under initial_context.
+    layered = {**_OLD_ROW, "initial_context": _OLD_ROW}
+    assert render_jinja_string(_GREET, layered) == "yes"
+    assert render_jinja_string(_GREET, {"initial_context": _OLD_ROW}) == "yes"
+
+
+def test_exact_field_wins_over_a_differently_cased_key():
+    context = {"firstName": "Exact", "firstname": "Asha"}
+
+    assert render_jinja_string("{{ firstName }}", context) == "Exact"
+    assert render_jinja_string(_GREET, context) == "no"
+    assert render_jinja_string("{{ FIRSTNAME }}", context) == "Asha"
+
+
+def test_missing_field_is_not_matched_by_a_near_name():
+    context = {"first_name": "Asha", "lastname": "Rao"}
+
+    assert render_jinja_string(_GREET, context) == "no"
+    assert render_jinja_string("[{{ firstName }}]", context) == "[]"
+    assert render_jinja_string("{{ firstName | fallback:friend }}", context) == "friend"
+
+
+def test_empty_exact_field_is_not_replaced_by_another_spelling():
+    for empty in ("", None):
+        context = {"firstName": empty, "firstname": "Asha"}
+        template = "{% if firstName %}set{% else %}empty{% endif %}"
+
+        assert render_jinja_string(template, context) == "empty"
+        assert render_jinja_string(template, {"initial_context": context}) == "empty"
+
+
+def test_exact_field_in_initial_context_wins_over_another_spelling_in_context():
+    template = "{% if firstName %}set{% else %}empty{% endif %}"
+    context = {"firstname": "Asha", "initial_context": {"firstName": ""}}
+
+    assert render_jinja_string(template, context) == "empty"
+
+
+def test_several_spellings_prefer_lowercase_and_never_guess():
+    template = "[{{ nAmE }}]"
+
+    assert render_jinja_string(template, {"Name": "A", "name": "B", "NAME": "C"}) == (
+        "[B]"
+    )
+    assert render_jinja_string(template, {"Name": "A", "NAME": "C"}) == "[]"
+    assert render_jinja_string(template, {"Name": "A"}) == "[A]"
+
+
+def test_only_the_first_name_is_matched_ignoring_case():
+    context = {"customer": {"name": "Asha"}}
+
+    assert render_jinja_string("{{ Customer.name }}", context) == "Asha"
+    assert render_jinja_string("{{ customer.Name }}", context) == ""
+    assert render_jinja_string('{{ customer["Name"] }}', context) == ""
+
+
+def test_builtin_and_initial_context_names_are_not_matched_ignoring_case():
+    context = {
+        "current_time": "stored",
+        "initial_context": {"firstname": "Asha"},
+    }
+
+    assert render_jinja_string("[{{ Current_Time }}]", context) == "[]"
+    assert render_jinja_string("[{{ current_time }}]", context) != "[stored]"
+    assert render_jinja_string("[{{ INITIAL_CONTEXT.firstname }}]", context) == "[]"
+    assert render_jinja_string("[{{ initial_context.firstName }}]", context) == "[]"
+
+
 def test_ssti_security_exploit_is_blocked():
     """Verify that Python introspection / sandbox escape exploits fail."""
     exploit_template = "{{ ''.__class__.__mro__[1].__subclasses__() }}"

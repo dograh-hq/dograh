@@ -272,6 +272,7 @@ class _Missing(jinja2.Undefined):
 def _read_field(path, context, initial, timezone):
     from api.utils.template_renderer import (
         _resolve_builtin_variable,
+        get_ignoring_case,
         is_builtin_variable,
     )
 
@@ -282,6 +283,15 @@ def _read_field(path, context, initial, timezone):
         value = initial
     else:
         value = context.get(root, initial.get(root))
+        if (
+            root not in context
+            and root not in initial
+            and root.lower() != "initial_context"
+            and not is_builtin_variable(root.lower())
+        ):
+            # Rows saved before column names were kept as written only hold
+            # lowercase keys: when the name is absent, match it ignoring case.
+            value = get_ignoring_case(context, root, get_ignoring_case(initial, root))
     for key in keys:
         if type(value) is dict and type(key) is str:
             value = value.get(key)

@@ -425,6 +425,32 @@ def _validate_runtime_service_url(url: str, field_name: str) -> None:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+def _openai_realtime_url_kwargs(realtime_config) -> dict:
+    """Return the base_url kwarg for the OpenAI realtime services.
+
+    An empty websocket_url keeps the default api.openai.com endpoint. When it is
+    set, it must be a ws or wss URL with a host and no query or fragment (the
+    realtime service appends its own ?model=). Anything else raises here, so
+    the call never quietly connects to the public endpoint instead of the gateway.
+    """
+    websocket_url = (getattr(realtime_config, "websocket_url", None) or "").strip()
+    if not websocket_url:
+        return {}
+    parsed = urlparse(websocket_url)
+    if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail="websocket_url must be a ws or wss URL with a host",
+        )
+    if parsed.query or parsed.fragment:
+        raise HTTPException(
+            status_code=400,
+            detail="websocket_url cannot include a query string or fragment",
+        )
+    _validate_runtime_service_url(websocket_url, "websocket_url")
+    return {"base_url": websocket_url.rstrip("/")}
+
+
 def _deepgram_base_url(service_config) -> str:
     """Resolve the Deepgram endpoint for an STT or TTS config section.
 
@@ -1688,6 +1714,7 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
 
         return DograhOpenAILiveLLMService(
             api_key=api_key,
+            **_openai_realtime_url_kwargs(realtime_config),
             backend_model=realtime_config.backend_model,
             settings=DograhOpenAILiveLLMService.Settings(
                 model=model,
@@ -1715,6 +1742,7 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
 
         return DograhOpenAIRealtimeLLMService(
             api_key=api_key,
+            **_openai_realtime_url_kwargs(realtime_config),
             settings=DograhOpenAIRealtimeLLMService.Settings(
                 model=model,
                 session_properties=SessionProperties(

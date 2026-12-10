@@ -842,7 +842,9 @@ class CustomToolManager:
                                 {
                                     **external_result,
                                     "action": "transfer_failed",
-                                    "provider": getattr(provider, "PROVIDER_NAME", None),
+                                    "provider": getattr(
+                                        provider, "PROVIDER_NAME", None
+                                    ),
                                     "destination": destination,
                                     "original_call_sid": workflow_run.gathered_context.get(
                                         "call_id"

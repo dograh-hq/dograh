@@ -568,7 +568,9 @@ class WorkflowRunClient(BaseDBClient):
         annotations: dict | None = None,
         extra: dict | None = None,
         model_configuration_snapshot: dict | None = None,
-    ) -> WorkflowRunModel:
+        only_if_unfinished: bool = False,
+        expected_recovery_token: str | None = None,
+    ) -> WorkflowRunModel | None:
         """Merge supplied fields under a row lock.
 
         Pass only changed context keys, not a previously read context snapshot;
@@ -584,6 +586,15 @@ class WorkflowRunClient(BaseDBClient):
             run = result.scalars().first()
             if not run:
                 raise ValueError(f"Workflow run with ID {run_id} not found")
+            if only_if_unfinished and run.is_completed:
+                return None
+            if expected_recovery_token is not None and (
+                run.state != WorkflowRunState.INITIALIZED.value
+                or (run.gathered_context or {}).get("call_recovery_token")
+                != expected_recovery_token
+                or (run.gathered_context or {}).get("call_id")
+            ):
+                return None
             if model_configuration_snapshot:
                 # Replaced wholesale: the pre-call fetch re-resolves the run's
                 # whole setup, so a merge would mix two credential selections.
@@ -727,6 +738,70 @@ class WorkflowRunClient(BaseDBClient):
                 )
             )
             return result.scalars().first()
+
+    async def list_stale_uncertain_outbound_calls(self, cutoff: datetime):
+        token = WorkflowRunModel.gathered_context["call_recovery_token"].as_string()
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel.id, token)
+                .where(
+                    WorkflowRunModel.campaign_id.is_(None),
+                    WorkflowRunModel.mode == WorkflowRunMode.DIAL.value,
+                    WorkflowRunModel.state == WorkflowRunState.INITIALIZED.value,
+                    WorkflowRunModel.is_completed.is_(False),
+                    WorkflowRunModel.logs["outbound_uncertain_at"].as_string()
+                    <= cutoff.isoformat(),
+                    token.is_not(None),
+                )
+                .order_by(WorkflowRunModel.id)
+                .limit(100)
+            )
+            return result.all()
+
+    async def bind_uncertain_dial_call(
+        self,
+        run_id: int,
+        organization_id: int,
+        config_id: int,
+        token: str,
+        call_id: str,
+    ) -> bool:
+        """Claim an uncertain placement only for the original outbound attempt."""
+        if not token:
+            return False
+        async with self.async_session() as session:
+            run = (
+                await session.execute(
+                    select(WorkflowRunModel)
+                    .join(WorkflowRunModel.workflow)
+                    .where(
+                        WorkflowRunModel.id == run_id,
+                        WorkflowModel.organization_id == organization_id,
+                        WorkflowRunModel.mode == WorkflowRunMode.DIAL.value,
+                        WorkflowRunModel.call_type == CallType.OUTBOUND.value,
+                        WorkflowRunModel.is_completed.is_(False),
+                    )
+                    .with_for_update(of=WorkflowRunModel)
+                )
+            ).scalar_one_or_none()
+            if (
+                not run
+                or (run.initial_context or {}).get("telephony_configuration_id")
+                != config_id
+            ):
+                return False
+            context = dict(run.gathered_context or {})
+            if (
+                context.get("call_recovery_token") != token
+                or not context.get("call_initiation_uncertain")
+                or context.get("call_id")
+            ):
+                return False
+            context.pop("call_recovery_token")
+            context["call_id"] = call_id
+            run.gathered_context = context
+            await session.commit()
+            return True
 
     async def get_workflow_run_by_call_id(
         self, call_id: str

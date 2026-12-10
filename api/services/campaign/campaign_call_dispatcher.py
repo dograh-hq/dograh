@@ -476,10 +476,15 @@ class CampaignCallDispatcher:
             # a possibly live slot; terminal callbacks/stale recovery own release.
             # Save recovery first in case updating the queue fails. The slot
             # identity must survive expiration of its Redis mapping.
+            from api.services.telephony.base import CallInitiationUncertainError
+
+            context = {"error": message, "call_initiation_uncertain": True}
+            if isinstance(error, CallInitiationUncertainError) and error.recovery_token:
+                context["call_recovery_token"] = error.recovery_token
             uncertain_at = datetime.now(UTC)
             await db_client.update_workflow_run(
                 run_id=workflow_run.id,
-                gathered_context={"error": message, "call_initiation_uncertain": True},
+                gathered_context=context,
                 logs={
                     "campaign_dispatch": {
                         "outcome": "uncertain",

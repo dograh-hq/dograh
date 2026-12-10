@@ -448,7 +448,18 @@ async def dial_events(account_id: str, request: Request):
                 == candidate.id
                 and not (pending.gathered_context or {}).get("call_id")
             ):
-                raise HTTPException(status_code=503, detail="Call initiation pending")
+                if not (pending.gathered_context or {}).get(
+                    "call_initiation_uncertain"
+                ):
+                    raise HTTPException(
+                        status_code=503, detail="Call initiation pending"
+                    )
+                if event_type == "call.ended":
+                    token = record["instruction"].rsplit(".", 1)[-1]
+                    await db_client.bind_uncertain_dial_call(
+                        run_id, candidate.organization_id, candidate.id, token, call_id
+                    )
+                break
         # The call ID may have been committed during the remote lookup.
         run = await db_client.get_workflow_run_by_call_id(call_id)
     if not run or (run.initial_context or {}).get("provider") != PROVIDER_NAME:

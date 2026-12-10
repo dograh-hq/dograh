@@ -222,3 +222,105 @@ async def test_monitor_recovers_without_callback_and_retries_redis_cleanup(
         await limiter.release_concurrent_slot(s.org.id, other_slot.slot_id)
         await redis.delete(mapping_key)
         await limiter.close()
+
+
+@pytest.mark.asyncio
+async def test_dial_end_event_recovers_lost_placement_responses(
+    finished_campaign, sessions
+):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from api.services.telephony.base import CallInitiationUncertainError
+    from api.services.telephony.providers.dial import DialClient
+    from api.services.telephony.providers.dial.client import DialAPIError
+    from api.tests.telephony.test_dial_provider import (
+        ACCOUNT_ID,
+        CALL_ID,
+        _app,
+        _credentials,
+        _provider,
+        _signed_event,
+    )
+
+    s = finished_campaign
+    provider = _provider()
+    config = SimpleNamespace(
+        id=55, organization_id=s.org.id, credentials=_credentials()
+    )
+    await make_uncertain(
+        sessions,
+        s.run.id,
+        mode="dial",
+        gathered_context={},
+        initial_context={"provider": "dial", "telephony_configuration_id": config.id},
+    )
+    place = AsyncMock(side_effect=DialAPIError("lost response"))
+    with (
+        patch.object(DialClient, "make_call", place),
+        pytest.raises(CallInitiationUncertainError) as exc,
+    ):
+        await provider.initiate_call("+12025550123", "unused", s.run.id)
+    assert place.await_count == 2
+    await CampaignCallDispatcher()._finish_interrupted_dispatch(
+        s.rows[0],
+        s.campaign,
+        s.run,
+        SimpleNamespace(slot_id="slot", scope_key="campaign"),
+        exc.value,
+        uncertain=True,
+        attempted=True,
+    )
+    assert not await db_client.bind_uncertain_dial_call(
+        s.run.id, s.org.id, config.id, "other", CALL_ID
+    )
+    assert not await db_client.bind_uncertain_dial_call(
+        s.run.id, s.org.id + 1, config.id, exc.value.recovery_token, CALL_ID
+    )
+    body, headers = _signed_event(
+        {
+            "type": "call.ended",
+            "data": {"callId": CALL_ID, "direction": "outbound", "status": "completed"},
+        }
+    )
+    with (
+        patch(
+            "api.services.telephony.providers.dial.routes._configs_for_account",
+            AsyncMock(return_value=[config]),
+        ),
+        patch.object(
+            DialClient,
+            "get_call",
+            AsyncMock(
+                return_value={
+                    "instruction": place.await_args.args[0]["outboundInstruction"]
+                }
+            ),
+        ),
+        patch(
+            "api.services.telephony.providers.dial.routes.get_telephony_provider_for_run",
+            AsyncMock(return_value=provider),
+        ),
+        patch(
+            "api.services.telephony.status_processor.campaign_call_dispatcher.release_call_slot",
+            new_callable=AsyncMock,
+        ) as release,
+        patch(
+            "api.services.telephony.status_processor.notify_campaign_call_completed",
+            new_callable=AsyncMock,
+        ),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app()), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                f"/api/v1/telephony/dial/events/{ACCOUNT_ID}",
+                content=body,
+                headers=headers,
+            )
+    assert response.json() == {"status": "success"}
+    release.assert_awaited_once_with(s.run.id)
+    recovered = await db_client.get_workflow_run_by_call_id(CALL_ID)
+    assert recovered.id == s.run.id and recovered.is_completed
+    assert "call_recovery_token" not in recovered.gathered_context

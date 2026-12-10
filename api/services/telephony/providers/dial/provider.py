@@ -15,6 +15,7 @@ from the markup-response carriers:
 
 import json
 import re
+import secrets
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -103,9 +104,10 @@ class DialProvider(TelephonyProvider):
             f"dograh-run-{workflow_run_id}" if workflow_run_id is not None else None
         )
 
+        recovery_token = secrets.token_hex(16)
         if workflow_run_id is not None:
             body["outboundInstruction"] = (
-                f"{_OUTBOUND_INSTRUCTION} Run {workflow_run_id}."
+                f"{_OUTBOUND_INSTRUCTION} Run {workflow_run_id}.{recovery_token}"
             )
 
         client = self._client()
@@ -123,11 +125,12 @@ class DialProvider(TelephonyProvider):
                     ) from exc
                 if attempt + 1 == attempts:
                     raise CallInitiationUncertainError(
-                        "Dial call outcome is uncertain"
+                        "Dial call outcome is uncertain", recovery_token=recovery_token
                     ) from exc
         else:
             raise CallInitiationUncertainError(
-                "Dial call outcome is uncertain: no call id returned"
+                "Dial call outcome is uncertain: no call id returned",
+                recovery_token=recovery_token,
             )
 
         logger.info(f"Dial call {call_id} placed for workflow run {workflow_run_id}")
@@ -144,7 +147,9 @@ class DialProvider(TelephonyProvider):
         if not isinstance(instruction, str):
             return None
         match = re.fullmatch(
-            re.escape(_OUTBOUND_INSTRUCTION) + r" Run ([1-9][0-9]{0,9})\.", instruction
+            re.escape(_OUTBOUND_INSTRUCTION)
+            + r" Run ([1-9][0-9]{0,9})\.(?:[0-9a-f]{32})?",
+            instruction,
         )
         return int(match[1]) if match else None
 

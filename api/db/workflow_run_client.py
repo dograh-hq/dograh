@@ -630,6 +630,51 @@ class WorkflowRunClient(BaseDBClient):
             )
             return result.scalars().first()
 
+    async def bind_uncertain_dial_call(
+        self,
+        run_id: int,
+        organization_id: int,
+        config_id: int,
+        token: str,
+        call_id: str,
+    ) -> bool:
+        """Claim an uncertain placement only for the original outbound attempt."""
+        if not token:
+            return False
+        async with self.async_session() as session:
+            run = (
+                await session.execute(
+                    select(WorkflowRunModel)
+                    .join(WorkflowRunModel.workflow)
+                    .where(
+                        WorkflowRunModel.id == run_id,
+                        WorkflowModel.organization_id == organization_id,
+                        WorkflowRunModel.mode == WorkflowRunMode.DIAL.value,
+                        WorkflowRunModel.call_type == CallType.OUTBOUND.value,
+                        WorkflowRunModel.is_completed.is_(False),
+                    )
+                    .with_for_update(of=WorkflowRunModel)
+                )
+            ).scalar_one_or_none()
+            if (
+                not run
+                or (run.initial_context or {}).get("telephony_configuration_id")
+                != config_id
+            ):
+                return False
+            context = dict(run.gathered_context or {})
+            if (
+                context.get("call_recovery_token") != token
+                or not context.get("call_initiation_uncertain")
+                or context.get("call_id")
+            ):
+                return False
+            context.pop("call_recovery_token")
+            context["call_id"] = call_id
+            run.gathered_context = context
+            await session.commit()
+            return True
+
     async def get_workflow_run_by_call_id(
         self, call_id: str
     ) -> Optional[WorkflowRunModel]:

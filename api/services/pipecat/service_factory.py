@@ -39,6 +39,7 @@ from api.services.pipecat.gemini_json_schema_adapter import (
 )
 from api.services.pipecat.gemini_prompt_cache import GeminiPromptCacheMixin
 from api.services.pipecat.gemini_spoken_tool_calls import GeminiSpokenToolCallMixin
+from api.services.pipecat.gnani_tts import GnaniTTSService, GnaniTTSSettings
 from api.services.pipecat.google_credentials import (
     get_google_credentials,
     prepare_google_credentials,
@@ -1383,6 +1384,17 @@ def create_tts_service(
             ),
             skip_text_types=["recording_router", "recording"],
             silence_time_s=1.0,
+        )
+    elif user_config.tts.provider == ServiceProviders.GNANI.value:
+        return GnaniTTSService(
+            api_key=user_config.tts.api_key,
+            sample_rate=audio_config.transport_out_sample_rate,
+            settings=GnaniTTSSettings(
+                model=user_config.tts.model,
+                voice=user_config.tts.voice,
+                language=user_config.tts.language,
+            ),
+            skip_text_types=["recording_router", "recording"],
         )
     else:
         raise HTTPException(

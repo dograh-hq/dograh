@@ -37,3 +37,15 @@ it('blocks more than twenty answers and recovers when corrected', () => {
     fireEvent.click(screen.getByText('Continue'));
     expect(submit).toHaveBeenCalledOnce();
 });
+
+it('offers to skip only a skippable card and never sends partial answers', () => {
+    const submit = vi.fn();
+    const skip = vi.fn();
+    const question = { id: 'hours', title: 'Opening hours?', kind: 'text' as const, options: [], allow_custom: true };
+    const { rerender } = render(<QuestionCards disabled={false} onSubmit={submit} onSkip={skip} skipLabel="Build with these assumptions" pending={[{ id: 'pending', kind: 'questions', questions: [question] }]} />);
+    expect(screen.queryByRole('button', { name: 'Build with these assumptions' })).toBeNull();
+    rerender(<QuestionCards disabled={false} onSubmit={submit} onSkip={skip} skipLabel="Build with these assumptions" pending={[{ id: 'pending', kind: 'questions', skippable: true, questions: [question] }]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Build with these assumptions' }));
+    expect(skip).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+});

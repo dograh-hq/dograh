@@ -10,7 +10,11 @@ from langchain_core.messages import AIMessage, convert_to_openai_messages
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from api.constants import DEPLOYMENT_MODE
+from api.constants import (
+    BUILDER_PROMPT_CACHE_ENABLED,
+    DEPLOYMENT_MODE,
+    is_prompt_cache_disabled,
+)
 from api.errors.failure import (
     ErrorSource,
     classify_exception,
@@ -21,9 +25,42 @@ from api.errors.mps import MPSUnavailableError
 from api.services.mps_service_key_client import mps_service_key_client
 
 from .errors import BuilderModelError
-from .tracing import builder_trace_metadata
+from .tracing import builder_trace_metadata, record_usage
 
 BUILDER_USAGE_CONTEXT = "workflow_builder"
+_CACHE_MARK = {"type": "ephemeral"}
+
+
+def mark_cache_boundaries(wire: list[dict]) -> list[dict]:
+    """Mark the stable parts of the prompt so the provider can cache them.
+
+    Three boundaries, in prompt order: the system prompt (the same for every
+    conversation), the conversation's opening (written once), and the newest
+    user message (everything before it was sent on an earlier call). Messages
+    are appended and never rewritten, so each call reads the prefix the
+    previous one wrote.
+    """
+
+    def mark(message: dict) -> None:
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            message["content"] = [
+                {"type": "text", "text": content, "cache_control": _CACHE_MARK}
+            ]
+        elif isinstance(content, list) and content and isinstance(content[-1], dict):
+            content[-1] = {**content[-1], "cache_control": _CACHE_MARK}
+
+    users = [message for message in wire if message.get("role") == "user"]
+    targets = []
+    if wire and wire[0].get("role") == "system":
+        targets.append(wire[0])
+    if users:
+        targets.append(users[0])
+        if users[-1] is not users[0]:
+            targets.append(users[-1])
+    for message in targets:
+        mark(message)
+    return wire
 
 
 def builder_requires_dograh_message() -> str:
@@ -103,6 +140,8 @@ class BuilderChatModel(BaseChatModel):
             if original.type == "ai":
                 # Preserve provider reasoning/tool metadata across tool turns.
                 converted.update(original.additional_kwargs.get("mps_message", {}))
+        if BUILDER_PROMPT_CACHE_ENABLED and not is_prompt_cache_disabled():
+            mark_cache_boundaries(wire)
         try:
             response = await _completion_with_retry(
                 service_key=api_key,
@@ -124,6 +163,12 @@ class BuilderChatModel(BaseChatModel):
                         if kwargs.get("authoring_stage")
                         else {}
                     ),
+                    # Which specialist's prompt and tools this call was made with.
+                    **(
+                        {"builder_holder": kwargs["holder"]}
+                        if kwargs.get("holder")
+                        else {}
+                    ),
                     # Identifiers for tracing only, never authorization.
                     "source": BUILDER_USAGE_CONTEXT,
                     "dograh_organization_id": str(self.organization_id),
@@ -143,6 +188,7 @@ class BuilderChatModel(BaseChatModel):
             raise BuilderModelError(
                 failure, upstream_status_code=extract_http_status(exc)
             ) from exc
+        record_usage(response.get("usage"))
         choice = response["choices"][0]
         raw = choice["message"]
         if choice.get("finish_reason") == "length":

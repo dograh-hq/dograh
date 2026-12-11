@@ -6,7 +6,11 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select, text, update
 
 from api.db.base_client import BaseDBClient
-from api.db.models import BuilderRunEventModel, BuilderRunModel
+from api.db.models import (
+    BuilderConversationModel,
+    BuilderRunEventModel,
+    BuilderRunModel,
+)
 from api.db.workflow_builder import BuilderBusy
 
 ACTIVE = ("queued", "running")
@@ -58,6 +62,19 @@ class BuilderRunClient(BaseDBClient):
                 ) != (organization_id, user_id, session_id):
                     raise ValueError("Request ID belongs to another conversation")
                 return _run(existing)
+            # A run belongs to a conversation. The shared lock on its row makes
+            # this wait for a delete in progress, and makes a delete wait for
+            # this admission.
+            if not await session.scalar(
+                select(BuilderConversationModel.id)
+                .where(
+                    BuilderConversationModel.id == session_id,
+                    BuilderConversationModel.organization_id == organization_id,
+                    BuilderConversationModel.user_id == user_id,
+                )
+                .with_for_update(read=True)
+            ):
+                raise ValueError("This conversation was deleted")
             active = await session.scalar(
                 select(BuilderRunModel.id).where(
                     BuilderRunModel.organization_id == organization_id,

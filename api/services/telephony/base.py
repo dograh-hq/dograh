@@ -68,6 +68,14 @@ class SIPConnectivityDetails:
     regions: list[SIPRegionDetails]
 
 
+class CallInitiationUncertainError(ConnectionError):
+    """The carrier may have placed the call despite an inconclusive response."""
+
+    def __init__(self, message: str, *, recovery_token: str | None = None):
+        super().__init__(message)
+        self.recovery_token = recovery_token
+
+
 class ProviderPhoneNumberLookupError(Exception):
     """The provider could not determine whether it owns a phone number.
 

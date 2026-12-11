@@ -9,6 +9,7 @@ import pytest
 
 from api.mcp_server.tools.create_workflow import create_workflow
 from api.mcp_server.tools.save_workflow import save_workflow
+from api.schemas.workflow_builder import BuilderNotes
 from api.services.workflow.builder import save_builder_draft
 from api.utils.workflow_revision import workflow_revision
 
@@ -30,12 +31,22 @@ async def test_backend_tidy_on_creation_preserves_positions_on_later_edits(
     user = SimpleNamespace(id=3, provider_id="test", selected_organization_id=7)
     session_id = uuid4()
     state = SimpleNamespace(
-        checkpoint="ready", can_continue=False, proposal=SimpleNamespace(code=CODE)
+        checkpoint="ready",
+        can_continue=False,
+        proposal=SimpleNamespace(code=CODE),
+        notes=BuilderNotes(purpose="Front desk"),
+        checklist=[],
     )
     workflow = SimpleNamespace(
         id=41, workflow_uuid=str(uuid4()), name="Receptionist", status="published"
     )
-    create = AsyncMock(return_value=workflow)
+
+    async def store(*args, **kwargs):
+        # Like the database, the created agent holds the definition it was given.
+        workflow.workflow_definition = kwargs.get("workflow_definition") or args[1]
+        return workflow
+
+    create = AsyncMock(side_effect=store)
     monkeypatch.setattr("api.db.db_client.create_workflow", create)
     monkeypatch.setattr("api.db.db_client.create_builder_workflow", create)
     monkeypatch.setattr(
@@ -59,6 +70,14 @@ async def test_backend_tidy_on_creation_preserves_positions_on_later_edits(
     monkeypatch.setattr(
         "api.services.workflow.builder.load_session", AsyncMock(return_value=state)
     )
+    # Saving also records the save on the conversation and stores the agent's
+    # notes; neither belongs to what this test checks.
+    note_saved = AsyncMock()
+    monkeypatch.setattr(
+        "api.services.workflow.builder_runtime.conversations.note_saved", note_saved
+    )
+    memory = AsyncMock()
+    monkeypatch.setattr("api.db.db_client.save_builder_agent_memory", memory)
 
     if source == "mcp":
         assert (await create_workflow(CODE))["created"]
@@ -66,6 +85,10 @@ async def test_backend_tidy_on_creation_preserves_positions_on_later_edits(
     else:
         assert await save_builder_draft(user, session_id, "ready") == 41
         initial = create.call_args.kwargs["workflow_definition"]
+        # The new agent's conversation is linked to it and its notes stored.
+        assert note_saved.await_args.kwargs["workflow_id"] == 41
+        assert note_saved.await_args.kwargs["after"] == initial
+        assert memory.await_args.kwargs["notes"]["purpose"] == "Front desk"
 
     # The UI's top-to-bottom layout, including the staggered conversation step,
     # is already stored before a browser opens the new workflow.

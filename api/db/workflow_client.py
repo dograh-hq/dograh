@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 from typing import Optional
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from loguru import logger
 from sqlalchemy import func, update
@@ -11,7 +10,7 @@ from sqlalchemy.orm import load_only, selectinload
 from api.db.base_client import BaseDBClient
 from api.db.model_connection_client import ModelCatalogNotFound, ModelConnectionClient
 from api.db.models import (
-    CheckpointModel,
+    BuilderConversationModel,
     NamedModelConfigurationModel,
     ProviderConnectionModel,
     WorkflowDefinitionModel,
@@ -104,8 +103,9 @@ class WorkflowClient(BaseDBClient):
         """Return ``(created_via, builder_edited)`` for a workflow.
 
         Reads the stamped ``workflows.created_via`` column and whether the
-        anchor (first) definition carries a ``builder_sessions`` link. Missing
-        workflow resolves to ``("unknown", False)``.
+        builder has worked on the agent: the anchor (first) definition carries a
+        ``builder_sessions`` link, or a builder conversation about it was used.
+        Missing workflow resolves to ``("unknown", False)``.
         """
         from api.utils.workflow_origin import resolve_workflow_origin
 
@@ -131,93 +131,23 @@ class WorkflowClient(BaseDBClient):
             if row is None:
                 return resolve_workflow_origin(None, False)
             created_via, extra_metadata = row
-            has_builder_session = bool((extra_metadata or {}).get("builder_sessions"))
-            return resolve_workflow_origin(created_via, has_builder_session)
-
-    async def get_workflow_builder_session_id(
-        self,
-        workflow_id: int,
-        *,
-        organization_id: int,
-        user_id: int,
-        create: bool = False,
-    ) -> str | None:
-        """Keep each user's conversation in the first version's existing metadata.
-
-        The original version remains the anchor across publish, new drafts and
-        reverts. Copying workflows does not copy private builder conversations.
-        """
-        async with self.async_session() as session:
-            row = (
-                await session.execute(
-                    select(
-                        WorkflowDefinitionModel,
-                        WorkflowModel.workflow_uuid,
-                        WorkflowModel.user_id,
-                    )
-                    .join(
-                        WorkflowModel,
-                        WorkflowModel.id == WorkflowDefinitionModel.workflow_id,
-                    )
+            # The builder touched this agent if it created it (the link
+            # written at creation) or any conversation about it was used.
+            has_builder_session = bool(
+                (extra_metadata or {}).get("builder_sessions")
+            ) or bool(
+                await session.scalar(
+                    select(BuilderConversationModel.id)
                     .where(
-                        WorkflowModel.id == workflow_id,
-                        WorkflowModel.organization_id == organization_id,
+                        BuilderConversationModel.workflow_id == workflow_id,
+                        BuilderConversationModel.organization_id == organization_id,
+                        (BuilderConversationModel.title != "")
+                        | (BuilderConversationModel.harness_version == 1),
                     )
-                    .order_by(WorkflowDefinitionModel.id)
                     .limit(1)
                 )
-            ).first()
-            if row is None:
-                return None
-            definition, workflow_uuid, creator_id = row
-            sessions = (definition.extra_metadata or {}).get("builder_sessions", {})
-            if session_id := sessions.get(str(user_id)):
-                return session_id
-
-            # Recover pre-existing builder workflows on first open, with no
-            # schema/data migration. Ordinary workflows use random v4 UUIDs.
-            session_id = None
-            if creator_id == user_id and UUID(workflow_uuid).version == 5:
-                prefix = f"workflow-builder:{organization_id}:{user_id}:"
-                threads = (
-                    await session.scalars(
-                        select(CheckpointModel.thread_id)
-                        .where(
-                            CheckpointModel.thread_id.startswith(prefix),
-                            CheckpointModel.checkpoint_ns == "",
-                        )
-                        .distinct()
-                    )
-                ).all()
-                for thread in threads:
-                    try:
-                        candidate = str(UUID(thread.removeprefix(prefix)))
-                    except ValueError:
-                        continue
-                    if (
-                        str(
-                            uuid5(
-                                NAMESPACE_URL,
-                                f"dograh-builder:{organization_id}:{user_id}:{candidate}",
-                            )
-                        )
-                        == workflow_uuid
-                    ):
-                        session_id = candidate
-                        break
-            if session_id is None and not create:
-                return None
-
-            # Serialize concurrent opens and preserve release notes and other
-            # users' sessions when adding a link to the JSON metadata.
-            await self._lock_workflow_model_catalog(session, workflow_id)
-            await session.refresh(definition, with_for_update=True)
-            metadata = dict(definition.extra_metadata or {})
-            sessions = dict(metadata.get("builder_sessions", {}))
-            session_id = sessions.setdefault(str(user_id), session_id or str(uuid4()))
-            definition.extra_metadata = {**metadata, "builder_sessions": sessions}
-            await session.commit()
-            return session_id
+            )
+            return resolve_workflow_origin(created_via, has_builder_session)
 
     async def _lock_workflow_model_catalog(self, session, workflow_id):
         """Serialize catalog references with archive and normalization writes."""
@@ -426,11 +356,18 @@ class WorkflowClient(BaseDBClient):
         template_context_variables: dict | None = None,
         expected_workflow_revision: str | None = None,
         workflow_name: str | None = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowDefinitionModel:
         """Create or update a draft version for this workflow.
 
         If a draft already exists, it is updated in place.
         If no draft exists, a new one is created with the next version number.
+
+        ``expected_workflow_configurations`` is the settings document the
+        caller built its change from: the draft's, or the published version's
+        when there is no draft. When those settings are no longer that
+        document, the save is refused instead of overwriting whatever was
+        saved, published or discarded in between.
         """
         async with self.async_session() as session:
             organization_id = await self._lock_workflow_model_catalog(
@@ -459,6 +396,30 @@ class WorkflowClient(BaseDBClient):
                 )
             )
             draft = result.scalars().first()
+            published = None
+            if draft is None:
+                # Get current published to use as base for unspecified fields
+                pub_result = await session.execute(
+                    select(WorkflowDefinitionModel).where(
+                        WorkflowDefinitionModel.workflow_id == workflow_id,
+                        WorkflowDefinitionModel.status == "published",
+                    )
+                )
+                published = pub_result.scalars().first()
+
+            if expected_workflow_configurations is not None:
+                # The settings a reader is given: the draft's, else the
+                # published version's, else the workflow's own.
+                current = (
+                    draft or published or await session.get(WorkflowModel, workflow_id)
+                )
+                if (
+                    current.workflow_configurations or {}
+                ) != expected_workflow_configurations:
+                    raise ValueError(
+                        "The agent's settings changed since they were read. "
+                        "Read them again and retry."
+                    )
 
             if draft:
                 # Update existing draft in place
@@ -469,15 +430,6 @@ class WorkflowClient(BaseDBClient):
                 if template_context_variables is not None:
                     draft.template_context_variables = template_context_variables
             else:
-                # Get current published to use as base for unspecified fields
-                pub_result = await session.execute(
-                    select(WorkflowDefinitionModel).where(
-                        WorkflowDefinitionModel.workflow_id == workflow_id,
-                        WorkflowDefinitionModel.status == "published",
-                    )
-                )
-                published = pub_result.scalars().first()
-
                 next_version = await self._next_version_number(session, workflow_id)
 
                 draft = WorkflowDefinitionModel(
@@ -970,6 +922,7 @@ class WorkflowClient(BaseDBClient):
         workflow_configurations: dict | None,
         user_id: int = None,
         organization_id: int = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowModel:
         """
         Update an existing workflow in the database.
@@ -1036,6 +989,7 @@ class WorkflowClient(BaseDBClient):
                 workflow_definition=workflow_definition,
                 workflow_configurations=workflow_configurations,
                 template_context_variables=template_context_variables,
+                expected_workflow_configurations=expected_workflow_configurations,
             )
             # Re-fetch with updated state
             workflow = await self.get_workflow(

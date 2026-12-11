@@ -70,6 +70,7 @@ class WorkflowRunMode(Enum):
     EXOTEL = "exotel"
     TELNYX = "telnyx"
     WHATSAPP = "whatsapp"
+    DIAL = "dial"
     WEBRTC = "webrtc"
     SMALLWEBRTC = "smallwebrtc"
     TEXTCHAT = "textchat"
@@ -107,6 +108,7 @@ WORKFLOW_RUN_MODES_BY_CHANNEL: dict[str, tuple[str, ...]] = {
         WorkflowRunMode.EXOTEL.value,
         WorkflowRunMode.TELNYX.value,
         WorkflowRunMode.WHATSAPP.value,
+        WorkflowRunMode.DIAL.value,
         WorkflowRunMode.STASIS.value,
         WorkflowRunMode.VOICE.value,
     ),
@@ -257,6 +259,12 @@ class PostHogEvent(str, Enum):
     BUILDER_AGENT_BUILT = "builder_agent_built"
     BUILDER_SAVED = "builder_saved"
     BUILDER_ERROR = "builder_error"
+    BUILDER_CONVERSATION_STARTED = "builder_conversation_started"
+    BUILDER_UNSUPPORTED_REQUEST = "builder_unsupported_request"
+    BUILDER_APPROVAL_REJECTED = "builder_approval_rejected"
+    BUILDER_PACK_LOADED = "builder_pack_loaded"
+    BUILDER_UNDO = "builder_undo"
+    BUILDER_RESTORED = "builder_restored"
     CALL_STARTED = "call_started"
     CALL_COMPLETED = "call_completed"
     CALL_FAILED = "call_failed"

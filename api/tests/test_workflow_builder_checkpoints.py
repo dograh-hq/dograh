@@ -21,8 +21,14 @@ from api.services.workflow.builder_runtime.agent import build_agent
 from api.services.workflow.builder_runtime.schemas import BuilderStep
 from api.services.workflow.builder_runtime.service import run_step
 from api.services.workflow.builder_runtime.working_copy import source_revision
-from api.tests.support.workflow_authoring import BRIEF
-from api.tests.test_workflow_builder_runtime import ScriptedModel, tool_call
+from api.tests.support.builder_harness import (
+    PREVIEW_OK,
+    SPECS,
+    ScriptedModel,
+    brief_call,
+    spec,
+    tool_call,
+)
 
 MIGRATION = import_module(
     "api.alembic.versions.8b24d9a76c10_add_workflow_builder_checkpoints"
@@ -212,24 +218,14 @@ async def test_parallel_read_tasks_survive_database_checkpoint_reload(
         organization_id=12,
         user_id="3",
         replies=[
-            tool_call("submit_brief", {"brief": BRIEF}, "brief"),
+            brief_call(),
             AIMessage(content="", tool_calls=reads),
             tool_call(
-                "propose_workflow",
-                {"candidate": {"code": "source", "summary": "A receptionist"}},
-                "candidate",
+                "write_workflow", {"code": "source", "expected_revision": ""}, "draft"
             ),
         ],
     )
-    specs = [
-        {
-            "name": "get_voice_prompting_guide",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"topic": {"type": "string"}},
-            },
-        }
-    ]
+    specs = [spec("get_voice_prompting_guide", topic={"type": "string"})]
 
     async def step(request=None):
         async with checkpoint_client.builder_checkpointer(thread) as saver:
@@ -238,7 +234,12 @@ async def test_parallel_read_tasks_survive_database_checkpoint_reload(
             )
 
     approval = await step(
-        BuilderStep(request_id=uuid4(), message="Build a receptionist")
+        BuilderStep(
+            request_id=uuid4(),
+            message="Build a receptionist",
+            capability="builder",
+            tools=specs,
+        )
     )
     pending = approval["pending"][0]
     current = await step(
@@ -262,9 +263,10 @@ async def test_parallel_read_tasks_survive_database_checkpoint_reload(
     assert result["pending"][0]["tool_name"] == "preview_workflow"
     async with checkpoint_client.builder_checkpointer(thread) as saver:
         state = await build_agent(model, saver, specs).aget_state(graph_config)
+    # Each read came back to the call that asked for it.
     assert {
         m.tool_call_id: m.content
-        for m in state.values["build_messages"]
+        for m in state.values["agent_messages"]
         if isinstance(m, ToolMessage) and m.tool_call_id in {c["id"] for c in reads}
     } == {c["id"]: c["args"]["topic"] for c in reads}
     assert len(model.seen) == 3
@@ -309,6 +311,7 @@ async def test_patch_and_following_read_resume_once_across_database_connections(
         BuilderStep(
             request_id=uuid4(),
             message="Update the greeting",
+            capability="builder",
             current_workflow={"id": 41, "revision": "saved", "code": "old greeting"},
         )
     )
@@ -317,14 +320,7 @@ async def test_patch_and_following_read_resume_once_across_database_connections(
     request = BuilderStep(
         request_id=uuid4(),
         checkpoint=current["checkpoint"],
-        resume={
-            current["pending"][0]["id"]: {
-                "valid": True,
-                "code": "new greeting",
-                "name": "Agent",
-                "workflow": {"nodes": [], "edges": []},
-            }
-        },
+        resume={current["pending"][0]["id"]: {**PREVIEW_OK, "code": "new greeting"}},
     )
     final = await step(request)
     assert final["proposal"]["code"] == "new greeting"
@@ -332,10 +328,75 @@ async def test_patch_and_following_read_resume_once_across_database_connections(
     assert len(model.seen) == 2
     async with checkpoint_client.builder_checkpointer(thread) as saver:
         state = await build_agent(model, saver, []).aget_state(graph_config)
-    results = [m for m in state.values["build_messages"] if isinstance(m, ToolMessage)]
+    results = [m for m in state.values["agent_messages"] if isinstance(m, ToolMessage)]
     assert [m.tool_call_id for m in results] == ["patch", "read"]
     assert "new greeting" in results[1].content
     assert state.values["edit_history"] == ["old greeting"]
+    assert final["changes"] == {"edits": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_settings_preview_comes_back_from_the_database_as_it_was_shown(
+    checkpoint_client,
+):
+    # The save is held to the previewed changes by equality, so they have to
+    # survive being stored while the approval card is open.
+    session_id = uuid4()
+    thread = f"workflow-builder:12:3:{session_id}"
+    graph_config = config(thread)
+    shown = [
+        {
+            "field": "tts.connection",
+            "label": "Voice (TTS): provider connection",
+            "from": {"uuid": "a", "name": "OpenAI main", "provider": "openai"},
+            "to": {"uuid": "b", "name": None, "provider": "elevenlabs"},
+        },
+        {"field": "tts.speed", "label": "Speed", "from": None, "to": 1.1},
+        {"field": "max_call_duration", "label": "Call length", "from": 300, "to": 600},
+        {"field": "tts_cache_enabled", "label": "Cache", "from": False, "to": True},
+        {"field": "llm_fallback", "label": "Fallbacks", "from": [], "to": [{"m": 1}]},
+    ]
+    model = ScriptedModel(
+        organization_id=12,
+        user_id="3",
+        replies=[
+            tool_call("hand_over", {"to": "voice"}, "load"),
+            tool_call(
+                "update_agent_settings",
+                {
+                    "changes": {"tts.connection": "ElevenLabs"},
+                    "plain_language": "Switches the voice to ElevenLabs.",
+                },
+                "settings",
+            ),
+        ],
+    )
+
+    async def step(**request):
+        async with checkpoint_client.builder_checkpointer(thread) as saver:
+            return await run_step(
+                build_agent(model, saver, SPECS),
+                graph_config,
+                session_id,
+                BuilderStep(request_id=uuid4(), tools=SPECS, **request),
+            )
+
+    async def resume(current, value):
+        return await step(
+            checkpoint=current["checkpoint"],
+            resume={current["pending"][0]["id"]: value},
+        )
+
+    current = await step(
+        message="Use ElevenLabs",
+        capability="builder",
+        current_workflow={"id": 41, "revision": "saved", "code": "old greeting"},
+    )
+    assert current["pending"][0]["arguments"]["dry_run"] is True
+    current = await resume(current, {"valid": True, "changes": shown})
+    assert current["pending"][0]["kind"] == "approval"
+    current = await resume(current, {"decision": "approve", "feedback": ""})
+    assert current["pending"][0]["arguments"]["expected_changes"] == shown
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,7 @@ ENGINE_OWNED_CONTEXT_KEYS = frozenset(
         "nodes_visited",
         "agent_visits",
         "agent_transfers",
+        "transfer_result",
     }
 )
 

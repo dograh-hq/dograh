@@ -134,6 +134,28 @@ DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
 EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 
 
+def call_trace_attributes(workflow_run) -> dict:
+    """Trace-level attributes for a call's conversation span.
+
+    Every call carries its workflow run id and workflow id as Langfuse trace
+    metadata. Campaign calls also share ``langfuse.session.id`` =
+    ``campaign-<id>`` so every call of a campaign groups into one Langfuse
+    session.
+    """
+    attributes = {}
+    run_id = getattr(workflow_run, "id", None)
+    if run_id is not None:
+        attributes["langfuse.trace.metadata.workflow_run_id"] = str(run_id)
+    workflow_id = getattr(workflow_run, "workflow_id", None)
+    if workflow_id is not None:
+        attributes["langfuse.trace.metadata.workflow_id"] = str(workflow_id)
+    campaign_id = getattr(workflow_run, "campaign_id", None)
+    if campaign_id is not None:
+        attributes["langfuse.session.id"] = f"campaign-{campaign_id}"
+        attributes["langfuse.trace.metadata.campaign_id"] = str(campaign_id)
+    return attributes
+
+
 def _create_answer_supervisor(
     voicemail_config,
     *,
@@ -1167,6 +1189,7 @@ async def _run_pipeline_impl(
         workflow_run_id,
         audio_config,
         name=call_worker_name,
+        additional_span_attributes=call_trace_attributes(workflow_run),
     )
     transcript_log_coordinator = TranscriptLogCoordinator(in_memory_logs_buffer)
     if task.turn_tracking_observer is None:

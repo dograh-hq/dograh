@@ -26,6 +26,7 @@ from api.services.configuration.options import (
 from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
     ELEVENLABS_DIALOGUE_TTS_MODEL_PATTERN,
+    GNANI_API_BASE_URL,
     HOPPER_API_BASE_URL,
     REGISTRY,
     BaseSTTConfiguration,
@@ -1518,6 +1519,19 @@ def create_llm_service_from_provider(
             api_key=api_key,
             base_url=HOPPER_API_BASE_URL,
             settings=OpenAILLMSettings(model=model, **sampling_settings),
+        )
+    elif provider == ServiceProviders.GNANI.value:
+        return OpenAILLMService(
+            enable_direct_mode=enable_direct_mode,
+            api_key=api_key,
+            base_url=GNANI_API_BASE_URL,
+            settings=OpenAILLMSettings(
+                model=model,
+                # Evon thinks by default, which adds seconds before the first
+                # spoken token.
+                extra={"reasoning_effort": "none"},
+                **sampling_settings,
+            ),
         )
     elif provider == ServiceProviders.OPENROUTER.value:
         kwargs = {}

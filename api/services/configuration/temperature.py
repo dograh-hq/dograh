@@ -91,6 +91,10 @@ TEMPERATURE_POLICIES = {
         "docs_url": "https://docs.withhopper.com/llm",
         "description": TEMPERATURE_DESCRIPTION + " Limits depend on the hosted model.",
     },
+    "gnani": {
+        "maximum": 2.0,
+        "docs_url": "https://docs.gnani.ai/api/LLM/chat-completions",
+    },
     "google": {
         "maximum": 2.0,
         "docs_url": "https://ai.google.dev/api/generate-content#v1beta.GenerationConfig",

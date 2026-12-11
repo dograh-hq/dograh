@@ -91,6 +91,11 @@ TEMPERATURE_POLICIES = {
         "docs_url": "https://docs.withhopper.com/llm",
         "description": TEMPERATURE_DESCRIPTION + " Limits depend on the hosted model.",
     },
+    "iteracompute": {
+        "maximum": 2.0,
+        "docs_url": "https://iteracompute.com/docs.html",
+        "model_constraints": [OPENAI_REASONING_RULE, *CLAUDE_RULES],
+    },
     "google": {
         "maximum": 2.0,
         "docs_url": "https://ai.google.dev/api/generate-content#v1beta.GenerationConfig",

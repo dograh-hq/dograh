@@ -42,6 +42,9 @@ from api.services.configuration.options import (
     ELEVENLABS_STT_MODELS,
     GLADIA_STT_LANGUAGES,
     GLADIA_STT_MODELS,
+    GNANI_STT_LANGUAGES_V3,
+    GNANI_STT_LANGUAGES_V25,
+    GNANI_STT_MODELS,
     GOOGLE_MODELS,
     GOOGLE_REALTIME_LANGUAGES,
     GOOGLE_REALTIME_MODELS,
@@ -131,6 +134,7 @@ class ServiceProviders(str, Enum):
     MURF = "murf"
     SPEECHIFY = "speechify"
     SONIOX = "soniox"
+    GNANI = "gnani"
 
 
 @dataclass(frozen=True)
@@ -193,6 +197,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.MURF,
         ServiceProviders.SPEECHIFY,
         ServiceProviders.SONIOX,
+        ServiceProviders.GNANI,
     ]
     api_key: str | list[str]
 
@@ -463,6 +468,11 @@ SPEECHMATICS_PROVIDER = Provider("speechmatics", "Speechmatics")
 ASSEMBLYAI_PROVIDER = Provider("assemblyai", "AssemblyAI")
 GLADIA_PROVIDER = Provider("gladia", "Gladia")
 SONIOX_PROVIDER = Provider("soniox", "Soniox")
+GNANI_PROVIDER = Provider(
+    "gnani",
+    "Gnani",
+    provider_docs_url="https://docs.gnani.ai/api/introduction/introduction",
+)
 SPEACHES_PROVIDER = Provider(
     "speaches",
     "Local Models (Speaches)",
@@ -2396,6 +2406,32 @@ class SarvamSTTConfiguration(BaseSTTConfiguration):
     )
 
 
+@register_stt(provider=GNANI_PROVIDER)
+class GnaniSTTConfiguration(BaseSTTConfiguration):
+    provider: Literal[ServiceProviders.GNANI] = ServiceProviders.GNANI
+    model: str = Field(
+        default="prisma-v2.5",
+        description=(
+            "Gnani Prisma model. prisma-v3.0 adds automatic Indic language detection."
+        ),
+        json_schema_extra={"examples": GNANI_STT_MODELS},
+    )
+    language: str = Field(
+        default="hi-IN",
+        description=(
+            "BCP-47 language code. indic-auto detects the language on prisma-v3.0."
+        ),
+        json_schema_extra={
+            "examples": GNANI_STT_LANGUAGES_V25,
+            "model_options": {
+                "prisma-v2.5": GNANI_STT_LANGUAGES_V25,
+                "prisma-v3.0": GNANI_STT_LANGUAGES_V3,
+            },
+            "docs_url": "https://docs.gnani.ai/api/STT/languages",
+        },
+    )
+
+
 @register_stt(provider=SPEECHMATICS_PROVIDER)
 class SpeechmaticsSTTConfiguration(BaseSTTConfiguration):
     provider: Literal[ServiceProviders.SPEECHMATICS] = ServiceProviders.SPEECHMATICS
@@ -2662,6 +2698,7 @@ STTConfig = Annotated[
         AzureSpeechSTTConfiguration,
         SmallestAISTTConfiguration,
         ElevenlabsSTTConfiguration,
+        GnaniSTTConfiguration,
     ],
     Field(discriminator="provider"),
 ]

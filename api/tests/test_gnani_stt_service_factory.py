@@ -240,3 +240,26 @@ def test_gnani_key_validation_reports_unexpected_status():
         mock_get.return_value.status_code = 500
         with pytest.raises(ValueError, match="returned an error"):
             validator._check_gnani_api_key("prisma-v2.5", "gnani-key")
+
+
+def test_gnani_key_is_checked_once_when_the_same_key_is_reused():
+    validator = UserConfigurationValidator()
+    with patch("api.services.configuration.check_validity.httpx.get") as mock_get:
+        mock_get.return_value.status_code = 200
+        assert validator._check_gnani_api_key("gnani", "gnani-key") is True
+        assert validator._check_gnani_api_key("gnani", "gnani-key") is True
+    assert mock_get.call_count == 1
+
+
+def test_gnani_key_validation_retries_a_rate_limit():
+    validator = UserConfigurationValidator()
+    limited = type("Response", (), {"status_code": 429})()
+    accepted = type("Response", (), {"status_code": 200})()
+    with (
+        patch("api.services.configuration.check_validity.httpx.get") as mock_get,
+        patch("api.services.configuration.check_validity.time.sleep") as sleep,
+    ):
+        mock_get.side_effect = [limited, accepted]
+        assert validator._check_gnani_api_key("gnani", "gnani-key") is True
+    sleep.assert_called_once_with(1.1)
+    assert mock_get.call_count == 2

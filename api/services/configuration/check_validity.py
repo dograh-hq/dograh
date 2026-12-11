@@ -1,3 +1,4 @@
+import time
 from typing import Optional, TypedDict
 
 import httpx
@@ -49,6 +50,7 @@ _OPENAI_COMPATIBLE_PROVIDER_BASE_URLS = {
 class UserConfigurationValidator:
     def __init__(self):
         self._dograh_service_key_validation_cache: dict[str, bool] = {}
+        self._gnani_key_cache: dict[str, bool] = {}
         self._validator_map = {
             ServiceProviders.OPENAI.value: self._check_openai_api_key,
             ServiceProviders.ATLASCLOUD.value: self._check_openai_api_key,
@@ -99,6 +101,7 @@ class UserConfigurationValidator:
         # A managed configuration commonly repeats one service key across LLM,
         # STT, TTS, and embeddings. Validate that credential once per request.
         self._dograh_service_key_validation_cache.clear()
+        self._gnani_key_cache.clear()
         self._auth_context: AuthContext = {
             "organization_id": organization_id,
             "created_by": created_by,
@@ -144,6 +147,7 @@ class UserConfigurationValidator:
         method in a worker thread rather than block an async request handler.
         """
         self._dograh_service_key_validation_cache.clear()
+        self._gnani_key_cache.clear()
         self._auth_context = {
             "organization_id": organization_id,
             "created_by": created_by,
@@ -608,18 +612,29 @@ class UserConfigurationValidator:
             ) from exc
 
     def _check_gnani_api_key(self, model: str, api_key: str) -> bool:
-        try:
-            response = httpx.get(
-                "https://api.vachana.ai/stt/v3/batch/jobs",
-                params={"limit": 1},
-                headers={"X-API-Key-ID": api_key},
-                timeout=10.0,
-            )
-        except httpx.RequestError as exc:
-            raise ValueError(
-                "Could not connect to the Gnani API. Please check your network "
-                "connection and try again."
-            ) from exc
+        # LLM, STT and TTS on one agent share this key. Gnani allows one
+        # request per second, so a second check in the same save would be
+        # rejected even though the key is valid.
+        cached = self._gnani_key_cache.get(api_key)
+        if cached is not None:
+            return cached
+        response = None
+        for attempt in range(2):
+            try:
+                response = httpx.get(
+                    "https://api.vachana.ai/stt/v3/batch/jobs",
+                    params={"limit": 1},
+                    headers={"X-API-Key-ID": api_key},
+                    timeout=10.0,
+                )
+            except httpx.RequestError as exc:
+                raise ValueError(
+                    "Could not connect to the Gnani API. Please check your network "
+                    "connection and try again."
+                ) from exc
+            if response.status_code != 429 or attempt == 1:
+                break
+            time.sleep(1.1)
         if response.status_code == 401:
             raise ValueError(
                 "Invalid Gnani API key. The key was rejected by the Gnani API. "
@@ -628,6 +643,7 @@ class UserConfigurationValidator:
         # 403 means the key is valid but lacks the speech-to-text scope, which
         # is expected for a key issued only for text-to-speech or the LLM.
         if response.status_code in (200, 403):
+            self._gnani_key_cache[api_key] = True
             return True
         raise ValueError(
             "The Gnani API returned an error while validating the API key. "

@@ -87,6 +87,7 @@ class UserConfigurationValidator:
             ServiceProviders.LMNT.value: self._check_lmnt_api_key,
             ServiceProviders.MURF.value: self._check_murf_api_key,
             ServiceProviders.SPEECHIFY.value: self._check_speechify_api_key,
+            ServiceProviders.GNANI.value: self._check_gnani_api_key,
         }
 
     async def validate(
@@ -605,6 +606,33 @@ class UserConfigurationValidator:
                 "Could not connect to the Soniox API. Please check your network "
                 "connection and try again."
             ) from exc
+
+    def _check_gnani_api_key(self, model: str, api_key: str) -> bool:
+        try:
+            response = httpx.get(
+                "https://api.vachana.ai/stt/v3/batch/jobs",
+                params={"limit": 1},
+                headers={"X-API-Key-ID": api_key},
+                timeout=10.0,
+            )
+        except httpx.RequestError as exc:
+            raise ValueError(
+                "Could not connect to the Gnani API. Please check your network "
+                "connection and try again."
+            ) from exc
+        if response.status_code == 401:
+            raise ValueError(
+                "Invalid Gnani API key. The key was rejected by the Gnani API. "
+                "Please verify that your API key is correct and active."
+            )
+        # 403 means the key is valid but lacks the speech-to-text scope, which
+        # is expected for a key issued only for text-to-speech or the LLM.
+        if response.status_code in (200, 403):
+            return True
+        raise ValueError(
+            "The Gnani API returned an error while validating the API key. "
+            "Please try again later."
+        )
 
     def _check_rime_api_key(self, model: str, api_key: str) -> bool:
         return True

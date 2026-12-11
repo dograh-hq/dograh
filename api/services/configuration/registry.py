@@ -42,6 +42,10 @@ from api.services.configuration.options import (
     ELEVENLABS_STT_MODELS,
     GLADIA_STT_LANGUAGES,
     GLADIA_STT_MODELS,
+    GNANI_TTS_LANGUAGES_BY_MODEL,
+    GNANI_TTS_MODELS,
+    GNANI_TTS_VOICES_BY_MODEL,
+    GNANI_TTS_VOICES_V3,
     GOOGLE_MODELS,
     GOOGLE_REALTIME_LANGUAGES,
     GOOGLE_REALTIME_MODELS,
@@ -131,6 +135,7 @@ class ServiceProviders(str, Enum):
     MURF = "murf"
     SPEECHIFY = "speechify"
     SONIOX = "soniox"
+    GNANI = "gnani"
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.MURF,
         ServiceProviders.SPEECHIFY,
         ServiceProviders.SONIOX,
+        ServiceProviders.GNANI,
     ]
     api_key: str | list[str]
 
@@ -463,6 +469,11 @@ SPEECHMATICS_PROVIDER = Provider("speechmatics", "Speechmatics")
 ASSEMBLYAI_PROVIDER = Provider("assemblyai", "AssemblyAI")
 GLADIA_PROVIDER = Provider("gladia", "Gladia")
 SONIOX_PROVIDER = Provider("soniox", "Soniox")
+GNANI_PROVIDER = Provider(
+    "gnani",
+    "Gnani",
+    provider_docs_url="https://docs.gnani.ai/api/introduction/introduction",
+)
 SPEACHES_PROVIDER = Provider(
     "speaches",
     "Local Models (Speaches)",
@@ -2081,6 +2092,37 @@ class SpeechifyTTSConfiguration(BaseTTSConfiguration):
     )
 
 
+@register_tts(provider=GNANI_PROVIDER)
+class GnaniTTSConfiguration(BaseTTSConfiguration):
+    provider: Literal[ServiceProviders.GNANI] = ServiceProviders.GNANI
+    model: str = Field(
+        default="timbre-v3.0",
+        description="Gnani Timbre model. Each model has its own voice catalog.",
+        json_schema_extra={"examples": GNANI_TTS_MODELS},
+    )
+    voice: str = Field(
+        default="Shivani",
+        description=(
+            "Gnani voice name. Options are filtered to voices available for "
+            "the selected model."
+        ),
+        json_schema_extra={
+            "examples": GNANI_TTS_VOICES_V3,
+            "model_options": GNANI_TTS_VOICES_BY_MODEL,
+            "allow_custom_input": True,
+            "docs_url": "https://docs.gnani.ai/api/TTS/available-voices",
+        },
+    )
+    language: str = Field(
+        default="hi-IN",
+        description="BCP-47 language code for synthesis.",
+        json_schema_extra={
+            "examples": GNANI_TTS_LANGUAGES_BY_MODEL["timbre-v3.0"],
+            "model_options": GNANI_TTS_LANGUAGES_BY_MODEL,
+        },
+    )
+
+
 TTSConfig = Annotated[
     Union[
         DeepgramTTSConfiguration,
@@ -2101,6 +2143,7 @@ TTSConfig = Annotated[
         XAITTSConfiguration,
         LmntTTSConfiguration,
         SpeechifyTTSConfiguration,
+        GnaniTTSConfiguration,
     ],
     Field(discriminator="provider"),
 ]

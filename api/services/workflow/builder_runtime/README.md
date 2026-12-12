@@ -133,8 +133,9 @@ not. The MCP tools scope every lookup to the organisation. Results of tools
 marked `untrusted` are wrapped in an
 `<untrusted_data>` block. Results of tools marked `sensitive` (call data) are
 left out of traces and are not copied into stored results. Reading what was said
-on a call (`get_call_transcript`, and the `timeline` section of `get_call`) is
-off unless `BUILDER_CALL_TRANSCRIPTS_ENABLED=true`.
+on a call (`get_call_transcript`, and the `timeline` section of `get_call`)
+sends the callers' words to the assistant's model provider, so the calls
+specialist reads them only when the user asks about calls.
 
 ## Write tiers
 

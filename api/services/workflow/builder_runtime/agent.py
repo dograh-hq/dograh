@@ -71,7 +71,6 @@ from .registry import (
     always_loaded,
     available_specialists,
     available_toolkits,
-    feature_enabled,
     owner_of,
     pack_of,
     pack_tools,
@@ -1282,10 +1281,6 @@ def build_agent(model, checkpointer, tool_specs: list[dict]):
         name = call["name"]
         entry = tool_entry(name)
         if entry is None or not tool_available(entry, mcp_names):
-            if entry is not None and not feature_enabled(entry.requires):
-                return blocked(
-                    _FEATURE_OFF.get(entry.requires, "This is not enabled.")
-                ), {}
             return (
                 unknown_tool(
                     name,
@@ -1332,12 +1327,6 @@ def build_agent(model, checkpointer, tool_specs: list[dict]):
             if _working_source(state):
                 return blocked(_UNSAVED_AGENT), {}
             return tool_error(_NO_AGENT, code="agent_required"), {}
-        if (
-            name == "get_call"
-            and "timeline" in (call["args"].get("sections") or [])
-            and not feature_enabled("call_transcripts")
-        ):
-            return blocked(_FEATURE_OFF["call_transcripts"]), {}
         return None, {}
 
     def prepare(state, call) -> dict:
@@ -1590,15 +1579,6 @@ def build_agent(model, checkpointer, tool_specs: list[dict]):
     graph.add_conditional_edges(START, start)
     return graph.compile(checkpointer=checkpointer)
 
-
-_FEATURE_OFF = {
-    "call_transcripts": (
-        "Reading what was said on a call is not enabled for the builder in this "
-        "workspace. Use get_call with the summary, variables, settings, "
-        "telephony or webhooks sections, use get_call_stats, or point the user "
-        "to the call's page."
-    ),
-}
 
 __all__ = [
     "HARNESS_VERSION",

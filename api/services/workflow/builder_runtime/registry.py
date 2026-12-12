@@ -59,8 +59,6 @@ class ToolEntry:
     untrusted: bool = False
     # Call data: keep the output out of traces and stored result copies.
     sensitive: bool = False
-    # A deployment switch that must be on, see ``feature_enabled``.
-    requires: str | None = None
 
     @property
     def usable_in_plan(self) -> bool:
@@ -304,7 +302,6 @@ PACKS: tuple[Pack, ...] = (
                 agent_scoped=True,
                 untrusted=True,
                 sensitive=True,
-                requires="call_transcripts",
                 progress="Reading the call transcript…",
             ),
         ),
@@ -484,24 +481,8 @@ def relayed_tool_names() -> frozenset[str]:
     )
 
 
-def feature_enabled(name: str | None) -> bool:
-    """Deployment switches for tools that need an explicit decision."""
-    if name is None:
-        return True
-    if name == "call_transcripts":
-        # Reading a transcript sends callers' words to the assistant's model
-        # provider, which may differ from the one the customer chose for the
-        # agent. Off until that is decided and disclosed.
-        from api.constants import BUILDER_CALL_TRANSCRIPTS_ENABLED
-
-        return BUILDER_CALL_TRANSCRIPTS_ENABLED
-    return False
-
-
 def tool_available(entry: ToolEntry, mcp_names: frozenset[str] | set[str]) -> bool:
     """A registry entry is offered only when its implementation is deployed."""
-    if not feature_enabled(entry.requires):
-        return False
     if entry.source == "mcp":
         return entry.name in mcp_names
     if entry.name in HARNESS_ONLY_MCP_TOOLS:

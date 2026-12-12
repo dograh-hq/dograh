@@ -304,11 +304,6 @@ BUILDER_CONVERSATION_IDLE_HOURS = max(
 BUILDER_CHECKPOINT_RETENTION_DAYS = max(
     1, int(os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30"))
 )
-# Reading a call transcript sends callers' words to the builder's model
-# provider. Off until the organisation's operator turns it on.
-BUILDER_CALL_TRANSCRIPTS_ENABLED = (
-    os.getenv("BUILDER_CALL_TRANSCRIPTS_ENABLED", "false").lower() == "true"
-)
 # Mark the stable prompt prefix for provider-side caching. Verified through
 # the model service on 4 Dec 2026: a repeated call read 9,405 of 9,409 prompt
 # tokens from cache. Set to false if a provider route ever rejects the marker.

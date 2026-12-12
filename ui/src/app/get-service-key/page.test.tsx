@@ -141,7 +141,7 @@ describe('verified email service key onboarding', () => {
         state.user!.primaryEmailVerified = false;
         render(<GetServiceKeyPage />);
         expect(screen.queryByRole('button', { name: 'Create service key' })).toBeNull();
-        expect(screen.getByRole('link', { name: 'Verify email in account settings' }).getAttribute('href')).toBe('/handler/account-settings');
+        expect(screen.getByRole('link', { name: 'Verify email in account settings' }).getAttribute('href')).toBe('/account-settings');
         expect(state.createKey).not.toHaveBeenCalled();
     });
 

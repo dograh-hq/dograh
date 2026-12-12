@@ -126,7 +126,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
               {/* Main content area */}
               <main className="app-surface flex-1">
-                {hasNoWorkspace && pathname !== "/workspace" ? <NoWorkspace /> : children}
+                {hasNoWorkspace && pathname !== "/workspace" && pathname !== "/account-settings" ? <NoWorkspace /> : children}
               </main>
             </SidebarInset>
           </div>

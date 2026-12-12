@@ -3312,6 +3312,10 @@ export type LastCampaignSettingsResponse = {
  */
 export type LicenseStatusResponse = {
     /**
+     * Activation Contact Email
+     */
+    activation_contact_email?: string | null;
+    /**
      * State
      */
     state: string;

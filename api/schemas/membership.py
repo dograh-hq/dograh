@@ -137,6 +137,7 @@ class InvitationSignupResponse(BaseModel):
 
 
 class LicenseStatusResponse(BaseModel):
+    activation_contact_email: str | None = None
     state: str
     customer: str | None = None
     features: list[str] = Field(default_factory=list)

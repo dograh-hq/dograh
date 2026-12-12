@@ -577,6 +577,24 @@ class MembershipClient(BaseDBClient):
             result = await session.execute(select(func.min(UserModel.id)))
             return result.scalar_one_or_none()
 
+    async def get_installation_contact_email(self, *, local_auth: bool) -> str | None:
+        """Prefer an authorised contact who can sign in with the current provider."""
+        first_id = select(func.min(UserModel.id)).scalar_subquery()
+        local_account = UserModel.password_hash.is_not(None)
+        same_provider = local_account if local_auth else UserModel.password_hash.is_(None)
+        query = (
+            select(UserModel.email)
+            .where(
+                (UserModel.id == first_id) | UserModel.is_superuser.is_(True),
+                UserModel.email.is_not(None),
+                func.trim(UserModel.email) != "",
+            )
+            .order_by(same_provider.desc(), UserModel.id)
+            .limit(1)
+        )
+        async with self.async_session() as session:
+            return await session.scalar(query)
+
     # ------------------------------------------------------------------
     # Instance settings
     # ------------------------------------------------------------------

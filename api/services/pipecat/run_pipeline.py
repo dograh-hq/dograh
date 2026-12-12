@@ -312,6 +312,7 @@ def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     if provider in {
         ServiceProviders.OPENAI_REALTIME.value,
         ServiceProviders.AZURE_REALTIME.value,
+        "dograh_managed",
     }:
         # OpenAI-compatible Realtime services already emit speaking-state frames
         # and interruption events from the provider, so the aggregator should
@@ -579,7 +580,14 @@ async def _run_pipeline_smallwebrtc_impl(
         workflow_configurations=run_configs,
         workflow_run=workflow_run,
     )
-    is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
+    from api.services.pipecat.realtime.managed import use_managed_voice_demo
+
+    managed_demo = use_managed_voice_demo(
+        user_config, workflow.name if workflow else "", workflow_run.definition
+    )
+    is_realtime = managed_demo or bool(
+        user_config.is_realtime and user_config.realtime is not None
+    )
 
     transport = await create_webrtc_transport(
         webrtc_connection,
@@ -598,6 +606,7 @@ async def _run_pipeline_smallwebrtc_impl(
         user_provider_id=user_provider_id,
         workflow_run=workflow_run,
         resolved_user_config=user_config,
+        managed_demo=managed_demo,
         organization_id=organization_id,
     )
 
@@ -648,6 +657,7 @@ async def _run_pipeline_impl(
     resolved_user_config=None,
     organization_id: int | None = None,
     provider_call_id: str | None = None,
+    managed_demo: bool = False,
 ) -> None:
     """
     Run the pipeline with the given transport and configuration
@@ -805,14 +815,35 @@ async def _run_pipeline_impl(
         merged_call_context_vars[MPS_CORRELATION_ID_CONTEXT_KEY] = mps_correlation_id
 
     # Detect realtime mode (speech-to-speech services like OpenAI Realtime, Gemini Live)
-    is_realtime = user_config.is_realtime and user_config.realtime is not None
+    is_realtime = managed_demo or (
+        user_config.is_realtime and user_config.realtime is not None
+    )
 
     # Only call-scoped services are built here. A cascade call's first agent
     # (its LLM and TTS) is a visit-scoped stage, built once the pre-call fetch
     # has settled in `PipecatEngine.finalize_initial_agent`, so the fetch can
     # still choose those models. A realtime call's one service is call-owned.
     if is_realtime:
-        llm = create_realtime_llm_service(user_config, audio_config)
+        if managed_demo:
+            from api.services.pipecat.realtime.managed import ManagedVoiceDemoService
+
+            min_words = (
+                _resolve_turn_start_min_words(run_configs)
+                if run_configs.get("turn_start_strategy", DEFAULT_TURN_START_STRATEGY)
+                == "min_words"
+                else 1
+            )
+            llm = ManagedVoiceDemoService(
+                user_config, mps_correlation_id, keyterms=keyterms, min_words=min_words
+            )
+            realtime_provider, realtime_model = "dograh_managed", user_config.llm.model
+            logger.info("Workflow run {} using MPS realtime voice", workflow_run_id)
+        else:
+            llm = create_realtime_llm_service(user_config, audio_config)
+            realtime_provider, realtime_model = (
+                user_config.realtime.provider,
+                user_config.realtime.model,
+            )
         stt = None
         # Realtime services don't implement run_inference, so create a
         # separate text LLM for variable extraction and other out-of-band
@@ -836,8 +867,8 @@ async def _run_pipeline_impl(
         # llm_* refers to the side-channel text LLM (variable extraction,
         # voicemail detection); realtime_* is the speech-to-speech service.
         runtime_configuration = {
-            "realtime_provider": user_config.realtime.provider,
-            "realtime_model": user_config.realtime.model,
+            "realtime_provider": realtime_provider,
+            "realtime_model": realtime_model,
             **get_llm_runtime_configuration(user_config),
         }
     else:
@@ -999,7 +1030,7 @@ async def _run_pipeline_impl(
         # Realtime services still need user-turn tracking even when the model
         # itself owns speech generation and interruption behavior.
         user_turn_strategies, user_vad_analyzer = _create_realtime_user_turn_config(
-            user_config.realtime.provider, user_config.realtime.model
+            realtime_provider, realtime_model
         )
     else:
         # Provider turn endings stay authoritative even when a word threshold
@@ -1050,8 +1081,8 @@ async def _run_pipeline_impl(
             user_params=user_params,
             # Live publishes final user transcripts before delegation starts.
             realtime_service_mode=not (
-                user_config.realtime.provider == ServiceProviders.OPENAI_REALTIME.value
-                and user_config.realtime.model == "gpt-live-1"
+                realtime_provider == ServiceProviders.OPENAI_REALTIME.value
+                and realtime_model == "gpt-live-1"
             ),
         )
         user_context_aggregator, assistant_context_aggregator = context_aggregator

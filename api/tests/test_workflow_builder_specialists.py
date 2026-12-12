@@ -69,7 +69,7 @@ TOOLS_TOOLKIT = [
 ]
 # What each specialist works with before it loads anything.
 BUILD = CORE | AUTHORING | {"load_toolkit"}
-# Reading what callers said is switched off by default.
+# The calls specialist can read what callers said.
 CALLS = CORE | {"list_calls", "get_call_stats", "get_call", "get_call_transcript"}
 TELEPHONY = CORE | {"get_telephony_status"}
 VOICE = CORE | {"get_agent_settings", "list_voices_and_models", "update_agent_settings"}

@@ -55,7 +55,13 @@ def test_provider_prefixed_gpt5_model_uses_its_base_name():
     }
 
 
-def test_non_gpt5_model_sends_no_reasoning_effort():
+def test_luna_disables_reasoning_for_chat_completion_tools():
+    settings = _settings("gpt-6-luna")
+    assert settings.extra == {"reasoning_effort": "none"}
+    assert settings.temperature == 0.1
+
+
+def test_gpt41_sends_no_reasoning_effort():
     settings = _settings("gpt-4.1")
 
     assert "reasoning_effort" not in (settings.extra or {})

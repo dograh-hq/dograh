@@ -509,6 +509,7 @@ OPENAI_MODELS = [
     "gpt-5",
     "gpt-5-mini",
     "gpt-5-nano",
+    "gpt-6-luna",
 ]
 
 ATLASCLOUD_API_BASE_URL = "https://api.atlascloud.ai/v1"

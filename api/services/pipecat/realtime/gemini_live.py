@@ -93,6 +93,14 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
     # Hooks from upstream GeminiLiveLLMService
     # ------------------------------------------------------------------
 
+    @property
+    def _is_gemini_3(self) -> bool:
+        # The pinned Pipecat uses this hook to choose the turn protocol.
+        # Gemini 4 also needs the realtime input that starts a seeded reply.
+        # Upstream faaa14a67 calls this _uses_gemini_3_protocol.
+        version = self._gemini_version
+        return version is not None and version[0] >= 3
+
     def _should_connect_on_start(self) -> bool:
         # Hold the connection until the engine sets a system_instruction. This
         # lets pre-call fetch populate template variables first.
@@ -421,7 +429,7 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
                 turns=[turn],
                 turn_complete=True,
             )
-            # Gemini 3.x also needs a realtime-input nudge to begin inference.
+            # Gemini 3 and later need realtime input to begin inference.
             if self._is_gemini_3:
                 await self._session.send_realtime_input(text=" ")
         except Exception as e:

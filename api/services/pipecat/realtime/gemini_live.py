@@ -93,14 +93,6 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
     # Hooks from upstream GeminiLiveLLMService
     # ------------------------------------------------------------------
 
-    @property
-    def _is_gemini_3(self) -> bool:
-        # The pinned Pipecat uses this hook to choose the turn protocol.
-        # Gemini 4 also needs the realtime input that starts a seeded reply.
-        # Upstream faaa14a67 calls this _uses_gemini_3_protocol.
-        version = self._gemini_version
-        return version is not None and version[0] >= 3
-
     def _should_connect_on_start(self) -> bool:
         # Hold the connection until the engine sets a system_instruction. This
         # lets pre-call fetch populate template variables first.
@@ -379,7 +371,7 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
         )
         if transcript:
             turns.append(Content(role="model", parts=[Part(text=transcript)]))
-        if not self._is_gemini_3 and (
+        if not self._uses_gemini_3_protocol and (
             not turns or getattr(turns[-1], "role", None) != "user"
         ):
             # Gemini 2.5 requires a seed to end on a user turn. Padding one
@@ -398,7 +390,7 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
         except Exception as e:
             await self._handle_send_error(e)
 
-        if not self._is_gemini_3:
+        if not self._uses_gemini_3_protocol:
             # 2.5 only picks seeded history up once a turn completes; let the
             # caller's first utterance carry that completion.
             self._needs_initial_turn_complete_message = True
@@ -430,7 +422,7 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
                 turn_complete=True,
             )
             # Gemini 3 and later need realtime input to begin inference.
-            if self._is_gemini_3:
+            if self._uses_gemini_3_protocol:
                 await self._session.send_realtime_input(text=" ")
         except Exception as e:
             await self._handle_send_error(e)

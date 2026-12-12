@@ -1500,10 +1500,14 @@ def create_llm_service_from_provider(
                 ),
                 **kwargs,
             )
+        # Luna defaults to medium reasoning, which rejects Chat Completions tools.
+        settings = OpenAILLMSettings(model=model, **sampling_settings)
+        if model.rsplit("/", 1)[-1] == "gpt-6-luna":
+            settings.extra = {"reasoning_effort": "none"}
         return OpenAILLMService(
             enable_direct_mode=enable_direct_mode,
             api_key=api_key,
-            settings=OpenAILLMSettings(model=model, **sampling_settings),
+            settings=settings,
             **kwargs,
         )
     elif provider == ServiceProviders.GROQ.value:

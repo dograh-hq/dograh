@@ -240,6 +240,7 @@ async def caller_left(manager, transfer: TransferContext, provider) -> None:
         ),
         only_if_pending=True,
     )
-    if transfer.call_sid:
-        await provider.end_transfer_leg(transfer.call_sid)
+    if transfer.call_sid and not await provider.end_transfer_leg(transfer.call_sid):
+        # Keep the context so a late answer still reaches the hangup check.
+        return
     await manager.remove_transfer_context(transfer.transfer_id)

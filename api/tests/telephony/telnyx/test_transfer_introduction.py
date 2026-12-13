@@ -99,7 +99,7 @@ def _provider():
     return SimpleNamespace(
         api_key="placeholder-api-key",
         create_conference=AsyncMock(return_value="conf-1"),
-        end_transfer_leg=AsyncMock(),
+        end_transfer_leg=AsyncMock(return_value=True),
     )
 
 
@@ -291,6 +291,53 @@ async def test_caller_hangup_before_bridge_releases_destination():
     assert event.args[0].reason == "caller_hangup"
     assert event.kwargs == {"only_if_pending": True}
     provider.end_transfer_leg.assert_awaited_once_with("dest-leg")
+    manager.remove_transfer_context.assert_awaited_once_with("t-1")
+
+
+@pytest.mark.asyncio
+async def test_late_answer_after_a_timed_out_caller_hangup_ends_destination():
+    failed = TransferEvent(
+        type=TransferEventType.TRANSFER_FAILED,
+        transfer_id="t-1",
+        original_call_sid="caller-leg",
+        reason="caller_hangup",
+    )
+    transfer = _transfer()
+    manager = _manager(result=failed, transfer=transfer)
+    provider = TelnyxProvider(
+        {"api_key": "placeholder-api-key", "connection_id": "connection-id"}
+    )
+    hung_up = []
+
+    async def hangup(_strategy, context):
+        if not hung_up:
+            hung_up.append(None)
+            await asyncio.sleep(10)
+        hung_up.append(context["call_control_id"])
+        return True
+
+    with (
+        patch.object(strategies.TelnyxHangupStrategy, "execute_hangup", hangup),
+        patch(
+            "api.services.telephony.providers.telnyx.provider."
+            "TRANSFER_LEG_HANGUP_TIMEOUT_SECONDS",
+            0.01,
+        ),
+        _patch_provider(provider),
+        patch.object(introduction, "play_introduction", AsyncMock()) as play,
+    ):
+        await introduction.handle_caller_event(
+            manager, "call.hangup", "caller-leg", provider
+        )
+        # The hangup timed out, so the context must survive for the late answer.
+        manager.remove_transfer_context.assert_not_awaited()
+        result = await introduction.handle_destination_event(
+            manager, transfer, "call.answered", "live-dest-leg"
+        )
+
+    assert result == {"status": "success"}
+    assert hung_up == [None, "live-dest-leg"]
+    play.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -355,8 +402,9 @@ async def test_end_transfer_leg_gives_up_after_its_timeout():
         ),
         patch("api.services.telephony.providers.telnyx.provider.logger") as log,
     ):
-        await asyncio.wait_for(provider.end_transfer_leg("dest-leg"), timeout=1)
+        ended = await asyncio.wait_for(provider.end_transfer_leg("dest-leg"), timeout=1)
 
+    assert ended is False
     assert "dest-leg" in log.warning.call_args.args
 
 

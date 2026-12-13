@@ -868,26 +868,27 @@ class TelnyxProvider(TelephonyProvider):
     def supports_transfer_introduction(self) -> bool:
         return True
 
-    async def end_transfer_leg(self, call_control_id: str) -> None:
-        """Best-effort hangup of one leg when a transfer with an introduction is abandoned."""
+    async def end_transfer_leg(self, call_control_id: str) -> bool:
+        """Best-effort hangup of an abandoned introduction leg. True if the leg ended."""
         from api.services.telephony.providers.telnyx.strategies import (
             TelnyxHangupStrategy,
         )
 
         try:
             # Runs inline in webhook handlers, so a slow Telnyx must not stall them.
-            await asyncio.wait_for(
+            return await asyncio.wait_for(
                 TelnyxHangupStrategy().execute_hangup(
                     {"call_control_id": call_control_id, "api_key": self.api_key}
                 ),
                 timeout=TRANSFER_LEG_HANGUP_TIMEOUT_SECONDS,
             )
         except TimeoutError:
-            # The context is dropped after this, so the id is the only way to find the leg.
+            # Log the id so a leg left running can still be found.
             logger.warning(
                 "Telnyx transfer leg hangup timed out call_control_id={}",
                 call_control_id,
             )
+            return False
 
     async def create_conference(
         self, seed_call_control_id: str, name: str

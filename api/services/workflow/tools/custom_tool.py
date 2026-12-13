@@ -1,5 +1,6 @@
 """Custom tool execution for user-defined HTTP API tools."""
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -20,11 +21,11 @@ from api.errors.failure import (
 from api.services.configuration.masking import mask_key
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import (
-    get_nested_value,
+    render_body_template,
     render_template,
     render_url_template,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import effective_http_timeout, user_http_client
 
 # Map tool parameter types to JSON schema types
 TYPE_MAP = {
@@ -34,8 +35,6 @@ TYPE_MAP = {
     "object": "object",
     "array": "array",
 }
-
-_FULL_PLACEHOLDER = re.compile(r"^\{\{\s*([^|\s}]+)(?:\s*\|[^}]*)?\s*\}\}$")
 
 
 def custom_tool_function_name(name: str) -> str:
@@ -275,26 +274,6 @@ def _resolve_preset_parameters(
     return resolved
 
 
-def render_body_template(template: Any, context: dict[str, Any]) -> Any:
-    """Render a JSON template while preserving whole-placeholder value types."""
-    if isinstance(template, dict):
-        return {
-            render_template(str(key), context): render_body_template(value, context)
-            for key, value in template.items()
-        }
-    if isinstance(template, list):
-        return [render_body_template(value, context) for value in template]
-    if not isinstance(template, str):
-        return template
-
-    match = _FULL_PLACEHOLDER.fullmatch(template)
-    if match:
-        value = get_nested_value(context, match.group(1))
-        if value is not None and not isinstance(value, str):
-            return value
-    return render_template(template, context)
-
-
 async def execute_http_tool(
     tool: Any,
     arguments: dict[str, Any],
@@ -402,12 +381,15 @@ async def execute_http_tool(
 
     # Get timeout
     timeout_ms = config.get("timeout_ms", 5000)
-    timeout_seconds = timeout_ms / 1000
+    timeout_seconds = effective_http_timeout(timeout_ms / 1000)
 
     if preset_params is None:
         try:
-            preset_arguments = _resolve_preset_parameters(
-                config, call_context_vars, gathered_context_vars
+            preset_arguments = await asyncio.to_thread(
+                _resolve_preset_parameters,
+                config,
+                call_context_vars,
+                gathered_context_vars,
             )
         except ValueError as e:
             log_failure(
@@ -446,7 +428,8 @@ async def execute_http_tool(
     }
 
     try:
-        url = render_url_template(
+        url = await asyncio.to_thread(
+            render_url_template,
             url=url,
             context=url_render_context,
         )
@@ -457,14 +440,6 @@ async def execute_http_tool(
             {"status": "error", "error": f"URL template rendering failed: {e!s}"}
         )
 
-    try:
-        validate_user_configured_service_url(url, field_name="config.url")
-    except ValueError as e:
-        logger.error(f"Custom tool '{tool.name}' URL validation failed: {e}")
-        return build_result(
-            {"status": "error", "error": f"URL validation failed: {e!s}"}
-        )
-
     # Build request: body for POST/PUT/PATCH, query params for GET/DELETE
     body = None
     params = None
@@ -473,7 +448,8 @@ async def execute_http_tool(
         if body_template is None:
             body = resolved_arguments
         else:
-            body = render_body_template(
+            body = await asyncio.to_thread(
+                render_body_template,
                 body_template,
                 {
                     **resolved_arguments,
@@ -494,7 +470,7 @@ async def execute_http_tool(
             f"Resolved preset parameters for '{tool.name}': {list(preset_arguments.keys())}"
         )
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,
                 url=url,

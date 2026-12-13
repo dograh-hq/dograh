@@ -163,7 +163,7 @@ class CSVSyncService(CampaignSourceSyncService):
     def _parse_csv(self, csv_content: str) -> List[List[str]]:
         """Parse CSV content into rows"""
         try:
-            csv_file = StringIO(csv_content)
+            csv_file = StringIO(csv_content.removeprefix("\ufeff"))
             reader = csv.reader(csv_file)
             return list(reader)
         except Exception as e:

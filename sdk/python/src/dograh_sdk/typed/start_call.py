@@ -33,6 +33,21 @@ class StartCall_Extraction_variablesRow:
     """
     Per-variable hint describing what to look for.
     """
+@dataclass(kw_only=True)
+class StartCall_Pre_call_fetch_headersRow:
+    """
+    Additional HTTP headers sent with the pre-call request. Values support
+    {{template_variables}}.
+    """
+
+    key: str
+    """
+    HTTP header name (e.g., 'X-Source').
+    """
+    value: str
+    """
+    Header value (supports {{template_variables}}).
+    """
 
 @dataclass(kw_only=True)
 class StartCall(TypedNode):
@@ -41,7 +56,10 @@ class StartCall(TypedNode):
     conversation.  LLM hint: The entry point of every workflow (exactly one
     required). Plays an optional greeting, can fetch context from an
     external API before the call begins, and executes the first
-    conversational turn.
+    conversational turn. The pre-call fetch URL, header values and JSON body
+    accept {{template_variables}} from the call's initial context (including
+    campaign CSV columns), plus `agent_id` and `workflow_run_id`; a missing
+    variable renders as an empty string.
     """
 
     type: ClassVar[str] = 'startCall'
@@ -144,18 +162,38 @@ class StartCall(TypedNode):
 
     pre_call_fetch_mode: Literal['disabled', 'always', 'inbound', 'outbound'] = 'disabled'
     """
-    Controls when a POST request is made to enrich the call context before
+    Controls when an HTTP request is made to enrich the call context before
     the Start node opens.
+    """
+
+    pre_call_fetch_method: Literal['POST', 'GET'] = 'POST'
+    """
+    HTTP verb used for the pre-call request.
     """
 
     pre_call_fetch_url: Optional[str] = None
     """
-    URL the pre-call POST request is sent to. The request body includes
-    caller and called numbers.
+    URL the pre-call request is sent to. Supports {{template_variables}},
+    e.g. `?zone={{zone_id}}`; values are URL-encoded and missing ones render
+    empty.
     """
 
     pre_call_fetch_credential_uuid: Optional[str] = None
     """
     Optional credential attached to the pre-call request.
+    """
+
+    pre_call_fetch_headers: list[StartCall_Pre_call_fetch_headersRow] = field(default_factory=list)
+    """
+    Additional HTTP headers sent with the pre-call request. Values support
+    {{template_variables}}.
+    """
+
+    pre_call_fetch_body: dict[str, Any] = field(default_factory=lambda: {'event': 'call_inbound', 'call_inbound': {'agent_id': '{{agent_id}}', 'workflow_run_id': '{{workflow_run_id}}', 'from_number': '{{caller_number}}', 'to_number': '{{called_number}}'}})
+    """
+    JSON body of the POST request. Values support {{template_variables}}
+    from the call's initial context, such as campaign CSV columns, plus
+    `{{agent_id}}` and `{{workflow_run_id}}`. A value that is exactly one
+    variable keeps its type; missing variables render as empty strings.
     """
 

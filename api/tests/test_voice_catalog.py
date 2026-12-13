@@ -218,16 +218,15 @@ async def test_provider_errors_are_safe_and_redirects_are_not_followed(
 
 
 @pytest.mark.asyncio
-async def test_private_service_url_is_blocked_in_saas(
-    monkeypatch, connection, upstream
-):
+async def test_private_service_url_is_blocked_in_saas(monkeypatch, connection):
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
     connection.connection_settings["base_url"] = "http://127.0.0.1"
-    requests = upstream(lambda request: pytest.fail("Must not contact private server"))
+    send = AsyncMock(side_effect=AssertionError("Must not contact private server"))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     with pytest.raises(HTTPException) as exc:
         await voice_catalog.get_connection_voices("elevenlabs", 42, connection.uuid)
     assert exc.value.status_code == 400
-    assert requests == []
+    send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -740,3 +739,19 @@ async def test_provider_search_results_are_not_refiltered_by_display_fields(
         "elevenlabs", 42, connection.uuid, q="conversational", accent="danish"
     )
     assert [voice.voice_id for voice in response.voices] == ["ready"]
+
+
+@pytest.mark.asyncio
+async def test_unresolvable_hosted_voice_catalog_is_a_configuration_error(
+    connection, monkeypatch
+):
+    import socket
+
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(socket, "getaddrinfo", Mock(side_effect=socket.gaierror()))
+    with pytest.raises(HTTPException) as exc:
+        await voice_catalog.get_connection_voices("elevenlabs", 42, connection.uuid)
+    assert exc.value.status_code == 400
+    assert "connection base URL" in exc.value.detail

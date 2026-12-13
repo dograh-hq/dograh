@@ -47,6 +47,8 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
     - `destination_not_found` — a `transfer_agent` tool's `workflow_id` is
       not an agent in this organization; confirm the id with `list_workflows`.
     - `organization_required` — the API key user has no selected organization.
+    - `tool_rate_limit` — the shared hosted tool budget is exhausted. Retry after a minute.
+    - `tool_limiter_unavailable` — the budget service is unavailable. Retry shortly.
     - `create_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
     """

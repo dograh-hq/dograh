@@ -328,7 +328,9 @@ async def test_edge_speech_policy_preserves_node_transition(
     # Keep the engine's transition orchestration real without opening sockets.
     engine.set_node = AsyncMock()
     transition = await engine._create_transition_func(
-        "collect_info", "agent", transition_speech="Let me ask a few questions."
+        "collect_info",
+        "agent",
+        transition_speech="{% if customer_name %}Hello {{ customer_name }}.{% else %}Welcome.{% endif %}",
     )
     result = AsyncMock()
     await transition(SimpleNamespace(arguments={}, result_callback=result))
@@ -341,7 +343,7 @@ async def test_edge_speech_policy_preserves_node_transition(
             for call in engine.call_worker.queue_frame.await_args_list
             if isinstance(call.args[0], TTSSpeakFrame)
         )
-        assert frame.text == "Let me ask a few questions."
+        assert frame.text == "Hello Test."
         assert not frame.append_to_context
     assert await engine.should_mute_user(InputAudioRawFrame(bytes(640), 16000, 1)) == (
         not is_realtime

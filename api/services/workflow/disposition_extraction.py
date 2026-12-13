@@ -23,6 +23,7 @@ that happened to be active when it ended.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
@@ -126,7 +127,12 @@ class DispositionExtractionService:
             return None
 
         try:
-            messages = [{"role": "user", "content": self._build_user_prompt()}]
+            messages = [
+                {
+                    "role": "user",
+                    "content": await asyncio.to_thread(self._build_user_prompt),
+                }
+            ]
             inference_context = LLMContext()
             inference_context.set_messages(messages)
             response = await self._run_inference(

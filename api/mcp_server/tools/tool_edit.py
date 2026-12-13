@@ -62,6 +62,8 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
     human-readable `error`. Possible `error_code` values:
     - `validation_error` — the request failed schema validation.
     - `tool_not_found` — no such tool in this organization.
+    - `tool_rate_limit` — the shared hosted tool budget is exhausted. Retry after a minute.
+    - `tool_limiter_unavailable` — the budget service is unavailable. Retry shortly.
     - `category_mismatch` — the definition's `type` differs from the tool's
       category; create a new tool instead.
     - `credential_not_found` / `recording_not_found` / `destination_not_found`

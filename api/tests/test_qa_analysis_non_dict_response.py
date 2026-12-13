@@ -17,7 +17,14 @@ from api.services.workflow.qa import analysis as qa_analysis
 
 
 @pytest.mark.asyncio
-async def test_whole_call_qa_tolerates_array_llm_response():
+@pytest.mark.parametrize(
+    "llm_response",
+    [
+        '["tag1", "tag2"]',
+        'Results: [{"tags": ["tag1"]}, {"tags": ["tag2"]}].',
+    ],
+)
+async def test_whole_call_qa_tolerates_array_llm_response(llm_response):
     """A top-level JSON array from the QA LLM degrades to empty results."""
     qa_data = SimpleNamespace(qa_system_prompt="Summarize: {transcript}")
     workflow_run = SimpleNamespace(
@@ -46,7 +53,7 @@ async def test_whole_call_qa_tolerates_array_llm_response():
         patch.object(
             qa_analysis,
             "_run_llm_inference",
-            new=AsyncMock(return_value='["tag1", "tag2"]'),
+            new=AsyncMock(return_value=llm_response),
         ),
         patch.object(qa_analysis, "setup_langfuse_parent_context", return_value=None),
         patch.object(qa_analysis, "add_qa_span_to_trace", return_value=None),

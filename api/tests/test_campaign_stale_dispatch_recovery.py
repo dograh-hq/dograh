@@ -222,3 +222,175 @@ async def test_monitor_recovers_without_callback_and_retries_redis_cleanup(
         await limiter.release_concurrent_slot(s.org.id, other_slot.slot_id)
         await redis.delete(mapping_key)
         await limiter.close()
+
+
+@pytest.mark.asyncio
+async def test_dial_end_event_recovers_lost_placement_responses(
+    finished_campaign, sessions
+):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from api.services.telephony.base import CallInitiationUncertainError
+    from api.services.telephony.providers.dial import DialClient
+    from api.services.telephony.providers.dial.client import DialAPIError
+    from api.tests.telephony.test_dial_provider import (
+        ACCOUNT_ID,
+        CALL_ID,
+        _app,
+        _credentials,
+        _provider,
+        _signed_event,
+    )
+
+    s = finished_campaign
+    provider = _provider()
+    config = SimpleNamespace(
+        id=55, organization_id=s.org.id, credentials=_credentials()
+    )
+    await make_uncertain(
+        sessions,
+        s.run.id,
+        mode="dial",
+        gathered_context={},
+        initial_context={"provider": "dial", "telephony_configuration_id": config.id},
+    )
+    place = AsyncMock(side_effect=DialAPIError("lost response"))
+    with (
+        patch.object(DialClient, "make_call", place),
+        pytest.raises(CallInitiationUncertainError) as exc,
+    ):
+        await provider.initiate_call("+12025550123", "unused", s.run.id)
+    assert place.await_count == 2
+    await CampaignCallDispatcher()._finish_interrupted_dispatch(
+        s.rows[0],
+        s.campaign,
+        s.run,
+        SimpleNamespace(slot_id="slot", scope_key="campaign"),
+        exc.value,
+        uncertain=True,
+        attempted=True,
+    )
+    assert not await db_client.bind_uncertain_dial_call(
+        s.run.id, s.org.id, config.id, "other", CALL_ID
+    )
+    assert not await db_client.bind_uncertain_dial_call(
+        s.run.id, s.org.id + 1, config.id, exc.value.recovery_token, CALL_ID
+    )
+    body, headers = _signed_event(
+        {
+            "type": "call.ended",
+            "data": {"callId": CALL_ID, "direction": "outbound", "status": "completed"},
+        }
+    )
+    with (
+        patch(
+            "api.services.telephony.providers.dial.routes._configs_for_account",
+            AsyncMock(return_value=[config]),
+        ),
+        patch.object(
+            DialClient,
+            "get_call",
+            AsyncMock(
+                return_value={
+                    "instruction": place.await_args.args[0]["outboundInstruction"]
+                }
+            ),
+        ),
+        patch(
+            "api.services.telephony.providers.dial.routes.get_telephony_provider_for_run",
+            AsyncMock(return_value=provider),
+        ),
+        patch(
+            "api.services.telephony.status_processor.campaign_call_dispatcher.release_call_slot",
+            new_callable=AsyncMock,
+        ) as release,
+        patch(
+            "api.services.telephony.status_processor.notify_campaign_call_completed",
+            new_callable=AsyncMock,
+        ),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app()), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                f"/api/v1/telephony/dial/events/{ACCOUNT_ID}",
+                content=body,
+                headers=headers,
+            )
+    assert response.json() == {"status": "success"}
+    release.assert_awaited_once_with(s.run.id)
+    recovered = await db_client.get_workflow_run_by_call_id(CALL_ID)
+    assert recovered.id == s.run.id and recovered.is_completed
+    assert "call_recovery_token" not in recovered.gathered_context
+
+
+@pytest.mark.asyncio
+async def test_interactive_uncertain_sweep_yields_to_webhook_binding(
+    finished_campaign, sessions
+):
+    from api.tasks.workflow_completion import sweep_workflow_completions
+
+    s = finished_campaign
+    run_ids = []
+    try:
+        async with sessions() as session:
+            for token in ["old-a", "old-b"]:
+                row = WorkflowRunModel(
+                    workflow_id=s.campaign.workflow_id,
+                    name="test call",
+                    mode="dial",
+                    state="initialized",
+                    initial_context={"telephony_configuration_id": 55},
+                    gathered_context={
+                        "call_recovery_token": token,
+                        "call_initiation_uncertain": True,
+                    },
+                    logs={
+                        "outbound_uncertain_at": (
+                            datetime.now(UTC) - timedelta(hours=1)
+                        ).isoformat()
+                    },
+                )
+                session.add(row)
+                await session.flush()
+                run_ids.append(row.id)
+            await session.commit()
+        expired, answered = run_ids
+        candidates = await db_client.list_stale_uncertain_outbound_calls(
+            datetime.now(UTC)
+        )
+        assert (expired, "old-a") in candidates and (answered, "old-b") in candidates
+        assert await db_client.bind_uncertain_dial_call(
+            answered, s.org.id, 55, "old-b", "confirmed"
+        )
+        with (
+            patch.object(
+                db_client,
+                "list_stale_uncertain_outbound_calls",
+                AsyncMock(return_value=candidates),
+            ),
+            patch.object(
+                db_client,
+                "get_overdue_workflow_completions",
+                AsyncMock(return_value=[]),
+            ),
+            patch(
+                "api.services.call_concurrency.call_concurrency.unregister_active_call",
+                new_callable=AsyncMock,
+            ) as release,
+            patch("api.tasks.arq.enqueue_job", new_callable=AsyncMock),
+        ):
+            await sweep_workflow_completions({})
+        release.assert_awaited_once_with(expired)
+        assert (await db_client.get_workflow_run_by_id(expired)).is_completed
+        assert not (await db_client.get_workflow_run_by_id(answered)).is_completed
+    finally:
+        from sqlalchemy import delete
+
+        async with sessions() as session:
+            await session.execute(
+                delete(WorkflowRunModel).where(WorkflowRunModel.id.in_(run_ids))
+            )
+            await session.commit()

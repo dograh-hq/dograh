@@ -53,6 +53,29 @@ class CallBrief(Handoff):
             "so the customer can correct them."
         ),
     )
+    built_now: list[Text] = Field(
+        default_factory=list,
+        description=(
+            "Requested actions the first draft performs with no setup, for "
+            "example 'collects the caller's preferred time'."
+        ),
+    )
+    needs_setup: list[Text] = Field(
+        default_factory=list,
+        description=(
+            "Requested actions that are possible but need a connection, "
+            "credential, number or setting first. Say what is needed, for example "
+            "'booking the slot: needs your booking system's API endpoint'."
+        ),
+    )
+    not_supported: list[Text] = Field(
+        default_factory=list,
+        description=(
+            "Requested actions the platform cannot do today, each with the "
+            "closest alternative, for example 'sending an SMS confirmation: not "
+            "available; a webhook after the call can trigger it in your system'."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod

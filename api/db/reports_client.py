@@ -36,23 +36,10 @@ class ReportsClient(BaseDBClient):
                     WorkflowRunModel.id,
                     WorkflowRunModel.workflow_id,
                     WorkflowRunModel.created_at,
-                    # Extract only specific fields from JSON columns
-                    # Use TRIM and REPLACE to remove any quotes from JSON values
                     func.coalesce(
-                        func.replace(
-                            func.replace(
-                                func.cast(
-                                    WorkflowRunModel.gathered_context[
-                                        "mapped_call_disposition"
-                                    ],
-                                    String,
-                                ),
-                                '"',
-                                "",
-                            ),
-                            "'",
-                            "",
-                        ),
+                        WorkflowRunModel.gathered_context[
+                            "mapped_call_disposition"
+                        ].as_string(),
                         "UNKNOWN",
                     ).label("disposition"),
                     func.coalesce(
@@ -84,23 +71,9 @@ class ReportsClient(BaseDBClient):
                         ),
                         "",
                     ).label("phone_number"),
-                    func.coalesce(
-                        func.replace(
-                            func.replace(
-                                func.cast(
-                                    WorkflowRunModel.usage_info[
-                                        "call_duration_seconds"
-                                    ],
-                                    String,
-                                ),
-                                '"',
-                                "",
-                            ),
-                            "'",
-                            "",
-                        ),
-                        "0",
-                    ).label("call_duration_seconds"),
+                    WorkflowRunModel.usage_info["call_duration_seconds"]
+                    .as_string()
+                    .label("call_duration_seconds"),
                     WorkflowModel.name.label("workflow_name"),
                 )
                 .select_from(WorkflowRunModel)

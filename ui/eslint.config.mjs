@@ -32,12 +32,23 @@ const eslintConfig = [
       "unused-imports/no-unused-imports": "error",
       "unused-imports/no-unused-vars": ["warn", { vars: "all", args: "after-used" }],
 
+      /* crypto.randomUUID only exists in secure contexts (HTTPS or localhost), so it
+         crashes self-hosted installs opened over a LAN IP or 0.0.0.0. */
+      "no-restricted-properties": ["error", {
+        property: "randomUUID",
+        message: "Use createUuid() from @/lib/uuid: crypto.randomUUID is undefined on non-HTTPS origins such as a LAN IP or 0.0.0.0.",
+      }],
     },
     languageOptions: {
       sourceType: "module",
       ecmaVersion: "latest"
     }
-  }
+  },
+  // The helper itself is the one place allowed to touch crypto.randomUUID.
+  {
+    files: ["src/lib/uuid.ts"],
+    rules: { "no-restricted-properties": "off" },
+  },
 ];
 
 export default eslintConfig;

@@ -780,6 +780,9 @@ async def _run_pipeline_impl(
         pre_call_fetch_task = asyncio.create_task(
             execute_pre_call_fetch_result(
                 url=start_node.pre_call_fetch_url,
+                method=start_node.pre_call_fetch_method,
+                custom_headers=start_node.pre_call_fetch_headers,
+                body_template=start_node.pre_call_fetch_body,
                 credential_uuid=start_node.pre_call_fetch_credential_uuid,
                 call_context_vars=merged_call_context_vars,
                 workflow_id=workflow_id,

@@ -242,3 +242,39 @@ class WebhookDeliveryClient(BaseDBClient):
                 .limit(limit)
             )
             return list(result.scalars().all())
+
+    async def list_webhook_deliveries_for_run(
+        self, workflow_run_id: int, organization_id: int
+    ) -> List[dict]:
+        """Delivery status of every webhook queued for one run, oldest first.
+
+        Scoped by ``organization_id`` so a run id from another tenant returns
+        nothing. Reads only the status columns: the rendered payload, custom
+        headers and credential reference never leave the database, so a caller
+        that only wants to know whether a webhook landed cannot leak them.
+        """
+        columns = (
+            WebhookDeliveryModel.id,
+            WebhookDeliveryModel.webhook_name,
+            WebhookDeliveryModel.webhook_node_id,
+            WebhookDeliveryModel.endpoint_url,
+            WebhookDeliveryModel.http_method,
+            WebhookDeliveryModel.status,
+            WebhookDeliveryModel.attempt_count,
+            WebhookDeliveryModel.max_attempts,
+            WebhookDeliveryModel.last_status_code,
+            WebhookDeliveryModel.last_error,
+            WebhookDeliveryModel.scheduled_for,
+            WebhookDeliveryModel.created_at,
+            WebhookDeliveryModel.updated_at,
+        )
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(*columns)
+                .where(
+                    WebhookDeliveryModel.workflow_run_id == workflow_run_id,
+                    WebhookDeliveryModel.organization_id == organization_id,
+                )
+                .order_by(WebhookDeliveryModel.created_at, WebhookDeliveryModel.id)
+            )
+            return [dict(row._mapping) for row in result.all()]

@@ -68,6 +68,7 @@
       "on_idle_timeout",
       "on_pipeline_started",
       "on_pipeline_finished",
+      "on_pipeline_flushed",
       "on_pipeline_timeout",
       "on_setup_timeout",
       "on_pipeline_error"

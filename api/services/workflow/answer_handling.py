@@ -46,7 +46,11 @@ async def _speak(
                 else (
                     {"recording_id": message.recording_id}
                     if message.recording_id
-                    else {"text": engine._format_prompt(message.text)}
+                    else {
+                        "text": await asyncio.to_thread(
+                            engine._format_prompt, message.text
+                        )
+                    }
                 )
             ),
             mute_user=mute_user,

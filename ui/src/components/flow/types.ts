@@ -34,6 +34,9 @@ export type FlowNodeData = {
     pre_call_fetch_mode?: 'disabled' | 'always' | 'inbound' | 'outbound';
     pre_call_fetch_url?: string;
     pre_call_fetch_credential_uuid?: string;
+    pre_call_fetch_method?: 'GET' | 'POST';
+    pre_call_fetch_headers?: Array<{ key: string; value: string }>;
+    pre_call_fetch_body?: Record<string, unknown>;
     // Trigger node specific
     trigger_path?: string;
     // Webhook node specific

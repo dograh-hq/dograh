@@ -526,3 +526,39 @@ async def test_workflow_slot_mapping_round_trips_scope_key():
     finally:
         await redis_client.delete(mapping_key)
         await rl.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org_active", "scope_active", "expected"),
+    [
+        (60, 5, 15),  # the campaign's own cap is the tighter limit
+        (95, 0, 5),  # the org pool is nearly full
+        (100, 0, 0),  # the org pool is full
+        (120, 25, 0),  # over both limits after a limit was lowered
+    ],
+)
+async def test_available_slots_is_the_tighter_of_org_and_scope(
+    monkeypatch, org_active, scope_active, expected
+):
+    from unittest.mock import AsyncMock
+
+    from api.services.call_concurrency import service as service_module
+
+    svc = service_module.CallConcurrencyService()
+    monkeypatch.setattr(svc, "get_org_concurrent_limit", AsyncMock(return_value=100))
+    monkeypatch.setattr(
+        service_module.rate_limiter,
+        "get_concurrent_count",
+        AsyncMock(return_value=org_active),
+    )
+    monkeypatch.setattr(
+        service_module.rate_limiter,
+        "get_scope_concurrent_count",
+        AsyncMock(return_value=scope_active),
+    )
+
+    assert (
+        await svc.available_slots(1, scope_key="campaign:9", scope_max_concurrent=20)
+        == expected
+    )

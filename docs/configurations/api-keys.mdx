@@ -13,10 +13,12 @@ API keys can be used to trigger a voice agent from an external system, like n8n 
 Please note that you must copy and keep the API key secretly, since this is the only time that you would be able to copy it. If you lose it, you can always delete that, if its not being used anywhere, and create a new API key. 
 
 ### Service Keys
-Service Keys are the keys which you generate to be used in [Model Configurations](inference-providers). In order to generate that, you can go to `/api-keys` and create a new key. 
+Service Keys are the keys which you generate to be used in [Model Configurations](/configurations/inference-providers). In order to generate that, you can go to `/api-keys` and create a new key. 
 
 <Note>
 You can use a Service Key created in Dograh Cloud (`https://app.dograh.com/api-keys`) in your self-hosted Dograh deployment. Create the Service Key from your Dograh Cloud account, then paste it into **Model Configurations** in your self-hosted instance to use Dograh-managed inference providers. You can purchase Dograh credits in Dograh Cloud; billing happens on the Cloud account that owns the Service Key.
+
+You can also skip copying the key: [connect your self-hosted installation to a Dograh account](/configurations/inference-providers#connect-a-self-hosted-installation-to-dograh-models) with email verification, and Dograh saves the Service Key for you.
 </Note>
 
 ![Create a new Service Key](../images/service-keys.png)

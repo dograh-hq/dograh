@@ -1,5 +1,123 @@
 # Changelog
 
+## 1.54.0 (2026-12-12)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Features
+* feat: one-command dev setup for any editor, agent or worktree by @a6kme in https://github.com/dograh-hq/dograh/pull/1054
+* feat: customizable pre-call fetch request (method, headers, JSON body) by @a6kme in https://github.com/dograh-hq/dograh/pull/1069
+* feat: expose EOT controls only for direct Deepgram Flux models by @krish-ardeshna in https://github.com/dograh-hq/dograh/pull/762
+* feat(stt): upgrade Soniox default to v6 by @Epaphra-B in https://github.com/dograh-hq/dograh/pull/1005
+* feat(workflow): support sandboxed Jinja2 templating in node prompts by @amitbhakt in https://github.com/dograh-hq/dograh/pull/974
+* feat(telephony): add Dial as a telephony provider by @GalDayan in https://github.com/dograh-hq/dograh/pull/1009
+### Bug Fixes
+* fix(ui): improve Dograh service-key onboarding and navigation by @a6kme in https://github.com/dograh-hq/dograh/pull/1056
+* fix(ui): use the organization calendar day in Daily Reports by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1066
+* fix(dev): follow logs across service restarts by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1064
+* fix: let workflow run details recover from request failures by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1037
+* fix(openai): apply the configured TTS voice and STT language by @Rehansanjay in https://github.com/dograh-hq/dograh/pull/1068
+* fix: keep Daily Reports aligned with the selected filters by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1048
+* fix: preserve an accepted pause when campaign source sync finishes by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1043
+* fix: reject impossible campaign schedule times by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1053
+* fix: preserve zero retries in campaign forms by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1051
+* fix: preserve disposition labels in Daily Reports and CSV by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1049
+* fix: match historical runs against displayed token usage by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1045
+* fix: exclude unmeasured call durations from daily report buckets by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1029
+* fix: keep per-node QA history in call order across revisits by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1033
+* fix: preserve prose-wrapped JSON arrays in LLM responses by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1027
+* fix: serialize redial creation for a completed campaign by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1039
+* fix: recognize campaign CSV headers after a UTF-8 BOM by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1035
+* fix: keep Campaign Runs on the latest selected page and filters by @DivyamTalwar in https://github.com/dograh-hq/dograh/pull/1031
+* fix(api): pin cryptography<51 so browser calls connect by @a6kme in https://github.com/dograh-hq/dograh/pull/1070
+* fix(config): replace retired Vertex realtime default with gemini-3.8-live by @pcbeingused33 in https://github.com/dograh-hq/dograh/pull/1004
+* fix: unstick campaign batches (queued_run_id index, capacity-sized claims, bounded cleanup) by @a6kme in https://github.com/dograh-hq/dograh/pull/1072
+* fix: update retired Groq model default by @Apeksha9389 in https://github.com/dograh-hq/dograh/pull/1020
+* fix: accept ambient-noise storage keys in S3 signed-url org-scoped auth by @RaghavVerma99 in https://github.com/dograh-hq/dograh/pull/1002
+* fix(greeting): count Chinese and Japanese words in greeting barge-in by @imeerkhurram in https://github.com/dograh-hq/dograh/pull/1019
+### Documentation
+* docs: fix relative links that 404 and redirect moved pages by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1067
+### Other Changes
+* Bump Pipecat to v1.17.0 and adapt service contracts by @a6kme in https://github.com/dograh-hq/dograh/pull/1058
+* security: bump python-multipart, msgpack, fastmcp and langgraph to patched versions by @mack-alexander in https://github.com/dograh-hq/dograh/pull/1073
+* docs: explain connecting a self-hosted install to a Dograh account by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1075
+* Make the builder animated placeholder always-on by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1025
+* Bump Pipecat for MiniMax WebSocket reply retries by @a6kme in https://github.com/dograh-hq/dograh/pull/1076
+* Keep Blank Canvas loading feedback visible until the editor opens by @a6kme in https://github.com/dograh-hq/dograh/pull/1078
+* Refresh browser test-call credentials at connection time by @a6kme in https://github.com/dograh-hq/dograh/pull/1079
+* fix(builder): explain workflow validator failures and close the setup gaps behind them by @a6kme in https://github.com/dograh-hq/dograh/pull/1080
+* Keep legacy rendering for templates that are not valid Jinja; drop the Jinja prefix by @a6kme in https://github.com/dograh-hq/dograh/pull/1081
+* Keep a stuck third-party integration from freezing the ARQ workers by @a6kme in https://github.com/dograh-hq/dograh/pull/1083
+* Enforce hosted HTTP destination checks at connection time by @a6kme in https://github.com/dograh-hq/dograh/pull/1085
+* Record call-transfer outcome + telephony failure codes by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1106
+* Support transfer introduction (both parties) for Cloudonix by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1109
+* Add Dial telephony provider with call startup and recovery fixes by @a6kme in https://github.com/dograh-hq/dograh/pull/1113
+* docs: document cloudonix transfer introductions and transfer outcomes by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1112
+* feat(builder): Dograh assistant with a specialist per job by @a6kme in https://github.com/dograh-hq/dograh/pull/1114
+* List Gemini 4 Live and GPT-6 Luna in the model picker by @a6kme in https://github.com/dograh-hq/dograh/pull/1122
+* feat(builder): let the calls specialist read call transcripts by @a6kme in https://github.com/dograh-hq/dograh/pull/1123
+
+## New Contributors
+* @mintlify[bot] made their first contribution in https://github.com/dograh-hq/dograh/pull/1067
+* @DivyamTalwar made their first contribution in https://github.com/dograh-hq/dograh/pull/1066
+* @Rehansanjay made their first contribution in https://github.com/dograh-hq/dograh/pull/1068
+* @krish-ardeshna made their first contribution in https://github.com/dograh-hq/dograh/pull/762
+* @Apeksha9389 made their first contribution in https://github.com/dograh-hq/dograh/pull/1020
+* @mack-alexander made their first contribution in https://github.com/dograh-hq/dograh/pull/1073
+* @RaghavVerma99 made their first contribution in https://github.com/dograh-hq/dograh/pull/1002
+* @imeerkhurram made their first contribution in https://github.com/dograh-hq/dograh/pull/1019
+* @Epaphra-B made their first contribution in https://github.com/dograh-hq/dograh/pull/1005
+* @GalDayan made their first contribution in https://github.com/dograh-hq/dograh/pull/1009
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.53.0...dograh-v1.54.0
+
+## 1.53.0 (2026-11-30)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Bug Fixes
+* fix: defer text chat final extraction to the completion worker by @a6kme in https://github.com/dograh-hq/dograh/pull/1015
+* fix(arq): honour the DB index in REDIS_URL by @a6kme in https://github.com/dograh-hq/dograh/pull/1022
+* fix(ui): use createUuid in agent builder and text chat, lint against randomUUID by @a6kme in https://github.com/dograh-hq/dograh/pull/1040
+* fix(api): send MPS only the install host when connecting a Dograh account by @a6kme in https://github.com/dograh-hq/dograh/pull/1041
+### Documentation
+* docs: point API, SDK and MCP examples at api.dograh.com by @a6kme in https://github.com/dograh-hq/dograh/pull/1017
+### Other Changes
+* Animated starter-prompt placeholder in the agent builder by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1023
+* Log fallback loser errors, configurable Nova endpointing, own client for prompt-cache work by @a6kme in https://github.com/dograh-hq/dograh/pull/1021
+* Collapse the left nav by default by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1024
+
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.52.0...dograh-v1.53.0
+
+## 1.52.0 (2026-11-27)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Features
+* feat: add conversational voice agent creation and editing by @a6kme in https://github.com/dograh-hq/dograh/pull/876
+* feat(builder): use dedicated billable Agent Builder endpoint by @a6kme in https://github.com/dograh-hq/dograh/pull/978
+* feat: add automatic prompt cache optimization by @a6kme in https://github.com/dograh-hq/dograh/pull/983
+* feat: connect self-hosted installs to a Dograh account by @a6kme in https://github.com/dograh-hq/dograh/pull/1012
+* feat: defer OSS model setup until builder submission or call by @a6kme in https://github.com/dograh-hq/dograh/pull/1013
+* feat: connect self-hosted models with inline email verification by @a6kme in https://github.com/dograh-hq/dograh/pull/1014
+### Bug Fixes
+* fix(cloudonix): normalize Hangup tag in transfer CXML by @a6kme in https://github.com/dograh-hq/dograh/pull/976
+* fix: send a reasoning_effort each gpt-5 release accepts by @a6kme in https://github.com/dograh-hq/dograh/pull/986
+* fix: cache final extraction prompts and report Google/Vertex usage by @a6kme in https://github.com/dograh-hq/dograh/pull/996
+* fix: stitch post-call extraction spans into the call's Langfuse trace by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1010
+* fix: route ARQ worker spans per org and nest post-call extraction under the call by @a6kme in https://github.com/dograh-hq/dograh/pull/1011
+### Other Changes
+* Agent builder: PostHog analytics (funnel + manual-action attribution) by @chewwbaka in https://github.com/dograh-hq/dograh/pull/988
+* Add missing attribution props to call + node events by @chewwbaka in https://github.com/dograh-hq/dograh/pull/991
+* Upgrade Pipecat to v1.16.0 and add MiniMax pronunciation, normalization and WebSocket caching by @a6kme in https://github.com/dograh-hq/dograh/pull/993
+
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.51.0...dograh-v1.52.0
+
 ## 1.51.0 (2026-11-04)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

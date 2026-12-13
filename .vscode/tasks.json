@@ -1,37 +1,23 @@
 {
-    // Tasks that auto-run when a worktree folder is opened (runOptions.runOn:
-    // folderOpen). First time, VS Code asks to "Allow Automatic Tasks in Folder"
-    // (or set task.allowAutomaticTasks: "on" in User settings to skip the prompt).
-    //   - "Sync worktree env"           : fast; repoints absolute paths copied from
-    //                                     the main checkout (PYTHONPATH, ...), and
-    //                                     sets UVICORN_PORT / UI_PORT plus the
-    //                                     BACKEND_URLs, CORS and UI_APP_URL derived
-    //                                     from them
-    //   - "Set up worktree environment" : heavy first time (submodule + venv +
-    //                                     deps), instant skip after — run-once via
-    //                                     venv/.worktree-setup-complete. Follow it:
-    //                                       tail -f logs/setup-worktree.log
+    // "Set up this checkout" auto-runs when a checkout or worktree folder is
+    // opened (runOptions.runOn: folderOpen). The first time, VS Code asks to
+    // "Allow Automatic Tasks in Folder" (or set task.allowAutomaticTasks: "on"
+    // in User settings to skip the prompt).
+    //
+    // It runs `uv run scripts/dev.py setup`. That is idempotent and takes seconds
+    // once the checkout is set up. It gives each worktree its own database,
+    // Redis index, bucket and ports, and writes them into api/.env and ui/.env,
+    // which the configurations in launch.json read. Env files copied in from
+    // another checkout (git.worktreeIncludeFiles) are detected and re-derived.
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Sync worktree env",
+            "label": "Set up this checkout",
             "type": "shell",
-            "command": "${workspaceFolder}/scripts/worktree-sync-env.sh",
-            "presentation": {
-                "reveal": "silent",
-                "panel": "shared",
-                "close": true
+            "command": "uv run scripts/dev.py setup",
+            "options": {
+                "cwd": "${workspaceFolder}"
             },
-            "runOptions": {
-                "runOn": "folderOpen"
-            },
-            "problemMatcher": []
-        },
-        {
-            "label": "Set up worktree environment",
-            "type": "shell",
-            "command": "${workspaceFolder}/scripts/setup-worktree.sh",
-            "args": ["--if-needed"],
             "presentation": {
                 "reveal": "silent",
                 "panel": "dedicated"
@@ -42,11 +28,15 @@
             "problemMatcher": []
         },
         {
-            // Manual: force a full re-provision, ignoring the run-once sentinel.
-            // Run via: Tasks: Run Task -> "Re-setup worktree (force)".
-            "label": "Re-setup worktree (force)",
+            // Manual: Tasks: Run Task -> "Start Dograh". Streams every process's
+            // logs into the terminal; Ctrl-C stops.
+            "label": "Start Dograh",
             "type": "shell",
-            "command": "${workspaceFolder}/scripts/setup-worktree.sh",
+            "command": "uv run scripts/dev.py up",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "isBackground": true,
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"

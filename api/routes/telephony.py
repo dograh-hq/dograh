@@ -33,6 +33,7 @@ from api.services.call_concurrency import (
 )
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony import ws_auth
+from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_all_telephony_providers,
@@ -49,7 +50,10 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEventType,
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import mark_workflow_run_failed
+from api.services.workflow_run_failure import (
+    mark_workflow_run_failed,
+    record_uncertain_outbound_call,
+)
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_helper import (
     generic_hangup_response,
@@ -279,6 +283,11 @@ async def initiate_call(
             from_number=from_number,
             **keywords,
         )
+    except CallInitiationUncertainError as e:
+        await record_uncertain_outbound_call(
+            workflow_run_id, provider.PROVIDER_NAME, telephony_configuration_id, e
+        )
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         await mark_workflow_run_failed(workflow_run_id, f"Failed to initiate call: {e}")
         await call_concurrency.release_workflow_run_slot(workflow_run_id)
@@ -1202,6 +1211,10 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
 
     call_status = data.get("CallStatus", "")
     call_sid = data.get("CallSid", "")
+    # Twilio puts the failure detail on the terminal callback; keep it so the
+    # transfer_result can distinguish an invalid number from a busy/rejected one.
+    telephony_error_code = data.get("ErrorCode")
+    telephony_sip_code = data.get("SipResponseCode")
 
     logger.info(
         f"Transfer result(call status) webhook: {transfer_id} status={call_status}"
@@ -1277,6 +1290,12 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
             status=result["status"],
             action=result.get("action", ""),
             reason=result.get("reason"),
+            telephony_error_code=(
+                str(telephony_error_code) if telephony_error_code else None
+            ),
+            telephony_sip_code=(
+                str(telephony_sip_code) if telephony_sip_code else None
+            ),
         )
 
         # Publish the event via Redis

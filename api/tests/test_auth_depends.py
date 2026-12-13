@@ -474,3 +474,20 @@ def test_sync_created_organization_without_provider_id_sends_no_group(
     )
 
     assert capture_calls[0][1]["groups"] == {}
+
+
+@pytest.mark.parametrize("restriction", ["is_restricted", "restricted_by_admin"])
+@pytest.mark.asyncio
+async def test_restricted_stack_identity_cannot_authenticate(monkeypatch, restriction):
+    from unittest.mock import MagicMock
+
+    from api.services.auth import stack_auth
+
+    monkeypatch.setenv("STACK_AUTH_API_URL", "https://auth.example")
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    session.get.return_value.__aenter__.return_value.json = AsyncMock(
+        return_value={"id": "restricted", restriction: True}
+    )
+    monkeypatch.setattr(stack_auth.aiohttp, "ClientSession", lambda: session)
+    assert await stack_auth.StackAuth().get_user("Bearer test") is None

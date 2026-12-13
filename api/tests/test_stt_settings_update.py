@@ -59,6 +59,18 @@ from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
             {"language": Language.OR_IN},
         ),
         (
+            "OpenAISTTConfiguration",
+            "OpenAISTTService",
+            {},
+            {"language": "en"},
+        ),
+        (
+            "OpenAISTTConfiguration",
+            "OpenAISTTService",
+            {"language": "pt"},
+            {"language": "pt"},
+        ),
+        (
             "SpeachesSTTConfiguration",
             "SpeachesSTTService",
             {"language": "pt"},
@@ -283,7 +295,6 @@ def test_key_pool_comparison_does_not_select_new_credentials():
             {"model": "universal-streaming-multilingual"},
             {"language": "pt"},
         ),
-        ("OpenAISTTConfiguration", {}, {}),
     ],
 )
 def test_unsupported_updates_do_not_mutate_service(

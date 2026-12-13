@@ -106,6 +106,33 @@ I hope this helps!"""
         result = parse_llm_json(input_str)
         assert result == [{"id": 1}, {"id": 2}]
 
+    def test_json_array_of_objects_with_surrounding_text(self):
+        input_str = 'Results: [{"id": 1}, {"id": 2}]. Extraction complete.'
+        assert parse_llm_json(input_str, raise_on_error=True) == [{"id": 1}, {"id": 2}]
+
+    def test_json_object_with_nested_array_and_surrounding_text(self):
+        input_str = 'Results: {"items": [{"id": 1}, {"id": 2}]}. Extraction complete.'
+        assert parse_llm_json(input_str) == {"items": [{"id": 1}, {"id": 2}]}
+
+    def test_non_json_brackets_before_an_object(self):
+        assert parse_llm_json('[Results] {"answer": 42}') == {"answer": 42}
+
+    def test_bracketed_reference_before_an_object(self):
+        assert parse_llm_json('From reference [1]: {"answer": 42}') == {"answer": 42}
+
+    def test_bracketed_prose_before_an_array_of_objects(self):
+        input_str = '[Results] From reference [1]: [{"id": 1}, {"id": 2}].'
+        assert parse_llm_json(input_str) == [{"id": 1}, {"id": 2}]
+
+    def test_bracketed_prose_before_an_empty_array(self):
+        assert parse_llm_json("[Results] output: []", raise_on_error=True) == []
+
+    def test_bracketed_prose_before_an_array_of_strings(self):
+        assert parse_llm_json('[Results] [confirmed] output: ["tag1", "tag2"]') == [
+            "tag1",
+            "tag2",
+        ]
+
     def test_json_array_in_markdown(self):
         """JSON array in markdown code block is extracted."""
         input_str = """```json

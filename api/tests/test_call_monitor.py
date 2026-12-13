@@ -619,7 +619,7 @@ async def test_tool_without_followup_completes_spoken_response(
             ):
                 await asyncio.sleep(0)
     if settlement == "cancel":
-        await response.llm._cancel_function_calls_by_tool_call_id("lookup-1")
+        await response.llm.cancel_function_call("lookup-1")
     else:
         finish_tool.set()
 

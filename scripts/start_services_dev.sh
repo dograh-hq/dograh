@@ -69,6 +69,19 @@ else
 fi
 
 ###############################################################################
+### 3b) Install the workflow validator's npm packages
+###############################################################################
+
+# The API runs api/mcp_server/ts_validator with Node to validate workflows
+# (agent builder, MCP tools). Without its packages every validation fails.
+# `npm install` brings them in line with the lockfile and is a quick no-op
+# when they already are. It runs before anything is stopped and, unlike
+# `npm ci`, keeps the installed packages if it fails, so a failed install
+# leaves the running services working.
+echo "Checking ts_validator npm dependencies"
+npm install --prefix "$BASE_DIR/api/mcp_server/ts_validator" --no-audit --no-fund
+
+###############################################################################
 ### 4) Stop old services
 ###############################################################################
 

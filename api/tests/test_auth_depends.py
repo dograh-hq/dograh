@@ -312,6 +312,8 @@ async def test_get_user_succeeds_when_bootstrap_cannot_complete(monkeypatch):
 def _patch_oss_auth_dependencies(
     monkeypatch, *, user, bootstrap, membership_role="owner", memberships=()
 ):
+    if user is not None:
+        user.password_version = 0
     monkeypatch.setattr(auth_depends, "AUTH_PROVIDER", "local")
     monkeypatch.setattr(auth_depends, "decode_jwt_token", lambda token: {"sub": "7"})
     monkeypatch.setattr(

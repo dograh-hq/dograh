@@ -88,7 +88,7 @@ function makeStackUser() {
 const mockStackApp = {
   useNavigate: () => () => {},
   useProject: () => ({ config: { clientTeamCreationEnabled: false } }),
-  urls: { accountSettings: "/workspace" },
+  urls: { accountSettings: "/account-settings" },
 };
 
 // The upstream regression test exercises the real Stack component with a mock session.
@@ -144,6 +144,7 @@ function makeAuthValue(user: AuthUser | null): AuthContextType {
     isAuthenticated: !!user,
     loading: false,
     getAccessToken: async () => "token",
+    changePassword: vi.fn(),
     redirectToLogin: () => {},
     logout: async () => {},
     provider: "stack",

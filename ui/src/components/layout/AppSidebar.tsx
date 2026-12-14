@@ -486,6 +486,12 @@ export function AppSidebar() {
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem asChild className="cursor-pointer">
+                  <Link href="/account-settings" onClick={handleMobileNavClick}>
+                    <UserRound className="mr-2 h-4 w-4" />
+                    Account Settings
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild className="cursor-pointer">
                   <Link href="/settings" onClick={handleMobileNavClick}>
                     <Settings className="mr-2 h-4 w-4" />
                     Platform Settings

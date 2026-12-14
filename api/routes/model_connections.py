@@ -1,12 +1,11 @@
 """Authenticated, organization-scoped model connection management."""
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 
 from api.db import db_client
 from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.db.models import UserModel
+from api.routes.secret_safe import SecretSafeRoute
 from api.schemas.model_connections import (
     DefaultModelConfigurationRequest,
     DefaultModelConfigurationResponse,
@@ -35,28 +34,6 @@ from api.services.configuration.model_connections import (
 from api.services.configuration.model_connections import (
     get_default_model_configuration as get_default,
 )
-
-
-class SecretSafeRoute(APIRoute):
-    def get_route_handler(self):
-        original = super().get_route_handler()
-
-        async def handler(request):
-            try:
-                return await original(request)
-            except RequestValidationError as exc:
-                # FastAPI otherwise echoes submitted credentials in validation
-                # error inputs, including a complete body for model validators.
-                raise HTTPException(
-                    status_code=422,
-                    detail=[
-                        {key: error[key] for key in ("loc", "msg", "type")}
-                        for error in exc.errors()
-                    ],
-                ) from None
-
-        return handler
-
 
 router = APIRouter(
     prefix="/model-connections", tags=["model-connections"], route_class=SecretSafeRoute

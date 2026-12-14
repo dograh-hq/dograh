@@ -25,7 +25,7 @@ const FULL_PAGE_ROUTES = new Set([
 export default async function Handler(props: { params: Promise<{ stack: string[] }> }) {
   const segment = (await props.params).stack[0] ?? "";
   const normalizedSegment = segment.toLowerCase().replace(/-/g, "");
-  if (normalizedSegment === "accountsettings") redirect("/workspace");
+  if (normalizedSegment === "accountsettings") redirect("/account-settings");
 
   const authProvider = await getAuthProvider();
 

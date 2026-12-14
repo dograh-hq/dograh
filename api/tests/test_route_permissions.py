@@ -26,6 +26,7 @@ API = "/api/v1"
 
 AUTH_DEPENDENCIES = {
     auth.get_user,
+    auth.get_local_session_user,
     auth.get_workspace_user,
     auth.get_user_with_selected_organization,
     auth.get_user_ws,
@@ -38,6 +39,7 @@ AUTH_DEPENDENCIES = {
 # Signed-in, but about the user rather than a workspace.
 SELF_ROUTES = {
     ("GET", f"{API}/auth/me"),
+    ("POST", f"{API}/auth/change-password"),
     ("GET", f"{API}/user/auth/user"),
     ("GET", f"{API}/user/access"),
     ("GET", f"{API}/user/onboarding-state"),

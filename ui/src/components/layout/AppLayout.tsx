@@ -106,6 +106,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   // Someone removed from their last workspace can sign in but has nothing to
   // open: every page would only show errors.
   const { access, ready } = useAccess();
+  const needsWorkspace = pathname !== "/workspace" && pathname !== "/account-settings";
   const hasNoWorkspace = ready && access !== null && access.workspace === null;
 
   // Only match the exact editor page /workflow/<id>, not sub-routes like /workflow/<id>/runs
@@ -128,7 +129,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
               {/* Main content area */}
               <main className="app-surface flex-1">
-                {hasNoWorkspace && pathname !== "/workspace" ? <NoWorkspace /> : children}
+                {hasNoWorkspace && needsWorkspace ? <NoWorkspace /> : children}
               </main>
             </SidebarInset>
           </div>

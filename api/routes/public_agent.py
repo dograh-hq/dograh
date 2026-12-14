@@ -16,6 +16,8 @@ from api.db import db_client
 from api.enums import TriggerState, WorkflowStatus
 from api.routes.model_connections import SecretSafeRoute
 from api.schemas.model_connections import ModelConfigurationOverride
+from api.services.authz.context import ensure_api_key_permission
+from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
@@ -91,6 +93,7 @@ async def _validate_api_key(x_api_key: str):
     api_key = await db_client.validate_api_key(x_api_key)
     if not api_key:
         raise HTTPException(status_code=401, detail="Invalid API key")
+    await ensure_api_key_permission(api_key, Perm.CALLS_CREATE)
     return api_key
 
 

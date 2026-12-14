@@ -16,6 +16,7 @@ route declares neither ``require()`` nor an explicit exemption.
 """
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Callable
 
 from fastapi import Depends, HTTPException, WebSocket
@@ -137,6 +138,27 @@ def require_ws(*permissions: Perm) -> Callable[..., UserModel]:
 
     setattr(dependency, REQUIRED_PERMISSIONS_ATTR, tuple(permissions))
     return dependency
+
+
+async def ensure_api_key_permission(api_key, permission: Perm) -> None:
+    """Check an API key used outside ``get_user`` (the public agent endpoints).
+
+    A key acts as the person who created it, with the role they hold in the
+    key's workspace now, so removing or demoting them stops the key too. A key
+    with no recorded creator predates this rule and has nobody to check.
+    """
+    if api_key.created_by is None:
+        return
+    role = await _stored_role(
+        SimpleNamespace(id=api_key.created_by), api_key.organization_id
+    )
+    if role is None:
+        raise HTTPException(
+            status_code=401,
+            detail="API key owner is no longer a member of this organization",
+        )
+    if permission not in permissions_for_role(role):
+        raise permission_denied(permission)
 
 
 def ensure_permission(context: AuthContext, permission: Perm) -> None:

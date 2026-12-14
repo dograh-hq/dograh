@@ -194,7 +194,7 @@ fi
 # Enterprise install has to move both together.
 ENTERPRISE_VERSION="${DOGRAH_EE_VERSION:-}"
 if [[ -n "$ENTERPRISE_VERSION" && -z "$IMAGE_TAG" ]]; then
-    dograh_fail "This install runs Dograh Enterprise, which is published per Dograh release. Choose a release version (for example TARGET_VERSION=1.54.0) instead of '$TARGET_VERSION'."
+    dograh_fail "This install runs Dograh Enterprise, which is published per Dograh release. Choose a release version (TARGET_VERSION=x.y.z, one with a Dograh Enterprise release) instead of '$TARGET_VERSION'."
 fi
 
 echo ""

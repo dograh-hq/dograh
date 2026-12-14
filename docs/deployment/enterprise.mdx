@@ -1,0 +1,123 @@
+---
+title: "Enterprise"
+description: "Upgrade a self-hosted Dograh install to Dograh Enterprise with a licence key"
+---
+
+Dograh Enterprise adds team features to a self-hosted install: multiple workspaces, inviting members, and member roles. It runs on the same open-source Dograh you already have. The upgrade keeps your database, agents, recordings and settings, and you can switch back at any time.
+
+You need a licence key from Dograh. It starts with `key/` and works without a Dograh Cloud account.
+
+## Before you start
+
+- A Dograh install running the prebuilt images, set up with [Docker](/deployment/docker) or a [custom domain](/deployment/custom-domain). Installs that build Dograh from source (a `docker-compose.override.yaml` is present) are not supported.
+- A Dograh version that has an Enterprise release. If the upgrade reports there is none for your version, [update Dograh](/deployment/update) first.
+- A `bash` shell on the server, with `curl` and `tar`. On Windows, run the commands in WSL.
+- Outbound HTTPS access to `api.keygen.sh`, which serves Enterprise releases to licence holders. Without it, use an [offline bundle](#servers-without-internet-access).
+
+## Upgrade
+
+Run these from your install directory, the one that holds `docker-compose.yaml` and `.env` (`dograh/` if you used `setup_remote.sh`):
+
+```bash
+cd dograh
+curl -fsSLO https://raw.githubusercontent.com/dograh-hq/dograh/main/scripts/upgrade_enterprise.sh
+chmod +x upgrade_enterprise.sh
+./upgrade_enterprise.sh --license-key 'key/eyJpc3Mi...'
+```
+
+The script works in four steps. Your `.env` and the running stack stay as they are until the third has passed; the release files and the UI image are downloaded before that and may stay cached if a check fails:
+
+1. Downloads the Enterprise release that matches the Dograh version you run, using your licence key, and verifies its checksums.
+2. Unpacks the Enterprise package into `enterprise/<version>/` and loads the Enterprise UI image into Docker.
+3. Starts a throwaway API container with the package and checks that it loads on your server and accepts your licence.
+4. Updates `.env` (the previous one is saved as `.env.bak.<timestamp>`) and restarts the API and UI.
+
+It ends with `This install runs Dograh Enterprise <version>`. The restart drops calls in progress, so pick a quiet moment.
+
+<Note>
+To keep the key out of your shell history, put it in a file and pass `--license-file <path>`, or set it in the `DOGRAH_LICENSE_KEY` environment variable.
+</Note>
+
+### What changes on the server
+
+| Where | Change |
+|-------|--------|
+| `enterprise/<version>/ee/` | The Enterprise package, mounted read-only into the API container |
+| Docker images | `dograh-ui-ee:<version>` is loaded locally. The API keeps using the public `dograh-api` image |
+| `docker-compose.enterprise.yaml` | A Compose overlay that pins both services to that version |
+| `.env` | `DOGRAH_LICENSE_KEY`, `DOGRAH_EE_VERSION`, and `COMPOSE_FILE`, which makes every `docker compose` command in this directory include the overlay |
+
+Your database, Redis, storage and every other setting stay as they are.
+
+## Check the edition and licence
+
+```bash
+./upgrade_enterprise.sh --status
+```
+
+The same information is in the app under **Platform Settings → Licence**, and `GET /api/v1/health` reports `"edition": "enterprise"`.
+
+## Update Dograh
+
+An Enterprise release is built for exactly one Dograh version, so the two always move together.
+
+**Remote installs:** run [`update_remote.sh`](/deployment/update#remote-prebuilt-mode-recommended) as usual. It detects the Enterprise install and downloads the matching Enterprise release before it replaces the deployment files. Then run `./remote_up.sh`. Choose a release version, not `main`.
+
+**Local installs:** name the version, or take the newest release:
+
+```bash
+./upgrade_enterprise.sh --version 1.54.0
+./upgrade_enterprise.sh --version latest
+```
+
+<Warning>
+On an Enterprise install, do not start the stack with `docker compose up --pull always`. The Enterprise UI image exists only on your server, and that flag makes Compose look for it in a registry. Use `docker compose pull` followed by `docker compose up`, which is what `remote_up.sh` and `start_docker.sh` do (`remote_up.sh` detached, `start_docker.sh` in the foreground).
+</Warning>
+
+## Renew or replace the licence key
+
+A renewed licence comes as a new key. Apply it by running the upgrade again:
+
+```bash
+./upgrade_enterprise.sh --license-key '<new key>'
+```
+
+From 30 days before it expires, the app warns that the licence is expiring. After the expiry date there is a grace period (14 days unless your contract says otherwise) during which everything keeps working. After that, creating workspaces, inviting members and changing roles are turned off until a valid key is applied. Sign-in, calls, campaigns and the access people already have are never affected.
+
+An expired licence still downloads the Enterprise releases published before it expired, so you can reinstall the version you run. Newer releases need a current licence.
+
+## Servers without internet access
+
+Ask Dograh for the release bundle of your Dograh version and architecture. It holds:
+
+- `dograh-enterprise-<version>.sha256`
+- `dograh-ee-<version>.tar.gz`
+- `dograh-ui-ee-<version>-linux-<amd64|arm64>.tar.gz`
+- `docker-compose.enterprise.yaml`
+
+Copy the files and `upgrade_enterprise.sh` to the server, then point the script at the directory:
+
+```bash
+./upgrade_enterprise.sh --license-key 'key/eyJpc3Mi...' --bundle /path/to/bundle
+```
+
+The licence is verified on the server itself, so this needs no connection to Dograh.
+
+## Switch back to Community
+
+```bash
+./upgrade_enterprise.sh --community
+```
+
+This restores the public UI image and removes the overlay from `.env`. Workspaces, members and roles created under Enterprise are kept and still honoured. Only changing them needs Enterprise.
+
+## Troubleshooting
+
+| Message | What to do |
+|---------|------------|
+| `the licence key was not accepted` | The key was cut off or altered. Copy it again in full, starting with `key/`. |
+| `this licence cannot download Dograh Enterprise` | The licence is suspended. Contact Dograh. |
+| `this licence has expired` | An expired licence downloads only the Enterprise releases published before it expired. Renew the licence, or stay on the Dograh version you already run. |
+| `there is no Dograh Enterprise release for Dograh <version>` | Your Dograh version has no Enterprise release. [Update Dograh](/deployment/update), then run the upgrade again. |
+| `the check above failed, so nothing was changed` | The output above the message has the reason. The install keeps running as it was. |
+| Enterprise features are off after an update | The API and the Enterprise package are on different versions. Run `./upgrade_enterprise.sh --status`, then the upgrade again. |

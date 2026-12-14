@@ -61,6 +61,10 @@ After the script finishes, apply the update through the validated startup wrappe
 ```
 
 <Note>
+On a [Dograh Enterprise](/deployment/enterprise) install, `update_remote.sh` also downloads the Enterprise release for the target version with your licence key, before it replaces the deployment files. Enterprise releases exist per Dograh release, so choose a release version rather than `main`.
+</Note>
+
+<Note>
 The script overwrites `docker-compose.yaml` and the remote helper bundle (`remote_up.sh`, `scripts/run_dograh_init.sh`, `scripts/lib/setup_common.sh`, and `deploy/templates/*`) from the shared upstream deployment bundle. If you've made local edits to any of these, check the `.bak.<timestamp>` files after the update and re-apply your edits.
 </Note>
 
@@ -79,6 +83,8 @@ docker compose down
 Invoke-WebRequest -OutFile docker-compose.yaml https://raw.githubusercontent.com/dograh-hq/dograh/main/docker-compose.yaml; Invoke-WebRequest -OutFile start_docker.ps1 https://raw.githubusercontent.com/dograh-hq/dograh/main/scripts/start_docker.ps1; docker compose down; .\start_docker.ps1
 ```
 </CodeGroup>
+
+On a [Dograh Enterprise](/deployment/enterprise) install, the version is set by the Enterprise release instead: run `./upgrade_enterprise.sh --version <x.y.z>` after refreshing the files above.
 
 To pin a specific version instead of `latest`, edit `docker-compose.yaml` and change both `image:` lines for `api` and `ui` to the same tag (e.g. `:1.28.0` — Docker image tags use bare semver, no `v` prefix), then run the commands above.
 

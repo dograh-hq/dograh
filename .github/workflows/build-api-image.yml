@@ -1,23 +1,18 @@
-name: Build API Image
+name: Build Cloud API Image
 
-# The deploy path for the EKS cluster: one image, one platform, pushed under a
-# tag derived from the commit. docker-image.yml is the release path — it builds
-# api and ui for amd64 and arm64 and assembles manifest lists in a merge job.
-#
-# The cluster's nodes are x86_64 and app.dograh.com is served by Vercel, so of
-# the four images a release builds, the cluster pulls one.
-
+# Private amd64 deployment image. docker-image.yml builds public releases.
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag or SHA to build. Defaults to main."
+        description: "Commit or tag on main to build. Defaults to main."
         required: false
         default: main
         type: string
 
 permissions:
   contents: read
+  id-token: write
 
 # Queue rather than cancel: a cancelled deploy build leaves a tag that was
 # announced but never pushed.
@@ -29,6 +24,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      # The Enterprise build and its check image need the room.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
         with:
@@ -44,35 +40,51 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
-          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Compute tag
-        id: tag
-        run: echo "tag=prod-$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify the production source
+        run: git merge-base --is-ancestor HEAD origin/main
+
+      - name: Fetch public Pipecat dependency
+        run: git submodule update --init --recursive -- pipecat
+
+      - uses: ./.github/actions/checkout-ee
+        with:
+          token: ${{ secrets.DOGRAH_EE_READ_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Log in to DockerHub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: api/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/dograh-api:${{ steps.tag.outputs.tag }}
-          # Same scope as docker-image.yml's amd64 api build, so the two share
-          # layers in both directions.
-          cache-from: type=gha,scope=dograh-api-amd64
-          cache-to: type=gha,mode=max,scope=dograh-api-amd64
-
-      - name: Summary
+      - name: Build and check the private API
         run: |
-          echo "\`${{ secrets.DOCKERHUB_USERNAME }}/dograh-api:${{ steps.tag.outputs.tag }}\`" \
-            >> "$GITHUB_STEP_SUMMARY"
+          tag="prod-$(git rev-parse --short=8 HEAD)"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          ee/build-images.sh local "$tag" --cloud --api-only --platform linux/amd64
+          docker run --rm --network none -e DEPLOYMENT_MODE=saas \
+            -e REDIS_URL=redis://localhost:6379/0 -e DATABASE_URL=postgresql+asyncpg://localhost/dograh \
+            -e EXPECTED_EE="$(git rev-parse HEAD:ee)" \
+            "local/dograh-api-ee:$tag" python -c '
+          import asyncio, os
+          from api.ee import _build
+          from api.services.enterprise import enterprise
+          from api.services.entitlements import Feature, enabled_features
+          assert _build.EE_COMMIT == os.environ["EXPECTED_EE"]
+          assert enterprise().cloud_build and enterprise().routers
+          assert enterprise().license_provider is None
+          assert asyncio.run(enabled_features()) == frozenset(Feature)
+          '
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DOGRAH_CLOUD_BUILD_ROLE_ARN }}
+          aws-region: us-east-2
+
+      - name: Publish to private ECR
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-2.amazonaws.com"
+          image="$registry/dograh-api-ee:$TAG"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag "local/dograh-api-ee:$TAG" "$image"
+          docker push "$image"
+          echo "Published dograh-api-ee:$TAG" >> "$GITHUB_STEP_SUMMARY"

@@ -886,23 +886,130 @@ def ensure_submodule() -> None:
     status = out(["git", "submodule", "status", "pipecat"])
     if status.startswith("-") or not (ROOT / "pipecat" / "pyproject.toml").exists():
         step("Fetching the pipecat submodule")
-        run(["git", "submodule", "update", "--init", "--recursive"])
+        run(["git", "submodule", "update", "--init", "--recursive", "--", "pipecat"])
     elif status.startswith("+"):
         warn(
             "pipecat is checked out at a different commit than this branch records (left as is)"
         )
 
 
+def ensure_enterprise(edition: str) -> None:
+    """Stage the private `ee/` submodule into the ignored paths core expects.
+
+    "auto" uses Enterprise when the dograh-ee repo is readable with the
+    developer's git credentials and otherwise does nothing (Community).
+    Enterprise adds no dependencies of its own: it uses the API venv and ui/
+    node_modules that setup installs.
+    """
+    api_link = ROOT / "api" / "ee"
+    ui_stub = ROOT / "ui" / "src" / "ee.ts"
+    staged = [
+        (ROOT / "ee" / "ui" / "ee", ROOT / "ui" / "src" / "enterprise"),
+        (ROOT / "ee" / "tests", ROOT / "api" / "tests" / "_enterprise"),
+    ]
+    if edition == "community":
+        for p in (api_link, ui_stub):
+            if p.is_symlink() or p.exists():
+                p.unlink()
+        for _, dst in staged:
+            shutil.rmtree(dst, ignore_errors=True)
+        return
+    marker = ROOT / "ee" / "api" / "ee" / "__init__.py"
+    if not marker.exists():
+        url = out(["git", "config", "-f", ".gitmodules", "submodule.ee.url"])
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            reachable = (
+                bool(url)
+                and subprocess.run(
+                    ["git", "ls-remote", "--exit-code", url, "HEAD"],
+                    cwd=str(ROOT),
+                    env=env,
+                    capture_output=True,
+                    timeout=20,
+                ).returncode
+                == 0
+            )
+        except subprocess.TimeoutExpired:
+            reachable = False
+        if not reachable:
+            if edition == "enterprise":
+                die(
+                    "the private ee/ repository is not readable with your git credentials"
+                )
+            # Community. An earlier Enterprise setup must not keep running
+            # from what it staged.
+            ensure_enterprise("community")
+            return
+        step("Fetching the private ee submodule")
+        # .gitmodules marks ee `update = none` so public clones skip it;
+        # --checkout is how to ask for it by name.
+        run(["git", "submodule", "update", "--init", "--checkout", "--", "ee"])
+    if out(["git", "submodule", "status", "--", "ee"]).startswith("+"):
+        warn(
+            "ee/ is not at the commit this checkout pins; staging what is checked out. "
+            "`git submodule update --checkout -- ee` moves it to the pin."
+        )
+    step("Staging the Enterprise edition (--edition community to skip)")
+    if api_link.is_symlink() or api_link.exists():
+        api_link.unlink()
+    api_link.symlink_to(Path("..") / "ee" / "api" / "ee")
+    for src, dst in staged:
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+    ui_stub.write_text('export * from "./enterprise/index";\n')
+
+
+_VENV_PROBE = (
+    "import platform, ssl, sys;"
+    "print(platform.python_version(),"
+    " ssl.create_default_context().cert_store_stats()['x509_ca'],"
+    " sys.base_prefix)"
+)
+
+
+def venv_python() -> tuple[str, int, str]:
+    """The venv's Python version, how many CA certificates its default TLS
+    context trusts, and its base interpreter's prefix ("", 0, "" when there is
+    no usable venv)."""
+    if not VENV_PY.exists():
+        return "", 0, ""
+    parts = out([VENV_PY, "-c", _VENV_PROBE]).split(maxsplit=2)
+    if len(parts) != 3 or not parts[1].isdigit():
+        return "", 0, ""
+    return parts[0], int(parts[1]), parts[2]
+
+
 def ensure_python() -> None:
     want = (ROOT / ".python-version").read_text().strip()
-    have = (
-        out([VENV_PY, "-c", "import platform;print(platform.python_version())"])
-        if VENV_PY.exists()
-        else ""
-    )
+    have, cas, base = venv_python()
+    uv_pythons = out(["uv", "python", "dir"])
+    managed = bool(uv_pythons) and Path(base).is_relative_to(uv_pythons)
+    rebuild = ""
     if have.rsplit(".", 1)[0] != want.rsplit(".", 1)[0]:
-        step(f"Creating venv/ with Python {want} (uv downloads it if needed)")
-        run(["uv", "venv", "--allow-existing", "--python", want, VENV], quiet=True)
+        rebuild = f"Creating venv/ with Python {want} (uv downloads it if needed)"
+    elif cas == 0 and not managed:
+        # e.g. the python.org macOS installer's build before its "Install
+        # Certificates" step: every outbound HTTPS call from the API fails.
+        rebuild = "Rebuilding venv/ on uv's Python: it trusts no CA certificates"
+    if rebuild:
+        step(rebuild)
+        # Start clean: packages built for another interpreter are not reused.
+        shutil.rmtree(VENV, ignore_errors=True)
+        # uv's own builds use the OS certificate store; a system interpreter
+        # matching .python-version exactly may not.
+        run(
+            [
+                *("uv", "venv", "--python-preference", "only-managed"),
+                *("--python", want, VENV),
+            ],
+            quiet=True,
+        )
+        if venv_python()[1] == 0:
+            warn(
+                "venv/ Python still finds no CA certificates; outbound HTTPS from "
+                "the API will fail until the OS CA bundle is installed"
+            )
     stamp = VENV / ".dograh-deps"
     h = file_hash(
         ROOT / "api/requirements.txt",
@@ -1197,6 +1304,7 @@ def _setup(args) -> dict:
     th = threading.Thread(target=_infra, daemon=True)
     th.start()
     ensure_submodule()
+    ensure_enterprise(getattr(args, "edition", "auto"))
     ensure_python()
     ensure_node()
     th.join()
@@ -1891,6 +1999,7 @@ def _up_detached(args) -> int:
     for flag in ("tunnel", "public", "verbose", "adopt"):
         if getattr(args, flag):
             cmd.append("--" + flag)
+    cmd += ["--edition", getattr(args, "edition", "auto")]
     log = open(LOG_DIR / "supervisor.log", "wb")
     kw = (
         {"creationflags": 0x00000008 | 0x00000200}
@@ -2154,6 +2263,12 @@ def cmd_doctor(args) -> int:
         "`uv run scripts/dev.py setup`",
     )
     check("venv/", VENV_PY.exists(), "`uv run scripts/dev.py setup`")
+    if VENV_PY.exists():
+        check(
+            "venv/ Python trusts CA certificates",
+            venv_python()[1] > 0,
+            "`uv run scripts/dev.py setup` rebuilds it on a uv-managed Python",
+        )
     check(
         "env files",
         API_ENV.exists() and UI_ENV.exists(),
@@ -2234,9 +2349,17 @@ def main(argv: list[str] | None = None) -> int:
         help="use an existing database that holds data from before scripts/dev.py, "
         "or migrate a DATABASE_URL that points outside the local stack",
     )
+    EDITION = dict(
+        choices=["auto", "enterprise", "community"],
+        default="auto",
+        help="auto (default): Enterprise if the private ee/ repo is readable, "
+        "else Community; community removes any staged Enterprise files",
+    )
+    se.add_argument("--edition", **EDITION)
     up = sub.add_parser(
         "up", help="setup + run every process (foreground, Ctrl-C stops)"
     )
+    up.add_argument("--edition", **EDITION)
     up.add_argument(
         "-d",
         "--detach",

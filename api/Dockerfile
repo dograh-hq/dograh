@@ -2,6 +2,10 @@
 # Multi-stage Dockerfile
 # Stage 1: Builder - Install Python dependencies into a venv via uv
 # (mirrors .devcontainer/Dockerfile's venv-builder stage).
+FROM scratch AS dograh_edition
+COPY config/community/api /api
+COPY ui/src/ee /ui/ee
+
 FROM python:3.13-slim AS builder
 
 WORKDIR /app
@@ -136,6 +140,7 @@ ENV PYTHONUNBUFFERED=1
 # Copy application code (chown at copy-time avoids a duplicate /app layer
 # from a later `RUN chown -R`, which would double the on-disk size of /app).
 COPY --chown=dograh:dograh ./api ./api
+COPY --from=dograh_edition --chown=dograh:dograh /api/ ./api/
 
 # Entrypoint scripts.
 #   start_services_docker.sh — single-container (docker-compose) entrypoint

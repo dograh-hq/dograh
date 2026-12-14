@@ -49,7 +49,23 @@ def _role_after_stack_join(user_id, organization_id, default_role):
         .correlate_except(inv)
         .scalar_subquery()
     )
-    return func.coalesce(reserved, default_role)
+    # Stack reports team membership, but not which invitation was used. The
+    # recipient may have accepted with a secondary email, or joined before
+    # the invitation expired or was revoked. Without a verified match, a
+    # pending or unresolved delivery must never become an implicit admin grant.
+    # Expired and revoked invitations count on purpose, and for as long as
+    # they stay unaccepted: the join may predate the expiry or revocation.
+    # Such a workspace gives roles by invitation or on the members page.
+    unresolved = (
+        select(inv.id)
+        .where(
+            inv.organization_id == organization_id,
+            inv.accepted_at.is_(None),
+            inv.accepted_by_user_id.is_(None),
+        )
+        .exists()
+    )
+    return func.coalesce(reserved, case((unresolved, "viewer"), else_=default_role))
 
 
 async def _apply_stack_invites(
@@ -287,10 +303,10 @@ class MembershipClient(BaseDBClient):
         """Make sure the user is a member and return their role.
 
         Used when the auth provider, not Dograh, decides who is on the team.
-        The first member of an organization becomes its owner; anyone after
-        that gets ``default_role``. Deciding this inside the INSERT (instead
-        of from "did this request create the organization") keeps a burst of
-        first requests from leaving a new organization without an owner.
+        The first member of an organization becomes its owner. Later members
+        get their invitation role, or the workspace default when there are no
+        unresolved invitations. Decide this inside the INSERT so a burst of
+        first requests cannot leave a new organization without an owner.
         """
         async with self.async_session() as session:
             # Serialise joins to one organization: two first requests would
@@ -310,10 +326,11 @@ class MembershipClient(BaseDBClient):
                 .exists()
             )
             role_for_new_member = case(
-                (has_members, literal(default_role)), else_=literal(OWNER_ROLE)
-            )
-            role_for_new_member = _role_after_stack_join(
-                user_id, organization_id, role_for_new_member
+                (
+                    has_members,
+                    _role_after_stack_join(user_id, organization_id, default_role),
+                ),
+                else_=literal(OWNER_ROLE),
             )
             await session.execute(
                 insert(_members)
@@ -587,7 +604,28 @@ class MembershipClient(BaseDBClient):
     ) -> OrganizationInvitationModel:
         """Create an invitation, replacing any open one for the same email."""
         normalized = email.strip().lower()
+        invitation = OrganizationInvitationModel(
+            organization_id=organization_id,
+            email=normalized,
+            role=role,
+            token_hash=token_hash,
+            invited_by_user_id=invited_by_user_id,
+            expires_at=expires_at,
+        )
         async with self.async_session() as session:
+            if send_invitation:
+                # Stack can deliver the email even if its response is lost or
+                # this process dies. Commit a closed invitation first so a
+                # concurrent login can never fall back to a privileged role.
+                # It cannot be listed or redeemed, and does not displace the
+                # previous open invitation until the send succeeds.
+                invitation.revoked_at = datetime.now(UTC)
+                session.add(invitation)
+                await session.flush()
+                session.expunge(invitation)
+                await session.commit()
+                invitation.revoked_at = None
+
             replaced = await session.execute(
                 update(OrganizationInvitationModel)
                 .where(
@@ -607,18 +645,12 @@ class MembershipClient(BaseDBClient):
                 )
             )
             previous_stack_id = replaced.scalar_one_or_none()
-            invitation = OrganizationInvitationModel(
-                organization_id=organization_id,
-                email=normalized,
-                role=role,
-                token_hash=token_hash,
-                invited_by_user_id=invited_by_user_id,
-                expires_at=expires_at,
-            )
             session.add(invitation)
             if send_invitation:
                 # Claim the unique pending slot before sending. A refused send
-                # rolls back both the new row and the previous invite's revocation.
+                # rolls back the previous invite's revocation and leaves the
+                # new row as it was committed above: closed, so it is never
+                # listed or redeemed.
                 await session.flush()
                 invitation.stack_invitation_id = await send_invitation(
                     previous_stack_id

@@ -78,7 +78,7 @@ if [[ -f docker-compose.override.yaml ]]; then
     echo ""
     echo -e "  ${BLUE}git fetch${NC}"
     echo -e "  ${BLUE}git checkout <tag>      # or: git pull${NC}"
-    echo -e "  ${BLUE}git submodule update --init --recursive${NC}"
+    echo -e "  ${BLUE}git submodule update --init --recursive -- pipecat${NC}"
     echo -e "  ${BLUE}./remote_up.sh --build${NC}"
     echo ""
     echo -e "${YELLOW}See https://docs.dograh.com/deployment/update#updating-a-source-build${NC}"
@@ -190,11 +190,21 @@ if [[ -n "$IMAGE_TAG" ]]; then
     fi
 fi
 
+# A Dograh Enterprise release is built for exactly one Dograh version, so an
+# Enterprise install has to move both together.
+ENTERPRISE_VERSION="${DOGRAH_EE_VERSION:-}"
+if [[ -n "$ENTERPRISE_VERSION" && -z "$IMAGE_TAG" ]]; then
+    dograh_fail "This install runs Dograh Enterprise, which is published per Dograh release. Choose a release version (for example TARGET_VERSION=1.54.0) instead of '$TARGET_VERSION'."
+fi
+
 echo ""
 echo -e "${GREEN}Update plan:${NC}"
 echo -e "  Server IP:        ${BLUE}$(dograh_infer_server_ip "$(pwd)" || echo "unknown")${NC}"
 echo -e "  Target version:   ${BLUE}$TARGET_VERSION${NC}"
 echo -e "  FastAPI workers:  ${BLUE}$FASTAPI_WORKERS${NC}  (ports 8000..$((8000 + FASTAPI_WORKERS - 1)))"
+if [[ -n "$ENTERPRISE_VERSION" ]]; then
+    echo -e "  Edition:          ${BLUE}Enterprise $ENTERPRISE_VERSION → $IMAGE_TAG${NC}"
+fi
 echo ""
 echo -e "${YELLOW}Files that will be replaced (backups saved with suffix .bak.$TIMESTAMP):${NC}"
 echo "  - docker-compose.yaml   (pulled from GitHub at $TARGET_VERSION)"
@@ -203,6 +213,10 @@ echo "  - scripts/run_dograh_init.sh"
 echo "  - scripts/lib/setup_common.sh"
 echo "  - deploy/templates/*.template"
 echo "  - .env                  (canonical remote keys synchronized)"
+if [[ -n "$ENTERPRISE_VERSION" ]]; then
+    echo "  - upgrade_enterprise.sh, docker-compose.enterprise.yaml"
+    echo "  - enterprise/$IMAGE_TAG   (downloaded with your licence key)"
+fi
 echo "  - legacy nginx.conf / turnserver.conf backups will be kept if those files still exist"
 echo ""
 
@@ -222,6 +236,8 @@ for f in \
     turnserver.conf \
     .env \
     remote_up.sh \
+    upgrade_enterprise.sh \
+    docker-compose.enterprise.yaml \
     scripts/run_dograh_init.sh \
     scripts/lib/setup_common.sh \
     deploy/templates/nginx.remote.conf.template \
@@ -234,9 +250,23 @@ do
     fi
 done
 
+if [[ -n "$ENTERPRISE_VERSION" ]]; then
+    # Before anything else changes: if the licence cannot download this release
+    # (not published yet, or the licence lapsed before it was), stop here with
+    # the install exactly as it was. .env moves to the new release only once
+    # the download has been verified.
+    echo -e "${BLUE}Enterprise: fetching Dograh Enterprise $IMAGE_TAG...${NC}"
+    dograh_download_bundle_file_for_ref upgrade_enterprise.sh "scripts/upgrade_enterprise.sh" "$TARGET_VERSION"
+    chmod +x upgrade_enterprise.sh
+    ./upgrade_enterprise.sh --version "$IMAGE_TAG" --no-restart --yes
+fi
+
 echo -e "${BLUE}[2/3] Downloading deployment bundle at $TARGET_VERSION...${NC}"
 curl -fsSL -o docker-compose.yaml "$RAW_BASE/docker-compose.yaml"
 dograh_download_remote_support_bundle "$(pwd)" "$TARGET_VERSION"
+if [[ -n "$ENTERPRISE_VERSION" ]]; then
+    dograh_download_bundle_file_for_ref docker-compose.enterprise.yaml "docker-compose.enterprise.yaml" "$TARGET_VERSION"
+fi
 rm -f nginx.conf turnserver.conf
 
 if [[ -n "$IMAGE_TAG" ]]; then
@@ -288,7 +318,7 @@ echo -e "  ${BLUE}./remote_up.sh${NC}"
 echo ""
 echo -e "${YELLOW}To roll back, restore the backups and re-run the wrapper:${NC}"
 echo ""
-echo -e "  ${BLUE}for f in docker-compose.yaml nginx.conf turnserver.conf .env remote_up.sh scripts/run_dograh_init.sh scripts/lib/setup_common.sh deploy/templates/nginx.remote.conf.template deploy/templates/turnserver.remote.conf.template; do${NC}"
+echo -e "  ${BLUE}for f in docker-compose.yaml docker-compose.enterprise.yaml upgrade_enterprise.sh nginx.conf turnserver.conf .env remote_up.sh scripts/run_dograh_init.sh scripts/lib/setup_common.sh deploy/templates/nginx.remote.conf.template deploy/templates/turnserver.remote.conf.template; do${NC}"
 echo -e "  ${BLUE}  [[ -f \"\$f.bak.$TIMESTAMP\" ]] && cp \"\$f.bak.$TIMESTAMP\" \"\$f\"${NC}"
 echo -e "  ${BLUE}done${NC}"
 echo -e "  ${BLUE}./remote_up.sh${NC}"

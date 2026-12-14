@@ -538,14 +538,18 @@ async def test_builder_reports_mps_credit_denial_as_billing_error(
             [HumanMessage(content="Hello")]
         )
     completion.assert_called_once()
-    account = (
-        "This workspace" if deployment == "saas" else "Your connected Dograh account"
+    account, action = (
+        ("This workspace", "Add credits on the Billing page to continue.")
+        if deployment == "saas"
+        else (
+            "The Dograh account of the key your models use",
+            "Add credits to that account to continue.",
+        )
     )
     assert error.value.event() == {
         "type": "error",
         "message": (
-            f"{account} needs more credits to use the workflow builder. "
-            "Add credits on the Billing page to continue."
+            f"{account} needs more credits to use the workflow builder. {action}"
         ),
         "status_code": 402,
         "upstream_status_code": 403,

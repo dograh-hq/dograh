@@ -44,14 +44,18 @@ class BuilderModelError(HTTPException):
             status_code = 504
         elif failure.code == "dograh-insufficient-credits":
             status_code = 402
+            # A self-hosted builder runs on the Dograh key in the model
+            # configuration, which need not belong to the connected account
+            # the Billing page tops up. Name the key's account, not that one.
             account = (
-                "Your connected Dograh account"
+                "The Dograh account of the key your models use"
                 if DEPLOYMENT_MODE == "oss"
                 else "This workspace"
             )
-            message = (
-                f"{account} needs more credits to use the workflow builder. "
-                "Add credits on the Billing page to continue."
+            message = f"{account} needs more credits to use the workflow builder. " + (
+                "Add credits to that account to continue."
+                if DEPLOYMENT_MODE == "oss"
+                else "Add credits on the Billing page to continue."
             )
         elif upstream_status_code in {401, 403}:
             status_code = upstream_status_code

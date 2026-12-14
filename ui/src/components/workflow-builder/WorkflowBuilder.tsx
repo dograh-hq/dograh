@@ -59,7 +59,7 @@ function expired(conversation?: BuilderConversation | null): boolean {
 
 export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyChange, surface = 'builder' }: WorkflowBuilderProps) {
     const router = useRouter();
-    const { can } = useAccess();
+    const { access, can } = useAccess();
     const { user, loading: authLoading, getAccessToken } = useAuth();
     const organization = user && ('selectedTeam' in user ? user.selectedTeam?.id : 'organizationId' in user ? user.organizationId : '');
     const assistant = surface === 'assistant';
@@ -85,7 +85,9 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     const [status, setStatus] = useState('');
     const [error, setError] = useState<BuilderError | null>(null);
     const needsCredits = error?.code === 'dograh-insufficient-credits';
-    const canViewBilling = can(Perm.BILLING_READ);
+    // `can` answers yes until permissions load. A link to a page the member
+    // cannot open is worse than the hint, so this one waits for them.
+    const canViewBilling = access !== null && can(Perm.BILLING_READ);
     const [optimisticMessage, setOptimisticMessage] = useState('');
     const bottom = useRef<HTMLDivElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
@@ -409,7 +411,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     </div>}
                     {error && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
                         {needsCredits && !canViewBilling
-                            ? 'Ask a workspace admin to add credits so you can continue using the workflow builder.'
+                            ? `${error.message} Ask a workspace admin to add credits.`
                             : error.message}
                         {!sessionId && !restoring && <Button variant="outline" size="sm" onClick={() => setRestoreAttempt(value => value + 1)}>Retry restoring conversation</Button>}
                         {error.message.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>Start a new conversation</Button>}

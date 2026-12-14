@@ -645,7 +645,9 @@ class MembershipClient(BaseDBClient):
             session.add(invitation)
             if send_invitation:
                 # Claim the unique pending slot before sending. A refused send
-                # rolls back both the new row and the previous invite's revocation.
+                # rolls back the previous invite's revocation and leaves the
+                # new row as it was committed above: closed, so it is never
+                # listed or redeemed.
                 await session.flush()
                 invitation.stack_invitation_id = await send_invitation(
                     previous_stack_id

@@ -108,7 +108,7 @@ function WorkspaceCreditsNote({ workspaceName, empty }: { workspaceName: string 
                 <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                 <div className="text-sm text-amber-900 dark:text-amber-200">
                     <p className="font-medium">{workspaceName ? `${workspaceName} has no credits` : "This workspace has no credits"}</p>
-                    <p className="mt-1">Credits aren&apos;t shared between workspaces, so credits in your other workspaces can&apos;t be used here. Add credits to this workspace to run calls in it.</p>
+                    <p className="mt-1">Credits aren&apos;t shared between workspaces, so credits in your other workspaces can&apos;t be used here. Add credits to this workspace to run calls or agent builder in it.</p>
                 </div>
             </div>
         );
@@ -167,6 +167,8 @@ export default function BillingPage() {
     const totalQuota = credits?.total_quota ?? 0;
     const remainingCredits = credits?.remaining_credits ?? 0;
     const usedCredits = credits?.total_credits_used ?? 0;
+    const connectedAccount = credits?.connected_account ?? false;
+    const connectedAccountName = credits?.connected_account_name ?? null;
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;
 
     const ledgerEntries = useMemo(() => credits?.ledger_entries ?? [], [credits?.ledger_entries]);
@@ -344,7 +346,12 @@ export default function BillingPage() {
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="text-sm text-amber-900 dark:text-amber-200">
-                        <p className="font-medium">Credits for Dograh-managed models</p>
+                        <p className="font-medium">{connectedAccount
+                            ? `Balance of your connected Dograh account${connectedAccountName ? ` (${connectedAccountName})` : ""}`
+                            : "Credits for Dograh-managed models"}</p>
+                        {connectedAccount && (
+                            <p className="mt-1">Calls are charged to the Dograh key in their model configuration. Usage on a key from a different account does not appear in this balance.</p>
+                        )}
                         <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance. Connect models in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> if you have not already.</p>
                     </div>
                 </div>
@@ -379,7 +386,8 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {isOssMode ? "Usage for your configured Dograh Service Key" : "Total ledger debits"}
+                            {!isOssMode ? "Total ledger debits" : connectedAccount
+                                ? "Usage on your connected Dograh account" : "Usage for your configured Dograh Service Key"}
                         </p>
                     </CardContent>
                 </Card>

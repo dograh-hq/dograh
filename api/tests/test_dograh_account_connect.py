@@ -464,6 +464,9 @@ async def test_oss_checkout_uses_installed_key_and_no_caller_selected_team(
     mps_http, monkeypatch
 ):
     monkeypatch.setattr(
+        mps_http.client, "find_billing_service_key", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
         mps_http.client, "_runtime_service_key", AsyncMock(return_value=KEY)
     )
     mps_http.responses.append(

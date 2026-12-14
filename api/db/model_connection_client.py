@@ -25,6 +25,7 @@ from api.enums import OrganizationConfigurationKey
 from api.schemas.model_connections import merge_provider_credentials
 
 DEFAULT_KEY = OrganizationConfigurationKey.MODEL_CONFIGURATION_DEFAULT_UUID.value
+CONNECTED_ACCOUNT_KEY = OrganizationConfigurationKey.DOGRAH_CONNECTED_ACCOUNT.value
 
 
 class ModelCatalogNotFound(ValueError):
@@ -422,6 +423,30 @@ class ModelConnectionClient(BaseDBClient):
                     value=result,
                 )
             )
+            # The account the workspace connected, kept apart from the provider
+            # connections so that billing still names it after those are edited.
+            account = {
+                "service_key": service_key,
+                "team_name": team_name,
+                "key_prefix": key_prefix,
+            }
+            connected = await session.scalar(
+                select(OrganizationConfigurationModel).where(
+                    OrganizationConfigurationModel.organization_id == organization_id,
+                    OrganizationConfigurationModel.key == CONNECTED_ACCOUNT_KEY,
+                )
+            )
+            if connected is None:
+                session.add(
+                    OrganizationConfigurationModel(
+                        organization_id=organization_id,
+                        key=CONNECTED_ACCOUNT_KEY,
+                        value=account,
+                    )
+                )
+            else:
+                connected.value = account
+                connected.updated_at = datetime.now(UTC)
             await session.commit()
             return result
 

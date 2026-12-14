@@ -130,6 +130,10 @@ class MPSBillingCreditsResponse(BaseModel):
     page: int = 1
     limit: int = 50
     total_pages: int = 0
+    # Self-hosted: whether the balance is that of a connected Dograh account
+    # (and its team name), as opposed to a key pasted into a provider.
+    connected_account: bool = False
+    connected_account_name: Optional[str] = None
 
 
 def _optional_int(value: Any) -> Optional[int]:
@@ -214,11 +218,23 @@ async def get_current_period_usage(user: UserModel = Depends(require(Perm.CALLS_
 
 
 async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsResponse:
-    """Read the balance of the Dograh credential this organization actually uses."""
+    """Read the balance of the Dograh account this workspace connected.
+
+    Calls are charged to whichever key their model configuration holds; this
+    is the connected account's balance, whatever keys were added since. A
+    workspace that never connected shows the key its Dograh features run on.
+    """
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
-    service_key = await mps_service_key_client.find_runtime_service_key(
+    account = await mps_service_key_client.find_connected_account(
         user.selected_organization_id
+    )
+    service_key = (
+        account["service_key"]
+        if account
+        else await mps_service_key_client.find_runtime_service_key(
+            user.selected_organization_id
+        )
     )
     if not service_key:
         # Fresh OSS installs have no models until they connect an account/BYOK.
@@ -231,6 +247,8 @@ async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsRespons
         total_credits_used=total_used,
         remaining_credits=total_remaining,
         total_quota=total_used + total_remaining,
+        connected_account_name=(account or {}).get("team_name"),
+        connected_account=account is not None,
     )
 
 

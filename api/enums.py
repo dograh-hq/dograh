@@ -183,6 +183,7 @@ class OrganizationConfigurationKey(Enum):
         "ORGANIZATION_BOOTSTRAP"  # Single-winner lease for post-signup provisioning
     )
     MPS_SIGNUP_GRANT = "MPS_SIGNUP_GRANT"  # Team grant / per-actor claim results
+    DOGRAH_CONNECTED_ACCOUNT = "DOGRAH_CONNECTED_ACCOUNT"  # Self-hosted: the Dograh account this workspace connected, and its key
 
 
 class UserConfigurationKey(Enum):

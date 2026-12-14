@@ -318,4 +318,16 @@ describe("workspace credits", () => {
         expect(screen.queryByText("Credits are per workspace")).toBeNull();
         expect(screen.getByText("1 credit = 1 cent")).toBeDefined();
     });
+
+    it("names the connected Dograh account whose balance a self-hosted workspace sees", async () => {
+        mocks.config.deploymentMode = "oss";
+        mocks.getCredits.mockResolvedValue({ data: {
+            remaining_credits: 90, total_credits_used: 10, total_quota: 100,
+            connected_account: true, connected_account_name: "Acme",
+        } });
+        render(<BillingPage />);
+        expect(await screen.findByText("Balance of your connected Dograh account (Acme)")).toBeDefined();
+        expect(screen.getByText(/charged to the Dograh key in their model configuration/)).toBeDefined();
+        expect(screen.getByText("Usage on your connected Dograh account")).toBeDefined();
+    });
 });

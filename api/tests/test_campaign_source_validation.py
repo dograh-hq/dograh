@@ -130,6 +130,42 @@ async def test_utf8_bom_is_ignored_in_campaign_csv(csv_content, monkeypatch):
     }
 
 
+@pytest.mark.asyncio
+async def test_sync_dials_the_phone_number_that_was_validated(monkeypatch):
+    """Validation strips padding around a number, so sync must store it stripped.
+
+    A hand-written "name, phone_number" CSV puts a space before every number.
+    Validation accepts it; the queued run must not dial " +14155550100".
+    """
+    csv_content = "customer_name, phone_number\r\nJane, +14155550100\r\nBlank,   \r\n"
+    file_key = "campaigns/contacts.csv"
+    monkeypatch.setattr(
+        csv_source.storage_fs,
+        "aget_signed_url",
+        AsyncMock(return_value="https://storage.example.test/contacts.csv"),
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=csv_content.encode())
+    )
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        csv_source.httpx, "AsyncClient", lambda: real_async_client(transport=transport)
+    )
+    db = SimpleNamespace(
+        get_campaign_by_id=AsyncMock(return_value=SimpleNamespace(source_id=file_key)),
+        bulk_create_queued_runs=AsyncMock(),
+        update_campaign=AsyncMock(),
+    )
+    monkeypatch.setattr(csv_source, "db_client", db)
+    service = csv_source.CSVSyncService()
+
+    result = await service.validate_source(file_key)
+    assert result.is_valid, result.error
+    assert await service.sync_source_data(42) == 1
+    queued_runs = db.bulk_create_queued_runs.await_args.args[0]
+    assert queued_runs[0]["context_variables"]["phone_number"] == "+14155550100"
+
+
 # --------------------------------------------------------------------------
 # Where the policy comes from
 # --------------------------------------------------------------------------

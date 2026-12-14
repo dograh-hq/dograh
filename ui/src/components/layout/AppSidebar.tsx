@@ -21,15 +21,17 @@ import {
   ShieldCheck,
   TrendingUp,
   UserRound,
+  Users,
   Workflow,
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import React from "react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { SidebarTeamSwitcher } from "@/components/layout/SidebarTeamSwitcher";
+import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import ThemeToggle from "@/components/ThemeSwitcher";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,12 +57,14 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { useLeadForms } from "@/context/LeadFormsContext";
 import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsContext";
 import { useLatestReleaseVersion } from "@/hooks/useLatestReleaseVersion";
-import type { LocalUser } from "@/lib/auth";
+import { Perm, type Permission } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
+import { accountProfile } from "@/lib/auth/profile";
 import { cn } from "@/lib/utils";
 
 type SidebarNavItem = {
@@ -68,6 +72,12 @@ type SidebarNavItem = {
   url: string;
   icon: LucideIcon;
   showsTelephonyWarning?: boolean;
+  /**
+   * Workspace permission the page needs. Members without it do not see the
+   * link. Configuration pages ask for the permission to change things: a
+   * member who may only look gets nothing useful from a page of edit forms.
+   */
+  permission?: Permission;
 };
 
 type SidebarNavSection = {
@@ -93,52 +103,62 @@ const NAV_SECTIONS: SidebarNavSection[] = [
       {
         title: "Voice Agents",
         url: "/workflow",
+        permission: Perm.WORKFLOWS_READ,
         icon: Workflow,
       },
       {
         title: "Providers",
         url: "/provider-connections",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: Plug,
       },
       {
         title: "Models",
         url: "/model-configurations",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: Brain,
       },
       {
         title: "Telephony",
         url: "/telephony-configurations",
+        permission: Perm.TELEPHONY_MANAGE,
         icon: Phone,
         showsTelephonyWarning: true,
       },
       {
         title: "Tools",
         url: "/tools",
+        permission: Perm.WORKFLOWS_READ,
         icon: Wrench,
       },
       {
         title: "Credentials",
         url: "/credentials",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: ShieldCheck,
       },
       {
         title: "Files",
         url: "/files",
+        permission: Perm.WORKFLOWS_READ,
         icon: Database,
       },
       {
         title: "Campaigns",
         url: "/campaigns",
+        permission: Perm.CAMPAIGNS_READ,
         icon: Megaphone,
       },
       {
         title: "Recordings",
         url: "/recordings",
+        permission: Perm.WORKFLOWS_READ,
         icon: AudioLines,
       },
       {
         title: "Developers",
         url: "/api-keys",
+        permission: Perm.API_KEYS_MANAGE,
         icon: Key,
       },
     ],
@@ -149,27 +169,35 @@ const NAV_SECTIONS: SidebarNavSection[] = [
       {
         title: "Agent Runs",
         url: "/usage",
+        permission: Perm.CALLS_READ,
         icon: TrendingUp,
       },
       {
         title: "Billing",
         url: "/billing",
+        permission: Perm.BILLING_READ,
         icon: CircleDollarSign,
       },
       {
         title: "Reports",
         url: "/reports",
+        permission: Perm.CALLS_READ,
         icon: FileText,
-      }
+      },
+      {
+        title: "Workspace",
+        url: "/workspace",
+        icon: Users,
+      },
     ],
   },
 ];
 
 export function AppSidebar() {
   const pathname = usePathname();
-  const router = useRouter();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { provider, logout, user } = useAuth();
+  const { access, can } = useAccess();
   const { config } = useAppConfig();
   const { openHireExpert } = useLeadForms();
   const {
@@ -191,6 +219,11 @@ export function AppSidebar() {
   );
 
   const isActive = (path: string) => pathname.startsWith(path);
+
+  const navSections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) => !item.permission || can(item.permission)),
+  })).filter((section) => section.items.length > 0);
 
   const handleMobileNavClick = () => {
     if (isMobile) {
@@ -277,11 +310,8 @@ export function AppSidebar() {
 
   // Footer identity trigger: avatar initials only (no name), in a subtle
   // bordered circle. Same treatment expanded and collapsed.
-  const displayIdentity =
-    user?.displayName ||
-    (user as { primaryEmail?: string } | undefined)?.primaryEmail ||
-    (user as LocalUser | undefined)?.email ||
-    "";
+  const { name, email } = accountProfile(user);
+  const displayIdentity = name || email || "";
   const userInitials =
     displayIdentity
       .split(/[\s@]/)
@@ -294,6 +324,7 @@ export function AppSidebar() {
     <Button
       variant="ghost"
       size="icon"
+      aria-label="Account menu"
       className="h-7 w-7 shrink-0 cursor-pointer rounded-full border border-border/80 bg-muted/40 hover:bg-muted/60"
     >
       <span className="text-xs font-medium">{userInitials}</span>
@@ -390,15 +421,16 @@ export function AppSidebar() {
           </SidebarTrigger>
         </div>
 
-        {provider === "stack" && (
-          <div className={cn("mt-3 notranslate", isCollapsed && "hidden")} translate="no">
-            <SidebarTeamSwitcher />
+        {(provider === "stack" || access?.manages_membership) && (
+          <div className="mt-3 notranslate" translate="no">
+            {/* Stack owns teams on hosted; Dograh owns workspaces with local auth. */}
+            {provider === "stack" ? <SidebarTeamSwitcher /> : <WorkspaceSwitcher />}
           </div>
         )}
       </SidebarHeader>
 
       <SidebarContent className={cn("notranslate", isCollapsed && "px-0")} translate="no">
-        {NAV_SECTIONS.map((section, index) => (
+        {navSections.map((section, index) => (
           <SidebarGroup
             key={section.label ?? "overview"}
             className={index === 0 ? "mt-2" : "mt-6"}
@@ -430,80 +462,43 @@ export function AppSidebar() {
         translate="no"
       >
         <div className="space-y-2">
-          {provider !== "stack" && (
-            <div
-              className={cn(
-                "flex items-center justify-between gap-1 rounded-full border border-border/60 bg-muted/30 p-1",
-                isCollapsed && "flex-col"
-              )}
-            >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  {userChipTrigger}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-56">
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="flex flex-col space-y-1">
-                      {(user as LocalUser | undefined)?.email && (
-                        <p className="text-xs text-muted-foreground">{(user as LocalUser).email}</p>
-                      )}
-                    </div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => router.push("/settings")} className="cursor-pointer">
+          <div
+            className={cn(
+              "flex items-center justify-between gap-1 rounded-full border border-border/60 bg-muted/30 p-1",
+              isCollapsed && "flex-col"
+            )}
+          >
+            {/* The mobile sidebar already owns the modal focus and pointer lock. */}
+            <DropdownMenu modal={!isMobile}>
+              <DropdownMenuTrigger asChild>
+                {userChipTrigger}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-56" inline={isMobile}>
+                <DropdownMenuLabel className="font-normal">
+                  <div className="flex flex-col space-y-1">
+                    {name && (
+                      <p className="text-sm font-medium">{name}</p>
+                    )}
+                    {email && (
+                      <p className="text-xs text-muted-foreground">{email}</p>
+                    )}
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild className="cursor-pointer">
+                  <Link href="/settings" onClick={handleMobileNavClick}>
                     <Settings className="mr-2 h-4 w-4" />
                     Platform Settings
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
-                    <LogOut className="mr-2 h-4 w-4" />
-                    Sign out
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {hireExpertButton}
-            </div>
-          )}
-
-          {provider === "stack" && (
-            <div
-              className={cn(
-                "flex items-center justify-between gap-1 rounded-full border border-border/60 bg-muted/30 p-1",
-                isCollapsed && "flex-col"
-              )}
-            >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  {userChipTrigger}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-56">
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="flex flex-col space-y-1">
-                      {user?.displayName && (
-                        <p className="text-sm font-medium">{user.displayName}</p>
-                      )}
-                      {(user as { primaryEmail?: string })?.primaryEmail && (
-                        <p className="text-xs text-muted-foreground">{(user as { primaryEmail?: string }).primaryEmail}</p>
-                      )}
-                    </div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => router.push("/handler/account-settings")} className="cursor-pointer">
-                    <Settings className="mr-2 h-4 w-4" />
-                    Account settings
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => router.push("/settings")} className="cursor-pointer">
-                    <Settings className="mr-2 h-4 w-4" />
-                    Platform Settings
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
-                    <LogOut className="mr-2 h-4 w-4" />
-                    Sign out
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {hireExpertButton}
-            </div>
-          )}
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
+                  <LogOut className="mr-2 h-4 w-4" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {hireExpertButton}
+          </div>
 
           <div className="mt-1 flex justify-center">
             <Tooltip>

@@ -10,8 +10,7 @@
  * These tests fake useUser()/useStackApp() but render the REAL
  * SelectedTeamSwitcher component code from @stackframe/stack, so the first test
  * pins the upstream bug: if it starts failing after a @stackframe/stack
- * upgrade, the bug is fixed upstream and the guard in SidebarTeamSwitcher can
- * be removed.
+ * upgrade, revisit the upstream regression case.
  *
  * Mocking note: vi.mock("@stackframe/stack") fully replaces the package entry.
  * The real component is imported below via its dist file path — its internal
@@ -36,7 +35,7 @@ const reloadAppMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/browserReload", () => ({
-  reloadApp: reloadAppMock,
+  restartApp: reloadAppMock,
 }));
 
 vi.mock("sonner", () => ({
@@ -45,10 +44,21 @@ vi.mock("sonner", () => ({
   },
 }));
 
+vi.mock("@/components/ui/sidebar", () => ({ useSidebar: () => ({ state: "collapsed" }) }));
+vi.mock("@/context/AccessContext", () => ({
+  useAccess: () => ({
+    access: { workspace: { stack_team_id: "team-1" }, manages_membership: false, deleted_stack_team_ids: stackState.deletedTeamIds },
+    can: (permission: string) => permission === "members.manage",
+    hasFeature: (feature: string) => ["member_invites", "multi_workspace"].includes(feature),
+  }),
+}));
+vi.mock("@/ee", () => ({ CreateWorkspaceDialog: () => null }));
+
 // Controls what the faked Stack useUser() returns; tests flip this to null to
 // simulate the session dying (token expiry / sign-out from another tab).
-const stackState: { user: ReturnType<typeof makeStackUser> | null } = {
+const stackState: { user: ReturnType<typeof makeStackUser> | null; deletedTeamIds: string[] } = {
   user: null,
+  deletedTeamIds: [],
 };
 
 const TEAM_ONE = { id: "team-1", displayName: "Team One", profileImageUrl: null };
@@ -78,32 +88,13 @@ function makeStackUser() {
 const mockStackApp = {
   useNavigate: () => () => {},
   useProject: () => ({ config: { clientTeamCreationEnabled: false } }),
-  urls: { accountSettings: "/account-settings" },
+  urls: { accountSettings: "/workspace" },
 };
 
-// Full replacement of the package entry. The factory only creates closures, so
-// it is safe to execute during import hoisting; the consts above are read at
-// render time. The raw upstream test imports the real SelectedTeamSwitcher by
-// dist path; this package export is a small controlled stand-in for
-// SidebarTeamSwitcher's lazy import.
+// The upstream regression test exercises the real Stack component with a mock session.
 vi.mock("@stackframe/stack", () => ({
   useStackApp: () => mockStackApp,
   useUser: () => stackState.user,
-  SelectedTeamSwitcher: (props: {
-    selectedTeam?: MockTeam | null;
-    onChange?: (team: MockTeam) => void;
-    triggerClassName?: string;
-  }) => (
-    <button
-      aria-controls="team-options"
-      aria-expanded="false"
-      className={props.triggerClassName}
-      role="combobox"
-      onClick={() => props.onChange?.(TEAM_TWO)}
-    >
-      {props.selectedTeam?.displayName ?? "Select team"}
-    </button>
-  ),
 }));
 
 class CatchBoundary extends React.Component<
@@ -163,6 +154,7 @@ function makeAuthValue(user: AuthUser | null): AuthContextType {
 describe("SidebarTeamSwitcher", () => {
   beforeEach(() => {
     stackState.user = makeStackUser();
+    stackState.deletedTeamIds = [];
     reloadAppMock.mockClear();
     toastErrorMock.mockClear();
     // React logs boundary-caught render errors; keep test output readable.
@@ -207,7 +199,25 @@ describe("SidebarTeamSwitcher", () => {
         makeAuthValue(stackState.user as unknown as AuthUser)
       )
     );
-    expect((await screen.findByRole("combobox")).textContent).toBe("Team One");
+    expect((await screen.findByRole("button", { name: /^Switch workspace/ })).textContent).toContain("Team One");
+  });
+
+  it("hides deleted workspaces even when Stack still lists the team", () => {
+    stackState.deletedTeamIds = [TEAM_TWO.id];
+    render(withProviders(<SidebarTeamSwitcher />, makeAuthValue(stackState.user as unknown as AuthUser)));
+    fireEvent.click(screen.getByRole("button", { name: /^Switch workspace/ }));
+    expect(screen.queryByText("Team Two")).toBeNull();
+    expect(screen.getByRole("list", { name: "Workspaces" }).textContent).toContain("Team One");
+  });
+
+  it("offers invitations and workspace creation in the collapsed Stack switcher", () => {
+    const auth = makeAuthValue(stackState.user as unknown as AuthUser);
+    render(withProviders(<SidebarTeamSwitcher />, auth));
+    const trigger = screen.getByRole("button", { name: /^Switch workspace/ });
+    expect(trigger.title).toContain("Team One");
+    fireEvent.click(trigger);
+    expect(screen.getByRole("link", { name: "Invite members" }).getAttribute("href")).toBe("/workspace#invitations");
+    expect(screen.getByRole("button", { name: "Add another workspace" })).toBeTruthy();
   });
 
   it("blocks the app and reloads after Stack persists the selected team", async () => {
@@ -230,10 +240,11 @@ describe("SidebarTeamSwitcher", () => {
       )
     );
 
-    const switcher = await screen.findByRole("combobox");
+    const switcher = await screen.findByRole("button", { name: /^Switch workspace/ });
     fireEvent.click(switcher);
+    fireEvent.click(screen.getByText("Team Two"));
 
-    expect((await screen.findByRole("status")).textContent).toContain("Switching teams...");
+    expect((await screen.findByRole("status")).textContent).toContain("Switching workspace");
     expect(reloadAppMock).not.toHaveBeenCalled();
     expect(stackState.user?.setSelectedTeam).toHaveBeenCalledWith(TEAM_TWO);
 
@@ -258,12 +269,13 @@ describe("SidebarTeamSwitcher", () => {
       )
     );
 
-    const switcher = await screen.findByRole("combobox");
+    const switcher = await screen.findByRole("button", { name: /^Switch workspace/ });
     fireEvent.click(switcher);
+    fireEvent.click(screen.getByText("Team Two"));
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not switch teams. Please try again."
+        "Could not switch workspace. Please try again."
       );
     });
     expect(screen.queryByRole("status")).toBeNull();
@@ -281,7 +293,7 @@ describe("SidebarTeamSwitcher", () => {
         makeAuthValue(stackState.user as unknown as AuthUser)
       )
     );
-    expect(await screen.findByRole("combobox")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Switch workspace/ })).toBeTruthy();
 
     // In production both changes arrive in the same update: Stack's internal
     // store empties, which updates useUser() consumers AND our AuthContext
@@ -297,6 +309,6 @@ describe("SidebarTeamSwitcher", () => {
     );
 
     expect(errors.map((e) => e.message)).toEqual([]);
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Switch workspace/ })).toBeNull();
   });
 });

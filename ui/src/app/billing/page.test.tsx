@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     config: { deploymentMode: "saas", backendStatus: "reachable" },
     dograh: { status: "connected" as DograhAccountState, isChecking: false, refresh: vi.fn() },
     useDograhAccount: vi.fn(),
+    access: null as null | { workspace: { id: number; name: string }; workspaces: { id: number; name: string }[] },
 }));
 vi.mock("next/navigation", () => ({
     useRouter: () => ({ push: mocks.push }), useSearchParams: () => mocks.params,
@@ -27,6 +28,7 @@ vi.mock("@/context/AppConfigContext", () => ({
 vi.mock("@/context/OrgConfigContext", () => ({
     useOrgConfig: () => ({ orgContext: { organization_id: 42 }, loading: false }),
 }));
+vi.mock("@/context/AccessContext", () => ({ useAccess: () => ({ access: mocks.access }) }));
 vi.mock("@/context/DograhAccountContext", () => ({
     useDograhAccount: mocks.useDograhAccount,
 }));
@@ -52,6 +54,7 @@ beforeEach(() => {
     mocks.dograh.refresh.mockResolvedValue(undefined);
     mocks.useDograhAccount.mockReturnValue(mocks.dograh);
     mocks.getCredits.mockResolvedValue(response);
+    mocks.access = null;
 });
 
 describe("self-hosted billing connection", () => {
@@ -276,5 +279,43 @@ describe("billing ledger filters", () => {
         expect(screen.queryByLabelText("Activity")).toBeNull();
         expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
         expect(screen.queryByRole("link", { name: "Invoices" })).toBeNull();
+    });
+});
+
+describe("workspace credits", () => {
+    const acme = { id: 42, name: "Acme" };
+    const other = { id: 7, name: "Other" };
+
+    it("names the workspace the balance belongs to", async () => {
+        mocks.access = { workspace: acme, workspaces: [acme] };
+        render(<BillingPage />);
+        expect(await screen.findByText("For Acme · 1 credit = 1 cent")).toBeDefined();
+        expect(screen.queryByText("Credits are per workspace")).toBeNull();
+    });
+
+    it("tells members of several workspaces that credits are not shared", async () => {
+        mocks.access = { workspace: acme, workspaces: [acme, other] };
+        render(<BillingPage />);
+        expect(await screen.findByText("Credits are per workspace")).toBeDefined();
+        expect(screen.getByText(/can only be used in Acme/)).toBeDefined();
+        expect(screen.queryByText("Acme has no credits")).toBeNull();
+    });
+
+    it("asks for credits in an empty workspace when others have their own", async () => {
+        mocks.access = { workspace: acme, workspaces: [acme, other] };
+        mocks.getCredits.mockResolvedValue({ data: { ...response.data, remaining_credits: 0 } });
+        render(<BillingPage />);
+        expect(await screen.findByText("Acme has no credits")).toBeDefined();
+        expect(screen.getByText(/Add credits to this workspace/)).toBeDefined();
+        expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
+    });
+
+    it("leaves self-hosted balances to the connected Dograh account", async () => {
+        mocks.config.deploymentMode = "oss";
+        mocks.access = { workspace: acme, workspaces: [acme, other] };
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        expect(screen.queryByText("Credits are per workspace")).toBeNull();
+        expect(screen.getByText("1 credit = 1 cent")).toBeDefined();
     });
 });

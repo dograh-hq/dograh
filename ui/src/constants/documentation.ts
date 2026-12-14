@@ -1,5 +1,7 @@
 export const DOCS_BASE = "https://docs.dograh.com";
 
+export const ENTERPRISE_UPGRADE_DOC_URL = `${DOCS_BASE}/deployment/enterprise`;
+
 export const NODE_DOCUMENTATION_URLS: Record<string, string> = {
     startCall: `${DOCS_BASE}/voice-agent/start-call`,
     endCall: `${DOCS_BASE}/voice-agent/end-call`,

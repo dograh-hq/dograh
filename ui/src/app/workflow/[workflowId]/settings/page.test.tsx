@@ -28,7 +28,7 @@ vi.mock('../hooks/useWorkflowState', () => ({ useWorkflowState: () => mocks.stat
 function Duration({ saved }: { saved: number }) {
     const [value] = useState(saved);
     useUnsavedChanges('general', false);
-    return <output>{value}</output>;
+    return <output data-testid="duration">{value}</output>;
 }
 function Dictionary({ saved }: { saved: string }) {
     const [value, setValue] = useState(saved);
@@ -48,7 +48,7 @@ const saved = (workflow_configurations: Saved) => ({
 const assistantSaved = (workflowId: number) => act(async () => {
     window.dispatchEvent(new CustomEvent(AGENT_SAVED_EVENT, { detail: workflowId }));
 });
-const duration = () => screen.getByRole('status').textContent;
+const duration = () => screen.getByTestId('duration').textContent;
 const dictionary = () => (screen.getByLabelText('Dictionary') as HTMLInputElement).value;
 
 beforeEach(() => {
@@ -64,7 +64,7 @@ beforeEach(() => {
 
 it('starts its forms again from what the assistant saved', async () => {
     render(<WorkflowSettingsPage />);
-    expect((await screen.findByRole('status')).textContent).toBe('300');
+    expect((await screen.findByTestId('duration')).textContent).toBe('300');
     const now = saved({ max_call_duration: 600, dictionary: 'Dograh' });
     mocks.workflow.mockResolvedValue(now);
 
@@ -78,7 +78,7 @@ it('starts its forms again from what the assistant saved', async () => {
 
 it('keeps a form with unsaved edits and says so', async () => {
     render(<WorkflowSettingsPage />);
-    await screen.findByRole('status');
+    await screen.findByTestId('duration');
     fireEvent.change(screen.getByLabelText('Dictionary'), { target: { value: 'Dograh, Twilio' } });
     mocks.workflow.mockResolvedValue(saved({ max_call_duration: 600, dictionary: '' }));
 
@@ -103,7 +103,7 @@ it('keeps a form with unsaved edits and says so', async () => {
 
 it('leaves its forms alone when the assistant changed another agent', async () => {
     render(<WorkflowSettingsPage />);
-    await screen.findByRole('status');
+    await screen.findByTestId('duration');
 
     await assistantSaved(13);
 
@@ -113,7 +113,7 @@ it('leaves its forms alone when the assistant changed another agent', async () =
 
 it('says so when the change could not be loaded', async () => {
     render(<WorkflowSettingsPage />);
-    await screen.findByRole('status');
+    await screen.findByTestId('duration');
     mocks.workflow.mockResolvedValue({ error: { detail: 'Unavailable' } });
 
     await assistantSaved(12);

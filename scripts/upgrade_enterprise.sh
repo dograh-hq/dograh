@@ -64,9 +64,12 @@ done
 INSTALL_DIR="$(pwd)"
 ENV_FILE="$INSTALL_DIR/.env"
 WORK_DIR=""
+# Working copies of .env, removed even when the script stops half-way.
+ENV_TMP_FILES=()
 
 cleanup() {
     [[ -z "$WORK_DIR" ]] || rm -rf "$WORK_DIR"
+    (( ${#ENV_TMP_FILES[@]} == 0 )) || rm -f "${ENV_TMP_FILES[@]}"
     # Run through sudo, the files written here would be left root-owned. Hand
     # them back, as the other deployment scripts do.
     if [[ -n "${SUDO_UID:-}" && -n "${SUDO_GID:-}" ]]; then
@@ -93,7 +96,11 @@ env_value() {
 
 set_env_value() {
     # set_env_value <file> <key> <value>
-    local file=$1 key=$2 value=$3 line updated=0 tmp="$1.tmp.$$"
+    # mktemp creates the copy readable by its owner only: it holds every secret
+    # in .env.
+    local file=$1 key=$2 value=$3 line updated=0 tmp
+    tmp="$(mktemp "$1.tmp.XXXXXX")"
+    ENV_TMP_FILES+=("$tmp")
     while IFS= read -r line || [[ -n "$line" ]]; do
         case "$line" in
             "$key"=*) printf '%s=%s\n' "$key" "$value"; updated=1 ;;
@@ -108,7 +115,9 @@ set_env_value() {
 
 delete_env_value() {
     # delete_env_value <file> <key>
-    local file=$1 key=$2 line tmp="$1.tmp.$$"
+    local file=$1 key=$2 line tmp
+    tmp="$(mktemp "$1.tmp.XXXXXX")"
+    ENV_TMP_FILES+=("$tmp")
     while IFS= read -r line || [[ -n "$line" ]]; do
         case "$line" in
             "$key"=*) ;;
@@ -232,6 +241,17 @@ fi
 
 if [[ "$MODE" == "community" ]]; then
     [[ -n "$CURRENT_EE_VERSION" ]] || fail "this install is not running Dograh Enterprise"
+    # Enterprise pins the images to its own version. If docker-compose.yaml
+    # still names an older one, dropping the overlay would start that older
+    # Dograh against a database a newer one has migrated.
+    base_tag="$(sed -n -E 's#^[[:space:]]*image:.*/dograh-api:([^[:space:]"]+).*#\1#p' \
+        "$INSTALL_DIR/docker-compose.yaml" | head -1)"
+    if [[ "$base_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+ && "$base_tag" != "$CURRENT_EE_VERSION" ]]; then
+        fail "docker-compose.yaml pins Dograh $base_tag, but this install runs $CURRENT_EE_VERSION.
+Going back to Community would start the older version on a newer database.
+Set the dograh-api and dograh-ui image tags in docker-compose.yaml to $CURRENT_EE_VERSION
+(update_remote.sh does this on remote installs), then run this again."
+    fi
     info "Switching back to the Community edition..."
     backup_env
     compose_file="$(env_value COMPOSE_FILE || true)"
@@ -304,6 +324,9 @@ if [[ -n "$api_container" ]]; then
 fi
 [[ -n "$REGISTRY_NAME" ]] || REGISTRY_NAME="${REGISTRY:-$(env_value REGISTRY || true)}"
 REGISTRY_NAME="${REGISTRY_NAME:-dograhai}"
+# start_docker.sh passes the registry in the shell only. Every Compose call
+# below has to name the same one the running images came from.
+export REGISTRY="$REGISTRY_NAME"
 
 running_version() {
     # A pinned image tag names the version. An install on :latest has to be
@@ -507,13 +530,15 @@ info "[3/4] Checking the licence against Dograh $VERSION..."
 # checkout has it; update_remote.sh refreshes it; otherwise fetch it once.
 if [[ -n "$BUNDLE" && -f "$BUNDLE/$OVERLAY" ]]; then
     cp "$BUNDLE/$OVERLAY" "$INSTALL_DIR/$OVERLAY"
-elif [[ ! -f "$INSTALL_DIR/$OVERLAY" ]]; then
-    curl -fsSL -o "$WORK_DIR/$OVERLAY" \
-        "https://raw.githubusercontent.com/$REPO/dograh-v$VERSION/$OVERLAY" 2>/dev/null \
-        || curl -fsSL -o "$WORK_DIR/$OVERLAY" \
-            "https://raw.githubusercontent.com/$REPO/main/$OVERLAY" 2>/dev/null \
-        || fail "could not get $OVERLAY. Copy it from the Dograh repository into $INSTALL_DIR and run this again."
+elif curl -fsSL -o "$WORK_DIR/$OVERLAY" \
+    "https://raw.githubusercontent.com/$REPO/dograh-v$VERSION/$OVERLAY" 2>/dev/null; then
+    # Taken from this release on every run, so the overlay never lags the
+    # package it is paired with.
     cp "$WORK_DIR/$OVERLAY" "$INSTALL_DIR/$OVERLAY"
+elif [[ -f "$INSTALL_DIR/$OVERLAY" ]]; then
+    warn "Could not fetch $OVERLAY for Dograh $VERSION; using the copy already in $INSTALL_DIR."
+else
+    fail "could not get $OVERLAY for Dograh $VERSION. Copy it from that release of the Dograh repository into $INSTALL_DIR and run this again."
 fi
 
 # The .env this install would run with. It replaces the real one only after

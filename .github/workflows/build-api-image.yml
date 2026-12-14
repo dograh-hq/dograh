@@ -24,6 +24,18 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      # The Enterprise build and its check image need the room.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false
+          dotnet: false
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:

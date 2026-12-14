@@ -4,3 +4,6 @@
 [submodule "ee"]
 	path = ee
 	url = https://github.com/dograh-hq/dograh-ee.git
+	# Private. `git clone --recurse-submodules` and a bare `git submodule update`
+	# skip it; scripts/dev.py fetches it for developers who have access.
+	update = none

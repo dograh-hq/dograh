@@ -25,7 +25,7 @@ chmod +x upgrade_enterprise.sh
 ./upgrade_enterprise.sh --license-key 'key/eyJpc3Mi...'
 ```
 
-The script works in four steps and changes nothing until the third has passed:
+The script works in four steps. Your `.env` and the running stack stay as they are until the third has passed; the release files and the UI image are downloaded before that and may stay cached if a check fails:
 
 1. Downloads the Enterprise release that matches the Dograh version you run, using your licence key, and verifies its checksums.
 2. Unpacks the Enterprise package into `enterprise/<version>/` and loads the Enterprise UI image into Docker.
@@ -61,7 +61,7 @@ The same information is in the app under **Platform Settings → Licence**, and 
 
 An Enterprise release is built for exactly one Dograh version, so the two always move together.
 
-**Remote installs:** run [`update_remote.sh`](/deployment/update#remote-prebuilt-mode-recommended) as usual, then `./remote_up.sh`. It detects the Enterprise install and downloads the matching Enterprise release before it changes anything. Choose a release version, not `main`.
+**Remote installs:** run [`update_remote.sh`](/deployment/update#remote-prebuilt-mode-recommended) as usual. It detects the Enterprise install and downloads the matching Enterprise release before it replaces the deployment files. Then run `./remote_up.sh`. Choose a release version, not `main`.
 
 **Local installs:** name the version, or take the newest release:
 
@@ -71,7 +71,7 @@ An Enterprise release is built for exactly one Dograh version, so the two always
 ```
 
 <Warning>
-On an Enterprise install, do not start the stack with `docker compose up --pull always`. The Enterprise UI image exists only on your server, and that flag makes Compose look for it in a registry. Use `docker compose pull` followed by `docker compose up -d`, which is what `remote_up.sh` and `start_docker.sh` do.
+On an Enterprise install, do not start the stack with `docker compose up --pull always`. The Enterprise UI image exists only on your server, and that flag makes Compose look for it in a registry. Use `docker compose pull` followed by `docker compose up`, which is what `remote_up.sh` and `start_docker.sh` do (`remote_up.sh` detached, `start_docker.sh` in the foreground).
 </Warning>
 
 ## Renew or replace the licence key

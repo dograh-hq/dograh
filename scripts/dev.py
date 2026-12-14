@@ -937,9 +937,19 @@ def ensure_enterprise(edition: str) -> None:
                 die(
                     "the private ee/ repository is not readable with your git credentials"
                 )
-            return  # Community: nothing to do
+            # Community. An earlier Enterprise setup must not keep running
+            # from what it staged.
+            ensure_enterprise("community")
+            return
         step("Fetching the private ee submodule")
-        run(["git", "submodule", "update", "--init", "--", "ee"])
+        # .gitmodules marks ee `update = none` so public clones skip it;
+        # --checkout is how to ask for it by name.
+        run(["git", "submodule", "update", "--init", "--checkout", "--", "ee"])
+    if out(["git", "submodule", "status", "--", "ee"]).startswith("+"):
+        warn(
+            "ee/ is not at the commit this checkout pins; staging what is checked out. "
+            "`git submodule update --checkout -- ee` moves it to the pin."
+        )
     step("Staging the Enterprise edition (--edition community to skip)")
     if api_link.is_symlink() or api_link.exists():
         api_link.unlink()
@@ -1989,6 +1999,7 @@ def _up_detached(args) -> int:
     for flag in ("tunnel", "public", "verbose", "adopt"):
         if getattr(args, flag):
             cmd.append("--" + flag)
+    cmd += ["--edition", getattr(args, "edition", "auto")]
     log = open(LOG_DIR / "supervisor.log", "wb")
     kw = (
         {"creationflags": 0x00000008 | 0x00000200}

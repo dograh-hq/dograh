@@ -97,7 +97,20 @@ else
     # Pull as its own step rather than with `up --pull always`, which would also
     # try to pull images that exist only on this host (the Dograh Enterprise UI
     # image is loaded from a file) and fail. `pull` leaves those alone.
-    "${COMPOSE_CMD[@]}" "${PROFILE_ARGS[@]}" pull
+    # Extra arguments that are all service names narrow the pull as they
+    # narrow `up`; anything else is an `up` option and the pull stays whole.
+    PULL_ARGS=()
+    if (( ${#EXTRA_ARGS[@]} )); then
+        PULL_ARGS=("${EXTRA_ARGS[@]}")
+        for arg in "${EXTRA_ARGS[@]}"; do
+            [[ "$arg" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { PULL_ARGS=(); break; }
+        done
+    fi
+    if (( ${#PULL_ARGS[@]} )); then
+        "${COMPOSE_CMD[@]}" "${PROFILE_ARGS[@]}" pull "${PULL_ARGS[@]}"
+    else
+        "${COMPOSE_CMD[@]}" "${PROFILE_ARGS[@]}" pull
+    fi
     CMD=("${COMPOSE_CMD[@]}" "${PROFILE_ARGS[@]}" up -d --force-recreate)
 fi
 

@@ -11,17 +11,25 @@ from pathlib import Path
 API_ROOT = Path(__file__).resolve().parents[1]
 ENTERPRISE = "api.ee"
 # Tests may exercise enterprise code directly.
-EXEMPT = {API_ROOT / "ee", API_ROOT / "tests", API_ROOT / "alembic"}
+EXEMPT = {API_ROOT / "ee", API_ROOT / "tests"}
 
 
-def _imports(tree: ast.AST):
+def _imports(tree: ast.AST, package: str):
+    """Absolute names of everything a module imports. ``package`` is the
+    module's own package, used to resolve relative imports."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            yield node.module
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package.split(".")[: len(package.split(".")) - node.level + 1]
+                base = ".".join([*parent, base] if base else parent)
+            if not base:
+                continue
+            yield base
             # ``from api import ee`` names the package without ``api.ee``.
-            yield from (f"{node.module}.{alias.name}" for alias in node.names)
+            yield from (f"{base}.{alias.name}" for alias in node.names)
 
 
 def test_core_does_not_import_the_enterprise_package():
@@ -32,7 +40,9 @@ def test_core_does_not_import_the_enterprise_package():
         tree = ast.parse(path.read_text(), filename=str(path))
         if any(
             name == ENTERPRISE or name.startswith(ENTERPRISE + ".")
-            for name in _imports(tree)
+            for name in _imports(
+                tree, ".".join(("api", *path.relative_to(API_ROOT).parent.parts))
+            )
         ):
             offenders.append(str(path.relative_to(API_ROOT)))
     assert not offenders, (

@@ -439,6 +439,11 @@ async def update_workspace_profile(
     if default_member_role is not None:
         await require_feature(context.organization_id, Feature.ROLE_ASSIGNMENT)
         role = parse_assignable_role(default_member_role)
+        if role is Role.OWNER:
+            # Everyone who joins later would own the workspace.
+            raise HTTPException(
+                status_code=422, detail="Owner cannot be the default member role."
+            )
         ensure_can_grant(context, role)
         if not context.has(Perm.MEMBERS_MANAGE):
             raise HTTPException(

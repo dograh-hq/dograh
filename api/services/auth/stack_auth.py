@@ -172,13 +172,18 @@ class StackAuth:
                         method == "DELETE" or response.status == 204
                     ):
                         return {}
-                    data = await response.json()
+                    try:
+                        data = await response.json(content_type=None)
+                    except ValueError:
+                        data = None
+                    if not isinstance(data, dict):
+                        data = {}
                     if not 200 <= response.status < 300:
                         if already_done and data.get("code") == already_done:
                             return {}
                         raise HTTPException(
                             status_code=response.status
-                            if response.status in (400, 403, 404, 409)
+                            if response.status in (400, 401, 403, 404, 409, 429)
                             else 502,
                             detail=data.get("message")
                             or "Stack could not update the workspace.",

@@ -47,6 +47,8 @@ router = APIRouter(prefix="/s3", tags=["s3"])
 
 
 ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base", "ambient-noise")
+# Call audio captured for the Noveum integration, keyed by workflow run.
+_NOVEUM_CALL_AUDIO = re.compile(r"recordings/(\d+)/noveum/.+")
 
 
 def _permission_for_key(key: str) -> Perm:
@@ -81,6 +83,9 @@ def _extract_org_id_from_key(key: str) -> Optional[int]:
         and parts[1].isdigit()
     ):
         return int(parts[1])
+    if _NOVEUM_CALL_AUDIO.fullmatch(key):
+        # recordings/{run_id}/noveum/...: the number is a run, not a workspace.
+        return None
     recording_match = re.fullmatch(r"recordings/(\d+)/[a-zA-Z0-9_-]+/.+", key)
     if recording_match:
         return int(recording_match.group(1))
@@ -95,11 +100,14 @@ def _extract_legacy_workflow_run_id(key: str) -> Optional[int]:
       - ``recordings/{run_id}.wav``
       - ``recordings/{run_id}/user.wav``
       - ``recordings/{run_id}/bot.wav``
+      - ``recordings/{run_id}/noveum/...``
 
     Returns ``None`` when the key does not match a legacy pattern.
     """
     if key.startswith("transcripts/") and key.endswith(".txt"):
         run_id_str = key[len("transcripts/") : -4]
+    elif noveum_match := _NOVEUM_CALL_AUDIO.fullmatch(key):
+        run_id_str = noveum_match.group(1)
     else:
         recording_match = re.fullmatch(
             r"recordings/(\d+)(?:\.wav|/(?:user|bot)\.wav)", key

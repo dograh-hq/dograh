@@ -45,9 +45,11 @@ from api.services.authz.permissions import (
 from api.services.call_concurrency import call_concurrency
 from api.services.entitlements import (
     ERROR_CODE_HEADER,
+    Feature,
     LicenseState,
     enabled_features,
     license_status,
+    require_feature,
 )
 from api.services.membership.naming import (
     clean_workspace_name,
@@ -435,6 +437,7 @@ async def update_workspace_profile(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
     if default_member_role is not None:
+        await require_feature(context.organization_id, Feature.ROLE_ASSIGNMENT)
         role = parse_assignable_role(default_member_role)
         ensure_can_grant(context, role)
         if not context.has(Perm.MEMBERS_MANAGE):

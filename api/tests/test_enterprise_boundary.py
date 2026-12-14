@@ -20,6 +20,8 @@ def _imports(tree: ast.AST):
             yield from (alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             yield node.module
+            # ``from api import ee`` names the package without ``api.ee``.
+            yield from (f"{node.module}.{alias.name}" for alias in node.names)
 
 
 def test_core_does_not_import_the_enterprise_package():

@@ -256,6 +256,22 @@ class TestExtractJsonObject:
         result = _extract_json_object(f'{prose} {{"key": "value"}}')
         assert result == {"key": "value"}
 
+    def test_skips_unclosed_brace_in_prose(self):
+        result = _extract_json_object('Type { to open a block: {"key": "value"}')
+        assert result == {"key": "value"}
+
+    def test_finds_object_inside_invalid_brace_span(self):
+        result = _extract_json_object('prefix {example: {"answer": 42}}')
+        assert result == {"answer": 42}
+
+    def test_skips_malformed_object_before_valid_one(self):
+        result = _extract_json_object('{"a": 1,} then {"key": "value"}')
+        assert result == {"key": "value"}
+
+    def test_truncated_object_does_not_return_a_fragment(self):
+        result = _extract_json_object('{"name": "A", "address": {"city": "X"}')
+        assert result is None
+
     def test_nested_braces(self):
         result = _extract_json_object('{"outer": {"inner": 1}}')
         assert result == {"outer": {"inner": 1}}

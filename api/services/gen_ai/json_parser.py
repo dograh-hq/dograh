@@ -89,54 +89,72 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
     return found[1] if found is not None else None
 
 
+_DECODER = json.JSONDecoder()
+
+# A brace that can open a JSON object: an empty object or a quoted key follows.
+_OBJECT_OPENING = re.compile(r'\{\s*["}]')
+
+
 def _find_json_object(content: str) -> tuple[int, dict[str, Any]] | None:
     """Return the start index and value of the first valid JSON object.
 
-    Balanced brace spans that are not valid JSON (e.g. ``{name}`` or
-    ``{{customer_name}}`` in prose before the real object) are skipped.
+    A brace that cannot open an object (``{name}``, ``{{customer_name}}`` or a
+    stray ``{`` in prose) is skipped, even when the real object sits inside its
+    span. A brace that opens a malformed object is skipped past its matching
+    ``}``; one that is never closed (a truncated response) ends the search, so
+    a fragment of it is not returned as the whole object.
     """
     start = content.find("{")
     while start != -1:
-        # Find matching closing brace by counting braces
-        depth = 0
-        in_string = False
-        escape_next = False
-        end = -1
-
-        for i in range(start, len(content)):
-            char = content[i]
-            if escape_next:
-                escape_next = False
-                continue
-
-            if char == "\\":
-                escape_next = True
-                continue
-
-            if char == '"' and not escape_next:
-                in_string = not in_string
-                continue
-
-            if in_string:
-                continue
-
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    end = i
-                    break
-
-        if end == -1:
-            return None
-
-        parsed = _try_parse_json(content[start : end + 1])
-        if isinstance(parsed, dict):
+        try:
+            parsed, _ = _DECODER.raw_decode(content, start)
+        except json.JSONDecodeError:
+            pass
+        else:
             return start, parsed
-        start = content.find("{", end + 1)
+
+        if _OBJECT_OPENING.match(content, start):
+            end = _matching_brace(content, start)
+            if end == -1:
+                return None
+            start = content.find("{", end + 1)
+        else:
+            start = content.find("{", start + 1)
 
     return None
+
+
+def _matching_brace(content: str, start: int) -> int:
+    """Return the index of the ``}`` closing the ``{`` at start, or -1."""
+    depth = 0
+    in_string = False
+    escape_next = False
+
+    for i in range(start, len(content)):
+        char = content[i]
+        if escape_next:
+            escape_next = False
+            continue
+
+        if char == "\\":
+            escape_next = True
+            continue
+
+        if char == '"':
+            in_string = not in_string
+            continue
+
+        if in_string:
+            continue
+
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+
+    return -1
 
 
 def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:

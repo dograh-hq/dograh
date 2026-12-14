@@ -1633,7 +1633,9 @@ class CampaignDefaultsResponse(BaseModel):
 
 
 @router.get("/campaign-defaults", response_model=CampaignDefaultsResponse)
-async def get_campaign_defaults(user: UserModel = Depends(require(Perm.SETTINGS_READ))):
+async def get_campaign_defaults(
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
+):
     """Get campaign limits for the user's organization.
 
     Returns the organization's concurrent call limit and default retry configuration.

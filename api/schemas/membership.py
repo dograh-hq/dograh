@@ -136,6 +136,9 @@ class InvitationSignupRequest(BaseModel):
     def password_min_length(cls, v: str) -> str:
         if len(v) < 8:
             raise ValueError("Password must be at least 8 characters")
+        # bcrypt rejects anything longer.
+        if len(v.encode()) > 72:
+            raise ValueError("Password must be at most 72 bytes")
         return v
 
 

@@ -21,7 +21,12 @@ from api.schemas.workflow_configurations import (
     get_default_workflow_configurations,
 )
 from api.services.auth.depends import get_user
-from api.services.authz.context import require
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
 from api.services.authz.permissions import Perm
 from api.services.configuration.ai_model_configuration import (
     get_resolved_ai_model_configuration,
@@ -169,6 +174,7 @@ async def get_user_configurations(
 async def update_user_configurations(
     request: UserConfigurationRequestResponseSchema,
     user: UserModel = Depends(require(Perm.CALLS_CREATE)),
+    context: AuthContext = Depends(get_auth_context),
 ) -> UserConfigurationRequestResponseSchema:
     # Model settings live in the catalog; model fields an old client still
     # sends are ignored. Only the organization preferences are updated.
@@ -188,7 +194,13 @@ async def update_user_configurations(
         preferences = await get_organization_preferences(user.selected_organization_id)
         if "test_phone_number" in preferences_update:
             preferences.test_phone_number = preferences_update["test_phone_number"]
-        if "timezone" in preferences_update:
+        if (
+            "timezone" in preferences_update
+            and preferences_update["timezone"] != preferences.timezone
+        ):
+            # The test number is saved by whoever places a test call; the
+            # timezone is a workspace setting, as on PUT /organizations/preferences.
+            ensure_permission(context, Perm.ORG_MANAGE)
             preferences.timezone = preferences_update["timezone"]
         await upsert_organization_preferences(
             user.selected_organization_id,

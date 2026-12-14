@@ -36,7 +36,12 @@ from api.schemas.workflow import (
 )
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.sdk_expose import sdk_expose
-from api.services.authz.context import AuthContext, get_auth_context, require
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
 from api.services.authz.permissions import Perm
 from api.services.authz.redaction import redact_run, redact_runs
 from api.services.configuration.ai_model_configuration import (
@@ -904,6 +909,7 @@ async def preview_workflow_prompts(
     workflow_id: int,
     request: PromptPreviewRequest,
     user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ):
     workflow = await db_client.get_workflow(
         workflow_id, organization_id=user.selected_organization_id
@@ -915,6 +921,8 @@ async def preview_workflow_prompts(
     )
     values, gathered = request.sample_values, None
     if request.sample_run_id is not None:
+        # A real call's variables are rendered into the preview.
+        ensure_permission(context, Perm.CALLS_CONTENT_READ)
         run = await db_client.get_workflow_run(
             request.sample_run_id, organization_id=user.selected_organization_id
         )

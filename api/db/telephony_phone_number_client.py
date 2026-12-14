@@ -14,6 +14,7 @@ from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
+    OrganizationModel,
     TelephonyConfigurationModel,
     TelephonyPhoneNumberModel,
     WorkflowModel,
@@ -157,6 +158,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                     == normalized.canonical,
                     TelephonyPhoneNumberModel.is_active.is_(True),
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.inactive.is_(False),
                 )
             )
@@ -200,6 +204,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.credentials.op("->>")(account_id_field)
                     == account_id,
                     TelephonyPhoneNumberModel.address_normalized
@@ -285,6 +292,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyPhoneNumberModel.address_normalized
                     == normalized.canonical,
                     TelephonyPhoneNumberModel.is_active.is_(True),
@@ -332,6 +342,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.credentials.op("->>")(account_id_field)
                     == account_id,
                     TelephonyPhoneNumberModel.address_normalized.in_(

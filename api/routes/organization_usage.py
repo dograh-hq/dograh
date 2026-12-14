@@ -14,7 +14,9 @@ from redis.exceptions import RedisError
 from api.constants import DEPLOYMENT_MODE, UI_APP_URL
 from api.db import db_client
 from api.db.models import UserModel
-from api.services.auth.depends import get_user, get_user_with_selected_organization
+from api.services.authz.context import AuthContext, get_auth_context, require
+from api.services.authz.permissions import Perm
+from api.services.authz.redaction import redact_runs
 from api.services.call_concurrency import call_concurrency
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.reports import generate_usage_runs_report_csv
@@ -45,7 +47,7 @@ class OrganizationConcurrentCallsResponse(BaseModel):
 )
 async def get_organization_concurrent_calls(
     response: Response,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_READ))],
 ) -> OrganizationConcurrentCallsResponse:
     """Get your organization's current concurrent call count across all workers.
 
@@ -199,7 +201,7 @@ class DailyUsageBreakdownResponse(BaseModel):
 
 
 @router.get("/usage/current-period", response_model=CurrentUsageResponse)
-async def get_current_period_usage(user: UserModel = Depends(get_user)):
+async def get_current_period_usage(user: UserModel = Depends(require(Perm.CALLS_READ))):
     """Get current reporting-period usage for the user's organization."""
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -236,7 +238,7 @@ async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsRespons
 async def get_billing_credits(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=100),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.BILLING_READ)),
     entry_type: Annotated[
         Literal["credit", "purchase", "debit", "grant", "additional_credit"] | None,
         Query(
@@ -397,7 +399,7 @@ async def get_billing_credits(
     response_model=MPSCreditPurchaseUrlResponse,
 )
 async def create_mps_credit_purchase_url(
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.BILLING_READ)),
 ):
     """Create a checkout URL for purchasing organization credits."""
     organization_id = user.selected_organization_id
@@ -452,13 +454,25 @@ class BillingPaymentsResponse(BaseModel):
     payments: List[BillingPaymentResponse]
 
 
-@router.get("/billing/payments", response_model=BillingPaymentsResponse)
-async def get_billing_payments(user: UserModel = Depends(get_user)):
-    """Paid credit top-ups, newest first, each with its tax invoice if any."""
+def _require_hosted_billing() -> None:
+    """Payments and invoices exist only on hosted deployments.
+
+    A route-level dependency so that it answers before the permission check:
+    on a self-hosted install these routes are simply absent, whoever asks.
+    """
     if DEPLOYMENT_MODE == "oss":
         raise HTTPException(
-            status_code=404, detail="Payments are not available in OSS mode"
+            status_code=404, detail="Billing is not available in OSS mode"
         )
+
+
+@router.get(
+    "/billing/payments",
+    response_model=BillingPaymentsResponse,
+    dependencies=[Depends(_require_hosted_billing)],
+)
+async def get_billing_payments(user: UserModel = Depends(require(Perm.BILLING_READ))):
+    """Paid credit top-ups, newest first, each with its tax invoice if any."""
     organization_id = user.selected_organization_id
     if not organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -479,15 +493,12 @@ async def get_billing_payments(user: UserModel = Depends(get_user)):
     "/billing/invoices/{payment_order_id}/pdf",
     response_class=Response,
     responses={200: {"content": {"application/pdf": {}}}},
+    dependencies=[Depends(_require_hosted_billing)],
 )
 async def download_billing_invoice(
-    payment_order_id: int, user: UserModel = Depends(get_user)
+    payment_order_id: int, user: UserModel = Depends(require(Perm.BILLING_READ))
 ):
     """Download a paid credit top-up's tax invoice as a PDF."""
-    if DEPLOYMENT_MODE == "oss":
-        raise HTTPException(
-            status_code=404, detail="Invoices are not available in OSS mode"
-        )
     organization_id = user.selected_organization_id
     if not organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -580,7 +591,8 @@ async def get_usage_history(
         description="Sort order ('asc' or 'desc').",
         pattern="^(asc|desc)$",
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ):
     """Get paginated workflow runs with usage for the organization."""
     if not user.selected_organization_id:
@@ -636,6 +648,8 @@ async def get_usage_history(
             )
             run.pop("extra", None)
 
+        runs = redact_runs(runs, context)
+
         return {
             "runs": runs,
             "total_dograh_tokens": total_tokens,
@@ -663,7 +677,7 @@ async def download_usage_runs_report(
         None,
         description=FILTERS_DESCRIPTION,
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_CONTENT_READ)),
 ) -> StreamingResponse:
     """Download a CSV of runs matching the same filters as `/usage/runs`."""
     if not user.selected_organization_id:
@@ -696,7 +710,7 @@ async def download_usage_runs_report(
 @router.get("/usage/daily-breakdown", response_model=DailyUsageBreakdownResponse)
 async def get_daily_usage_breakdown(
     days: int = Query(7, ge=1, le=30, description="Number of days to include"),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_READ)),
 ):
     """Get daily usage breakdown for the last N days. Only available for organizations with pricing."""
     if not user.selected_organization_id:

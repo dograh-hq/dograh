@@ -20,7 +20,9 @@ from api.schemas.campaign import (
     TrafficSplitRequest,
     TrafficSplitResponse,
 )
-from api.services.auth.depends import get_user
+from api.services.authz.context import AuthContext, get_auth_context, require
+from api.services.authz.permissions import Perm
+from api.services.authz.redaction import redact_runs
 from api.services.campaign.runner import campaign_runner_service
 from api.services.campaign.source_sync import CampaignSourceSyncService
 from api.services.campaign.source_sync_factory import get_sync_service
@@ -452,7 +454,7 @@ async def _authorize_campaign_variants(campaign, user) -> None:
 
 @router.get("/{campaign_id}/traffic-stats")
 async def get_campaign_traffic_stats(
-    campaign_id: int, user: UserModel = Depends(get_user)
+    campaign_id: int, user: UserModel = Depends(require(Perm.CAMPAIGNS_READ))
 ) -> CampaignTrafficStatsResponse:
     campaign = await db_client.get_campaign(campaign_id, user.selected_organization_id)
     if campaign is None:
@@ -463,7 +465,7 @@ async def get_campaign_traffic_stats(
 @router.post("/create")
 async def create_campaign(
     request: CreateCampaignRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_WRITE)),
 ) -> CampaignResponse:
     """Create a new campaign"""
     split = None
@@ -614,7 +616,7 @@ async def create_campaign(
 
 @router.get("/")
 async def get_campaigns(
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
 ) -> CampaignsResponse:
     """Get campaigns for user's organization"""
     campaigns = await db_client.get_campaigns(user.selected_organization_id)
@@ -661,7 +663,7 @@ async def get_campaigns(
 @router.get("/{campaign_id}")
 async def get_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
 ) -> CampaignResponse:
     """Get campaign details"""
     campaign = await db_client.get_campaign(campaign_id, user.selected_organization_id)
@@ -688,7 +690,7 @@ async def get_campaign(
 @router.post("/{campaign_id}/start")
 async def start_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_RUN)),
 ) -> CampaignResponse:
     """Start campaign execution"""
     # Block start if the org has no telephony configuration at all.
@@ -738,7 +740,7 @@ async def start_campaign(
 @router.post("/{campaign_id}/pause")
 async def pause_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_RUN)),
 ) -> CampaignResponse:
     """Pause campaign execution"""
     # Verify campaign exists and belongs to organization
@@ -775,7 +777,7 @@ async def pause_campaign(
 async def update_campaign(
     campaign_id: int,
     request: UpdateCampaignRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_WRITE)),
 ) -> CampaignResponse:
     """Update campaign settings (name, retry config, max concurrency, schedule)"""
     campaign = await db_client.get_campaign(campaign_id, user.selected_organization_id)
@@ -887,7 +889,8 @@ async def get_campaign_runs(
     sort_order: Optional[str] = Query(
         "desc", description="Sort order ('asc' or 'desc')"
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ, Perm.CALLS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ) -> CampaignRunsResponse:
     """Get campaign workflow runs with pagination, filters and sorting"""
     offset = (page - 1) * limit
@@ -931,7 +934,7 @@ async def get_campaign_runs(
     total_pages = (total_count + limit - 1) // limit
 
     return CampaignRunsResponse(
-        runs=[run.model_dump() for run in runs],
+        runs=[run.model_dump() for run in redact_runs(runs, context)],
         total_count=total_count,
         page=page,
         limit=limit,
@@ -964,7 +967,7 @@ class RedialCampaignRequest(BaseModel):
 async def redial_campaign(
     campaign_id: int,
     request: RedialCampaignRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_RUN)),
 ) -> CampaignResponse:
     """Create a new campaign that re-dials unique subscribers from a completed
     campaign whose latest call resulted in voicemail, no-answer, or busy.
@@ -1048,7 +1051,7 @@ async def redial_campaign(
 @router.post("/{campaign_id}/resume")
 async def resume_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_RUN)),
 ) -> CampaignResponse:
     """Resume a paused campaign"""
     # Block resume if the org has no telephony configuration at all.
@@ -1098,7 +1101,7 @@ async def resume_campaign(
 @router.get("/{campaign_id}/progress")
 async def get_campaign_progress(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
 ) -> CampaignProgressResponse:
     """Get current campaign progress and statistics"""
     # Verify campaign exists and belongs to organization
@@ -1122,7 +1125,7 @@ class CampaignSourceDownloadResponse(BaseModel):
 @router.get("/{campaign_id}/source-download-url")
 async def get_campaign_source_download_url(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
 ) -> CampaignSourceDownloadResponse:
     """Get presigned download URL for campaign CSV source file
     Validates that the campaign belongs to the user's organization for security.
@@ -1171,7 +1174,7 @@ async def get_campaign_source_download_url(
 @router.get("/{campaign_id}/report")
 async def download_campaign_report(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ, Perm.CALLS_CONTENT_READ)),
     start_date: Optional[datetime] = Query(
         None, description="Filter runs created on or after this datetime (ISO 8601)"
     ),

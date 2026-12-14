@@ -33,6 +33,7 @@ from api.mcp_server.tools._workflow_projection import (
 )
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
+from api.services.authz.permissions import Perm
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.layout import reconcile_positions
 from api.services.workflow.tool_name_validation import (
@@ -96,7 +97,7 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
       unreachable node, edge to/from the wrong node type).
     - `bridge_error` — internal/transient; retry once, then surface it.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     workflow = await db_client.get_workflow(
         workflow_id, organization_id=user.selected_organization_id

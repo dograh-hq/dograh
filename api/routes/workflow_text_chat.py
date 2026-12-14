@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field
 from api.db import db_client
 from api.db.models import UserModel, WorkflowRunTextSessionModel
 from api.enums import WorkflowRunMode
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
@@ -247,7 +248,7 @@ async def _prepare_text_chat_session(
 async def create_text_chat_session(
     workflow_id: int,
     request: CreateTextChatSessionRequest,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> WorkflowRunTextSessionResponse:
     text_session = await _prepare_text_chat_session(workflow_id, request, user)
     return await _execute_pending_turn_response(
@@ -264,7 +265,7 @@ async def create_text_chat_session(
 async def get_text_chat_session(
     workflow_id: int,
     run_id: int,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> WorkflowRunTextSessionResponse:
     text_session = await _load_text_session_or_404(workflow_id, run_id, user)
     return _build_response(text_session)
@@ -278,7 +279,7 @@ async def get_text_chat_session(
 async def recover_text_chat_session(
     workflow_id: int,
     request_id: UUID,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> WorkflowRunTextSessionResponse | None:
     """Find a creation whose response was lost; null means it is not visible yet."""
     text_session = await db_client.get_workflow_run_text_session_by_request_id(
@@ -327,7 +328,7 @@ async def append_text_chat_message(
     workflow_id: int,
     run_id: int,
     request: AppendTextChatMessageRequest,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> WorkflowRunTextSessionResponse:
     text_session = await _prepare_text_chat_message(workflow_id, run_id, request, user)
     return await _execute_pending_turn_response(
@@ -345,7 +346,7 @@ async def end_text_chat_session(
     workflow_id: int,
     run_id: int,
     request: EndTextChatSessionRequest,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> WorkflowRunTextSessionResponse:
     text_session = await _load_text_session_or_404(workflow_id, run_id, user)
     try:
@@ -368,7 +369,7 @@ async def rewind_text_chat_session(
     workflow_id: int,
     run_id: int,
     request: RewindTextChatSessionRequest,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> WorkflowRunTextSessionResponse:
     text_session = await _load_text_session_or_404(workflow_id, run_id, user)
     if (
@@ -486,7 +487,7 @@ def _stream_pending_turn_response(
 async def stream_text_chat_session(
     workflow_id: int,
     request: CreateTextChatSessionRequest,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> StreamingResponse:
     text_session = await _prepare_text_chat_session(workflow_id, request, user)
     return _stream_pending_turn_response(
@@ -504,7 +505,7 @@ async def stream_text_chat_message(
     workflow_id: int,
     run_id: int,
     request: AppendTextChatMessageRequest,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_CREATE))],
 ) -> StreamingResponse:
     text_session = await _prepare_text_chat_message(workflow_id, run_id, request, user)
     return _stream_pending_turn_response(

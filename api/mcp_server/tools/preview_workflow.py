@@ -1,5 +1,6 @@
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.workflow.builder_validation import preview_workflow_code
 
 
@@ -13,5 +14,5 @@ async def preview_workflow(code: str) -> dict:
     valid=false and error/errors naming the problem; template errors also say
     what to write instead. Correct the code and retry after validation errors.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
     return await preview_workflow_code(code, user.selected_organization_id)

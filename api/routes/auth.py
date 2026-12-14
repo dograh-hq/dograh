@@ -6,6 +6,8 @@ from api.db.models import UserModel
 from api.enums import PostHogEvent
 from api.schemas.auth import AuthResponse, LoginRequest, SignupRequest, UserResponse
 from api.services.auth.depends import get_user, require_local_auth
+from api.services.authz.permissions import Role
+from api.services.membership.naming import default_workspace_name
 from api.services.organization_bootstrap import ensure_organization_bootstrapped
 from api.services.posthog_client import capture_event
 from api.services.posthog_tenant import tenant_properties
@@ -44,9 +46,14 @@ async def signup(request: SignupRequest):
     organization, _ = await db_client.get_or_create_organization_by_provider_id(
         org_provider_id=org_provider_id, user_id=user.id
     )
+    await db_client.update_organization_profile(
+        organization.id, name=default_workspace_name(request.name, request.email)
+    )
 
     # Link user to organization
-    await db_client.add_user_to_organization(user.id, organization.id)
+    await db_client.add_user_to_organization(
+        user.id, organization.id, role=Role.OWNER.value
+    )
     await db_client.update_user_selected_organization(user.id, organization.id)
 
     # Create default service configuration. This never raises, so signup still

@@ -16,6 +16,7 @@ from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tools._call_views import require_organization
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.factory import get_setup_checklist
 from api.services.telephony.outbound_readiness import (
@@ -56,7 +57,7 @@ async def get_telephony_status(workflow_id: int | None = None) -> dict:
             `agent` with whether that agent can receive inbound calls and
             whether the organization can place outbound calls.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.SETTINGS_READ)
     organization_id = require_organization(user)
 
     workflow = None

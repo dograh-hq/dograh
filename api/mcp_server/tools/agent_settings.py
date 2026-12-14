@@ -12,6 +12,7 @@ from typing import Any
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tools._call_views import require_organization
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.workflow import agent_settings as agent_settings_service
 
 
@@ -37,7 +38,7 @@ async def get_agent_settings(workflow_id: int) -> dict:
     Args:
         workflow_id: The agent (workflow) ID.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
     return await agent_settings_service.get_agent_settings(
         organization_id=require_organization(user), workflow_id=workflow_id
     )
@@ -74,7 +75,7 @@ async def list_voices_and_models(
         limit: Maximum models and maximum voices to return (default 30,
             max 100).
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
     return await agent_settings_service.list_voices_and_models(
         organization_id=require_organization(user),
         kind=kind,
@@ -121,7 +122,7 @@ async def update_agent_settings(
             the save is refused if it would now change anything else, because
             the settings were changed in between. Run the dry run again.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
     organization_id = require_organization(user)
     if dry_run:
         return await agent_settings_service.preview_agent_settings_update(

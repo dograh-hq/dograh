@@ -60,17 +60,35 @@ beforeEach(() => {
 describe("self-hosted billing connection", () => {
     beforeEach(() => { mocks.config.deploymentMode = "oss"; });
 
-    it.each(["missing", "invalid"] as const)("offers setup instead of a zero balance or checkout when the key is %s", status => {
+    it.each(["missing", "invalid"] as const)("offers setup instead of a zero balance or checkout when the key is %s", async status => {
         mocks.dograh.status = status;
+        mocks.getCredits.mockResolvedValue({ data: {} });
         render(<BillingPage />);
-        expect(screen.getByRole("link", { name: status === "invalid" ? "Reconnect Dograh account" : "Connect Dograh account" }).getAttribute("href"))
+        expect((await screen.findByRole("link", { name: status === "invalid" ? "Reconnect Dograh account" : "Connect Dograh account" })).getAttribute("href"))
             .toBe("/model-configurations");
         expect(screen.getByRole("link", { name: "Manage provider keys" }).getAttribute("href"))
             .toBe("/provider-connections");
         expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
         expect(screen.queryByText("Credits remaining")).toBeNull();
         expect(screen.queryByText("Credit Usage")).toBeNull();
-        expect(mocks.getCredits).not.toHaveBeenCalled();
+    });
+
+    it.each(["missing", "invalid"] as const)("keeps the connected account's balance and checkout when the provider key is %s", async status => {
+        mocks.dograh.status = status;
+        mocks.getCredits.mockResolvedValue({ data: { ...response.data, connected_account: true, connected_account_name: "Acme" } });
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        expect(screen.getByText(/Balance of your connected Dograh account \(Acme\)/)).toBeDefined();
+        expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
+        expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
+    });
+
+    it("asks to connect without an error when the balance cannot be read for an invalid key", async () => {
+        mocks.dograh.status = "invalid";
+        mocks.getCredits.mockResolvedValue({ error: { detail: "Invalid service key" } });
+        render(<BillingPage />);
+        expect(await screen.findByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
+        expect(mocks.error).not.toHaveBeenCalled();
     });
 
     it("waits for the connection check before requesting a balance or offering checkout", async () => {
@@ -87,7 +105,7 @@ describe("self-hosted billing connection", () => {
         mocks.dograh.status = "missing";
         mocks.dograh.refresh.mockImplementationOnce(async () => { mocks.dograh.status = "connected"; });
         render(<BillingPage />);
-        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
         expect(await screen.findByRole("button", { name: "Add Credits" })).toBeDefined();
         expect(mocks.dograh.refresh).toHaveBeenCalledOnce();
         expect(mocks.getCredits).toHaveBeenCalled();

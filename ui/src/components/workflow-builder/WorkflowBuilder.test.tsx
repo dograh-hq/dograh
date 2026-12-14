@@ -3,6 +3,9 @@ import { beforeEach, expect, it, vi } from 'vitest';
 
 import { WorkflowBuilder } from './WorkflowBuilder';
 
+const can = vi.hoisted(() => vi.fn(() => true));
+vi.mock('@/context/AccessContext', () => ({ useAccess: () => ({ can }) }));
+
 const mocks = vi.hoisted(() => ({ signedIn: true, get: vi.fn(), open: vi.fn(), events: vi.fn(), cancel: vi.fn(), send: vi.fn(), save: vi.fn(), push: vi.fn(), list: vi.fn(), rename: vi.fn(), remove: vi.fn(), continueFrom: vi.fn(), undo: vi.fn(), restore: vi.fn(), memory: vi.fn(), token: vi.fn(async () => 'token'), dograhStatus: 'connected', deploymentMode: 'oss', refreshDograh: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock('@/context/DograhAccountContext', () => ({ useDograhAccount: () => ({ status: mocks.dograhStatus, refresh: mocks.refreshDograh }) }));
@@ -35,6 +38,7 @@ const session = {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    can.mockReturnValue(true);
     mocks.signedIn = true;
     mocks.dograhStatus = 'connected';
     mocks.deploymentMode = 'oss';
@@ -141,6 +145,31 @@ it('shows automatic update errors without navigating or refreshing the editor', 
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     expect((await screen.findByRole('alert')).textContent).toContain('The workflow changed');
     expect(onSaved).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('handles a credit denial with billing access %s', async canViewBilling => {
+    can.mockReturnValue(canViewBilling);
+    mocks.deploymentMode = 'saas';
+    mocks.send.mockImplementation(async () => ({ stream: (async function* () {
+        yield { type: 'error', error_code: 'dograh-insufficient-credits', message: 'This workspace needs more credits.', status_code: 402, upstream_status_code: 403 };
+    })() }));
+    render(<WorkflowBuilder />);
+    await screen.findByText('Build a receptionist');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the greeting' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    const alert = await screen.findByRole('alert');
+    expect(can).toHaveBeenCalledWith('billing.read');
+    if (canViewBilling) {
+        expect(alert.textContent).toContain('This workspace needs more credits.');
+        expect(screen.getByRole('link', { name: 'Open Billing page' }).getAttribute('href')).toBe('/billing');
+    } else {
+        expect(alert.textContent).toContain('Ask a workspace admin to add credits');
+        expect(screen.queryByRole('link', { name: 'Open Billing page' })).toBeNull();
+    }
+    expect(screen.queryByRole('link', { name: 'Open Models page' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+    expect(mocks.refreshDograh).not.toHaveBeenCalled();
+    expect(mocks.send).toHaveBeenCalledOnce();
 });
 
 it('keeps testing blocked until the worker has saved the changes', async () => {

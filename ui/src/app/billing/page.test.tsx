@@ -83,12 +83,24 @@ describe("self-hosted billing connection", () => {
         expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
     });
 
-    it("asks to connect without an error when the balance cannot be read for an invalid key", async () => {
-        mocks.dograh.status = "invalid";
-        mocks.getCredits.mockResolvedValue({ error: { detail: "Invalid service key" } });
+    it.each(["missing", "invalid"] as const)("shows a failed balance request as an error, not as setup, when the key is %s", async status => {
+        mocks.dograh.status = status;
+        mocks.getCredits.mockResolvedValue({ error: { detail: "Could not reach Dograh" } });
         render(<BillingPage />);
-        expect(await screen.findByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
-        expect(mocks.error).not.toHaveBeenCalled();
+        expect((await screen.findByRole("alert")).textContent).toBe("Could not reach Dograh");
+        expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
+        expect(screen.getByRole("button", { name: "Refresh" })).toBeDefined();
+    });
+
+    it("keeps the connected account when a refresh fails with an invalid key", async () => {
+        mocks.dograh.status = "invalid";
+        mocks.getCredits.mockResolvedValueOnce({ data: { ...response.data, connected_account: true, connected_account_name: "Acme" } });
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        mocks.getCredits.mockResolvedValue({ error: { detail: "Could not reach Dograh" } });
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        expect((await screen.findByRole("alert")).textContent).toBe("Could not reach Dograh");
+        expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
     });
 
     it("waits for the connection check before requesting a balance or offering checkout", async () => {

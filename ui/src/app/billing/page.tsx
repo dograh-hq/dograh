@@ -170,7 +170,9 @@ export default function BillingPage() {
     const usedCredits = credits?.total_credits_used ?? 0;
     const connectedAccount = credits?.connected_account ?? false;
     const connectedAccountName = credits?.connected_account_name ?? null;
-    const needsDograhConnection = keyNeedsConnection && !connectedAccount;
+    // Only an answer that says so means no account is connected. A request
+    // that failed says nothing, and shows its error instead.
+    const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
     const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
     const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
         && (!isOssMode || (!checkingDograh && billingConnected));
@@ -218,11 +220,6 @@ export default function BillingPage() {
                 if (!controller.signal.aborted) setCredits(response.data ?? null);
             } catch (error) {
                 if (controller.signal.aborted) return;
-                if (keyNeedsConnection) {
-                    // Expected without a usable key: the page asks to connect.
-                    setCredits(null);
-                    return;
-                }
                 console.error("Failed to fetch billing credits:", error);
                 const message = error instanceof Error ? error.message : "Failed to fetch billing credits";
                 setFetchError(message);

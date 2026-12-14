@@ -101,6 +101,56 @@ async def test_unconnected_oss_has_no_invented_trial_credits(monkeypatch):
     assert response.total_quota == 0 and response.remaining_credits == 0
 
 
+def _usage_refused(status_code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://services.example/usage")
+    return httpx.HTTPStatusError(
+        "refused",
+        request=request,
+        response=httpx.Response(status_code, request=request),
+    )
+
+
+@pytest.mark.asyncio
+async def test_oss_rejected_pasted_key_reads_as_not_connected(monkeypatch):
+    client = organization_usage.mps_service_key_client
+    monkeypatch.setattr(
+        client, "find_runtime_service_key", AsyncMock(return_value="mps_sk_old")
+    )
+    monkeypatch.setattr(
+        client, "check_service_key_usage", AsyncMock(side_effect=_usage_refused(401))
+    )
+    response = await organization_usage._oss_mps_credits_response(
+        SimpleNamespace(selected_organization_id=42)
+    )
+    assert response.connected_account is False and response.total_quota == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "account, status_code",
+    [(None, 503), ({"service_key": "mps_sk_account", "team_name": "Acme"}, 401)],
+)
+async def test_oss_other_balance_failures_stay_errors(
+    monkeypatch, account, status_code
+):
+    client = organization_usage.mps_service_key_client
+    monkeypatch.setattr(
+        client, "find_connected_account", AsyncMock(return_value=account)
+    )
+    monkeypatch.setattr(
+        client, "find_runtime_service_key", AsyncMock(return_value="mps_sk_old")
+    )
+    monkeypatch.setattr(
+        client,
+        "check_service_key_usage",
+        AsyncMock(side_effect=_usage_refused(status_code)),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await organization_usage._oss_mps_credits_response(
+            SimpleNamespace(selected_organization_id=42)
+        )
+
+
 @pytest.mark.asyncio
 async def test_oss_balance_failure_does_not_fall_back_to_anonymous_quota(monkeypatch):
     monkeypatch.setattr(

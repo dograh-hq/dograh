@@ -266,6 +266,7 @@ class UserModel(Base):
     is_superuser = Column(Boolean, default=False)
     email = Column(String, nullable=True)
     password_hash = Column(String, nullable=True)
+    password_version = Column(Integer, nullable=False, server_default="0")
 
     __table_args__ = (
         Index(

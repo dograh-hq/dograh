@@ -21,6 +21,7 @@ function getStackClientApp(
       projectId,
       publishableClientKey,
       urls: {
+        accountSettings: "/account-settings",
         afterSignIn: "/after-sign-in"
       }
     });
@@ -66,6 +67,20 @@ function StackAuthContextProvider({
     }
   }, []);
 
+  const changePassword = React.useCallback(async (currentPassword: string, newPassword: string) => {
+    const user = userRef.current;
+    if (!user) return { error: 'Please sign in again.' };
+
+    // Stack returns known password errors as values and refreshes the user on success.
+    const error = user.hasPassword
+      ? await user.updatePassword({ oldPassword: currentPassword, newPassword })
+      : await user.setPassword({ password: newPassword });
+    if (error?.errorCode === 'PASSWORD_CONFIRMATION_MISMATCH') {
+      return { error: 'The current password is incorrect.' };
+    }
+    return { error: error?.humanReadableMessage };
+  }, []);
+
   const logout = React.useCallback(async () => {
     // Redirect to Stack's server-side sign-out handler instead of calling
     // signOut() client-side. Client-side signOut triggers an internal
@@ -101,12 +116,13 @@ function StackAuthContextProvider({
     isAuthenticated: !!stackUser,
     loading: false,
     getAccessToken,
+    changePassword,
     redirectToLogin,
     logout,
     provider: 'stack' as const,
     getSelectedTeam,
     listPermissions,
-  }), [stackUser, getAccessToken, redirectToLogin, logout, getSelectedTeam, listPermissions]);
+  }), [stackUser, getAccessToken, changePassword, redirectToLogin, logout, getSelectedTeam, listPermissions]);
 
   return (
     <AuthContext.Provider value={contextValue}>

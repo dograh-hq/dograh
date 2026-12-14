@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from api.db import db_client
 from api.enums import TriggerState, WorkflowStatus
-from api.routes.model_connections import SecretSafeRoute
+from api.routes.secret_safe import SecretSafeRoute
 from api.schemas.model_connections import ModelConfigurationOverride
 from api.services.authz.context import ensure_api_key_permission
 from api.services.authz.permissions import Perm

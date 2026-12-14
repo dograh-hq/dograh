@@ -395,11 +395,11 @@ async def get_user_with_selected_organization(
     return user
 
 
-async def _handle_oss_auth(authorization: str | None) -> UserModel:
-    """
-    Handle authentication for OSS deployment mode.
-    Validates JWT tokens issued by the email/password auth flow.
-    """
+async def get_local_session_user(
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserModel:
+    """Authenticate a local session without accepting API keys or requiring a workspace."""
+    await require_local_auth()
     if not authorization:
         raise HTTPException(status_code=401, detail="Authorization header required")
 
@@ -418,11 +418,18 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
         user = await db_client.get_user_by_id(int(payload["sub"]))
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
+        # Sessions issued before versioning remain valid until the first change.
+        if payload.get("password_version", 0) != user.password_version:
+            raise HTTPException(status_code=401, detail="Please sign in again")
+        return user
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
+
+async def _handle_oss_auth(authorization: str | None) -> UserModel:
+    user = await get_local_session_user(authorization)
     await _resolve_local_membership(user)
 
     # Deliberately outside the try above: a provisioning failure must not be

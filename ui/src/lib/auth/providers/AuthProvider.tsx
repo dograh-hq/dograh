@@ -13,6 +13,10 @@ export interface AuthContextType {
   isAuthenticated: boolean;
   loading: boolean;
   getAccessToken: () => Promise<string>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<{
+    error?: string;
+    signInRequired?: boolean;
+  }>;
   redirectToLogin: () => void;
   logout: () => Promise<void>;
   provider: string;

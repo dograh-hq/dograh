@@ -293,6 +293,13 @@ class MembershipClient(BaseDBClient):
         first requests from leaving a new organization without an owner.
         """
         async with self.async_session() as session:
+            # Serialise joins to one organization: two first requests would
+            # otherwise both see no members and both become owner.
+            await session.execute(
+                select(OrganizationModel.id)
+                .where(OrganizationModel.id == organization_id)
+                .with_for_update()
+            )
             if verified_email:
                 await _apply_stack_invites(
                     session, organization_id, {verified_email.lower(): user_id}
@@ -728,6 +735,12 @@ class MembershipClient(BaseDBClient):
                     & OrganizationInvitationModel.accepted_at.is_(None)
                     & OrganizationInvitationModel.revoked_at.is_(None)
                     & (OrganizationInvitationModel.expires_at > now)
+                    # Reserved for someone else while their acceptance is in
+                    # flight: the link alone must not let another user take it.
+                    & (
+                        OrganizationInvitationModel.accepted_by_user_id.is_(None)
+                        | (OrganizationInvitationModel.accepted_by_user_id == user_id)
+                    )
                 )
                 .values(accepted_at=now, accepted_by_user_id=user_id)
                 .returning(OrganizationInvitationModel.id)

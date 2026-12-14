@@ -24,6 +24,7 @@ from fastapi import HTTPException
 from api.db import db_client
 from api.db.workflow_run_client import MAX_CALL_STATS_ROWS
 from api.mcp_server.auth import authenticate_mcp_request
+from api.services.authz.permissions import Perm
 from api.mcp_server.tools._call_views import (
     call_error,
     is_failed_call,
@@ -116,7 +117,7 @@ async def get_call_stats(workflow_id: int, since: str | None = None) -> dict:
         since: Only calls created at or after this ISO date or datetime,
             e.g. "2026-01-31" (UTC when no offset). Omit for all calls.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.CALLS_READ)
     organization_id = require_organization(user)
     since_at = parse_since(since)
 
@@ -254,7 +255,7 @@ async def get_call(
         mask_phone_numbers: Set false to see full phone numbers. Only do this
             when the user asked for the number itself.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.CALLS_CONTENT_READ)
     organization_id = require_organization(user)
 
     if isinstance(sections, str):

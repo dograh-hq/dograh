@@ -5,8 +5,12 @@ MAX_WORKSPACE_NAME_LENGTH = 80
 
 def default_workspace_name(name: str | None, email: str | None) -> str:
     """Name given to the workspace created for a new sign-up."""
-    owner = (name or "").strip() or (email or "").split("@")[0].strip()
-    return f"{owner}'s workspace" if owner else "My workspace"
+    owner = " ".join((name or "").split()) or (email or "").split("@")[0].strip()
+    if not owner:
+        return "My workspace"
+    suffix = "'s workspace"
+    # Keep the result a name the rename rule accepts.
+    return owner[: MAX_WORKSPACE_NAME_LENGTH - len(suffix)].rstrip() + suffix
 
 
 def display_workspace_name(name: str | None, organization_id: int) -> str:

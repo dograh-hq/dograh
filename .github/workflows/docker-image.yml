@@ -90,8 +90,9 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: true
+
+      - name: Fetch public Pipecat dependency
+        run: git submodule update --init --recursive -- pipecat
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

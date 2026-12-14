@@ -1,0 +1,21 @@
+name: Check out the pinned Enterprise package
+description: Fetch the private API and UI for a Dograh Cloud build
+inputs:
+  token:
+    description: Read-only contents access to dograh-hq/dograh-ee
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        pin=$(git rev-parse HEAD:ee)
+        echo "revision=$pin" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        repository: dograh-hq/dograh-ee
+        ref: ${{ steps.pin.outputs.revision }}
+        token: ${{ inputs.token }}
+        path: ee
+        persist-credentials: false

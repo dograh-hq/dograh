@@ -1,3 +1,6 @@
 [submodule "pipecat"]
 	path = pipecat
 	url = https://github.com/dograh-hq/pipecat.git
+[submodule "ee"]
+	path = ee
+	url = https://github.com/dograh-hq/dograh-ee.git

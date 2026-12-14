@@ -19,3 +19,14 @@ evals/
 api/mcp_server/ts_validator/node_modules/
 sdk/
 venv
+
+# Always exclude private source from the default build context. Enterprise
+# releases supply the pinned submodule as an explicit BuildKit named context.
+ee
+api/ee
+api/tests/_enterprise
+ui/src/ee.ts
+ui/src/enterprise
+logs
+run
+dograh_pcm_cache

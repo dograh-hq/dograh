@@ -1289,7 +1289,7 @@ function VoicemailSection({
                                     />
                                     <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
                                     <Label className="ml-2 text-xs text-muted-foreground">
-                                        Use the LLM configured in your account settings.
+                                        Use the LLM configured for this workflow.
                                     </Label>
                                 </div>
 

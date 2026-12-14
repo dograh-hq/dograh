@@ -24,7 +24,7 @@ vi.mock('../hooks/useWorkflowState', () => ({ useWorkflowState: () => mocks.stat
 vi.mock('./WorkflowSettingsSections', () => ({
     WorkflowSettingsSections: ({ workflowConfigurations }: { workflowConfigurations: { max_call_duration: number } }) => {
         const [duration] = useState(workflowConfigurations.max_call_duration);
-        return <output>{duration}</output>;
+        return <output data-testid="duration">{duration}</output>;
     },
 }));
 
@@ -44,18 +44,18 @@ beforeEach(() => {
 
 it('starts its forms again from what the assistant saved', async () => {
     render(<WorkflowSettingsPage />);
-    expect((await screen.findByRole('status')).textContent).toBe('300');
+    expect((await screen.findByTestId('duration')).textContent).toBe('300');
     mocks.workflow.mockResolvedValue(saved(600));
 
     await assistantSaved(12);
 
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('600'));
+    await waitFor(() => expect(screen.getByTestId('duration').textContent).toBe('600'));
     expect(mocks.state.loadSaved).toHaveBeenCalledWith(saved(600).data);
 });
 
 it('leaves its forms alone when the assistant changed another agent', async () => {
     render(<WorkflowSettingsPage />);
-    await screen.findByRole('status');
+    await screen.findByTestId('duration');
 
     await assistantSaved(13);
 
@@ -65,7 +65,7 @@ it('leaves its forms alone when the assistant changed another agent', async () =
 
 it('says so when the change could not be loaded', async () => {
     render(<WorkflowSettingsPage />);
-    await screen.findByRole('status');
+    await screen.findByTestId('duration');
     mocks.workflow.mockResolvedValue({ error: { detail: 'Unavailable' } });
 
     await assistantSaved(12);

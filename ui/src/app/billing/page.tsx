@@ -30,6 +30,7 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
@@ -43,6 +44,7 @@ import { trackMetaInitiateCheckout } from "@/lib/metaPixel";
 import { BillingLedgerFilters } from "./BillingLedgerFilters";
 
 const LEDGER_PAGE_SIZE = 50;
+const PAGE_DESCRIPTION = "Credits, balance, and usage for this workspace.";
 
 const formatCredits = (value: number | null | undefined) => (
     (value ?? 0).toLocaleString(undefined, {
@@ -94,6 +96,34 @@ const getRunHref = (entry: MpsCreditLedgerEntryResponse) => {
     return `/workflow/${entry.workflow_id}/run/${entry.workflow_run_id}`;
 };
 
+/**
+ * Hosted credits belong to the selected workspace. People in several
+ * workspaces otherwise read a new workspace's empty balance as lost credits.
+ */
+function WorkspaceCreditsNote({ workspaceName, empty }: { workspaceName: string | null; empty: boolean }) {
+    const name = workspaceName ?? "this workspace";
+    if (empty) {
+        return (
+            <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
+                <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="text-sm text-amber-900 dark:text-amber-200">
+                    <p className="font-medium">{workspaceName ? `${workspaceName} has no credits` : "This workspace has no credits"}</p>
+                    <p className="mt-1">Credits aren&apos;t shared between workspaces, so credits in your other workspaces can&apos;t be used here. Add credits to this workspace to run calls in it.</p>
+                </div>
+            </div>
+        );
+    }
+    return (
+        <div className="flex gap-3 rounded-lg border p-4">
+            <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-muted-foreground" />
+            <div className="text-sm text-muted-foreground">
+                <p className="font-medium text-foreground">Credits are per workspace</p>
+                <p className="mt-1">This balance can only be used in {name}. Credits aren&apos;t shared between workspaces, so add credits to each workspace you run calls in.</p>
+            </div>
+        </div>
+    );
+}
+
 const getPageFromSearchParams = (
     searchParams: { get: (name: string) => string | null },
 ) => {
@@ -108,6 +138,9 @@ export default function BillingPage() {
     const auth = useAuth();
     const { config, loading: configLoading } = useAppConfig();
     const { orgContext, loading: orgLoading } = useOrgConfig();
+    const { access } = useAccess();
+    const workspaceName = access?.workspace?.name ?? null;
+    const inSeveralWorkspaces = (access?.workspaces?.length ?? 0) > 1;
     const organizationTimezone = useOrganizationTimezone();
     const [credits, setCredits] = useState<MpsBillingCreditsResponse | null>(null);
     const [loading, setLoading] = useState(true);
@@ -245,7 +278,7 @@ export default function BillingPage() {
 
     if ((loading && !credits && !fetchError && !needsDograhConnection) || auth.loading || configLoading || orgLoading || checkingDograh) {
         return (
-            <PageLayout title="Billing" description="Credits, balance, and account usage for your organization.">
+            <PageLayout title="Billing" description={PAGE_DESCRIPTION}>
                 <div className="grid gap-4 md:grid-cols-2">
                     <Skeleton className="h-36 rounded-lg" />
                     <Skeleton className="h-36 rounded-lg" />
@@ -262,7 +295,7 @@ export default function BillingPage() {
 
     if (needsDograhConnection) {
         const reconnect = dograh.status === "invalid";
-        return <PageLayout title="Billing" description="Credits, balance, and account usage for your organization." actions={refreshButton}>
+        return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
             <Card>
                 <CardHeader>
                     <CardTitle>{reconnect ? "Reconnect your Dograh account" : "Connect Dograh to use credits"}</CardTitle>
@@ -282,13 +315,13 @@ export default function BillingPage() {
     }
 
     if (isOssMode && fetchError) {
-        return <PageLayout title="Billing" description="Credits, balance, and account usage for your organization." actions={refreshButton}>
+        return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
             <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{fetchError}</p>
         </PageLayout>;
     }
 
     return (
-        <PageLayout title="Billing" description="Credits, balance, and account usage for your organization."
+        <PageLayout title="Billing" description={PAGE_DESCRIPTION}
             actions={<>{refreshButton}
                 {hasAppConfig && !isOssMode && (
                     <Button variant="outline" asChild>
@@ -312,9 +345,15 @@ export default function BillingPage() {
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="text-sm text-amber-900 dark:text-amber-200">
                         <p className="font-medium">Credits for Dograh-managed models</p>
-                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this installation. After payment, return here and refresh your balance. Connect models in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> if you have not already.</p>
+                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance. Connect models in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> if you have not already.</p>
                     </div>
                 </div>
+            )}
+            {!isOssMode && inSeveralWorkspaces && (
+                <WorkspaceCreditsNote
+                    workspaceName={workspaceName}
+                    empty={credits !== null && !fetchError && remainingCredits <= 0}
+                />
             )}
 
             <div className="grid gap-4 md:grid-cols-2">
@@ -327,7 +366,9 @@ export default function BillingPage() {
                         </CardTitle>
                     </CardHeader>
                     <CardContent>
-                        <p className="text-sm text-muted-foreground">1 credit = 1 cent</p>
+                        <p className="text-sm text-muted-foreground">
+                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = 1 cent` : "1 credit = 1 cent"}
+                        </p>
                     </CardContent>
                 </Card>
 

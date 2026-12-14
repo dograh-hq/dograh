@@ -24,8 +24,10 @@ export function LocalProviderWrapper({ children }: { children: React.ReactNode }
           setUser(data.user);
           logger.info('OSS auth initialized', { user: data.user });
         } else if (response.status === 401) {
-          // No token - redirect to login (but not if already on auth pages)
-          if (!window.location.pathname.startsWith('/auth/')) {
+          // No token - redirect to login (but not if already on auth pages,
+          // or on an invitation link, which must work before signing in)
+          const path = window.location.pathname;
+          if (!path.startsWith('/auth/') && !path.startsWith('/invite/')) {
             window.location.href = '/auth/login';
             return;
           }

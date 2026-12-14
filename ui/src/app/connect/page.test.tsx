@@ -171,6 +171,7 @@ describe('before approving', () => {
         state.user = { ...state.user!, primaryEmailVerified: false };
         render(<ConnectPage />);
         expect(screen.getByRole('heading', { name: 'Verify your email to continue' })).toBeDefined();
+        expect(screen.getByRole('button', { name: 'Send verification email' })).toBeDefined();
         await waitFor(() => expect(state.getRequest).not.toHaveBeenCalled());
     });
 });

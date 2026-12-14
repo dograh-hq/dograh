@@ -17,6 +17,7 @@ export default async function AfterSignInPage() {
     logger.debug('[AfterSignInPage] Got user:', { hasUser: !!user, userId: user?.id });
 
     if (authProvider === 'stack' && user && 'getAuthJson' in user) {
+        if (!user.selectedTeam) redirect("/workspace");
         logger.debug('[AfterSignInPage] Stack user detected, getting auth token...');
         const token = await user.getAuthJson();
         logger.debug('[AfterSignInPage] Got token:', { hasToken: !!token?.accessToken });

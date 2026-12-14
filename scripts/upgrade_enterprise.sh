@@ -555,6 +555,12 @@ set_env_value "$CANDIDATE_ENV" COMPOSE_FILE "$compose_file"
 set_env_value "$CANDIDATE_ENV" COMPOSE_PATH_SEPARATOR ":"
 set_env_value "$CANDIDATE_ENV" DOGRAH_EE_VERSION "$VERSION"
 set_env_value "$CANDIDATE_ENV" DOGRAH_LICENSE_KEY "$LICENSE_KEY"
+# An install started with the registry only in the shell (start_docker.sh)
+# would otherwise fall back to the default one on a plain `docker compose up`,
+# and look for an image this machine never pulled.
+if [[ "$REGISTRY_NAME" != "dograhai" ]] && ! env_value REGISTRY >/dev/null; then
+    set_env_value "$CANDIDATE_ENV" REGISTRY "$REGISTRY_NAME"
+fi
 # Compose prefers the environment to an env file; make sure they agree.
 export COMPOSE_FILE="$compose_file" COMPOSE_PATH_SEPARATOR=":"
 export DOGRAH_EE_VERSION="$VERSION" DOGRAH_LICENSE_KEY="$LICENSE_KEY"

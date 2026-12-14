@@ -11,6 +11,7 @@ from api.db.base_client import BaseDBClient
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
     CampaignModel,
+    OrganizationModel,
     QueuedRunModel,
     WorkflowDefinitionModel,
     WorkflowModel,
@@ -1427,7 +1428,10 @@ class CampaignClient(BaseDBClient):
         async with self.async_session() as session:
             query = (
                 select(CampaignModel)
-                .where(CampaignModel.state.in_(statuses))
+                .where(
+                    CampaignModel.state.in_(statuses),
+                    CampaignModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
                 .order_by(CampaignModel.created_at.desc())
             )
             result = await session.execute(query)

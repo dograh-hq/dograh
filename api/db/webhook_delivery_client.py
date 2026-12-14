@@ -14,7 +14,12 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from api.db.base_client import BaseDBClient
-from api.db.models import WebhookDeliveryModel, WorkflowModel, WorkflowRunModel
+from api.db.models import (
+    OrganizationModel,
+    WebhookDeliveryModel,
+    WorkflowModel,
+    WorkflowRunModel,
+)
 
 
 class WebhookDeliveryClient(BaseDBClient):
@@ -129,6 +134,9 @@ class WebhookDeliveryClient(BaseDBClient):
                 update(WebhookDeliveryModel)
                 .where(
                     WebhookDeliveryModel.id == delivery_id,
+                    WebhookDeliveryModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     WebhookDeliveryModel.status == "pending",
                     or_(
                         WebhookDeliveryModel.scheduled_for.is_(None),
@@ -234,6 +242,9 @@ class WebhookDeliveryClient(BaseDBClient):
                 select(WebhookDeliveryModel)
                 .where(
                     WebhookDeliveryModel.status == "pending",
+                    WebhookDeliveryModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     WebhookDeliveryModel.scheduled_for.isnot(None),
                     WebhookDeliveryModel.scheduled_for <= cutoff,
                     WebhookDeliveryModel.id > after_id,

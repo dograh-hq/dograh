@@ -9,7 +9,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.base_client import BaseDBClient
-from api.db.models import EmbedSessionModel, EmbedTokenModel
+from api.db.models import EmbedSessionModel, EmbedTokenModel, OrganizationModel
 
 
 class EmbedTokenClient(BaseDBClient):
@@ -88,7 +88,10 @@ class EmbedTokenClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(EmbedTokenModel).where(EmbedTokenModel.token == token)
+                select(EmbedTokenModel).where(
+                    EmbedTokenModel.token == token,
+                    EmbedTokenModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalar_one_or_none()
 
@@ -276,8 +279,14 @@ class EmbedTokenClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(EmbedSessionModel).where(
-                    EmbedSessionModel.session_token == session_token
+                select(EmbedSessionModel)
+                .join(
+                    EmbedTokenModel,
+                    EmbedSessionModel.embed_token_id == EmbedTokenModel.id,
+                )
+                .where(
+                    EmbedSessionModel.session_token == session_token,
+                    EmbedTokenModel.organization_id.in_(OrganizationModel.active_ids()),
                 )
             )
             return result.scalar_one_or_none()
@@ -293,7 +302,10 @@ class EmbedTokenClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(EmbedTokenModel).where(EmbedTokenModel.id == token_id)
+                select(EmbedTokenModel).where(
+                    EmbedTokenModel.id == token_id,
+                    EmbedTokenModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalar_one_or_none()
 

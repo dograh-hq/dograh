@@ -12,6 +12,7 @@ from api.db.model_connection_client import ModelCatalogNotFound, ModelConnection
 from api.db.models import (
     BuilderConversationModel,
     NamedModelConfigurationModel,
+    OrganizationModel,
     ProviderConnectionModel,
     WorkflowDefinitionModel,
     WorkflowModel,
@@ -878,7 +879,10 @@ class WorkflowClient(BaseDBClient):
                     selectinload(WorkflowModel.current_definition),
                     selectinload(WorkflowModel.released_definition),
                 )
-                .where(WorkflowModel.id == workflow_id)
+                .where(
+                    WorkflowModel.id == workflow_id,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalars().first()
 
@@ -909,7 +913,10 @@ class WorkflowClient(BaseDBClient):
                     selectinload(WorkflowModel.current_definition),
                     selectinload(WorkflowModel.released_definition),
                 )
-                .where(WorkflowModel.workflow_uuid == workflow_uuid)
+                .where(
+                    WorkflowModel.workflow_uuid == workflow_uuid,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalars().first()
 

@@ -19,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -227,12 +228,22 @@ class BuilderAgentMemoryModel(Base):
 
 
 # Association table for many-to-many relationship between users and organizations
+# The membership row is also where a member's workspace role lives. Roles are
+# always stored here (never in the auth provider) so permissions behave the
+# same under Stack Auth and local auth. See ``api/services/authz``.
 organization_users_association = Table(
     "organization_users",
     Base.metadata,
     Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
     Column(
         "organization_id", Integer, ForeignKey("organizations.id"), primary_key=True
+    ),
+    Column("role", String, nullable=False, server_default=text("'owner'")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=True,
+        server_default=text("now()"),
     ),
 )
 
@@ -293,6 +304,16 @@ class OrganizationModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     provider_id = Column(String, unique=True, index=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Display name of the workspace. Null for organizations created before
+    # names existed; callers fall back to a generated label.
+    name = Column(String, nullable=True)
+    # Role given to a member who joins without an explicit one (e.g. through a
+    # Stack team invitation sent outside Dograh).
+    default_member_role = Column(
+        String, nullable=False, default="admin", server_default=text("'admin'")
+    )
 
     # Deprecated: MPS owns quota and credit ledger state.
     quota_type = Column(
@@ -350,6 +371,76 @@ class OrganizationModel(Base):
         "OrganizationConfigurationModel", back_populates="organization"
     )
     api_keys = relationship("APIKeyModel", back_populates="organization")
+
+    @classmethod
+    def active_ids(cls):
+        """Workspace IDs accessible to users and public entry points."""
+        return select(cls.id).where(cls.deleted_at.is_(None))
+
+
+class OrganizationInvitationModel(Base):
+    """A pending invitation to join a workspace with a given role.
+
+    Only the SHA-256 of the invite token is stored. Stack emails the link to
+    the recipient. With local auth the inviter shares it manually.
+    """
+
+    __tablename__ = "organization_invitations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    email = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    token_hash = Column(String, nullable=False, unique=True, index=True)
+    # Null for Local Auth and for links created before Stack email delivery.
+    stack_invitation_id = Column(String, nullable=True)
+    invited_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    accepted_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    organization = relationship("OrganizationModel")
+
+    __table_args__ = (
+        Index("ix_organization_invitations_organization_id", "organization_id"),
+        # One open invitation per (workspace, email).
+        Index(
+            "uq_organization_invitations_pending",
+            "organization_id",
+            text("lower(email)"),
+            unique=True,
+            postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+        ),
+    )
+
+
+class InstanceSettingModel(Base):
+    """Installation-wide settings (not scoped to an organization).
+
+    Used for values that belong to the deployment itself, such as the
+    self-hosted enterprise licence key.
+    """
+
+    __tablename__ = "instance_settings"
+
+    key = Column(String, primary_key=True)
+    value = Column(JSONB, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
 
 
 class APIKeyModel(Base):

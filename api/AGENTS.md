@@ -70,6 +70,23 @@ Concretely:
 
 If a route's handler does not have access to an `organization_id` (e.g. webhook callbacks), derive it from the request payload and validate that derivation explicitly — don't assume.
 
+## Access Control (Security)
+
+Org scoping decides *which* organization's data a request touches; access control decides whether the caller's **role** in that organization allows it. Both are required.
+
+- **Every authenticated route declares a permission**: `user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE))` (`api/services/authz/`). `require()` with no argument means "any member". It returns the user, so it replaces `Depends(get_user)`. `api/tests/test_route_permissions.py` fails for a route that declares nothing; a route that is public, or about the user rather than a workspace, is added to that test's allow-lists with a reason.
+- **Check permissions, never role names.** Roles (`owner`, `admin`, `editor`, `analyst`, `viewer`) are bundles defined in `api/services/authz/permissions.py`. Add a permission there rather than writing `if role == "admin"`.
+- **Call content is separate from call metadata.** Anything that returns a workflow run goes through `redact_run` / `redact_runs` (`api/services/authz/redaction.py`) so members without `calls.content.read` get no transcripts, recordings, extracted variables or logs. Exports that contain them require `Perm.CALLS_CONTENT_READ` outright.
+- **MCP tools and WebSockets do not pass through HTTP routes.** MCP tools pass their permissions to `authenticate_mcp_request(Perm.X)`; WebSocket routes use `require_ws(Perm.X)`.
+- **Roles live in `organization_users.role`** for both auth providers. The auth provider only says who the user is and which organization they selected.
+
+## Enterprise Code (`api/ee`)
+
+The private `ee/api/ee` package is installed as `api.ee` in Enterprise builds. Core code never imports it; it is loaded once through `api/services/enterprise.py` and core only uses what it registered (a licence provider, extra routers). `api/tests/test_enterprise_boundary.py` enforces this.
+
+- Gate a paid capability with `await require_feature(organization_id, Feature.X)` (`api/services/entitlements/`), in addition to the permission check.
+- A feature being off must only block *new* changes (inviting, assigning roles, creating workspaces). Existing memberships and roles keep being honoured, and anything that is a security control (removing a member, leaving) stays in core and ungated.
+
 ## Development
 
 ```bash

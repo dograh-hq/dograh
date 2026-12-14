@@ -622,7 +622,7 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     from httpx import ASGITransport, AsyncClient
 
     from api.routes.model_connections import router
-    from api.services.auth.depends import get_user_with_selected_organization
+    from api.services.auth.depends import get_user
 
     row = connection(provider, keys="private-secret")
     row.name = "Production account"
@@ -631,8 +631,8 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     )
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=1)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=1
     )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"

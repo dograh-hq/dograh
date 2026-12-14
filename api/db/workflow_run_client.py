@@ -180,7 +180,10 @@ class WorkflowRunClient(BaseDBClient):
             workflow_query = (
                 select(WorkflowModel)
                 .options(joinedload(WorkflowModel.user))
-                .where(WorkflowModel.id == workflow_id)
+                .where(
+                    WorkflowModel.id == workflow_id,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             if organization_id is not None:
                 workflow_query = workflow_query.where(
@@ -738,8 +741,11 @@ class WorkflowRunClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(WorkflowRunModel).where(
-                    WorkflowRunModel.public_access_token == token
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowRunModel.public_access_token == token,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
                 )
             )
             return result.scalars().first()

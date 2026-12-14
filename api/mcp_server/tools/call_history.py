@@ -16,6 +16,7 @@ from api.mcp_server.tools._call_views import (
     require_organization,
 )
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.workflow_run_artifacts import (
     TranscriptDownloadError,
     download_run_transcript_text,
@@ -57,7 +58,7 @@ async def list_calls(
             e.g. "2026-01-31" or "2026-01-31T09:00:00Z" (UTC when no offset).
         call_type: "inbound" or "outbound". Omit for both.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.CALLS_READ)
     organization_id = require_organization(user)
 
     limit = max(1, min(limit, 100))
@@ -103,7 +104,7 @@ async def get_call_transcript(call_id: int, workflow_id: int | None = None) -> s
         workflow_id: Optional agent id. When given, the call must belong to
             this agent or the result is a 404.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.CALLS_CONTENT_READ)
     organization_id = require_organization(user)
 
     run = await db_client.get_workflow_run(

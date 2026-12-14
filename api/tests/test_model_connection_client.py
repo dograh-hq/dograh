@@ -9,7 +9,7 @@ from fastapi import FastAPI
 
 from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.routes import model_connections as routes
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.depends import get_user
 from api.services.configuration.model_connections import (
     dograh_key_connection_uuids,
     dograh_model_configuration_spec,
@@ -303,8 +303,8 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
     monkeypatch.setattr(resolver, "db_client", db_session)
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=org)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=org
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

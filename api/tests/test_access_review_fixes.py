@@ -195,3 +195,58 @@ async def test_previewing_prompts_from_a_real_call_needs_call_content(monkeypatc
         )
     assert denied.value.status_code == 403
     get_run.assert_not_awaited()
+
+
+async def _key_check(monkeypatch, role, created_by=7):
+    from types import SimpleNamespace
+
+    from api.services.authz import context
+
+    async def stored(user, organization_id):
+        assert (user.id, organization_id) == (7, 3)
+        return role
+
+    monkeypatch.setattr(context, "_stored_role", stored)
+    await context.ensure_api_key_permission(
+        SimpleNamespace(created_by=created_by, organization_id=3), Perm.CALLS_CREATE
+    )
+
+
+async def test_a_public_agent_key_stops_working_when_its_creator_cannot_place_calls(
+    monkeypatch,
+):
+    from fastapi import HTTPException
+
+    await _key_check(monkeypatch, "editor")
+    with pytest.raises(HTTPException) as removed:
+        await _key_check(monkeypatch, None)
+    assert removed.value.status_code == 401
+    with pytest.raises(HTTPException) as demoted:
+        await _key_check(monkeypatch, "viewer")
+    assert demoted.value.status_code == 403
+    # A key with no recorded creator has nobody to check.
+    await _key_check(monkeypatch, None, created_by=None)
+
+
+async def test_saving_only_the_test_number_does_not_need_org_manage(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from api.routes import organization as route
+
+    save = AsyncMock(return_value="saved")
+    monkeypatch.setattr(route, "update_organization_preferences", save)
+    editor = _context("editor")
+
+    request = route.OrganizationPreferences(test_phone_number="+15550001")
+    assert await route.save_preferences(request, editor.user, editor) == "saved"
+
+    with pytest.raises(HTTPException) as denied:
+        await route.save_preferences(
+            route.OrganizationPreferences(timezone="Asia/Kolkata"), editor.user, editor
+        )
+    assert denied.value.status_code == 403
+    viewer = _context("viewer")
+    with pytest.raises(HTTPException):
+        await route.save_preferences(request, viewer.user, viewer)

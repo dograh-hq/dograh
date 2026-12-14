@@ -11,7 +11,7 @@ export default function SpinLoader({ label, inline = false }: SpinLoaderProps) {
     return (
         <div
             role="status"
-            aria-label={label}
+            aria-label={label ?? "Loading"}
             className={cn(
                 "flex items-center justify-center text-sm text-muted-foreground",
                 inline ? "gap-2 py-3" : "min-h-screen flex-col gap-3",

@@ -197,7 +197,7 @@ export function AppSidebar() {
   const pathname = usePathname();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { provider, logout, user } = useAuth();
-  const { can } = useAccess();
+  const { access, can } = useAccess();
   const { config } = useAppConfig();
   const { openHireExpert } = useLeadForms();
   const {
@@ -421,10 +421,12 @@ export function AppSidebar() {
           </SidebarTrigger>
         </div>
 
-        <div className="mt-3 notranslate" translate="no">
-          {/* Stack owns teams on hosted; Dograh owns workspaces with local auth. */}
-          {provider === "stack" ? <SidebarTeamSwitcher /> : <WorkspaceSwitcher />}
-        </div>
+        {(provider === "stack" || access?.manages_membership) && (
+          <div className="mt-3 notranslate" translate="no">
+            {/* Stack owns teams on hosted; Dograh owns workspaces with local auth. */}
+            {provider === "stack" ? <SidebarTeamSwitcher /> : <WorkspaceSwitcher />}
+          </div>
+        )}
       </SidebarHeader>
 
       <SidebarContent className={cn("notranslate", isCollapsed && "px-0")} translate="no">

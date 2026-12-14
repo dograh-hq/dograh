@@ -26,13 +26,12 @@ export function VerifyEmail({ user }: { user: CurrentUser }) {
     }
 
     return <div className="space-y-3 text-sm">
-        {state === "sent" ? (
+        {state === "sent" && (
             <p role="status">Check {user.primaryEmail} for the verification link. After verifying, refresh this page to continue.</p>
-        ) : (
-            <Button type="button" className="w-full" disabled={state === "sending"} onClick={send}>
-                {state === "sending" ? "Sending…" : "Send verification email"}
-            </Button>
         )}
+        <Button type="button" variant={state === "sent" ? "outline" : "default"} className="w-full" disabled={state === "sending"} onClick={send}>
+            {state === "sending" ? "Sending…" : state === "sent" ? "Send it again" : "Send verification email"}
+        </Button>
         {state === "error" && <p role="alert" className="text-destructive">Could not send the verification email. Please try again.</p>}
     </div>;
 }

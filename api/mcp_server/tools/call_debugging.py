@@ -24,7 +24,6 @@ from fastapi import HTTPException
 from api.db import db_client
 from api.db.workflow_run_client import MAX_CALL_STATS_ROWS
 from api.mcp_server.auth import authenticate_mcp_request
-from api.services.authz.permissions import Perm
 from api.mcp_server.tools._call_views import (
     call_error,
     is_failed_call,
@@ -35,6 +34,7 @@ from api.mcp_server.tools._call_views import (
     scrub,
 )
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.workflow.agent_settings import describe_call_settings
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import has_recording_track

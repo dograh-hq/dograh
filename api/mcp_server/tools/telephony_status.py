@@ -14,9 +14,9 @@ from fastapi import HTTPException
 
 from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
-from api.services.authz.permissions import Perm
 from api.mcp_server.tools._call_views import require_organization
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.factory import get_setup_checklist
 from api.services.telephony.outbound_readiness import (

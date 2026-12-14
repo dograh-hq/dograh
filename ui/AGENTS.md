@@ -41,12 +41,21 @@ ui/
 
 ## API Client
 
-The `src/client/` directory is auto-generated from the backend OpenAPI spec. Whenever you add a
-new api route in backend, and wish to use it in the UI, generate the client using below command.
+The `src/client/` directory is generated from the backend's OpenAPI spec. Whenever you add or
+change an API route the UI uses, regenerate it with the api venv active and `api/.env` sourced:
 
 ```bash
 npm run generate-client
 ```
+
+It builds the spec from the code in this checkout, not from a running server, and covers the
+Community API only, so the result is the same on every machine. CI fails a PR whose client is
+out of date. Never edit the generated files by hand.
+
+Routes added by the Enterprise package are not in this client. When that package is staged, the
+same command also writes their client to `ee/ui/ee/client`, which is committed in the private
+`ee` repository and imported by Enterprise UI code only. Open-source UI code that needs an
+Enterprise call goes through `@/ee`.
 
 ## Conventions
 

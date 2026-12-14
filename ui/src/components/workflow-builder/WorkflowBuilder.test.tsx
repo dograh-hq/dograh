@@ -162,6 +162,7 @@ it.each(['allowed', 'refused', 'not loaded'])('handles a credit denial with bill
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the greeting' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     const alert = await screen.findByRole('alert');
+    if (billing !== 'not loaded') expect(can).toHaveBeenCalledWith('billing.read');
     if (canViewBilling) {
         expect(alert.textContent).toContain('This workspace needs more credits.');
         expect(screen.getByRole('link', { name: 'Open Billing page' }).getAttribute('href')).toBe('/billing');

@@ -505,6 +505,83 @@ async def test_model_adapter_sanitizes_upstream_errors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deployment", ["saas", "oss"])
+async def test_builder_reports_mps_credit_denial_as_billing_error(
+    managed_builder_config, monkeypatch, deployment
+):
+    from api.errors.failure import ErrorType
+    from api.services.workflow.builder_runtime import errors
+    from api.services.workflow.builder_runtime import model as adapter
+
+    monkeypatch.setattr(errors, "DEPLOYMENT_MODE", deployment)
+    log = Mock()
+    monkeypatch.setattr(adapter, "log_failure", log)
+    denial = {
+        "detail": {
+            "error": "insufficient_credits",
+            "message": "private provider message",
+            "account_id": "private-account",
+            "remaining_credits": 0,
+        }
+    }
+    completion = Mock(return_value=httpx.Response(403, json=denial))
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        mps_client_module.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(completion), **kwargs
+        ),
+    )
+    with pytest.raises(errors.BuilderModelError) as error:
+        await BuilderChatModel(organization_id=2, user_id="3").ainvoke(
+            [HumanMessage(content="Hello")]
+        )
+    completion.assert_called_once()
+    account, action = (
+        ("This workspace", "Add credits on the Billing page to continue.")
+        if deployment == "saas"
+        else (
+            "The Dograh account of the key your models use",
+            "Add credits to that account to continue.",
+        )
+    )
+    assert error.value.event() == {
+        "type": "error",
+        "message": (
+            f"{account} needs more credits to use the workflow builder. {action}"
+        ),
+        "status_code": 402,
+        "upstream_status_code": 403,
+        "error_code": "dograh-insufficient-credits",
+        "retryable": False,
+    }
+    failure = log.call_args.args[0]
+    assert failure.type == ErrorType.QUOTA_ERROR
+    assert failure.code == error.value.error_code
+    assert "private" not in failure.internal_message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not JSON",
+        b'{"detail":"insufficient_credits"}',
+        b'{"detail":{"error":"access_denied","message":"insufficient_credits"}}',
+    ],
+)
+def test_builder_requires_structured_credit_denial(body):
+    from api.services.workflow.builder_runtime.errors import classify_builder_failure
+
+    response = httpx.Response(
+        403, content=body, request=httpx.Request("POST", "https://mps.test")
+    )
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        response.raise_for_status()
+    assert classify_builder_failure(error.value).code == "dograh-403"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "exception,status,error_code,message",
     [

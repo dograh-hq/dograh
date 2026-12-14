@@ -15,16 +15,11 @@ from api.constants import (
     DEPLOYMENT_MODE,
     is_prompt_cache_disabled,
 )
-from api.errors.failure import (
-    ErrorSource,
-    classify_exception,
-    extract_http_status,
-    log_failure,
-)
+from api.errors.failure import extract_http_status, log_failure
 from api.errors.mps import MPSUnavailableError
 from api.services.mps_service_key_client import mps_service_key_client
 
-from .errors import BuilderModelError
+from .errors import BuilderModelError, classify_builder_failure
 from .tracing import builder_trace_metadata, record_usage
 
 BUILDER_USAGE_CONTEXT = "workflow_builder"
@@ -176,7 +171,7 @@ class BuilderChatModel(BaseChatModel):
                 },
             )
         except (httpx.HTTPError, MPSUnavailableError) as exc:
-            failure = classify_exception(exc, source=ErrorSource.LLM, provider="dograh")
+            failure = classify_builder_failure(exc)
             log_failure(
                 failure,
                 organization_id=self.organization_id,

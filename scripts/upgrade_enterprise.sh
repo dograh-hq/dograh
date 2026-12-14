@@ -259,8 +259,9 @@ Set the dograh-api and dograh-ui image tags in docker-compose.yaml to $CURRENT_E
     if [[ -n "$base_tag" && ! "$base_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
         # Compose names the image exactly as `up` will after the switch: the
         # base file alone, with .env's REGISTRY unquoted and interpolated.
-        base_image="$(compose -f docker-compose.yaml config --images 2>/dev/null \
-            | grep -E '(^|/)dograh-api:' | head -1 || true)"
+        base_images="$(compose -f docker-compose.yaml config --images)" \
+            || fail "docker compose could not read docker-compose.yaml (its error is above). Fix that, then run this again."
+        base_image="$(printf '%s\n' "$base_images" | grep -E '(^|/)dograh-api:' | head -1 || true)"
         base_version=""
         if [[ -n "$base_image" ]] && "${DOCKER[@]}" image inspect "$base_image" >/dev/null 2>&1; then
             base_version="$("${DOCKER[@]}" run --rm --entrypoint python "$base_image" -c '

@@ -250,3 +250,22 @@ async def test_saving_only_the_test_number_does_not_need_org_manage(monkeypatch)
     viewer = _context("viewer")
     with pytest.raises(HTTPException):
         await route.save_preferences(request, viewer.user, viewer)
+
+
+async def test_owner_cannot_be_the_default_member_role(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from api.services.membership import service
+
+    monkeypatch.setattr(service, "require_feature", AsyncMock())
+    stored = AsyncMock()
+    monkeypatch.setattr(service.db_client, "update_organization_profile", stored)
+
+    with pytest.raises(HTTPException) as refused:
+        await service.update_workspace_profile(
+            _context("owner"), name=None, default_member_role="owner"
+        )
+    assert refused.value.status_code == 422
+    stored.assert_not_awaited()

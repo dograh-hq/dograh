@@ -133,6 +133,23 @@ I hope this helps!"""
             "tag2",
         ]
 
+    def test_template_placeholder_before_an_object(self):
+        input_str = (
+            "The {{customer_name}} placeholder was filled from the call: "
+            '{"customer_name": "Priya"}'
+        )
+        assert parse_llm_json(input_str, raise_on_error=True) == {
+            "customer_name": "Priya"
+        }
+
+    def test_braced_prose_before_an_object(self):
+        input_str = 'Placeholder {name} resolved. Result: {"name": "Priya"}'
+        assert parse_llm_json(input_str) == {"name": "Priya"}
+
+    def test_braced_prose_before_an_array_of_objects(self):
+        input_str = 'Placeholder {name} resolved: [{"id": 1}, {"id": 2}]'
+        assert parse_llm_json(input_str) == [{"id": 1}, {"id": 2}]
+
     def test_json_array_in_markdown(self):
         """JSON array in markdown code block is extracted."""
         input_str = """```json
@@ -229,6 +246,10 @@ class TestExtractJsonObject:
 
     def test_no_object_returns_none(self):
         assert _extract_json_object("no json here") is None
+
+    def test_skips_invalid_brace_span(self):
+        result = _extract_json_object('See {x} then {"key": "value"}')
+        assert result == {"key": "value"}
 
     def test_nested_braces(self):
         result = _extract_json_object('{"outer": {"inner": 1}}')

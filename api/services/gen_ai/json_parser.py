@@ -51,17 +51,16 @@ def parse_llm_json(
         if parsed is not None:
             return parsed
 
-    # An object inside a valid array is an element of the response.
-    object_start = content.find("{")
-    array_start = content.find("[")
-    if 0 <= array_start < object_start:
-        parsed = _extract_json_array(content, encloses=object_start)
-        if parsed is not None:
-            return parsed
-
-    parsed = _extract_json_object(content)
-    if parsed is not None:
-        return parsed
+    found_object = _find_json_object(content)
+    if found_object is not None:
+        object_start, parsed_object = found_object
+        # An object inside a valid array is an element of the response.
+        array_start = content.find("[")
+        if 0 <= array_start < object_start:
+            parsed = _extract_json_array(content, encloses=object_start)
+            if parsed is not None:
+                return parsed
+        return parsed_object
 
     parsed = _extract_json_array(content)
     if parsed is not None:
@@ -85,47 +84,58 @@ def _try_parse_json(content: str) -> dict[str, Any] | list | None:
 
 
 def _extract_json_object(content: str) -> dict[str, Any] | None:
-    """Extract a JSON object from text by finding matching braces."""
-    # Find the first opening brace
+    """Extract the first valid JSON object from text by finding matching braces."""
+    found = _find_json_object(content)
+    return found[1] if found is not None else None
+
+
+def _find_json_object(content: str) -> tuple[int, dict[str, Any]] | None:
+    """Return the start index and value of the first valid JSON object.
+
+    Balanced brace spans that are not valid JSON (e.g. ``{name}`` or
+    ``{{customer_name}}`` in prose before the real object) are skipped.
+    """
     start = content.find("{")
-    if start == -1:
-        return None
+    while start != -1:
+        # Find matching closing brace by counting braces
+        depth = 0
+        in_string = False
+        escape_next = False
+        end = -1
 
-    # Find matching closing brace by counting braces
-    depth = 0
-    in_string = False
-    escape_next = False
-    end = -1
+        for i, char in enumerate(content[start:], start=start):
+            if escape_next:
+                escape_next = False
+                continue
 
-    for i, char in enumerate(content[start:], start=start):
-        if escape_next:
-            escape_next = False
-            continue
+            if char == "\\":
+                escape_next = True
+                continue
 
-        if char == "\\":
-            escape_next = True
-            continue
+            if char == '"' and not escape_next:
+                in_string = not in_string
+                continue
 
-        if char == '"' and not escape_next:
-            in_string = not in_string
-            continue
+            if in_string:
+                continue
 
-        if in_string:
-            continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
 
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                end = i
-                break
+        if end == -1:
+            return None
 
-    if end == -1:
-        return None
+        parsed = _try_parse_json(content[start : end + 1])
+        if isinstance(parsed, dict):
+            return start, parsed
+        start = content.find("{", end + 1)
 
-    json_str = content[start : end + 1]
-    return _try_parse_json(json_str)
+    return None
 
 
 def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:

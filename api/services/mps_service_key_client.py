@@ -22,6 +22,7 @@ from api.constants import (
     MPS_API_URL,
 )
 from api.db import db_client
+from api.enums import OrganizationConfigurationKey
 from api.errors.failure import ErrorSource, classify_exception, log_failure
 from api.errors.mps import MPSUnavailableError
 
@@ -172,6 +173,30 @@ class MPSServiceKeyClient:
                 "provider with a service key, to use this feature"
             ),
         )
+
+    async def find_connected_account(self, organization_id: int) -> dict | None:
+        """The Dograh account a self-hosted workspace connected, with its key.
+
+        Recorded by the connect flow and independent of the provider
+        connections, whose keys decide what a call is charged to.
+        """
+        key = OrganizationConfigurationKey.DOGRAH_CONNECTED_ACCOUNT.value
+        state = await db_client.get_configuration_values(organization_id, [key])
+        account = state.get(key)
+        if isinstance(account, dict) and account.get("service_key"):
+            return account
+        return None
+
+    async def find_billing_service_key(self, organization_id: int) -> str | None:
+        """The key whose account the billing page shows and tops up.
+
+        The connected account when there is one; workspaces that only ever
+        pasted a key fall back to the key their Dograh features run on.
+        """
+        account = await self.find_connected_account(organization_id)
+        if account:
+            return account["service_key"]
+        return await self.find_runtime_service_key(organization_id)
 
     async def find_runtime_service_key(self, organization_id: int) -> str | None:
         """The Dograh key the organization's Dograh features run on, if any."""
@@ -514,8 +539,10 @@ class MPSServiceKeyClient:
                 )
 
     async def create_service_key_purchase_url(self, organization_id: int) -> dict:
-        """Create deposit-only checkout for the configured key's MPS account."""
-        key = await self._runtime_service_key(organization_id)
+        """Create deposit-only checkout for the workspace's billing account."""
+        key = await self.find_billing_service_key(organization_id)
+        if not key:
+            key = await self._runtime_service_key(organization_id)
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/billing/checkout-sessions/self",

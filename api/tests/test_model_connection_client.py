@@ -46,6 +46,31 @@ async def test_connected_credentials_and_receipt_are_idempotent(db_session):
 
 
 @pytest.mark.asyncio
+async def test_connect_records_the_account_apart_from_provider_keys(db_session):
+    org = await create_org(db_session)
+    await connect_key(db_session, org)
+    key = "DOGRAH_CONNECTED_ACCOUNT"
+    assert (await db_session.get_configuration_values(org, [key]))[key] == {
+        "service_key": "connected",
+        "team_name": "Acme",
+        "key_prefix": "mps_sk_con",
+    }
+    # Replacing the provider key leaves the connected account alone; connecting
+    # again moves it.
+    [connection] = await db_session.list_provider_connections(org)
+    await db_session.update_provider_connection(
+        org, connection.uuid, changes={"credentials": {"api_key": "pasted"}}
+    )
+    assert (await db_session.get_configuration_values(org, [key]))[key][
+        "service_key"
+    ] == "connected"
+    await connect_key(db_session, org, key="second", receipt="connect:second")
+    assert (await db_session.get_configuration_values(org, [key]))[key][
+        "service_key"
+    ] == "second"
+
+
+@pytest.mark.asyncio
 async def test_connect_replaces_trial_and_preserves_existing_default(db_session):
     org = await create_org(db_session)
     trial = await create_connection(db_session, org, "trial")

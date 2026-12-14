@@ -3547,6 +3547,14 @@ export type MpsBillingCreditsResponse = {
      * Total Pages
      */
     total_pages?: number;
+    /**
+     * Connected Account
+     */
+    connected_account?: boolean;
+    /**
+     * Connected Account Name
+     */
+    connected_account_name?: string | null;
 };
 
 /**

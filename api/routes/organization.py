@@ -48,7 +48,12 @@ from api.schemas.telephony_phone_number import (
 from api.services.auth.depends import (
     get_user,
 )
-from api.services.authz.context import require
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
 from api.services.authz.permissions import Perm
 from api.services.configuration.masking import is_mask_of, mask_key
 from api.services.observability.call_events.configuration import (
@@ -361,8 +366,15 @@ async def get_preferences(
 @router.put("/preferences", response_model=OrganizationPreferencesResponse)
 async def save_preferences(
     request: OrganizationPreferences,
-    user: UserModel = Depends(require(Perm.ORG_MANAGE)),
+    user: UserModel = Depends(require()),
+    context: AuthContext = Depends(get_auth_context),
 ):
+    # Whoever places a test call saves the number they dialled. Every other
+    # field is a workspace setting.
+    only_test_number = request.model_fields_set <= {"test_phone_number"}
+    ensure_permission(
+        context, Perm.CALLS_CREATE if only_test_number else Perm.ORG_MANAGE
+    )
     try:
         return await update_organization_preferences(
             user.selected_organization_id, request

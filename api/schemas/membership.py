@@ -105,8 +105,8 @@ class InvitationResponse(BaseModel):
 class CreatedInvitationResponse(InvitationResponse):
     delivery: Literal["email", "link"]
     # Only link-based invitations expose a shareable token to the inviter.
-    token: str | None
-    accept_path: str | None
+    token: str | None = None
+    accept_path: str | None = None
 
 
 class InvitationsResponse(BaseModel):

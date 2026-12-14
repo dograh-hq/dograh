@@ -48,21 +48,30 @@ def generate_client(spec: dict, output: Path) -> None:
     npx = shutil.which("npx")
     if npx is None:
         raise SystemExit("npx was not found; install Node and the ui/ dependencies")
+    # Generate beside the output (so relative imports resolve the same way) and
+    # swap only on success: a failed run leaves the existing client in place.
+    staging = output.with_name(f"{output.name}.generating")
+    shutil.rmtree(staging, ignore_errors=True)
     with tempfile.TemporaryDirectory() as tmp:
         spec_path = Path(tmp) / "openapi.json"
         spec_path.write_text(json.dumps(spec))
-        # A stale file must not survive a route being removed.
-        shutil.rmtree(output, ignore_errors=True)
-        subprocess.run(
-            [npx, "openapi-ts"],
-            cwd=UI_ROOT,
-            check=True,
-            env={
-                **os.environ,
-                "OPENAPI_TS_INPUT": str(spec_path),
-                "OPENAPI_TS_OUTPUT": str(output),
-            },
-        )
+        try:
+            subprocess.run(
+                [npx, "openapi-ts"],
+                cwd=UI_ROOT,
+                check=True,
+                env={
+                    **os.environ,
+                    "OPENAPI_TS_INPUT": str(spec_path),
+                    "OPENAPI_TS_OUTPUT": str(staging),
+                },
+            )
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    # A stale file must not survive a route being removed.
+    shutil.rmtree(output, ignore_errors=True)
+    staging.rename(output)
     print(f"Wrote {len(spec['paths'])} paths to {output.relative_to(REPO_ROOT)}")
 
 

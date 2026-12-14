@@ -254,21 +254,34 @@ Set the dograh-api and dograh-ui image tags in docker-compose.yaml to $CURRENT_E
     fi
     # An unpinned tag (:latest, what setup_remote.sh installs) names whatever
     # image this machine last pulled, which can be older than the Enterprise
-    # version that migrated the database. Ask the image itself.
+    # version that migrated the database. Ask the image itself, and refuse when
+    # it cannot answer.
     if [[ -n "$base_tag" && ! "$base_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-        base_image="${REGISTRY:-$(env_value REGISTRY || true)}"
-        base_image="${base_image:-dograhai}/dograh-api:$base_tag"
+        # Compose names the image exactly as `up` will after the switch: the
+        # base file alone, with .env's REGISTRY unquoted and interpolated.
+        base_image="$(compose -f docker-compose.yaml config --images 2>/dev/null \
+            | grep -E '(^|/)dograh-api:' | head -1 || true)"
         base_version=""
-        if "${DOCKER[@]}" image inspect "$base_image" >/dev/null 2>&1; then
+        if [[ -n "$base_image" ]] && "${DOCKER[@]}" image inspect "$base_image" >/dev/null 2>&1; then
             base_version="$("${DOCKER[@]}" run --rm --entrypoint python "$base_image" -c '
 import tomllib
 print(tomllib.load(open("/app/api/pyproject.toml", "rb"))["project"]["version"])' 2>/dev/null || true)"
         fi
-        if [[ -n "$base_version" && "$base_version" != "$CURRENT_EE_VERSION" \
+        # The overlay is still active, so a plain `docker compose pull` would
+        # fetch the Enterprise images. Name the base file.
+        pull_hint="Fetch the current Community images with
+  docker compose -f docker-compose.yaml pull api ui
+then run this again."
+        if [[ -z "$base_version" ]]; then
+            fail "Could not read the Dograh version of ${base_image:-the dograh-api image in docker-compose.yaml} on this machine.
+Going back to Community without it could start an older version on a newer database.
+$pull_hint"
+        fi
+        if [[ "$base_version" != "$CURRENT_EE_VERSION" \
             && "$(printf '%s\n%s\n' "$base_version" "$CURRENT_EE_VERSION" | sort -V | head -1)" == "$base_version" ]]; then
             fail "$base_image on this machine is Dograh $base_version, older than the $CURRENT_EE_VERSION this install runs.
 Going back to Community would start the older version on a newer database.
-Run 'docker compose pull api ui' to fetch the current images, then run this again."
+$pull_hint"
         fi
     fi
     info "Switching back to the Community edition..."

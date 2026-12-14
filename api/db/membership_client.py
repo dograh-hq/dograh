@@ -53,6 +53,9 @@ def _role_after_stack_join(user_id, organization_id, default_role):
     # recipient may have accepted with a secondary email, or joined before
     # the invitation expired or was revoked. Without a verified match, a
     # pending or unresolved delivery must never become an implicit admin grant.
+    # Expired and revoked invitations count on purpose, and for as long as
+    # they stay unaccepted: the join may predate the expiry or revocation.
+    # Such a workspace gives roles by invitation or on the members page.
     unresolved = (
         select(inv.id)
         .where(

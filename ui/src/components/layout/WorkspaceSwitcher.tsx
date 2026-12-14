@@ -97,7 +97,7 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                 <PopoverTrigger asChild>
                     <button
                         type="button"
-                        aria-label="Switch workspace"
+                        aria-label={`Switch workspace, current workspace ${current?.name ?? "none"}`}
                         title={compact ? `Switch workspace · ${current?.name ?? "No workspace"}` : undefined}
                         className={cn(
                             "flex w-full items-center justify-center gap-2 rounded-lg text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -127,15 +127,16 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                             />
                         </div>
                     )}
-                    <ul className="max-h-72 space-y-0.5 overflow-y-auto" role="listbox" aria-label="Workspaces">
+                    <ul className="max-h-72 space-y-0.5 overflow-y-auto" aria-label="Workspaces">
                         {filtered.map((workspace) => {
                             const isCurrent = workspace.id === current?.id;
                             return (
-                                <li key={workspace.id} role="option" aria-selected={isCurrent}>
+                                <li key={workspace.id}>
                                     <button
                                         type="button"
                                         onClick={() => handleSelect(workspace)}
                                         disabled={switchingTo !== null}
+                                        aria-current={isCurrent ? "true" : undefined}
                                         className="flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent disabled:opacity-60"
                                     >
                                         <WorkspaceAvatar name={workspace.name} className="size-7 text-xs" />

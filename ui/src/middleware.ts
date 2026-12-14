@@ -67,7 +67,12 @@ export function publicOrigin(request: NextRequest): string {
     forwardedProto === 'https' || forwardedProto === 'http'
       ? forwardedProto
       : request.nextUrl.protocol.replace(':', '');
-  return `${proto}://${host}`;
+  try {
+    // Rejects what the pattern lets through, such as an out-of-range port.
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return request.nextUrl.origin;
+  }
 }
 
 export async function middleware(request: NextRequest) {

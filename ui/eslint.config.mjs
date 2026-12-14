@@ -58,7 +58,7 @@ const eslintConfig = [
     rules: {
       "no-restricted-imports": ["error", {
         patterns: [{
-          group: ["@/ee/*"],
+          group: ["@/ee/*", "**/ee/*"],
           message: "Import Enterprise UI from \"@/ee\" (src/ee/index.ts), not from a file inside it.",
         }],
       }],

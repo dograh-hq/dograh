@@ -60,6 +60,8 @@ export default function WorkspacePage() {
     const [savingName, setSavingName] = useState(false);
     const [busyMemberId, setBusyMemberId] = useState<number | null>(null);
     const [pending, setPending] = useState<PendingAction | null>(null);
+    // Kept apart from `pending` so the dialog's text holds while it animates out.
+    const [confirmOpen, setConfirmOpen] = useState(false);
     const hasFetched = useRef(false);
 
     const workspace = access?.workspace ?? null;
@@ -132,7 +134,7 @@ export default function WorkspacePage() {
 
     const confirmPending = async () => {
         const action = pending;
-        setPending(null);
+        setConfirmOpen(false);
         if (!action) return;
         if (action.kind === "leave") {
             const res = await leaveWorkspaceApiV1OrganizationsLeavePost().catch(() => null);
@@ -199,7 +201,7 @@ export default function WorkspacePage() {
                 title={workspace.name}
                 description={`Your role: ${roleLabel(workspace.role)}`}
                 actions={
-                    <Button variant="outline" onClick={() => setPending({ kind: "leave" })}>
+                    <Button variant="outline" onClick={() => { setPending({ kind: "leave" }); setConfirmOpen(true); }}>
                         Leave workspace
                     </Button>
                 }
@@ -286,14 +288,17 @@ export default function WorkspacePage() {
                                     </TableCell>
                                 </TableRow>
                             )}
-                            {members?.map((member) => (
+                            {members?.map((member) => {
+                                // The same rule the API applies: you cannot act on a role you could not grant.
+                                const manageable = roles?.find((r) => r.role === member.role)?.assignable ?? false;
+                                return (
                                 <TableRow key={member.user_id}>
                                     <TableCell className="font-medium">
                                         {member.email ?? member.display_name ?? `User ${member.user_id}`}
                                         {member.is_you && <Badge variant="outline" className="ml-2">You</Badge>}
                                     </TableCell>
                                     <TableCell>
-                                        {canAssignRoles && roles && roles.length > 0 ? (
+                                        {canAssignRoles && roles && roles.length > 0 && manageable ? (
                                             <MemberRoleSelect
                                                 value={member.role}
                                                 roles={roles}
@@ -310,11 +315,11 @@ export default function WorkspacePage() {
                                     </TableCell>
                                     {canManageMembers && (
                                         <TableCell>
-                                            {!member.is_you && (
+                                            {!member.is_you && manageable && (
                                                 <Button
                                                     variant="ghost"
                                                     size="icon"
-                                                    onClick={() => setPending({ kind: "remove", member })}
+                                                    onClick={() => { setPending({ kind: "remove", member }); setConfirmOpen(true); }}
                                                     aria-label={`Remove ${member.email ?? member.display_name ?? "member"}`}
                                                 >
                                                     <Trash2 className="size-4" />
@@ -323,7 +328,8 @@ export default function WorkspacePage() {
                                         </TableCell>
                                     )}
                                 </TableRow>
-                            ))}
+                                );
+                            })}
                         </TableBody>
                     </Table>
                 </PageSection>
@@ -333,7 +339,7 @@ export default function WorkspacePage() {
                 <DeleteWorkspaceSection key={workspace.id} workspace={workspace} />
             )}
 
-            <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open) setPending(null); }}>
+            <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>

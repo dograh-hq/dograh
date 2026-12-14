@@ -9,7 +9,7 @@ import { useAccess } from "@/context/AccessContext";
 import { roleLabel } from "@/lib/access/permissions";
 
 /** Community edition surfaces. The Enterprise build overlays this entry point. */
-export function EnterpriseNotice({ children }: { children: ReactNode; showLicenseLink?: boolean }) {
+export function EnterpriseNotice({ children }: { children: ReactNode }) {
     const { access } = useAccess();
     if (access?.deployment_mode !== "oss") return null;
 

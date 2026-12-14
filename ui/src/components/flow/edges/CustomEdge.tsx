@@ -153,7 +153,7 @@ export default function CustomEdge(props: CustomEdgeProps) {
     const { id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, style, selected } = props;
 
     const { getEdges, setNodes } = useReactFlow<FlowNode, FlowEdge>();
-    const { saveWorkflow } = useWorkflow();
+    const { saveWorkflow, readOnly: readOnlyGraph } = useWorkflow();
     const updateEdge = useWorkflowStore((state) => state.updateEdge);
     const deleteEdge = useWorkflowStore((state) => state.deleteEdge);
     const [open, setOpen] = useState(false);
@@ -329,6 +329,7 @@ export default function CustomEdge(props: CustomEdgeProps) {
                                         size="icon"
                                         className="h-6 w-6 p-0 hover:bg-destructive/10 hover:text-destructive text-muted-foreground"
                                         onClick={handleDeleteEdge}
+                                        disabled={readOnlyGraph}
                                     >
                                         <Trash2 className="h-3 w-3" />
                                     </Button>

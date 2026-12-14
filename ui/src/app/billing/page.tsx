@@ -161,14 +161,19 @@ export default function BillingPage() {
     const isOssMode = hasAppConfig && config.deploymentMode === "oss";
     const dograh = useDograhAccount(isOssMode);
     const checkingDograh = isOssMode && (dograh.isChecking || dograh.status === "loading");
-    const needsDograhConnection = isOssMode && (dograh.status === "missing" || dograh.status === "invalid");
-    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
-        && (!isOssMode || (!checkingDograh && dograh.status === "connected"));
+    // The status describes the Dograh key the models run on. Billing belongs to
+    // the account this workspace connected, which stays valid when that key is
+    // replaced or removed, so the balance is still requested and decides.
+    const keyNeedsConnection = isOssMode && (dograh.status === "missing" || dograh.status === "invalid");
     const totalQuota = credits?.total_quota ?? 0;
     const remainingCredits = credits?.remaining_credits ?? 0;
     const usedCredits = credits?.total_credits_used ?? 0;
     const connectedAccount = credits?.connected_account ?? false;
     const connectedAccountName = credits?.connected_account_name ?? null;
+    const needsDograhConnection = keyNeedsConnection && !connectedAccount;
+    const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
+    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
+        && (!isOssMode || (!checkingDograh && billingConnected));
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;
 
     const ledgerEntries = useMemo(() => credits?.ledger_entries ?? [], [credits?.ledger_entries]);
@@ -181,7 +186,7 @@ export default function BillingPage() {
             return;
         }
 
-        if (!auth.isAuthenticated || needsDograhConnection) {
+        if (!auth.isAuthenticated) {
             setCredits(null);
             setFetchError(null);
             setLoading(false);
@@ -213,6 +218,11 @@ export default function BillingPage() {
                 if (!controller.signal.aborted) setCredits(response.data ?? null);
             } catch (error) {
                 if (controller.signal.aborted) return;
+                if (keyNeedsConnection) {
+                    // Expected without a usable key: the page asks to connect.
+                    setCredits(null);
+                    return;
+                }
                 console.error("Failed to fetch billing credits:", error);
                 const message = error instanceof Error ? error.message : "Failed to fetch billing credits";
                 setFetchError(message);
@@ -223,7 +233,7 @@ export default function BillingPage() {
         };
         void fetchCredits();
         return () => controller.abort();
-    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading, checkingDograh, needsDograhConnection,
+    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading, checkingDograh, keyNeedsConnection,
         orgContext?.organization_id, isOssMode, currentPage, activity,
         startDate, endDate, organizationTimezone, refreshKey]);
 
@@ -278,7 +288,7 @@ export default function BillingPage() {
         }
     };
 
-    if ((loading && !credits && !fetchError && !needsDograhConnection) || auth.loading || configLoading || orgLoading || checkingDograh) {
+    if ((loading && !credits && !fetchError) || auth.loading || configLoading || orgLoading || checkingDograh) {
         return (
             <PageLayout title="Billing" description={PAGE_DESCRIPTION}>
                 <div className="grid gap-4 md:grid-cols-2">
@@ -342,7 +352,7 @@ export default function BillingPage() {
             {isOssMode && dograh.status === "unknown" && (
                 <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">We couldn&apos;t verify your Dograh connection. Refresh to check again before adding credits.</p>
             )}
-            {isOssMode && dograh.status === "connected" && (
+            {isOssMode && billingConnected && (
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="text-sm text-amber-900 dark:text-amber-200">

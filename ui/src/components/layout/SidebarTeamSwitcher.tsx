@@ -25,11 +25,22 @@ function TeamMenu({ user }: { user: CurrentUser }) {
         id: team.id,
         name: team.displayName,
         team,
-        role: access?.workspaces?.find(workspace => workspace.stack_team_id === team.id)?.role,
+        // The selected workspace's own entry is the authoritative role.
+        role: team.id === user.selectedTeam?.id && access?.workspace
+            ? access.workspace.role
+            : access?.workspaces?.find(workspace => workspace.stack_team_id === team.id)?.role,
     }));
     return <WorkspaceMenu
         workspaces={options}
         current={options.find(option => option.id === user.selectedTeam?.id)}
-        select={option => user.setSelectedTeam(option.team)}
+        select={async option => {
+            try {
+                await user.setSelectedTeam(option.team);
+            } catch (error) {
+                // The provider's error text is not written for end users.
+                console.error("Could not switch workspace", error);
+                throw new Error("Could not switch workspace. Please try again.");
+            }
+        }}
     />;
 }

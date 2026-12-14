@@ -5,16 +5,17 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 
-/** Shown instead of a page when the signed-in user belongs to no workspace. */
+/** Shown instead of a page when the signed-in user has no workspace selected. */
 export function NoWorkspace() {
   const { logout } = useAuth();
   return (
     <div className="flex min-h-[60vh] items-center justify-center p-6">
       <div className="max-w-md space-y-4 text-center">
-        <h1 className="text-2xl font-semibold">You are not in a workspace</h1>
+        <h1 className="text-2xl font-semibold">No workspace is open</h1>
         <p className="text-muted-foreground">
-          You no longer belong to any workspace on this installation. Ask a
-          workspace admin for an invitation link, then open it to join.
+          The workspace you were using is no longer available to you. Open
+          Workspaces to pick another one, or ask a workspace admin for an
+          invitation link.
         </p>
         <Button asChild><Link href="/workspace">Workspaces</Link></Button>
         <Button variant="outline" onClick={() => logout()}>

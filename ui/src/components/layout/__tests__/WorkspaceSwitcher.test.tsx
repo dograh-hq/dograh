@@ -53,7 +53,7 @@ function access(overrides: Partial<AccessContextResponse> = {}): AccessContextRe
 }
 
 function open() {
-  fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Switch workspace/ }));
 }
 
 describe("WorkspaceSwitcher", () => {
@@ -66,15 +66,16 @@ describe("WorkspaceSwitcher", () => {
 
   it("shows the current workspace and lists the others with the member's role", () => {
     render(<WorkspaceSwitcher />);
-    expect(screen.getByRole("button", { name: "Switch workspace" }).textContent).toContain("Acme");
+    expect(screen.getByRole("button", { name: /^Switch workspace/ }).textContent).toContain("Acme");
 
     open();
-    const options = screen.getAllByRole("option");
+    const options = within(screen.getByRole("list", { name: "Workspaces" })).getAllByRole("button");
     expect(options.map((option) => option.textContent)).toEqual([
       expect.stringContaining("Acme"),
       expect.stringContaining("Globex"),
     ]);
-    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    expect(options[0].getAttribute("aria-current")).toBe("true");
+    expect(options[1].getAttribute("aria-current")).toBeNull();
     expect(options[1].textContent).toContain("Viewer");
   });
 
@@ -101,7 +102,7 @@ describe("WorkspaceSwitcher", () => {
   it("does nothing when the current workspace is picked", () => {
     render(<WorkspaceSwitcher />);
     open();
-    fireEvent.click(screen.getAllByRole("option")[0].querySelector("button")!);
+    fireEvent.click(within(screen.getByRole("list", { name: "Workspaces" })).getAllByRole("button")[0]);
     expect(switchMock).not.toHaveBeenCalled();
   });
 
@@ -138,14 +139,14 @@ describe("WorkspaceSwitcher", () => {
     expect(inviteLink()).toBeNull();
   });
 
-  it("keeps the workspace options and invite link inside the mobile sidebar's focus trap", () => {
+  it("renders the workspace list and invite link inside the mobile sidebar", () => {
     accessState.isMobile = true;
     accessState.access = access({ permissions: ["members.manage"] });
     accessState.features.add("member_invites");
     const { container } = render(<WorkspaceSwitcher />);
     open();
-    expect(within(container).getByRole("listbox", { name: "Workspaces" })).toBeTruthy();
-    expect(within(container).getByRole("link", { name: "Invite members" })).toBeTruthy();
+    within(container).getByRole("list", { name: "Workspaces" });
+    within(container).getByRole("link", { name: "Invite members" });
   });
 
   it("renders nothing when the auth provider manages teams, or before access loads", () => {

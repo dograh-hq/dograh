@@ -464,7 +464,7 @@ export const WorkflowEditorHeader = ({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={handleDuplicate}
-                            disabled={duplicating}
+                            disabled={duplicating || !canEdit}
                             className="text-white hover:bg-[#2a2a2a] cursor-pointer"
                         >
                             {duplicating ? (

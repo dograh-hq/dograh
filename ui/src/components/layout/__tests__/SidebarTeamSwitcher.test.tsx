@@ -199,21 +199,21 @@ describe("SidebarTeamSwitcher", () => {
         makeAuthValue(stackState.user as unknown as AuthUser)
       )
     );
-    expect((await screen.findByRole("button", { name: "Switch workspace" })).textContent).toContain("Team One");
+    expect((await screen.findByRole("button", { name: /^Switch workspace/ })).textContent).toContain("Team One");
   });
 
   it("hides deleted workspaces even when Stack still lists the team", () => {
     stackState.deletedTeamIds = [TEAM_TWO.id];
     render(withProviders(<SidebarTeamSwitcher />, makeAuthValue(stackState.user as unknown as AuthUser)));
-    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Switch workspace/ }));
     expect(screen.queryByText("Team Two")).toBeNull();
-    expect(screen.getByRole("option").textContent).toContain("Team One");
+    expect(screen.getByRole("list", { name: "Workspaces" }).textContent).toContain("Team One");
   });
 
   it("offers invitations and workspace creation in the collapsed Stack switcher", () => {
     const auth = makeAuthValue(stackState.user as unknown as AuthUser);
     render(withProviders(<SidebarTeamSwitcher />, auth));
-    const trigger = screen.getByRole("button", { name: "Switch workspace" });
+    const trigger = screen.getByRole("button", { name: /^Switch workspace/ });
     expect(trigger.title).toContain("Team One");
     fireEvent.click(trigger);
     expect(screen.getByRole("link", { name: "Invite members" }).getAttribute("href")).toBe("/workspace#invitations");
@@ -240,7 +240,7 @@ describe("SidebarTeamSwitcher", () => {
       )
     );
 
-    const switcher = await screen.findByRole("button", { name: "Switch workspace" });
+    const switcher = await screen.findByRole("button", { name: /^Switch workspace/ });
     fireEvent.click(switcher);
     fireEvent.click(screen.getByText("Team Two"));
 
@@ -269,13 +269,13 @@ describe("SidebarTeamSwitcher", () => {
       )
     );
 
-    const switcher = await screen.findByRole("button", { name: "Switch workspace" });
+    const switcher = await screen.findByRole("button", { name: /^Switch workspace/ });
     fireEvent.click(switcher);
     fireEvent.click(screen.getByText("Team Two"));
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "Stack write failed"
+        "Could not switch workspace. Please try again."
       );
     });
     expect(screen.queryByRole("status")).toBeNull();
@@ -293,7 +293,7 @@ describe("SidebarTeamSwitcher", () => {
         makeAuthValue(stackState.user as unknown as AuthUser)
       )
     );
-    expect(await screen.findByRole("button", { name: "Switch workspace" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Switch workspace/ })).toBeTruthy();
 
     // In production both changes arrive in the same update: Stack's internal
     // store empties, which updates useUser() consumers AND our AuthContext
@@ -309,6 +309,6 @@ describe("SidebarTeamSwitcher", () => {
     );
 
     expect(errors.map((e) => e.message)).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Switch workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Switch workspace/ })).toBeNull();
   });
 });

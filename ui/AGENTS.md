@@ -104,7 +104,7 @@ const { can, hasFeature } = useAccess();
 {can(Perm.WORKFLOWS_WRITE) && <Button onClick={save}>Save</Button>}
 ```
 
-Use it to hide or disable controls a role cannot use. It is presentation only: the API enforces permissions, and a refused request shows a toast automatically. Permission and feature names live in `src/lib/access/permissions.ts` and mirror the backend.
+Use it to hide or disable controls a role cannot use. It is presentation only: the API enforces permissions, and a 403 that carries the `permission_denied` error code shows a toast automatically. `can()` returns true while access is loading or after it fails to load, so never treat it as a security check. Permission and feature names live in `src/lib/access/permissions.ts` and mirror the backend.
 
 `src/ee` provides the Community fallback. Enterprise builds overlay the private `ee/ui/ee` entry point. Import it from `"@/ee"` only (ESLint rejects deeper imports).
 

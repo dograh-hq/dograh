@@ -10,9 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from api.mcp_server.auth import authenticate_mcp_request
-from api.services.authz.permissions import Perm
 from api.mcp_server.tools._call_views import require_organization
 from api.mcp_server.tracing import traced_tool
+from api.services.authz.permissions import Perm
 from api.services.workflow import agent_settings as agent_settings_service
 
 

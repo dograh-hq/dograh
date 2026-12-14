@@ -12,5 +12,6 @@ export function reloadApp() {
  * land on a "not found".
  */
 export function restartApp() {
-  window.location.assign("/");
+  // Replace, so Back does not reopen the old page under the new workspace.
+  window.location.replace("/");
 }

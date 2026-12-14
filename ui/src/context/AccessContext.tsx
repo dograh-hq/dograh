@@ -45,8 +45,8 @@ let refusalToastRegistered = false;
  *
  * Not every control is hidden for every role, and a page can be open when a
  * role changes. Without this a refused click can look like nothing happened.
- * The fixed toast id collapses repeats, including the caller's own error
- * toast when it shows the same message.
+ * The fixed toast id collapses repeats of this toast. A caller that shows its
+ * own error for the same response still adds a second one.
  */
 function registerRefusalToast() {
     if (refusalToastRegistered) return;

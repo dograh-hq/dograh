@@ -239,7 +239,15 @@ async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsRespons
     if not service_key:
         # Fresh OSS installs have no models until they connect an account/BYOK.
         return MPSBillingCreditsResponse()
-    usage = await mps_service_key_client.check_service_key_usage(service_key)
+    try:
+        usage = await mps_service_key_client.check_service_key_usage(service_key)
+    except httpx.HTTPStatusError as exc:
+        # A key that was pasted and has since been rejected is not a connected
+        # account: answer "not connected" so the page asks to reconnect. Every
+        # other failure stays an error.
+        if account is None and exc.response.status_code in (401, 403):
+            return MPSBillingCreditsResponse()
+        raise
 
     total_used = float(usage.get("total_credits_used", 0.0))
     total_remaining = float(usage.get("remaining_credits", 0.0))

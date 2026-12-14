@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from api.routes import workflow as routes
 from api.schemas.prompt_preview import PromptPreviewRequest, PromptReplayRequest
+from api.services.authz.permissions import Perm
 
 
 @pytest.mark.asyncio
@@ -44,6 +45,7 @@ async def test_preview_rejects_sample_run_from_another_workflow(monkeypatch):
             12,
             PromptPreviewRequest(sample_run_id=3),
             SimpleNamespace(selected_organization_id=7),
+            SimpleNamespace(permissions=frozenset({Perm.CALLS_CONTENT_READ})),
         )
     assert error.value.status_code == 404
     lookup.assert_awaited_once_with(3, organization_id=7)

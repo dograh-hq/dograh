@@ -61,6 +61,11 @@ def enterprise() -> EnterpriseRegistry:
             raise
         logger.info("Enterprise package not present; enterprise features are off")
     else:
-        module.register(registry)
+        # A leftover ``api/ee`` directory with no ``__init__.py`` imports as an
+        # empty namespace package. That is not the Enterprise package.
+        if getattr(module, "__file__", None) is None:
+            logger.info("Enterprise package not present; enterprise features are off")
+        else:
+            module.register(registry)
     _registry = registry
     return registry

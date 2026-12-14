@@ -5,6 +5,15 @@ import aiohttp
 from fastapi import HTTPException
 
 
+def _stack_setting(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        raise HTTPException(
+            status_code=502, detail="Stack is not configured on this deployment."
+        )
+    return value
+
+
 class StackAuthUserSearchError(Exception):
     """Raised when Stack Auth user search fails unexpectedly."""
 
@@ -138,9 +147,9 @@ class StackAuth:
             headers.update(
                 {
                     "x-stack-access-type": "client",
-                    "x-stack-publishable-client-key": os.environ[
+                    "x-stack-publishable-client-key": _stack_setting(
                         "STACK_PUBLISHABLE_CLIENT_KEY"
-                    ],
+                    ),
                     "x-stack-access-token": self._strip_bearer(token),
                 }
             )
@@ -151,7 +160,7 @@ class StackAuth:
                     "x-stack-secret-server-key": self.secret_server_key,
                 }
             )
-        url = os.environ["STACK_AUTH_API_URL"] + "/api/v1" + path
+        url = _stack_setting("STACK_AUTH_API_URL") + "/api/v1" + path
         try:
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=10)

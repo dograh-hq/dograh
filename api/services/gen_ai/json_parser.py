@@ -89,8 +89,6 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
     return found[1] if found is not None else None
 
 
-_DECODER = json.JSONDecoder()
-
 # A brace that can open a JSON object: an empty object or a quoted key follows.
 _OBJECT_OPENING = re.compile(r'\{\s*["}]')
 
@@ -106,20 +104,19 @@ def _find_json_object(content: str) -> tuple[int, dict[str, Any]] | None:
     """
     start = content.find("{")
     while start != -1:
-        try:
-            parsed, _ = _DECODER.raw_decode(content, start)
-        except json.JSONDecodeError:
-            pass
-        else:
-            return start, parsed
-
-        if _OBJECT_OPENING.match(content, start):
-            end = _matching_brace(content, start)
-            if end == -1:
-                return None
-            start = content.find("{", end + 1)
-        else:
+        if not _OBJECT_OPENING.match(content, start):
             start = content.find("{", start + 1)
+            continue
+
+        end = _matching_brace(content, start)
+        if end == -1:
+            return None
+
+        # Parse only this span, so a failure costs no more than the span.
+        parsed = _try_parse_json(content[start : end + 1])
+        if isinstance(parsed, dict):
+            return start, parsed
+        start = content.find("{", end + 1)
 
     return None
 

@@ -251,6 +251,11 @@ class TestExtractJsonObject:
         result = _extract_json_object('See {x} then {"key": "value"}')
         assert result == {"key": "value"}
 
+    def test_skips_many_invalid_brace_spans(self):
+        prose = " ".join(f"{{placeholder_{i}}}" for i in range(500))
+        result = _extract_json_object(f'{prose} {{"key": "value"}}')
+        assert result == {"key": "value"}
+
     def test_nested_braces(self):
         result = _extract_json_object('{"outer": {"inner": 1}}')
         assert result == {"outer": {"inner": 1}}

@@ -103,7 +103,8 @@ def _find_json_object(content: str) -> tuple[int, dict[str, Any]] | None:
         escape_next = False
         end = -1
 
-        for i, char in enumerate(content[start:], start=start):
+        for i in range(start, len(content)):
+            char = content[i]
             if escape_next:
                 escape_next = False
                 continue

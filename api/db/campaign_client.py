@@ -328,7 +328,14 @@ class CampaignClient(BaseDBClient):
                 .where(
                     WorkflowRunModel.id == workflow_run_id,
                     WorkflowRunModel.campaign_id == campaign_id,
-                    WorkflowModel.organization_id == organization_id,
+                    or_(
+                        WorkflowModel.organization_id == organization_id,
+                        and_(
+                            reason == "voicemail",
+                            WorkflowModel.organization_id.is_(None),
+                            WorkflowModel.id == campaign.workflow_id,
+                        ),
+                    ),
                 )
                 .with_for_update(of=WorkflowRunModel)
             )

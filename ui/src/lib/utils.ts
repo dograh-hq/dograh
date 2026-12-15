@@ -56,11 +56,20 @@ export async function getRedirectUrl(token: string): Promise<string> {
     return "/superadmin";
   }
 
+  try {
+    return await landingPageForRole(headers);
+  } catch (error) {
+    // Every built-in role can read agents, so the agent list is the safest
+    // guess when the role or the agent count is unknown.
+    console.error("[getRedirectUrl] Could not choose a landing page:", error);
+    return "/workflow";
+  }
+}
+
+async function landingPageForRole(headers: { Authorization: string }): Promise<string> {
   const access = await getAccessContextApiV1UserAccessGet({ headers });
   if (!access.data) {
-    // Role unknown: the agent list is a page every role can open.
-    console.error("[getRedirectUrl] Could not load access context:", access.error);
-    return "/workflow";
+    throw new Error(detailFromError(access.error, "Could not load access context"));
   }
   const permissions = access.data.permissions ?? [];
   // No workspace selected, or a role that cannot see agents: the workspace
@@ -68,16 +77,15 @@ export async function getRedirectUrl(token: string): Promise<string> {
   if (!access.data.workspace || !permissions.includes(Perm.WORKFLOWS_READ)) {
     return "/workspace";
   }
-
-  const canCreate = permissions.includes(Perm.WORKFLOWS_WRITE);
-  const count = await getWorkflowCountApiV1WorkflowCountGet({ headers });
-  if (count.error) {
-    console.error("[getRedirectUrl] Could not count workflows:", count.error);
-  }
-  if ((count.data?.active ?? 0) > 0 || !canCreate) {
+  if (!permissions.includes(Perm.WORKFLOWS_WRITE)) {
     return "/workflow";
   }
-  return "/workflow/create";
+
+  const count = await getWorkflowCountApiV1WorkflowCountGet({ headers });
+  if (!count.data) {
+    throw new Error(detailFromError(count.error, "Could not count agents"));
+  }
+  return count.data.active > 0 ? "/workflow" : "/workflow/create";
 }
 
 

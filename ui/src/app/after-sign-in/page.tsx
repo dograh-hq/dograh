@@ -38,6 +38,7 @@ export default async function AfterSignInPage() {
         logger.error('[AfterSignInPage] Error choosing a landing page:', error);
     }
 
-    // The agent list is a page every role can open.
+    // Every built-in role can read agents, so the agent list is the safest
+    // guess when the landing page could not be chosen.
     redirect('/workflow');
 }

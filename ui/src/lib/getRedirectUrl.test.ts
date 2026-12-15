@@ -74,4 +74,24 @@ describe('getRedirectUrl', () => {
 
         expect(await getRedirectUrl('t')).toBe('/workflow');
     });
+
+    it('falls back to the agent list when the access request rejects', async () => {
+        getAccessContextMock.mockRejectedValue(new TypeError('fetch failed'));
+
+        expect(await getRedirectUrl('t')).toBe('/workflow');
+    });
+
+    it('falls back to the agent list when agents cannot be counted', async () => {
+        getAccessContextMock.mockResolvedValue(access(EDITOR));
+        getWorkflowCountMock.mockResolvedValue({ error: { detail: 'boom' } });
+
+        expect(await getRedirectUrl('t')).toBe('/workflow');
+    });
+
+    it('falls back to the agent list when the count request rejects', async () => {
+        getAccessContextMock.mockResolvedValue(access(EDITOR));
+        getWorkflowCountMock.mockRejectedValue(new TypeError('fetch failed'));
+
+        expect(await getRedirectUrl('t')).toBe('/workflow');
+    });
 });

@@ -69,13 +69,18 @@ _PHONE_NUMBER_RE = re.compile(
     r"(?<![\w+.-])"
     r"("
     r"\+\d(?:[\s().-]*\d){6,14}"
+    r"|1[\s.-]+\(\d{3}\)[\s.-]*\d{3}[\s.-]*\d{4}"
     r"|\(\d{2,4}\)[\s.-]*\d{3,4}[\s.-]*\d{3,4}"
+    r"|1[\s.-]\d{3}[\s.-]\d{3}[\s.-]\d{4}"
     r"|\d{3,4}(?:[\s.-]\d{3,4}){2,4}"
     r"|\d{3}[-.]\d{4}"
     r"|\d{10,15}"
     r")"
     r"(?![\w])"
 )
+# A dotted quad such as 192.168.100.100 would otherwise match the grouped
+# phone pattern; keep IPv4 addresses intact in failure messages.
+_DOTTED_QUAD_RE = re.compile(r"\d{3,4}(?:\.\d{3,4}){3}")
 _HTTP_STATUS_IN_MESSAGE_RE = re.compile(
     r"(?i)\b(?:http(?:\s+status)?|status(?:_code)?)\s*[:=]?\s*(\d{3})\b"
 )
@@ -93,10 +98,13 @@ def _redact_quoted_secret_assignment(match: re.Match[str]) -> str:
 def _mask_phone_number(match: re.Match[str]) -> str:
     """Mask dialable phone numbers while leaving dates/IPs/short IDs alone."""
 
-    digits = sum(character.isdigit() for character in match.group(0))
+    text = match.group(0)
+    if _DOTTED_QUAD_RE.fullmatch(text):
+        return text
+    digits = sum(character.isdigit() for character in text)
     if 7 <= digits <= 15:
         return "[REDACTED]"
-    return match.group(0)
+    return text
 
 
 def redact_failure_message(message: object) -> str:

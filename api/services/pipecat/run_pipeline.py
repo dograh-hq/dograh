@@ -91,7 +91,10 @@ from api.services.workflow.answer_classification_service import (
     AnswerClassificationService,
 )
 from api.services.workflow.dto import ReactFlowDTO
-from api.services.workflow.initial_context import merge_external_initial_context
+from api.services.workflow.initial_context import (
+    merge_external_initial_context,
+    run_template_context,
+)
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.workflow_graph import WorkflowGraph
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
@@ -685,10 +688,10 @@ async def _run_pipeline_impl(
 
     # The start request's variables win over what the run was created with;
     # the pre-call fetch, applied once the caller is connected, wins over both.
-    merged_call_context_vars = {
-        **(workflow_run.initial_context or {}),
-        **merge_external_initial_context({}, call_context_vars),
-    }
+    merged_call_context_vars = run_template_context(workflow_run)
+    merged_call_context_vars.update(
+        merge_external_initial_context({}, call_context_vars)
+    )
 
     # Use the actual run ID even if persisted context contains a stale value.
     merged_call_context_vars["workflow_run_id"] = workflow_run_id

@@ -87,11 +87,9 @@ def _render_context(
     (``PRE_CALL_FETCH_VARIABLES``), which always win so the default body
     cannot be redirected by a context key of the same name.
     """
-    return {
-        **call_context_vars,
-        "agent_id": workflow_id,
-        "workflow_run_id": workflow_run_id,
-    }
+    context = call_context_vars.copy()
+    context.update(agent_id=workflow_id, workflow_run_id=workflow_run_id)
+    return context
 
 
 def _default_body(workflow_run_id: Optional[int]) -> Dict[str, Any]:

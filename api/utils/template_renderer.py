@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+from api.utils.campaign_context import CampaignContext, template_value
 from api.utils.jinja_engine import (
     render_jinja_string,
     uses_jinja,
@@ -48,9 +49,12 @@ def get_nested_value(obj: Any, path: str) -> Any:
     keys = path.split(".")
     current = obj
 
-    for key in keys:
+    for depth, key in enumerate(keys):
         if isinstance(current, dict):
-            current = current.get(key)
+            if depth == 0 or type(current) is CampaignContext:
+                current = template_value(current, key)
+            else:
+                current = current.get(key)
         else:
             return None
 

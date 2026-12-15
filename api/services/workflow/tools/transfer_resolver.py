@@ -13,6 +13,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.services.workflow.tools.custom_tool import _resolve_preset_parameters
+from api.utils.campaign_context import CampaignContext, template_value
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import render_template
 from api.utils.url_security import effective_http_timeout, user_http_client
@@ -42,7 +43,7 @@ def _render_value(
     call_context_vars: Optional[Dict[str, Any]],
     gathered_context_vars: Optional[Dict[str, Any]],
 ) -> str:
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     render_context: Dict[str, Any] = {
         **initial_context,
         "initial_context": initial_context,
@@ -150,7 +151,11 @@ def _read_context_path(context: Dict[str, Any], parts: list[str]) -> Any:
     for part in parts:
         if not isinstance(current, dict):
             return None
-        current = current.get(part)
+        current = (
+            template_value(current, part)
+            if type(current) is CampaignContext
+            else current.get(part)
+        )
     return current
 
 

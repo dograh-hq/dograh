@@ -65,6 +65,7 @@ from api.services.workflow.dto import ReactFlowDTO, sanitize_workflow_definition
 from api.services.workflow.duplicate import duplicate_workflow
 from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.greeting_validation import validate_greeting_recordings
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.jinja_validation import (
     validate_workflow_jinja_templates,
 )
@@ -961,7 +962,7 @@ async def preview_workflow_prompts(
         )
         if run is None or run.workflow_id != workflow_id:
             raise HTTPException(status_code=404, detail="Workflow run not found")
-        values, gathered = run.initial_context or {}, run.gathered_context or {}
+        values, gathered = run_template_context(run), run.gathered_context or {}
     try:
         return await build_prompt_preview(
             definition=definition,

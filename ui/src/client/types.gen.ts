@@ -1441,6 +1441,22 @@ export type CampaignsResponse = {
      * Campaigns
      */
     campaigns: Array<CampaignResponse>;
+    /**
+     * Total Count
+     */
+    total_count: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * Limit
+     */
+    limit: number | null;
+    /**
+     * Total Pages
+     */
+    total_pages: number;
 };
 
 /**
@@ -12277,7 +12293,24 @@ export type GetCampaignsApiV1CampaignGetData = {
         'X-API-Key'?: string | null;
     };
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Page
+         */
+        page?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number | null;
+        /**
+         * Sort By
+         */
+        sort_by?: 'created_at' | 'id' | 'name' | 'state';
+        /**
+         * Sort Order
+         */
+        sort_order?: 'asc' | 'desc';
+    };
     url: '/api/v1/campaign/';
 };
 

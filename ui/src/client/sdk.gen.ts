@@ -982,7 +982,7 @@ export const createCampaignApiV1CampaignCreatePost = <ThrowOnError extends boole
 /**
  * Get Campaigns
  *
- * Get campaigns for user's organization
+ * Omit page and limit to return all campaigns. Pages start at 1 and default to 50 rows.
  */
 export const getCampaignsApiV1CampaignGet = <ThrowOnError extends boolean = false>(options?: Options<GetCampaignsApiV1CampaignGetData, ThrowOnError>): RequestResult<GetCampaignsApiV1CampaignGetResponses, GetCampaignsApiV1CampaignGetErrors, ThrowOnError> => (options?.client ?? client).get<GetCampaignsApiV1CampaignGetResponses, GetCampaignsApiV1CampaignGetErrors, ThrowOnError>({ url: '/api/v1/campaign/', ...options });
 

@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import DateTime, and_, case, cast, func, or_, text, update
+from sqlalchemy import DateTime, String, and_, case, cast, func, or_, text, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
@@ -505,17 +505,37 @@ class CampaignClient(BaseDBClient):
     async def get_campaigns(
         self,
         organization_id: int,
-    ) -> list[CampaignModel]:
-        """Get all campaigns for organization"""
-        async with self.async_session() as session:
-            query = (
-                select(CampaignModel)
-                .where(CampaignModel.organization_id == organization_id)
-                .order_by(CampaignModel.created_at.desc())
-            )
+        *,
+        limit: int | None,
+        offset: int,
+        sort_by: str,
+        sort_order: str,
+    ) -> tuple[list[CampaignModel], int]:
+        columns = {
+            "id": CampaignModel.id,
+            "created_at": CampaignModel.created_at,
+            "name": func.lower(CampaignModel.name),
+            "state": cast(CampaignModel.state, String),
+        }
+        # Keep tied values in a stable order across page boundaries.
+        order = [columns[sort_by]]
+        if sort_by != "id":
+            order.append(CampaignModel.id)
+        if sort_order == "desc":
+            order = [column.desc() for column in order]
 
-            result = await session.execute(query)
-            return list(result.scalars().all())
+        scope = CampaignModel.organization_id == organization_id
+        query = select(CampaignModel).where(scope).order_by(*order)
+        async with self.async_session() as session:
+            if limit is None:
+                campaigns = list((await session.scalars(query)).all())
+                return campaigns, len(campaigns)
+
+            total = await session.scalar(
+                select(func.count()).select_from(CampaignModel).where(scope)
+            )
+            campaigns = await session.scalars(query.offset(offset).limit(limit))
+            return list(campaigns.all()), total
 
     async def get_latest_campaign(
         self,

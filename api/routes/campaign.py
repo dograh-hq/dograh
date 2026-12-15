@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -292,6 +292,10 @@ class CampaignResponse(BaseModel):
 
 class CampaignsResponse(BaseModel):
     campaigns: List[CampaignResponse]
+    total_count: int
+    page: int
+    limit: int | None
+    total_pages: int
 
 
 class WorkflowRunResponse(BaseModel):
@@ -617,9 +621,31 @@ async def create_campaign(
 @router.get("/")
 async def get_campaigns(
     user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
+    page: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    sort_by: Literal["created_at", "id", "name", "state"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
 ) -> CampaignsResponse:
-    """Get campaigns for user's organization"""
-    campaigns = await db_client.get_campaigns(user.selected_organization_id)
+    """Omit page and limit to return all campaigns. Pages start at 1 and default to 50 rows."""
+    if page is not None and limit is None:
+        limit = 50
+    page = page or 1
+    campaigns, total = await db_client.get_campaigns(
+        user.selected_organization_id,
+        limit=limit,
+        offset=(page - 1) * (limit or 0),
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    response = CampaignsResponse(
+        campaigns=[],
+        total_count=total,
+        page=page,
+        limit=limit,
+        total_pages=(total + limit - 1) // limit if limit else int(total > 0),
+    )
+    if not campaigns:
+        return response
 
     workflow_ids = list(
         {v["workflow_id"] for c in campaigns for v in campaign_split(c)["variants"]}
@@ -643,7 +669,7 @@ async def get_campaigns(
     )
     config_name_map = {cfg.id: cfg.name for cfg in org_configs}
 
-    campaign_responses = [
+    response.campaigns = [
         await _build_campaign_response(
             c,
             workflow_map.get(c.workflow_id, "Unknown"),
@@ -657,7 +683,7 @@ async def get_campaigns(
         for c in campaigns
     ]
 
-    return CampaignsResponse(campaigns=campaign_responses)
+    return response
 
 
 @router.get("/{campaign_id}")

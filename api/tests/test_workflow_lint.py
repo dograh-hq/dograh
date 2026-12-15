@@ -255,7 +255,7 @@ def test_rendered_preview_shows_what_a_caller_hears_with_and_without_values():
             "with_values_missing": "Hi there.",
         }
     ]
-    # A stand-in cannot be compared, so only the missing case is shown.
+    # The nonnumeric sample "[visits]" takes the same branch as a missing value.
     assert render_spoken(
         workflow(
             greeting="{% if visits > 3 %}Welcome back.{% else %}Welcome.{% endif %}"
@@ -263,6 +263,7 @@ def test_rendered_preview_shows_what_a_caller_hears_with_and_without_values():
     ) == [
         {
             "where": 'greeting of node "Welcome"',
+            "with_sample_values": "Welcome.",
             "with_values_missing": "Welcome.",
         }
     ]

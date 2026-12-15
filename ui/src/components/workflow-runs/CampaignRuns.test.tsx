@@ -32,6 +32,7 @@ vi.mock('@/components/workflow-runs', () => ({
         <>
             {!props.loading && <button onClick={() => props.onPageChange(2)}>Next page</button>}
             <button onClick={() => props.onFiltersChange([statusFilter])}>Set status filter</button>
+            <button onClick={() => props.onSort?.('duration')}>Sort duration</button>
             <button onClick={props.onApplyFilters}>Apply filters</button>
             <p>Page {props.currentPage}</p>
             <p>{props.error}</p>
@@ -84,4 +85,23 @@ it.each(['success', 'API error', 'network rejection'])('ignores a late %s from a
         Boolean(request.query.filters),
     ])).toEqual([[1, false], [2, false], [1, true]]);
     expect(mocks.request.mock.calls[1][0].signal.aborted).toBe(true);
+});
+
+it('keeps the campaign list position separate from run paging, filtering and sorting', async () => {
+    const list = 'page=3&sort_by=created_at&sort_order=asc';
+    mocks.request.mockResolvedValue(runsPage(1, 101));
+    render(<CampaignRuns campaignId={7} workflowId={9} searchParams={new URLSearchParams({ list })} />);
+    await screen.findByText('Run 101');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Set status filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sort duration' }));
+    await screen.findByRole('button', { name: 'Next page' });
+
+    const urls = mocks.push.mock.calls.map(([path]) => new URL(path, window.location.origin));
+    expect(urls.map(url => url.searchParams.get('list'))).toEqual([list, list, list]);
+    expect(urls.map(url => url.searchParams.get('page'))).toEqual(['2', '1', '1']);
+    expect(urls[1].searchParams.get('filters')).toContain('completed');
+    expect(urls[2].searchParams.get('sort_by')).toBe('duration');
 });

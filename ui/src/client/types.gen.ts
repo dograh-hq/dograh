@@ -1441,6 +1441,22 @@ export type CampaignsResponse = {
      * Campaigns
      */
     campaigns: Array<CampaignResponse>;
+    /**
+     * Total Count
+     */
+    total_count: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * Limit
+     */
+    limit: number | null;
+    /**
+     * Total Pages
+     */
+    total_pages: number;
 };
 
 /**
@@ -3009,6 +3025,28 @@ export type FileMetadataResponse = {
     metadata: {
         [key: string]: unknown;
     } | null;
+};
+
+/**
+ * FolderListItem
+ */
+export type FolderListItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Active Count
+     */
+    active_count: number;
 };
 
 /**
@@ -7914,6 +7952,10 @@ export type WorkflowCountResponse = {
      * Archived
      */
     archived: number;
+    /**
+     * Uncategorized
+     */
+    uncategorized: number;
 };
 
 /**
@@ -10353,6 +10395,76 @@ export type GetWorkflowsApiV1WorkflowFetchGetResponses = {
 
 export type GetWorkflowsApiV1WorkflowFetchGetResponse = GetWorkflowsApiV1WorkflowFetchGetResponses[keyof GetWorkflowsApiV1WorkflowFetchGetResponses];
 
+export type ListAgentsApiV1WorkflowListingGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: 'active' | 'archived';
+        /**
+         * Folder Id
+         */
+        folder_id?: number | null;
+        /**
+         * Uncategorized
+         */
+        uncategorized?: boolean;
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Sort By
+         */
+        sort_by?: 'created_at' | 'id' | 'name';
+        /**
+         * Sort Order
+         */
+        sort_order?: 'asc' | 'desc';
+    };
+    url: '/api/v1/workflow/listing';
+};
+
+export type ListAgentsApiV1WorkflowListingGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListAgentsApiV1WorkflowListingGetError = ListAgentsApiV1WorkflowListingGetErrors[keyof ListAgentsApiV1WorkflowListingGetErrors];
+
+export type ListAgentsApiV1WorkflowListingGetResponses = {
+    /**
+     * Response List Agents Api V1 Workflow Listing Get
+     *
+     * Successful Response
+     */
+    200: Array<WorkflowListResponse>;
+};
+
+export type ListAgentsApiV1WorkflowListingGetResponse = ListAgentsApiV1WorkflowListingGetResponses[keyof ListAgentsApiV1WorkflowListingGetResponses];
+
 export type GetWorkflowApiV1WorkflowFetchWorkflowIdGetData = {
     body?: never;
     headers?: {
@@ -12277,7 +12389,24 @@ export type GetCampaignsApiV1CampaignGetData = {
         'X-API-Key'?: string | null;
     };
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Page
+         */
+        page?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number | null;
+        /**
+         * Sort By
+         */
+        sort_by?: 'created_at' | 'id' | 'name' | 'state';
+        /**
+         * Sort Order
+         */
+        sort_order?: 'asc' | 'desc';
+    };
     url: '/api/v1/campaign/';
 };
 
@@ -18299,7 +18428,7 @@ export type ListFoldersApiV1FolderGetResponses = {
      *
      * Successful Response
      */
-    200: Array<FolderResponse>;
+    200: Array<FolderListItem>;
 };
 
 export type ListFoldersApiV1FolderGetResponse = ListFoldersApiV1FolderGetResponses[keyof ListFoldersApiV1FolderGetResponses];

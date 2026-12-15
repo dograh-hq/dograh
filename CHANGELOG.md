@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.55.0 (2026-12-15)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* Generate the UI API client from code and check it for drift in CI by @a6kme in https://github.com/dograh-hq/dograh/pull/1127
+* fix(builder): keep unsaved settings edits when the assistant saves a change by @a6kme in https://github.com/dograh-hq/dograh/pull/1115
+* Add workspaces, member roles and per-route permissions to the API by @a6kme in https://github.com/dograh-hq/dograh/pull/1128
+* Add the workspace switcher, members page and role-aware UI by @a6kme in https://github.com/dograh-hq/dograh/pull/1129
+* Show the connected Dograh account's balance on self-hosted billing by @a6kme in https://github.com/dograh-hq/dograh/pull/1130
+* Build Community and Enterprise images from pinned sources and add the upgrade path by @a6kme in https://github.com/dograh-hq/dograh/pull/1131
+* fix(builder): tell users when the workflow builder is out of credits by @a6kme in https://github.com/dograh-hq/dograh/pull/1133
+* feat(auth): restore account settings and password changes for local and Stack Auth by @a6kme in https://github.com/dograh-hq/dograh/pull/1134
+* Fix Enterprise upgrade issues found in an end-to-end run by @a6kme in https://github.com/dograh-hq/dograh/pull/1135
+* chore(ee): pin dograh-ee 685c23f by @a6kme in https://github.com/dograh-hq/dograh/pull/1136
+* chore(cloud): build the private API without PyArmor by @a6kme in https://github.com/dograh-hq/dograh/pull/1141
+* fix(ui): skip lint on the generated Enterprise client where Cloud builds stage it by @a6kme in https://github.com/dograh-hq/dograh/pull/1142
+* fix(workflow): keep legacy pre_call_fetch_enabled through save sanitization by @MEGH06 in https://github.com/dograh-hq/dograh/pull/1139
+* fix(llm): skip non-JSON brace spans before the JSON object in LLM responses by @MEGH06 in https://github.com/dograh-hq/dograh/pull/1140
+* docs: cover call debugging, agent settings and telephony status in mcp by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1126
+* docs: fix broken links and typos by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1108
+* fix(api): keep run list pages stable when rows tie on the sort column by @abhisheksharma001 in https://github.com/dograh-hq/dograh/pull/1103
+* fix(api): keep non-Latin edge labels and tool names distinct as function names by @abhisheksharma001 in https://github.com/dograh-hq/dograh/pull/1095
+* fix(api): compare numeric text fields as numbers in prompt conditions by @abhisheksharma001 in https://github.com/dograh-hq/dograh/pull/1093
+* fix(api): accept bare fallbacks on field names with combining marks by @abhisheksharma001 in https://github.com/dograh-hq/dograh/pull/1105
+* fix(api): show the caller's number for inbound runs in report exports by @abhisheksharma001 in https://github.com/dograh-hq/dograh/pull/1101
+* chore(ee): pin the Enterprise licence update for 1.55.0 by @a6kme in https://github.com/dograh-hq/dograh/pull/1143
+
+## New Contributors
+* @MEGH06 made their first contribution in https://github.com/dograh-hq/dograh/pull/1139
+* @abhisheksharma001 made their first contribution in https://github.com/dograh-hq/dograh/pull/1103
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.54.0...dograh-v1.55.0
+
 ## 1.54.0 (2026-12-12)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

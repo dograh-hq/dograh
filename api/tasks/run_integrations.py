@@ -33,6 +33,7 @@ from api.services.workflow.dto import (
     WebhookNodeData,
     WebhookRFNode,
 )
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.qa import run_per_node_qa_analysis
 from api.tasks.function_names import FunctionNames
 from api.utils.recording_artifacts import get_recording_storage_key
@@ -390,7 +391,7 @@ def _build_render_context(
         "campaign_id": workflow_run.campaign_id,
         "call_time": (workflow_run.created_at or datetime.now(UTC)).isoformat(),
         # Nested contexts
-        "initial_context": workflow_run.initial_context or {},
+        "initial_context": run_template_context(workflow_run),
         "gathered_context": workflow_run.gathered_context or {},
         "cost_info": workflow_run.usage_info or {},
         # Annotations (includes QA results)

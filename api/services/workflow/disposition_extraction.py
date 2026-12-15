@@ -101,9 +101,12 @@ class DispositionExtractionService:
         self._context = context
         self._options = tuple(options)
         # None means descriptions were rendered when the call was snapshotted.
-        self._template_context = (
-            dict(template_context) if template_context is not None else None
-        )
+        if template_context is None:
+            self._template_context = None
+        elif isinstance(template_context, dict):
+            self._template_context = template_context.copy()
+        else:
+            self._template_context = dict(template_context)
 
     @property
     def _llm(self) -> Any:

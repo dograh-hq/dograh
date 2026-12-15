@@ -71,7 +71,7 @@ def _render_transfer_destination(
 ) -> str:
     """Resolve a transfer destination template into a concrete provider target."""
 
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     render_context: Dict[str, Any] = {
         **initial_context,
         "initial_context": initial_context,

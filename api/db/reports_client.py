@@ -1,10 +1,11 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import String, and_, func, select
+from sqlalchemy import String, and_, case, func, select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import WorkflowModel, WorkflowRunModel
+from api.enums import CallType
 
 
 class ReportsClient(BaseDBClient):
@@ -43,6 +44,19 @@ class ReportsClient(BaseDBClient):
                         "UNKNOWN",
                     ).label("disposition"),
                     func.coalesce(
+                        # Prefer the inbound caller over a collected callback
+                        # number. Keep the legacy fallback order for other calls.
+                        case(
+                            (
+                                WorkflowRunModel.call_type == CallType.INBOUND.value,
+                                func.nullif(
+                                    WorkflowRunModel.initial_context[
+                                        "caller_number"
+                                    ].as_string(),
+                                    "",
+                                ),
+                            )
+                        ),
                         func.replace(
                             func.replace(
                                 func.cast(

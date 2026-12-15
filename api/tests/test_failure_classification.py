@@ -416,12 +416,38 @@ def test_redaction_handles_phone_number_digit_bounds():
     assert redact_failure_message("msisdn 123456789012345") == "msisdn [REDACTED]"
     overlong = "1234567890123456"
     assert redact_failure_message(overlong) == overlong
+    short_id = "request 123456"
+    assert redact_failure_message(short_id) == short_id
+
+
+def test_redaction_masks_each_adjacent_phone_number():
+    message = "Rejected numbers: 415-555-2671 212-555-2671"
+    assert redact_failure_message(message) == "Rejected numbers: [REDACTED] [REDACTED]"
+
+
+def test_redaction_does_not_partially_mask_overlong_separator_grouped_numbers():
+    # An overlong digit run is not a dialable number; it must be left as a
+    # whole rather than masked only up to a group/digit cap, which would
+    # leak a misleading tail.
+    message = "reference +123 456 789 012 345 678 end"
+    assert redact_failure_message(message) == "reference +123 456 789 012 345 678 end"
+
+
+def test_redaction_masks_phone_number_with_trailing_extension_marker():
+    message = "call 415-555-2671x123 failed"
+    assert redact_failure_message(message) == "call [REDACTED]x123 failed"
+
+
+def test_redaction_does_not_mask_decimal_latency_and_metric_values():
+    message = "latency 123.4567 ms and 1024.5000 total"
+    assert redact_failure_message(message) == message
 
 
 def test_redaction_does_not_mask_dates_ip_addresses_or_short_ids():
     message = (
         "2026-12-15 20:08:39 request_id=12345 status=500 "
-        "host=192.168.1.100 peer=192.168.100.100:5432 "
+        "host=192.168.1.100 host2=192.168.100.1 host3=10.0.0.1 "
+        "peer=192.168.100.100:5432 "
         "run=550e8400-e29b-41d4-a716-446655440000"
     )
 

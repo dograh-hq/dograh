@@ -241,6 +241,46 @@ def test_signup_fails_closed_when_rate_limit_store_unavailable(monkeypatch):
     get_user.assert_not_awaited()
 
 
+def test_login_reset_failure_fails_closed(monkeypatch):
+    limiter = FakeRateLimiter()
+    client = _make_client(limiter)
+    user = SimpleNamespace(
+        id=9,
+        email="user@example.com",
+        password_hash="hash",
+        selected_organization_id=42,
+        provider_id="provider-9",
+        password_version=0,
+    )
+    monkeypatch.setattr(
+        auth_routes.db_client, "get_user_by_email", AsyncMock(return_value=user)
+    )
+    monkeypatch.setattr(auth_routes, "verify_password", lambda password, hashed: True)
+    monkeypatch.setattr(
+        auth_routes,
+        "create_jwt_token",
+        lambda user_id, email, password_version=0: "token",
+    )
+    monkeypatch.setattr(auth_routes, "capture_event", lambda **kwargs: None)
+
+    async def _tenant_properties(organization_id):
+        return {"organization_id": organization_id}
+
+    monkeypatch.setattr(auth_routes, "tenant_properties", _tenant_properties)
+
+    def _reset_then_fail(key, limiter=limiter):
+        raise AuthRateLimitUnavailable("down")
+
+    monkeypatch.setattr(limiter, "reset", _reset_then_fail)
+
+    response = _login(client, password="correct-password")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Authentication is temporarily unavailable. Try again shortly."
+    }
+
+
 async def test_auth_rate_limiter_enforces_fixed_window_in_redis():
     url = os.environ["REDIS_URL"]
     limiter = AuthRateLimiter(redis_url=url)

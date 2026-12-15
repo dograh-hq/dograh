@@ -55,7 +55,14 @@ class AuthRateLimiter:
 
     def _client(self) -> Redis:
         if self._redis is None:
-            self._redis = Redis.from_url(self._redis_url, decode_responses=True)
+            # Bounded timeouts so a black-holed Redis fails closed with 503
+            # instead of hanging the auth request.
+            self._redis = Redis.from_url(
+                self._redis_url,
+                decode_responses=True,
+                socket_connect_timeout=5,
+                socket_timeout=5,
+            )
         return self._redis
 
     async def hit(
@@ -158,9 +165,12 @@ async def reset_login_email_limit(limiter: AuthRateLimiter, *, email: str) -> No
     try:
         await limiter.reset(_email_key(email))
     except AuthRateLimitUnavailable as exc:
-        # The password was already verified; do not fail a valid login because
-        # the best-effort counter cleanup hit a Redis blip.
-        logger.warning(f"Could not clear login rate limit bucket: {exc}")
+        # Fail closed like the enforcement path: issuing a session while the
+        # limiter is down could leave the account throttled with no signal.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is temporarily unavailable. Try again shortly.",
+        ) from exc
 
 
 async def enforce_signup_rate_limit(limiter: AuthRateLimiter, *, ip: str) -> None:

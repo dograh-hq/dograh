@@ -146,6 +146,17 @@ services:
       ENVIRONMENT: "production"
       LOG_LEVEL: "INFO"
 
+      # Set to "false" in .env to disable public signup (invite-only installs).
+      ENABLE_SIGNUP: "${ENABLE_SIGNUP:-true}"
+
+      # Optional fixed-window throttles for local email/password auth (defaults shown).
+      AUTH_LOGIN_EMAIL_MAX_ATTEMPTS: "${AUTH_LOGIN_EMAIL_MAX_ATTEMPTS:-10}"
+      AUTH_LOGIN_EMAIL_WINDOW_SECONDS: "${AUTH_LOGIN_EMAIL_WINDOW_SECONDS:-900}"
+      AUTH_LOGIN_IP_MAX_ATTEMPTS: "${AUTH_LOGIN_IP_MAX_ATTEMPTS:-30}"
+      AUTH_LOGIN_IP_WINDOW_SECONDS: "${AUTH_LOGIN_IP_WINDOW_SECONDS:-300}"
+      AUTH_SIGNUP_IP_MAX_ATTEMPTS: "${AUTH_SIGNUP_IP_MAX_ATTEMPTS:-10}"
+      AUTH_SIGNUP_IP_WINDOW_SECONDS: "${AUTH_SIGNUP_IP_WINDOW_SECONDS:-3600}"
+
       # Public HTTPS origin (Traefik-terminated). Used for absolute URLs and
       # for verifying inbound telephony webhook signatures.
       BACKEND_API_ENDPOINT: "https://${PUBLIC_HOST}"

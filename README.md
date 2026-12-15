@@ -171,6 +171,8 @@ Refer [Local Setup](https://docs.dograh.com/contribution/setup)
 
 For detailed deployment instructions including remote server setup with HTTPS, see our [Docker Deployment Guide](https://docs.dograh.com/deployment/docker#option-2-remote-server-deployment).
 
+Self-hosting for your team? [Explore Dograh Enterprise and request a license](https://docs.dograh.com/deployment/enterprise).
+
 ### Cloud Version
 
 Visit [https://www.dograh.com](https://www.dograh.com/) for our managed cloud offering.

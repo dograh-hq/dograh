@@ -340,6 +340,7 @@ class WorkflowCountResponse(BaseModel):
     total: int
     active: int
     archived: int
+    uncategorized: int
 
 
 class WorkflowTemplateResponse(BaseModel):
@@ -762,6 +763,7 @@ async def get_workflow_count(
         total=counts["total"],
         active=counts["active"],
         archived=counts["archived"],
+        uncategorized=counts["uncategorized"],
     )
 
 

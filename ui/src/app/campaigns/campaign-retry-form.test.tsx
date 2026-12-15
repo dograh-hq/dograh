@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({
     useRouter: () => mocks.router,
+    useSearchParams: () => new URLSearchParams(),
     useParams: () => ({ campaignId: '42' }),
 }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => mocks.auth }));

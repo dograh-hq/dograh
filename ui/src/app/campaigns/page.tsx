@@ -21,10 +21,21 @@ import {
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { campaignPath } from '@/lib/campaignNavigation';
 import { formatDate } from '@/lib/dateTime';
 
+function CampaignsLoading() {
+    return (
+        <div className="animate-pulse space-y-3">
+            {[...Array(5)].map((_, i) => (
+                <div key={i} className="h-12 bg-muted rounded"></div>
+            ))}
+        </div>
+    );
+}
+
 export default function CampaignsPage() {
-    return <Suspense><CampaignList /></Suspense>;
+    return <Suspense fallback={<CampaignsLoading />}><CampaignList /></Suspense>;
 }
 
 function CampaignList() {
@@ -34,6 +45,7 @@ function CampaignList() {
 
     const [campaignsData, setCampaignsData] = useState<CampaignsResponse | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [retry, setRetry] = useState(0);
     const [error, setError] = useState<string | null>(null);
     const { page, sortBy, sortOrder, changePage, sortableHeader } = useTableControls(
         '/campaigns', ['created_at', 'id', 'name', 'state'] as const,
@@ -74,10 +86,11 @@ function CampaignList() {
 
         void fetchCampaigns();
         return () => controller.abort();
-    }, [loading, user, page, sortBy, sortOrder]);
+    }, [loading, user, page, sortBy, sortOrder, retry]);
 
     const handleRowClick = (campaignId: number) => {
-        router.push(`/campaigns/${campaignId}`);
+        const list = new URLSearchParams({ page: String(page), sort_by: sortBy, sort_order: sortOrder });
+        router.push(campaignPath(campaignId, list.toString()));
     };
 
     const handleCreateCampaign = () => {
@@ -107,13 +120,12 @@ function CampaignList() {
                 actions={<Button onClick={handleCreateCampaign}><Plus className="h-4 w-4" />Create Campaign</Button>}>
 
                 {isLoading ? (
-                    <div className="animate-pulse space-y-3">
-                        {[...Array(5)].map((_, i) => (
-                            <div key={i} className="h-12 bg-muted rounded"></div>
-                        ))}
-                    </div>
+                    <CampaignsLoading />
                 ) : error ? (
-                    <p role="alert" className="py-8 text-center text-destructive">{error}</p>
+                    <div className="space-y-3 py-8 text-center">
+                        <p role="alert" className="text-destructive">{error}</p>
+                        <Button variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button>
+                    </div>
                 ) : campaignsData && campaignsData.campaigns.length > 0 ? (
                     <>
                         <Table>

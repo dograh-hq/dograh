@@ -3,15 +3,17 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { TableHead } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 
-export function SortableTableHead({ children, order, onSort }: {
+export function SortableTableHead({ children, order, onSort, className }: {
     children: string;
+    className?: string;
     order?: "asc" | "desc";
     onSort?: () => void;
 }) {
     const Icon = order === "asc" ? ArrowUp : order === "desc" ? ArrowDown : ArrowUpDown;
     return (
-        <TableHead className={onSort ? "p-0" : undefined} aria-sort={order && (order === "asc" ? "ascending" : "descending")}>
+        <TableHead className={cn(onSort && "p-0", className)} aria-sort={order && (order === "asc" ? "ascending" : "descending")}>
             {onSort ? (
                 <button type="button" className="flex h-12 w-full cursor-pointer items-center gap-1 whitespace-nowrap px-4 hover:bg-muted/50 hover:text-foreground" onClick={onSort}>
                     {children}

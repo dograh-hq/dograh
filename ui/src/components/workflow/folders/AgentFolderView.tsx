@@ -8,6 +8,7 @@ import { FolderSection } from './FolderSection';
 interface AgentFolderViewProps {
     /** Active (non-archived) agents only. */
     activeCount: number;
+    uncategorized: number;
     folders: FolderListItem[];
 }
 
@@ -17,13 +18,11 @@ interface AgentFolderViewProps {
  * When the organization has no folders yet, this falls back to the original
  * flat table so the feature stays invisible until someone creates a folder.
  */
-export function AgentFolderView({ activeCount, folders }: AgentFolderViewProps) {
+export function AgentFolderView({ activeCount, uncategorized, folders }: AgentFolderViewProps) {
     // No folders → keep the original flat list (no folder chrome, nowhere to move to).
     if (folders.length === 0) {
         return <WorkflowTable count={activeCount} showArchived={false} />;
     }
-
-    const uncategorized = activeCount - folders.reduce((sum, folder) => sum + folder.active_count, 0);
 
     return (
         <div className="space-y-1">

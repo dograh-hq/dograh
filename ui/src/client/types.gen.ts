@@ -7952,6 +7952,10 @@ export type WorkflowCountResponse = {
      * Archived
      */
     archived: number;
+    /**
+     * Uncategorized
+     */
+    uncategorized: number;
 };
 
 /**

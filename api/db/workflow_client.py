@@ -797,35 +797,19 @@ class WorkflowClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_workflow_counts(self, organization_id: int = None) -> dict[str, int]:
-        """Get workflow counts by status.
-
-        Args:
-            organization_id: Filter by organization ID
-
-        Returns:
-            Dict with 'total', 'active', 'archived' counts
-        """
+    async def get_workflow_counts(self, organization_id: int) -> dict[str, int]:
+        """Count all agent sections from the same organization snapshot."""
+        active = WorkflowModel.status == "active"
+        query = select(
+            func.count().label("total"),
+            func.count().filter(active).label("active"),
+            func.count().filter(WorkflowModel.status == "archived").label("archived"),
+            func.count()
+            .filter(active, WorkflowModel.folder_id.is_(None))
+            .label("uncategorized"),
+        ).where(WorkflowModel.organization_id == organization_id)
         async with self.async_session() as session:
-            query = select(
-                WorkflowModel.status,
-                func.count(WorkflowModel.id).label("count"),
-            )
-
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
-
-            query = query.group_by(WorkflowModel.status)
-
-            result = await session.execute(query)
-            rows = result.all()
-
-            counts = {"total": 0, "active": 0, "archived": 0}
-            for status, count in rows:
-                counts[status] = count
-                counts["total"] += count
-
-            return counts
+            return dict((await session.execute(query)).mappings().one())
 
     async def get_workflow_organization_id(self, workflow_id: int) -> int | None:
         """Fetch only the organization_id for a workflow. Lightweight query."""

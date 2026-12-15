@@ -163,6 +163,7 @@ export function WorkflowRunsTable({
                                         <TableHead className="font-semibold">Created At</TableHead>
                                         <TableHead className="font-semibold">Call Type</TableHead>
                                         <SortableTableHead
+                                            className="font-semibold"
                                             order={sortBy === 'duration' ? sortOrder : undefined}
                                             onSort={onSort && (() => onSort('duration'))}
                                         >

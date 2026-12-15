@@ -53,7 +53,7 @@ async function WorkflowList() {
                 <div className="mb-8">
                     <h2 className="text-xl font-semibold mb-4">Active Agents</h2>
                     {active > 0 || folders.length > 0 ? (
-                        <AgentFolderView activeCount={active} folders={folders} />
+                        <AgentFolderView activeCount={active} uncategorized={counts.data.uncategorized} folders={folders} />
                     ) : (
                         <Card>
                             <CardContent className="p-8 text-center text-muted-foreground">

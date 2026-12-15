@@ -65,6 +65,17 @@ _SECRET_ASSIGNMENT_RE = re.compile(
 )
 _AUTH_HEADER_RE = re.compile(r"(?i)(\b(?:basic|bearer)\s+)[A-Za-z0-9._~+/=-]+")
 _URL_USERINFO_RE = re.compile(r"(?i)(\b(?:https?|wss?)://)([^/@\s]+)@")
+_PHONE_NUMBER_RE = re.compile(
+    r"(?<![\w+.-])"
+    r"("
+    r"\+\d(?:[\s().-]*\d){6,14}"
+    r"|\(\d{2,4}\)[\s.-]*\d{3,4}[\s.-]*\d{3,4}"
+    r"|\d{3,4}(?:[\s.-]\d{3,4}){2,4}"
+    r"|\d{3}[-.]\d{4}"
+    r"|\d{10,15}"
+    r")"
+    r"(?![\w])"
+)
 _HTTP_STATUS_IN_MESSAGE_RE = re.compile(
     r"(?i)\b(?:http(?:\s+status)?|status(?:_code)?)\s*[:=]?\s*(\d{3})\b"
 )
@@ -77,6 +88,15 @@ def _redact_quoted_secret_assignment(match: re.Match[str]) -> str:
     quoted_value = match.group("quoted")
     quote = quoted_value[0]
     return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
+
+
+def _mask_phone_number(match: re.Match[str]) -> str:
+    """Mask dialable phone numbers while leaving dates/IPs/short IDs alone."""
+
+    digits = sum(character.isdigit() for character in match.group(0))
+    if 7 <= digits <= 15:
+        return "[REDACTED]"
+    return match.group(0)
 
 
 def redact_failure_message(message: object) -> str:
@@ -92,6 +112,7 @@ def redact_failure_message(message: object) -> str:
     value = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", value)
     value = _QUOTED_SECRET_ASSIGNMENT_RE.sub(_redact_quoted_secret_assignment, value)
     value = _SECRET_ASSIGNMENT_RE.sub(r"\1[REDACTED]", value)
+    value = _PHONE_NUMBER_RE.sub(_mask_phone_number, value)
     if len(value) > _MAX_MESSAGE_LENGTH:
         value = f"{value[:_MAX_MESSAGE_LENGTH]}…"
     return value

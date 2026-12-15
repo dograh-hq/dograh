@@ -67,8 +67,12 @@ _AUTH_HEADER_RE = re.compile(r"(?i)(\b(?:basic|bearer)\s+)[A-Za-z0-9._~+/=-]+")
 _URL_USERINFO_RE = re.compile(r"(?i)(\b(?:https?|wss?)://)([^/@\s]+)@")
 # Protect IPv4 addresses first: a dotted quad could otherwise match a grouped
 # phone pattern, and masking only part of it would hide the host operators
-# need to debug a connection failure.
-_IPV4_ADDRESS_RE = re.compile(r"((?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.]))")
+# need to debug a connection failure. A sentence-final period after the quad
+# is not part of the address, so allow (and keep) that terminal dot rather
+# than refusing to recognise the address at all.
+_IPV4_ADDRESS_RE = re.compile(
+    r"((?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?:(?![\w.])|(?=\.(?!\d))))"
+)
 _PHONE_NUMBER_RE = re.compile(
     r"(?<![\w+.-])"
     r"("

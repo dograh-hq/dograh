@@ -454,6 +454,17 @@ def test_redaction_does_not_mask_dates_ip_addresses_or_short_ids():
     assert redact_failure_message(message) == message
 
 
+def test_redaction_does_not_mask_ipv4_with_sentence_final_period():
+    message = "Unable to connect to 192.168.100.100."
+    assert redact_failure_message(message) == message
+
+    message = "Unable to connect to 192.168.100.100. Retry later"
+    assert redact_failure_message(message) == message
+
+    message = "Host 192.168.100.100. Call 415-555-2671"
+    assert redact_failure_message(message) == "Host 192.168.100.100. Call [REDACTED]"
+
+
 def test_factory_metadata_is_authoritative_over_wrapper_class_name():
     service = type("DograhOpenAIRealtimeLLMService", (), {})()
     annotate_failure_metadata(

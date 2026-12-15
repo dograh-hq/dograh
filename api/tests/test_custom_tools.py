@@ -7,6 +7,7 @@ This module tests:
 4. End-to-end LLM generation with custom tool calls
 """
 
+import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -35,6 +36,7 @@ from api.services.configuration.masking import mask_key
 from api.services.workflow.pipecat_engine_custom_tools import get_function_schema
 from api.services.workflow.tools.custom_tool import (
     _coerce_parameter_value,
+    custom_tool_function_name,
     execute_http_tool,
     tool_to_function_schema,
 )
@@ -407,6 +409,22 @@ class TestToolToFunctionSchema:
 
         assert schema["function"]["parameters"]["properties"] == {}
         assert schema["function"]["parameters"]["required"] == []
+
+    def test_non_latin_tool_names_get_distinct_valid_function_names(self):
+        """Hindi or Chinese tool names must not reach the LLM as ""."""
+        names = ["查询订单", "取消订单", "ऑर्डर जाँचें", "Sales बिक्री", "Sales सहायता"]
+        function_names = [custom_tool_function_name(name) for name in names]
+
+        for function_name in function_names:
+            assert re.fullmatch(r"[a-z][a-z0-9_]{0,63}", function_name)
+        assert len(set(function_names)) == len(names)
+        assert custom_tool_function_name("Sales बिक्री").startswith("sales_")
+
+    def test_tool_names_without_non_ascii_letters_are_unchanged(self):
+        """Non-ASCII punctuation and emoji keep the names already in use."""
+        assert custom_tool_function_name("Get Weather") == "get_weather"
+        assert custom_tool_function_name("Don’t Call") == "don_t_call"
+        assert custom_tool_function_name("Book — Appointment ✅") == "book_appointment"
 
 
 class TestExecuteHttpTool:

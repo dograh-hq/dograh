@@ -31,7 +31,7 @@ from pipecat.services.settings import LLMSettings
 
 from api.db import db_client
 from api.services.configuration.model_connections import resolve_model_configuration
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.usage_metrics import gross_prompt_tokens
@@ -501,7 +501,7 @@ async def compare_recent_prompts(
                         max_tokens=256,
                         response_schema=judge_schema,
                     )
-                parsed = parse_llm_json(response) if response else None
+                parsed = parse_llm_response(response, expected="json")
                 return (
                     parsed
                     if isinstance(parsed, dict)

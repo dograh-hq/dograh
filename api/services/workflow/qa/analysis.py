@@ -14,7 +14,7 @@ from api.errors.failure import (
     log_failure,
     mark_failure_reported,
 )
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.workflow.dto import QANodeData
 from api.services.workflow.qa.conversation import (
     build_conversation_structure,
@@ -94,7 +94,7 @@ async def _generate_conversation_summary(
     ]
 
     try:
-        summary = (
+        summary = parse_llm_response(
             # A missing summary only degrades QA context for later nodes, so
             # its failure is reported at WARNING rather than ERROR.
             await _run_llm_inference(
@@ -102,8 +102,8 @@ async def _generate_conversation_summary(
                 messages,
                 CONVERSATION_SUMMARY_SYSTEM_PROMPT,
                 failure_log_level="WARNING",
-            )
-            or ""
+            ),
+            expected="text",
         )
 
         span_name = f"conversation-summary-before-{node_name}"
@@ -257,8 +257,8 @@ async def run_per_node_qa_analysis(
             "raw_response": raw_response,
         }
         try:
-            parsed = parse_llm_json(raw_response)
-            # parse_llm_json can return a list (e.g. when the model emits a
+            parsed = parse_llm_response(raw_response, expected="json")
+            # The model can return a list (e.g. when it emits a
             # top-level JSON array); coerce non-dict results so the .get()
             # lookups below don't raise AttributeError.
             if not isinstance(parsed, dict):
@@ -353,8 +353,8 @@ async def _run_whole_call_qa_analysis(
         "raw_response": raw_response,
     }
     try:
-        parsed = parse_llm_json(raw_response)
-        # parse_llm_json can return a list (e.g. when the model emits a
+        parsed = parse_llm_response(raw_response, expected="json")
+        # The model can return a list (e.g. when it emits a
         # top-level JSON array); coerce non-dict results so the .get()
         # lookups below don't raise AttributeError.
         if not isinstance(parsed, dict):

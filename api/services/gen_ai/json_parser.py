@@ -8,7 +8,7 @@ from typing import Any
 
 
 def parse_llm_json(
-    raw_content: str, *, raise_on_error: bool = False
+    raw_content: str | None, *, raise_on_error: bool = False
 ) -> dict[str, Any] | list:
     """Parse JSON from LLM output, handling common formatting issues.
 

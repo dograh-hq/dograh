@@ -42,7 +42,7 @@ from api.schemas.workflow_configurations import (
     DEFAULT_CALL_DISPOSITION_OPTIONS,
     CallDispositionOption,
 )
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.pipecat.tracing_config import ensure_tracing
 from api.services.workflow.conversation_history import (
     build_conversation_history,
@@ -149,7 +149,7 @@ class DispositionExtractionService:
                 )
                 return None
 
-            extracted = parse_llm_json(response)
+            extracted = parse_llm_response(response, expected="json")
             if not isinstance(extracted, dict):
                 if raise_on_error:
                     raise ExtractionResponseError("Invalid disposition response")

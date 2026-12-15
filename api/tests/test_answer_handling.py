@@ -264,12 +264,19 @@ async def test_dropped_voicemail_schedules_retry_before_hangup(
     engine, supervisor, _ = make_call(
         [AnswerVerdict(AnswerAction.DROP, reason, subtype)]
     )
-    voicemail_retry.side_effect = lambda *_: (
-        engine.end_call_with_reason.assert_not_awaited()
+    order = []
+    voicemail_retry.side_effect = lambda *_: order.append("retry")
+    engine.end_call_with_reason.side_effect = lambda *args, **kwargs: order.append(
+        "hangup"
     )
+
     await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+
+    assert order == ["retry", "hangup"]
     voicemail_retry.assert_awaited_once_with(1)
-    assert engine.end_call_with_reason.call_args.args[0] == disposition
+    engine.end_call_with_reason.assert_awaited_once_with(
+        disposition, abort_immediately=True
+    )
 
 
 @pytest.mark.asyncio

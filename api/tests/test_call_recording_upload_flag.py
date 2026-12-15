@@ -138,6 +138,7 @@ async def test_answer_decision_is_saved_in_gathered_context_without_rtf_events(
         context=LLMContext(),
     )
     engine = SimpleNamespace(
+        _workflow_run_id=None,
         _gathered_context={},
         call_monitor=Mock(),
         is_call_disposed=lambda: False,

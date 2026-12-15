@@ -22,8 +22,16 @@ from api.services.pipecat.processors.answer_supervisor import (
     AnswerVerdict,
 )
 from api.services.pipecat.speech_playback import PlaybackOutcome
+from api.services.workflow import answer_handling
 from api.services.workflow.answer_handling import _speak_screening, handle_answer
 from api.services.workflow.pipecat_engine import NodeOpeningResult, PipecatEngine
+
+
+@pytest.fixture(autouse=True)
+def voicemail_retry(monkeypatch):
+    retry = AsyncMock()
+    monkeypatch.setattr(answer_handling, "schedule_voicemail_retry", retry)
+    return retry
 
 
 def make_call(verdicts, **settings):
@@ -240,6 +248,81 @@ async def test_voicemail_drop_verdict_ignores_message_and_records_drop(message):
             "screening_rearms": 0,
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason,subtype,disposition",
+    [
+        ("voicemail", MachineSubtype.VOICEMAIL, "voicemail_detected"),
+        ("no_message", MachineSubtype.NO_MESSAGE, "voicemail_no_message"),
+    ],
+)
+async def test_dropped_voicemail_schedules_retry_before_hangup(
+    voicemail_retry, reason, subtype, disposition
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, reason, subtype)]
+    )
+    order = []
+    voicemail_retry.side_effect = lambda *_: order.append("retry")
+    engine.end_call_with_reason.side_effect = lambda *args, **kwargs: order.append(
+        "hangup"
+    )
+
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+
+    assert order == ["retry", "hangup"]
+    voicemail_retry.assert_awaited_once_with(1)
+    engine.end_call_with_reason.assert_awaited_once_with(
+        disposition, abort_immediately=True
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        AnswerVerdict(
+            AnswerAction.LEAVE_MESSAGE, "voicemail", MachineSubtype.VOICEMAIL
+        ),
+        AnswerVerdict(AnswerAction.DROP, "ivr", MachineSubtype.IVR),
+    ],
+)
+async def test_left_message_or_ivr_is_not_retried_as_voicemail(
+    voicemail_retry, verdict
+):
+    engine, supervisor, _ = make_call(
+        [verdict],
+        voicemail_action="leave_message",
+        voicemail_message=AnswerMessage(text="Please call us back."),
+    )
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    engine.end_call_with_reason.assert_awaited_once()
+    voicemail_retry.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", [True, False])
+async def test_retry_failure_does_not_block_hangup(
+    voicemail_retry, monkeypatch, stalled
+):
+    engine, supervisor, _ = make_call(
+        [AnswerVerdict(AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL)]
+    )
+    monkeypatch.setattr(answer_handling, "VOICEMAIL_RETRY_TIMEOUT_SECONDS", 0.05)
+
+    async def fail(_):
+        if stalled:
+            await asyncio.Event().wait()
+        raise RuntimeError("retry insert failed")
+
+    voicemail_retry.side_effect = fail
+    await asyncio.wait_for(handle_answer(engine, supervisor), 1)
+    voicemail_retry.assert_awaited_once_with(1)
+    engine.end_call_with_reason.assert_awaited_once_with(
+        "voicemail_detected", abort_immediately=True
+    )
 
 
 @pytest.mark.asyncio

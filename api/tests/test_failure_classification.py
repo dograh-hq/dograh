@@ -374,6 +374,57 @@ def test_redaction_consumes_entire_escaped_or_multiline_quoted_secret(
     assert redact_failure_message(message) == expected
 
 
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "Twilio rejected: The 'To' number +14155552671 is not a valid phone number.",
+            "Twilio rejected: The 'To' number [REDACTED] is not a valid phone number.",
+        ),
+        (
+            "Call failed for +1 (415) 555-2671.",
+            "Call failed for [REDACTED].",
+        ),
+        (
+            "Destination (415) 555-2671 is unavailable",
+            "Destination [REDACTED] is unavailable",
+        ),
+        ("Dial 415-555-2671 failed", "Dial [REDACTED] failed"),
+        ("Dial 415.555.2671 failed", "Dial [REDACTED] failed"),
+        ("Local 555-2671 is unreachable", "Local [REDACTED] is unreachable"),
+        ("UK number 020 7946 0958 is invalid", "UK number [REDACTED] is invalid"),
+        ("AU number 0412 345 678 is invalid", "AU number [REDACTED] is invalid"),
+        ("Bare MSISDN 14155552671 rejected", "Bare MSISDN [REDACTED] rejected"),
+    ],
+)
+def test_redaction_masks_phone_numbers(message, expected):
+    assert redact_failure_message(message) == expected
+
+
+def test_redaction_masks_phone_numbers_in_json_payloads():
+    message = '{"to": "+14155552671", "from": "+44 20 7946 0958", "text": "hi"}'
+
+    assert (
+        redact_failure_message(message)
+        == '{"to": "[REDACTED]", "from": "[REDACTED]", "text": "hi"}'
+    )
+
+
+def test_redaction_handles_phone_number_digit_bounds():
+    assert redact_failure_message("msisdn 123456789012345") == "msisdn [REDACTED]"
+    overlong = "1234567890123456"
+    assert redact_failure_message(overlong) == overlong
+
+
+def test_redaction_does_not_mask_dates_ip_addresses_or_short_ids():
+    message = (
+        "2026-12-15 20:08:39 request_id=12345 status=500 "
+        "host=192.168.1.100 run=550e8400-e29b-41d4-a716-446655440000"
+    )
+
+    assert redact_failure_message(message) == message
+
+
 def test_factory_metadata_is_authoritative_over_wrapper_class_name():
     service = type("DograhOpenAIRealtimeLLMService", (), {})()
     annotate_failure_metadata(

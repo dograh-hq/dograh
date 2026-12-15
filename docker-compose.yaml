@@ -152,6 +152,14 @@ services:
       # Set to "false" in .env to disable public signup (invite-only installs).
       ENABLE_SIGNUP: "${ENABLE_SIGNUP:-true}"
 
+      # Optional fixed-window throttles for local email/password auth (defaults shown).
+      AUTH_LOGIN_EMAIL_MAX_ATTEMPTS: "${AUTH_LOGIN_EMAIL_MAX_ATTEMPTS:-10}"
+      AUTH_LOGIN_EMAIL_WINDOW_SECONDS: "${AUTH_LOGIN_EMAIL_WINDOW_SECONDS:-900}"
+      AUTH_LOGIN_IP_MAX_ATTEMPTS: "${AUTH_LOGIN_IP_MAX_ATTEMPTS:-30}"
+      AUTH_LOGIN_IP_WINDOW_SECONDS: "${AUTH_LOGIN_IP_WINDOW_SECONDS:-300}"
+      AUTH_SIGNUP_IP_MAX_ATTEMPTS: "${AUTH_SIGNUP_IP_MAX_ATTEMPTS:-10}"
+      AUTH_SIGNUP_IP_WINDOW_SECONDS: "${AUTH_SIGNUP_IP_WINDOW_SECONDS:-3600}"
+
       # Public origin for this deployment. The API derives BACKEND_API_ENDPOINT,
       # MINIO_PUBLIC_ENDPOINT and TURN_HOST from PUBLIC_BASE_URL / PUBLIC_HOST when
       # they are not set explicitly (see api/constants.py), so a standard remote

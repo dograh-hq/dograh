@@ -80,6 +80,7 @@ def test_login_throttles_repeated_failures_by_email_and_ip(monkeypatch):
         password_hash="hash",
         selected_organization_id=2,
         provider_id="provider-1",
+        password_version=0,
     )
     get_user = AsyncMock(return_value=user)
     monkeypatch.setattr(auth_routes.db_client, "get_user_by_email", get_user)
@@ -110,6 +111,7 @@ def test_successful_login_clears_email_failures(monkeypatch):
         password_hash="hash",
         selected_organization_id=42,
         provider_id="provider-7",
+        password_version=0,
     )
     monkeypatch.setattr(
         auth_routes.db_client, "get_user_by_email", AsyncMock(return_value=user)
@@ -119,7 +121,11 @@ def test_successful_login_clears_email_failures(monkeypatch):
         "verify_password",
         lambda password, hashed: password == "correct-horse",
     )
-    monkeypatch.setattr(auth_routes, "create_jwt_token", lambda user_id, email: "token")
+    monkeypatch.setattr(
+        auth_routes,
+        "create_jwt_token",
+        lambda user_id, email, password_version=0: "token",
+    )
     monkeypatch.setattr(auth_routes, "capture_event", lambda **kwargs: None)
 
     async def _tenant_properties(organization_id):

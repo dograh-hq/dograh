@@ -7,6 +7,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.db import db_client
 from api.db.models import WorkflowRunModel
+from api.services.gen_ai import parse_llm_response
 from api.services.workflow.dto import NodeType, QANodeData
 from api.services.workflow.qa.llm_config import create_qa_llm_service
 from api.services.workflow.qa.tracing import create_node_summary_trace
@@ -150,11 +151,11 @@ async def ensure_node_summaries(
         try:
             context = LLMContext()
             context.set_messages(messages)
-            summary_text = (
+            summary_text = parse_llm_response(
                 await llm.run_inference(
                     context, system_instruction=NODE_SUMMARY_SYSTEM_PROMPT
-                )
-                or ""
+                ),
+                expected="text",
             )
         except Exception as e:
             logger.warning(f"Failed to generate summary for node {node_id}: {e}")

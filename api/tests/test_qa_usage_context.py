@@ -75,7 +75,8 @@ async def test_node_summary_uses_centralized_qa_llm_service():
         ],
         "edges": [],
     }
-    llm = SimpleNamespace(run_inference=AsyncMock(return_value="A helpful agent"))
+    summary = 'Resolved {{user_intent}}: {"user_intent": "support"}'
+    llm = SimpleNamespace(run_inference=AsyncMock(return_value=summary))
     qa_llm_factory = AsyncMock(return_value=(llm, "default"))
 
     with (
@@ -93,5 +94,5 @@ async def test_node_summary_uses_centralized_qa_llm_service():
             qa_data=qa_data,
         )
 
-    assert result["start"]["summary"] == "A helpful agent"
+    assert result["start"]["summary"] == summary
     qa_llm_factory.assert_awaited_once_with(qa_data, workflow_run)

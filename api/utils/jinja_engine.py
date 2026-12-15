@@ -1,6 +1,8 @@
 """Bounded, in-memory Jinja conditionals over scalar fields from a single call."""
 
 import json
+import math
+import operator
 import re
 from functools import lru_cache
 from typing import Any
@@ -269,6 +271,41 @@ class _Missing(jinja2.Undefined):
     __le__ = __gt__ = __ge__ = __lt__
 
 
+class _Text(str):
+    """Text compared with a number uses its numeric value, as campaign CSV values are text.
+
+    Text that is not a number selects the false branch, like a missing field.
+    """
+
+    def _compare(self, other, op):
+        if type(other) not in (int, float):
+            return op(str(self), other)
+        try:
+            # Whole numbers stay exact; a float cannot tell apart values past 2**53.
+            number = int(self)
+        except ValueError:
+            # Decimals, exponents, and whole numbers past Python's int digit limit.
+            try:
+                number = float(self)
+            except ValueError:
+                return False
+            if not math.isfinite(number):
+                return False
+        return op(number, other)
+
+    def __lt__(self, other):
+        return self._compare(other, operator.lt)
+
+    def __le__(self, other):
+        return self._compare(other, operator.le)
+
+    def __gt__(self, other):
+        return self._compare(other, operator.gt)
+
+    def __ge__(self, other):
+        return self._compare(other, operator.ge)
+
+
 def _read_field(path, context, initial, timezone):
     from api.utils.template_renderer import (
         _resolve_builtin_variable,
@@ -296,7 +333,7 @@ def _read_field(path, context, initial, timezone):
     if type(value) is int and value.bit_length() <= 4096:
         return value
     if type(value) is str and len(value) <= MAX_RENDERED_PROMPT_CHARS:
-        return value
+        return _Text(value)
     return _Missing()
 
 

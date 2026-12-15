@@ -11,5 +11,6 @@ export function campaignListPath(listQuery: string | null) {
         const value = source.get(key);
         if (value) query.set(key, value);
     }
-    return query.size ? `/campaigns?${query}` : '/campaigns';
+    const serialized = query.toString();
+    return serialized ? `/campaigns?${serialized}` : '/campaigns';
 }

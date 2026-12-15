@@ -31,6 +31,10 @@ async def test_report_exports_show_the_customer_number(db_session, async_session
             "inbound",
             {"caller_number": "+14155550199", "called_number": "+14155550000"},
         ),
+        "inbound_with_callback_number": (
+            "inbound",
+            {"caller_number": "+14155550188", "called_number": "+14155550000"},
+        ),
         "outbound": (
             "outbound",
             {"phone_number": "+14155550123", "caller_number": "+14155550000"},
@@ -54,10 +58,16 @@ async def test_report_exports_show_the_customer_number(db_session, async_session
         )
         for name, (call_type, initial_context) in cases.items()
     }
+    # A different callback number collected during the call must not replace
+    # the actual caller in any of the three exports.
+    runs["inbound_with_callback_number"].gathered_context = {
+        "customer_phone_number": "+14155550999"
+    }
     async_session.add_all(runs.values())
     await async_session.flush()
     expected = {
         runs["inbound"].id: "+14155550199",
+        runs["inbound_with_callback_number"].id: "+14155550188",
         runs["outbound"].id: "+14155550123",
         runs["outbound_without_phone_number"].id: "",
     }

@@ -44,6 +44,19 @@ class ReportsClient(BaseDBClient):
                         "UNKNOWN",
                     ).label("disposition"),
                     func.coalesce(
+                        # Prefer the inbound caller over a collected callback
+                        # number. Keep the legacy fallback order for other calls.
+                        case(
+                            (
+                                WorkflowRunModel.call_type == CallType.INBOUND.value,
+                                func.nullif(
+                                    WorkflowRunModel.initial_context[
+                                        "caller_number"
+                                    ].as_string(),
+                                    "",
+                                ),
+                            )
+                        ),
                         func.replace(
                             func.replace(
                                 func.cast(
@@ -57,16 +70,6 @@ class ReportsClient(BaseDBClient):
                             ),
                             "'",
                             "",
-                        ),
-                        # Inbound runs have no phone_number: the caller is the
-                        # customer. NULL for outbound runs.
-                        case(
-                            (
-                                WorkflowRunModel.call_type == CallType.INBOUND.value,
-                                WorkflowRunModel.initial_context[
-                                    "caller_number"
-                                ].as_string(),
-                            )
                         ),
                         func.replace(
                             func.replace(

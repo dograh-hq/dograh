@@ -73,7 +73,7 @@ jobs:
           from api.services.entitlements import Feature, enabled_features
           assert _build.EE_COMMIT == os.environ["EXPECTED_EE"]
           assert _build.CORE_VERSION == APP_VERSION
-          assert not any(Path(_build.__file__).parent.glob("pyarmor_runtime_*"))
+          assert not any(b"__pyarmor__" in p.read_bytes() for p in Path(_build.__file__).parent.rglob("*.py"))
           assert enterprise().cloud_build and enterprise().routers
           assert enterprise().license_provider is None
           assert asyncio.run(enabled_features()) == frozenset(Feature)

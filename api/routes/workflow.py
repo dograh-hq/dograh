@@ -827,6 +827,37 @@ async def get_workflows(
             organization_id=user.selected_organization_id, status=None
         )
 
+    return await _workflow_list_response(workflows)
+
+
+@router.get("/listing")
+async def list_agents(
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
+    status: Literal["active", "archived"] = "active",
+    folder_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    uncategorized: bool = False,
+    page: Annotated[int, Query(ge=1, le=2147483647)] = 1,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    sort_by: Literal["created_at", "id", "name"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
+) -> list[WorkflowListResponse]:
+    """List a page of agents within one section of the agent directory."""
+    if folder_id is not None and uncategorized:
+        raise HTTPException(status_code=422, detail="Choose a folder or uncategorized")
+    workflows = await db_client.get_all_workflows_for_listing(
+        organization_id=user.selected_organization_id,
+        status=status,
+        folder_id=folder_id,
+        uncategorized=uncategorized,
+        limit=limit,
+        offset=(page - 1) * limit,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    return await _workflow_list_response(workflows)
+
+
+async def _workflow_list_response(workflows) -> list[WorkflowListResponse]:
     # Get run counts for all workflows in a single query
     workflow_ids = [workflow.id for workflow in workflows]
     run_counts = await db_client.get_workflow_run_counts(workflow_ids)

@@ -18,6 +18,10 @@ class FolderResponse(BaseModel):
     created_at: datetime
 
 
+class FolderListItem(FolderResponse):
+    active_count: int
+
+
 class CreateFolderRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
 
@@ -37,13 +41,22 @@ class UpdateFolderRequest(CreateFolderRequest):
 @router.get("/")
 async def list_folders(
     user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
-) -> list[FolderResponse]:
+) -> list[FolderListItem]:
     """List all folders in the authenticated user's organization."""
     folders = await db_client.list_folders(
         organization_id=user.selected_organization_id
     )
+    counts = await db_client.get_active_workflow_counts_by_folder(
+        user.selected_organization_id
+    )
     return [
-        FolderResponse(id=f.id, name=f.name, created_at=f.created_at) for f in folders
+        FolderListItem(
+            id=f.id,
+            name=f.name,
+            created_at=f.created_at,
+            active_count=counts.get(f.id, 0),
+        )
+        for f in folders
     ]
 
 

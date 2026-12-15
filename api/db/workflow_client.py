@@ -748,19 +748,20 @@ class WorkflowClient(BaseDBClient):
             return result.scalars().all()
 
     async def get_all_workflows_for_listing(
-        self, organization_id: int = None, status: str = None
+        self,
+        organization_id: int,
+        status: str | None = None,
+        *,
+        folder_id: int | None = None,
+        uncategorized: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
     ) -> list[WorkflowModel]:
-        """Get workflows with only the columns needed for listing.
+        """Load lightweight agent rows, sorting before slicing paged requests.
 
-        This is an optimized version that excludes large JSON columns like
-        workflow_definition, template_context_variables, etc.
-
-        Args:
-            organization_id: Filter by organization ID
-            status: Filter by status (active/archived)
-
-        Returns:
-            List of WorkflowModel with only id, name, status, created_at loaded
+        The legacy list and MCP callers omit limit to retrieve the whole scope.
         """
         async with self.async_session() as session:
             query = select(WorkflowModel).options(
@@ -774,11 +775,24 @@ class WorkflowClient(BaseDBClient):
                 )
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
-
+            query = query.where(WorkflowModel.organization_id == organization_id)
             if status:
                 query = query.where(WorkflowModel.status == status)
+            if folder_id is not None:
+                query = query.where(WorkflowModel.folder_id == folder_id)
+            elif uncategorized:
+                query = query.where(WorkflowModel.folder_id.is_(None))
+
+            if limit is not None:
+                column = {
+                    "id": WorkflowModel.id,
+                    "name": func.lower(WorkflowModel.name),
+                    "created_at": WorkflowModel.created_at,
+                }[sort_by]
+                order = [column] if sort_by == "id" else [column, WorkflowModel.id]
+                if sort_order == "desc":
+                    order = [field.desc() for field in order]
+                query = query.order_by(*order).offset(offset).limit(limit)
 
             result = await session.execute(query)
             return result.scalars().all()

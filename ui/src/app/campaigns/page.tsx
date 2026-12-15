@@ -1,13 +1,13 @@
 "use client";
 
 import { Plus } from 'lucide-react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 
 import { getCampaignsApiV1CampaignGet } from '@/client/sdk.gen';
 import type { CampaignsResponse } from '@/client/types.gen';
 import { PageLayout, PageSection } from '@/components/layout/PageLayout';
-import { SortableTableHead, TablePagination } from '@/components/TableControls';
+import { TABLE_PAGE_SIZE, TablePagination, useTableControls } from '@/components/TableControls';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,8 +23,6 @@ import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { formatDate } from '@/lib/dateTime';
 
-type SortField = 'id' | 'name' | 'state' | 'created_at';
-
 export default function CampaignsPage() {
     return <Suspense><CampaignList /></Suspense>;
 }
@@ -37,29 +35,8 @@ function CampaignList() {
     const [campaignsData, setCampaignsData] = useState<CampaignsResponse | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const params = useSearchParams();
-    const requestedPage = Number(params.get('page'));
-    const page = Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 2147483647 ? requestedPage : 1;
-    const field = params.get('sort_by');
-    const sortBy: SortField = field === 'id' || field === 'name' || field === 'state' ? field : 'created_at';
-    const sortOrder = params.get('sort_order') === 'asc' ? 'asc' : 'desc';
-
-    const changePage = (nextPage: number, sort?: SortField) => {
-        const query = new URLSearchParams(params);
-        query.set('page', String(nextPage));
-        if (sort) {
-            query.set('sort_by', sort);
-            query.set('sort_order', sort === sortBy
-                ? (sortOrder === 'asc' ? 'desc' : 'asc')
-                : (sort === 'name' || sort === 'state' ? 'asc' : 'desc'));
-        }
-        router.replace(`/campaigns?${query}`, { scroll: false });
-    };
-
-    const sortableHeader = (field: SortField, label: string) => (
-        <SortableTableHead order={sortBy === field ? sortOrder : undefined} onSort={() => changePage(1, field)}>
-            {label}
-        </SortableTableHead>
+    const { page, sortBy, sortOrder, changePage, sortableHeader } = useTableControls(
+        '/campaigns', ['created_at', 'id', 'name', 'state'] as const,
     );
 
     // Redirect if not authenticated
@@ -79,7 +56,7 @@ function CampaignList() {
             setError(null);
             try {
                 const response = await getCampaignsApiV1CampaignGet({
-                    query: { page, limit: 50, sort_by: sortBy, sort_order: sortOrder },
+                    query: { page, limit: TABLE_PAGE_SIZE, sort_by: sortBy, sort_order: sortOrder },
                     signal,
                 });
                 if (signal.aborted) return;

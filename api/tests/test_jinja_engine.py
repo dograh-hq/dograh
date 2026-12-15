@@ -2,10 +2,12 @@
 
 import pytest
 
+from api.services.workflow.jinja_validation import validate_workflow_jinja_templates
 from api.utils.jinja_engine import (
     render_jinja_string,
     validate_jinja_syntax,
 )
+from api.utils.template_renderer import render_template
 
 
 def test_validate_unclosed_if_tag():
@@ -390,3 +392,42 @@ def test_boolean_default_and_private_alias_field():
     )
     assert render_jinja_string("{{ value | default('none') }}", {"value": 0}) == "0"
     assert not validate_jinja_syntax("{{ _alias_map }}")[0]
+
+
+# Names written with combining marks, which \w does not match.
+@pytest.mark.parametrize("name", ["नाम", "ชื่อ", "café"])
+def test_bare_fallback_works_for_names_with_combining_marks(name):
+    template = f"{{{{ {name} | friend }}}}"
+    assert render_template(template, {name: "Asha"}) == "Asha"
+    assert render_template(template, {}) == "friend"
+    assert (
+        validate_workflow_jinja_templates(
+            {"nodes": [{"id": "1", "data": {"prompt": template}}]}
+        )
+        == []
+    )
+    # Next to a real Jinja tag, the tag must still be evaluated, not sent as text.
+    mixed = "{% if tier == 'gold' %}VIP {% endif %}" + template
+    assert render_template(mixed, {"tier": "gold"}) == "VIP friend"
+
+
+@pytest.mark.parametrize("name", ["नाम", "ชื่อ", "café"])
+def test_combining_marks_preserve_jinja_filters(name):
+    template = f"{{{{ {name} | upper }}}}"
+    assert render_template(template, {name: "asha"}) == "ASHA"
+    assert render_template(template, {}) == ""
+
+
+def test_combining_marks_in_nested_field_with_fallback():
+    template = "{% if ok %}{{ user.नाम | friend }}{% endif %}"
+    assert render_template(template, {"ok": True, "user": {"नाम": "Asha"}}) == "Asha"
+    assert render_template(template, {"ok": True}) == "friend"
+    assert render_template(template, {"ok": False}) == ""
+
+
+def test_symbol_is_not_accepted_as_a_jinja_field():
+    template = "{{ ☕ | friend }}"
+    for prompt in (template, "{% if ok %}" + template + "{% endif %}"):
+        assert validate_workflow_jinja_templates(
+            {"nodes": [{"id": "1", "data": {"prompt": prompt}}]}
+        )

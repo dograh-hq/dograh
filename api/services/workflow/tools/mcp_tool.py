@@ -3,6 +3,7 @@ LLM-function-name namespacing. No I/O, no MCP protocol here."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Dict
 
@@ -16,6 +17,9 @@ from api.schemas.tool import (
 from api.schemas.tool import (
     McpToolConfig as McpToolConfig,
 )
+from api.services.workflow.workflow_graph import non_ascii_function_name
+
+MAX_FUNCTION_NAME_LENGTH = 64
 
 DEFAULT_TIMEOUT_SECS = DEFAULT_MCP_TIMEOUT_SECS
 DEFAULT_SSE_READ_TIMEOUT_SECS = DEFAULT_MCP_SSE_READ_TIMEOUT_SECS
@@ -61,6 +65,12 @@ def _slugify(value: str) -> str:
     return slug
 
 
+def _ascii_slug(value: str) -> str:
+    if hashed_name := non_ascii_function_name(value):
+        return hashed_name
+    return _slugify(value)
+
+
 def namespace_function_name(
     tool_name: str, mcp_tool_name: str, *, fallback: str = "server"
 ) -> str:
@@ -68,6 +78,14 @@ def namespace_function_name(
 
     ``slug`` is derived from the Dograh ToolModel name; if it slugifies to
     empty, ``fallback`` (e.g. first 8 chars of tool_uuid) is used instead.
+    The result is at most 64 characters of ``[a-z0-9_]``, as LLM providers
+    require; a hash keeps names that differ only past the cut distinct.
     """
-    slug = _slugify(tool_name) or _slugify(fallback) or "server"
-    return f"mcp__{slug}__{mcp_tool_name}"
+    slug = _ascii_slug(tool_name) or _ascii_slug(fallback) or "server"
+    remote = _ascii_slug(mcp_tool_name) or "tool"
+    name = f"mcp__{slug}__{remote}"
+    if len(name) > MAX_FUNCTION_NAME_LENGTH:
+        digest = hashlib.sha256(name.encode()).hexdigest()[:8]
+        head = name[: MAX_FUNCTION_NAME_LENGTH - 9].rstrip("_")
+        name = f"{head}_{digest}"
+    return name

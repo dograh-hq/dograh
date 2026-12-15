@@ -1,4 +1,5 @@
 import importlib
+import re
 
 import pytest
 
@@ -12,6 +13,8 @@ from api.services.workflow.tools.mcp_tool import (
     namespace_function_name,
     validate_mcp_definition,
 )
+
+FUNCTION_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 def test_mcp_category_exists():
@@ -110,3 +113,48 @@ def test_namespace_function_name():
         namespace_function_name("", "ping", fallback="abcd1234")
         == "mcp__abcd1234__ping"
     )
+
+
+def test_namespace_function_name_sanitizes_remote_tool_name():
+    name = namespace_function_name("Acme MCP", "ग्राहक_जानकारी")
+    assert FUNCTION_NAME_RE.match(name)
+    assert name.startswith("mcp__acme_mcp__")
+
+
+def test_namespace_function_name_sanitizes_dograh_tool_name():
+    name = namespace_function_name("स्वास्थ्य सर्वर", "lookup")
+    assert FUNCTION_NAME_RE.match(name)
+    assert name.endswith("__lookup")
+    assert name != namespace_function_name("客户服务", "lookup")
+
+
+def test_namespace_function_name_fits_provider_length_limit():
+    name = namespace_function_name(
+        "Acme Patient Records Integration Server",
+        "lookup_patient_by_insurance_member_id",
+    )
+    assert len(name) <= 64
+    assert FUNCTION_NAME_RE.match(name)
+
+
+def test_namespace_function_name_truncation_stays_distinct():
+    first = namespace_function_name(
+        "Acme Patient Records Integration Server",
+        "lookup_patient_by_insurance_member_id",
+    )
+    second = namespace_function_name(
+        "Acme Patient Records Integration Server",
+        "lookup_patient_by_insurance_group_id",
+    )
+    assert first != second
+    assert len(first) <= 64 and len(second) <= 64
+
+
+def test_namespace_function_name_is_deterministic():
+    args = ("स्वास्थ्य सर्वर", "lookup")
+    assert namespace_function_name(*args) == namespace_function_name(*args)
+
+
+def test_namespace_function_name_empty_remote_tool_name():
+    name = namespace_function_name("Acme MCP", "中文")
+    assert FUNCTION_NAME_RE.match(name)

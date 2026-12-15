@@ -122,3 +122,24 @@ def test_campaign_transfer_mapping_matches_only_the_column():
     assert _context_value("regioncode", initial, {}) == "north"
     assert _context_value("initial_context.REGIONCODE", initial, {}) == "north"
     assert _context_value("nested.field", initial, {}) is None
+
+
+def test_ordinary_jinja_initial_context_fallback_is_exact_and_preserves_overrides():
+    context = {"initial_context": {"firstName": "Jane"}}
+    template = "{% if firstName %}{{firstName}}{% else %}missing{% endif %}"
+    assert render_template(template, context) == "Jane"
+    assert (
+        render_template(template.replace("firstName", "firstname"), context)
+        == "missing"
+    )
+    assert render_template(template, {**context, "firstName": None}) == "missing"
+
+
+def test_namespaced_payload_does_not_expose_campaign_columns_as_bare_fields():
+    context = {"initial_context": campaign({"firstName": "Jane"})}
+    assert render_body_template(
+        ["{{firstName}}", "{{firstname}}", "{{initial_context.firstname}}"], context
+    ) == ["", "", "Jane"]
+    assert (
+        render_template("{% if firstname %}{{firstname}}{% endif %}", context) == "Jane"
+    )

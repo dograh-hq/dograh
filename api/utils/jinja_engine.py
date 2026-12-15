@@ -329,8 +329,10 @@ def _read_field(path, context, initial, timezone):
         value = initial
     elif root in context:
         value = context[root]
-    else:
+    elif type(initial) is CampaignContext:
         value = template_value(initial, root)
+    else:
+        value = initial.get(root)
     for key in keys:
         if type(value) is CampaignContext and type(key) is str:
             value = template_value(value, key)

@@ -41,7 +41,8 @@ def template_value(context: dict, key: str):
     )
     if type(initial) is CampaignContext:
         original = initial.columns.index.get(key.casefold())
-        # Some contexts expose initial values only under initial_context.
+        # Only alias a column already visible at this level. Webhook and tool
+        # payloads keep initial values behind the initial_context namespace.
         if original is not None and original in context:
             return initial.get(original)
     return None

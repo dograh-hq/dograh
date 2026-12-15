@@ -34,7 +34,7 @@ function AppHeader() {
         <AssistantLauncher />
         <Button variant="ghost" size="sm" asChild>
           <a
-            href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g"
+            href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ"
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => posthog.capture(PostHogEvent.SLACK_COMMUNITY_CLICKED, { source: "app_header" })}

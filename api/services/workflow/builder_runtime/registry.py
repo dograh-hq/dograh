@@ -33,7 +33,7 @@ TIER_LABELS = {READ: "read", DRAFT: "draft edit", OUTSIDE: "outside the draft"}
 
 _TOOLKITS = Path(__file__).parent / "assets" / "toolkits"
 
-SUPPORT_URL = "https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g"
+SUPPORT_URL = "https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ"
 DOCS_URL = "https://docs.dograh.com"
 
 

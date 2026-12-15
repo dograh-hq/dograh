@@ -13,7 +13,7 @@ const compat = new FlatCompat({
 
 const eslintConfig = [
   // Ignore auto-generated hey-api client files
-  { ignores: ["src/client/client/", "src/client/core/", "src/client/client.gen.ts", "src/client/sdk.gen.ts", "src/client/types.gen.ts", "src/client/index.ts", "src/enterprise/client/"] },
+  { ignores: ["src/client/client/", "src/client/core/", "src/client/client.gen.ts", "src/client/sdk.gen.ts", "src/client/types.gen.ts", "src/client/index.ts", "src/enterprise/client/", "src/ee/client/"] },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
   {
     plugins: {

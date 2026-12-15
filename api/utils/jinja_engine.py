@@ -12,13 +12,9 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from jinja2.visitor import NodeTransformer
 from loguru import logger
 
-# \w does not match combining marks (नाम, ชื่อ), so a field name may also contain
-# any other non-ASCII character. The branches do not overlap, so no backtracking.
-_FIELD_PATH = r"(?:[\w./-]|[^\x00-\x7F\w\s])+"
-
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
-    r"\{\{\s*" + _FIELD_PATH + r"\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
+    r"\{\{\s*[\w./-]+\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
 )
 
 
@@ -89,15 +85,21 @@ def preprocess_legacy_template_with_symbols(
         var_expr = match.group(1).strip()
         filter_expr = match.group(2).strip()
 
+        # Keep existing legacy paths, including hyphens and timezone slashes.
+        # Python identifiers also cover combining marks (नाम, ชื่อ) missed by
+        # \w. Leave other expressions to Jinja's parser and sandbox.
+        if not re.fullmatch(r"[\w./-]+", var_expr) and not all(
+            part.isidentifier() for part in var_expr.split(".")
+        ):
+            return match.group(0)
+
         filter_name = filter_expr.split("(")[0].strip()
         if filter_name in _STANDARD_JINJA_FILTERS or "(" in filter_expr:
             return match.group(0)
 
         return f"{{{{ {var_expr} | default({json.dumps(filter_expr)}) }}}}"
 
-    pattern_legacy_filter = (
-        r"^\{\{\s*(" + _FIELD_PATH + r")\s*\|\s*([^{}|()]+?)\s*\}\}$"
-    )
+    pattern_legacy_filter = r"^\{\{\s*([^\s{}|()]+)\s*\|\s*([^{}|()]+?)\s*\}\}$"
 
     # Preserve legacy field names containing hyphens or timezone slashes.
     alias_to_original: dict[str, str] = {}

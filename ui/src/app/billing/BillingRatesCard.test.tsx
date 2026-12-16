@@ -61,3 +61,21 @@ describe("BillingRatesCard self-hosted", () => {
         expect(screen.queryByText("Platform fee")).toBeNull();
     });
 });
+
+describe("BillingRatesCard refresh", () => {
+    beforeEach(() => mocks.getRates.mockReset());
+
+    it("asks again when the page refreshes", async () => {
+        mocks.getRates.mockResolvedValueOnce({ error: { detail: "MPS is unavailable" } });
+        const { rerender } = render(<BillingRatesCard organizationId={42} refreshKey={0} />);
+        expect(await screen.findByText("MPS is unavailable")).toBeTruthy();
+
+        mocks.getRates.mockResolvedValueOnce({
+            data: { platform_fee: rate(0.01, "ceil_minute"), dograh_models: rate(0.04, "ceil_1_second") },
+        });
+        rerender(<BillingRatesCard organizationId={42} refreshKey={1} />);
+
+        expect(await screen.findByText("4¢/min")).toBeTruthy();
+        expect(mocks.getRates).toHaveBeenCalledTimes(2);
+    });
+});

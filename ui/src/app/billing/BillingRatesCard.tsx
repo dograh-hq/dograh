@@ -39,9 +39,11 @@ function RateRow({ label, detail, rate }: { label: string; detail: string; rate:
  * negotiated rate shows here too. Self-hosted workspaces see the rate of the
  * Dograh account they connected, and pay no platform fee.
  */
-export function BillingRatesCard({ organizationId, selfHosted = false }: {
+export function BillingRatesCard({ organizationId, selfHosted = false, refreshKey = 0 }: {
     organizationId: number | null | undefined;
     selfHosted?: boolean;
+    // Bumped by the page's Refresh button, so the rates reload with the balance.
+    refreshKey?: number;
 }) {
     const [rates, setRates] = useState<BillingRatesResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -66,7 +68,7 @@ export function BillingRatesCard({ organizationId, selfHosted = false }: {
             }
         })();
         return () => controller.abort();
-    }, [organizationId]);
+    }, [organizationId, refreshKey]);
 
     const platformFee = rates?.platform_fee;
     const dograhModels = rates?.dograh_models;

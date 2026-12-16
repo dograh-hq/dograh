@@ -403,7 +403,11 @@ export default function BillingPage() {
                 </Card>
 
                 {showRates && (
-                    <BillingRatesCard organizationId={orgContext?.organization_id} selfHosted={isOssMode} />
+                    <BillingRatesCard
+                        organizationId={orgContext?.organization_id}
+                        selfHosted={isOssMode}
+                        refreshKey={refreshKey}
+                    />
                 )}
             </div>
 

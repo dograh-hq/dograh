@@ -59,7 +59,24 @@ async def _whole_call_tags(tags):
         ({"tag": "USER_FRUSTRATED"}, [{"tag": "USER_FRUSTRATED"}]),
         (7, []),
         (["A", {"tag": "B"}], ["A", {"tag": "B"}]),
+        ({"tag": ["X"]}, []),
     ],
 )
 async def test_whole_call_qa_tags_are_always_a_list(tags, expected):
     assert await _whole_call_tags(tags) == expected
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        (None, []),
+        ("A", ["A"]),
+        ({"tag": "A", "reason": "r"}, [{"tag": "A", "reason": "r"}]),
+        ({"tag": ["A"]}, []),
+        ({"reason": "no tag key"}, []),
+        (["A", {"tag": "B"}, {"tag": 3}, None, ["C"]], ["A", {"tag": "B"}]),
+    ],
+)
+def test_qa_tags_keeps_only_tags_run_integrations_can_aggregate(tags, expected):
+    """Both analysers (per-node and whole-call) store tags through _qa_tags."""
+    assert qa_analysis._qa_tags(tags) == expected

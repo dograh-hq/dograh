@@ -37,17 +37,25 @@ from api.utils.template_renderer import render_template
 _QA_LLM_ATTEMPTS = 3
 
 
+def _is_qa_tag(tag: Any) -> bool:
+    """A tag is a string or an object whose "tag" is a string."""
+    return isinstance(tag, str) or (
+        isinstance(tag, dict) and isinstance(tag.get("tag"), str)
+    )
+
+
 def _qa_tags(value: Any) -> list:
-    """Coerce the reply's "tags" field to the list that later steps iterate.
+    """Coerce the reply's "tags" field to the list of tags later steps iterate.
 
     The QA prompt is user-editable, so the model can return null, a single
-    tag string or a single tag object instead of a list. Iterating null
-    crashes tag aggregation in run_integrations, and iterating a string
-    yields one tag per character.
+    tag string or a single tag object instead of a list, or malformed items
+    such as {"tag": ["X"]}. Iterating null crashes tag aggregation in
+    run_integrations, iterating a string yields one tag per character, and
+    a non-string "tag" cannot be added to the run's tag set.
     """
     if isinstance(value, list):
-        return value
-    if isinstance(value, (str, dict)):
+        return [tag for tag in value if _is_qa_tag(tag)]
+    if _is_qa_tag(value):
         return [value]
     return []
 

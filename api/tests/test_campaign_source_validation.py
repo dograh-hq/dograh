@@ -204,6 +204,26 @@ async def test_csv_preserves_spelling_and_matches_required_columns(monkeypatch):
     }
 
 
+def test_template_check_ignores_rows_that_are_never_dialled():
+    """Blank rows below the data are skipped by sync, so they need no values."""
+    headers = ["phone_number", "first_name"]
+    rows = [["+14155550100", "Alice"], ["+14155550101", "Bob"], [], ["", ""]]
+
+    assert CampaignSourceSyncService.validate_source_data(
+        headers, rows, require_e164=True
+    ).is_valid
+    result = CampaignSourceSyncService.validate_template_columns(
+        headers, rows, {"first_name"}
+    )
+    assert result.is_valid, result.error
+
+    dialled_but_empty = CampaignSourceSyncService.validate_template_columns(
+        headers, rows + [["+14155550102", ""]], {"first_name"}
+    )
+    assert not dialled_but_empty.is_valid
+    assert dialled_but_empty.error.invalid_rows == [6]
+
+
 @pytest.mark.parametrize(
     "headers",
     [

@@ -480,3 +480,130 @@ def test_billing_payments_reports_a_malformed_mps_payload_as_502(monkeypatch):
         response = client.get("/organizations/billing/payments")
 
     assert response.status_code == 502
+
+
+def test_billing_rates_pass_on_what_mps_charges(monkeypatch):
+    pricing = AsyncMock(
+        return_value={
+            "account_id": "acct_1",
+            "stack_team_id": "team",
+            "platform_usage": {
+                "metric_code": "platform_usage",
+                "display_name": "Platform usage",
+                "unit": "minute",
+                "price_per_minute": "0.01",
+                "currency": "USD",
+                "rounding_policy": "ceil_minute",
+            },
+            # A negotiated rate arrives the same way as the standard one.
+            "dograh_model": {
+                "metric_code": "voice_minutes",
+                "display_name": "Dograh model usage",
+                "unit": "minute",
+                "price_per_minute": "0.045",
+                "currency": "USD",
+                "rounding_policy": "ceil_1_second",
+            },
+        }
+    )
+    with _billing_client(monkeypatch, get_billing_pricing=pricing) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "platform_fee": {
+            "display_name": "Platform usage",
+            "price_per_minute": 0.01,
+            "currency": "USD",
+            "rounding_policy": "ceil_minute",
+        },
+        "dograh_models": {
+            "display_name": "Dograh model usage",
+            "price_per_minute": 0.045,
+            "currency": "USD",
+            "rounding_policy": "ceil_1_second",
+        },
+    }
+    pricing.assert_awaited_once_with(42)
+
+
+def test_billing_rates_leave_out_a_metric_mps_cannot_price(monkeypatch):
+    pricing = AsyncMock(return_value={"platform_usage": None, "dograh_model": None})
+    with _billing_client(monkeypatch, get_billing_pricing=pricing) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {"platform_fee": None, "dograh_models": None}
+
+
+def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatch):
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "find_connected_account",
+        AsyncMock(
+            return_value={"service_key": "mps_sk_connected", "team_name": "Acme"}
+        ),
+    )
+    key_pricing = AsyncMock(
+        return_value={
+            "platform_usage": {
+                "display_name": "Platform usage",
+                "price_per_minute": "0.01",
+                "currency": "USD",
+                "rounding_policy": "ceil_minute",
+            },
+            "dograh_model": {
+                "display_name": "Dograh model usage",
+                "price_per_minute": "0.04",
+                "currency": "USD",
+                "rounding_policy": "ceil_1_second",
+            },
+        }
+    )
+    hosted_pricing = AsyncMock()
+    with _billing_client(
+        monkeypatch,
+        mode="oss",
+        get_service_key_pricing=key_pricing,
+        get_billing_pricing=hosted_pricing,
+    ) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "platform_fee": None,
+        "dograh_models": {
+            "display_name": "Dograh model usage",
+            "price_per_minute": 0.04,
+            "currency": "USD",
+            "rounding_policy": "ceil_1_second",
+        },
+    }
+    key_pricing.assert_awaited_once_with("mps_sk_connected", organization_id=42)
+    hosted_pricing.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("connected", "key_pricing"),
+    [
+        # Never connected: there is no account to price.
+        (None, AsyncMock()),
+        # MPS will not price the key, e.g. one with no account behind it.
+        ({"service_key": "mps_sk_old"}, AsyncMock(return_value=None)),
+    ],
+)
+def test_oss_rates_are_empty_without_a_priced_account(
+    monkeypatch, connected, key_pricing
+):
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "find_connected_account",
+        AsyncMock(return_value=connected),
+    )
+    with _billing_client(
+        monkeypatch, mode="oss", get_service_key_pricing=key_pricing
+    ) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {"platform_fee": None, "dograh_models": None}

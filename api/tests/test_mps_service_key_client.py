@@ -1104,3 +1104,61 @@ async def test_report_platform_usage_sends_duration_without_correlation(monkeypa
             },
         )
     ]
+
+
+def _fake_pricing_client(monkeypatch, response):
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def get(self, url, headers):
+            calls.append((url, headers))
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+    monkeypatch.setattr(
+        "api.services.mps_service_key_client.httpx.AsyncClient", FakeAsyncClient
+    )
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_service_key_pricing_authenticates_with_the_key_alone(monkeypatch):
+    pricing = {"dograh_model": {"price_per_minute": "0.04"}}
+    calls = _fake_pricing_client(monkeypatch, _Response(200, pricing))
+    monkeypatch.setattr("api.services.mps_service_key_client.DEPLOYMENT_MODE", "oss")
+
+    result = await MPSServiceKeyClient().get_service_key_pricing("mps_sk_connected")
+
+    assert result == pricing
+    [(url, headers)] = calls
+    assert url.endswith("/api/v1/billing/pricing/self")
+    assert headers == {"Authorization": "Bearer mps_sk_connected"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [401, 403, 404])
+async def test_service_key_pricing_is_none_when_mps_will_not_price_the_key(
+    monkeypatch, status_code
+):
+    _fake_pricing_client(monkeypatch, _Response(status_code))
+
+    assert await MPSServiceKeyClient().get_service_key_pricing("mps_sk_old") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [_Response(500), httpx.ConnectError("down")])
+async def test_service_key_pricing_reports_mps_outages(monkeypatch, response):
+    _fake_pricing_client(monkeypatch, response)
+
+    with pytest.raises(MPSUnavailableError):
+        await MPSServiceKeyClient().get_service_key_pricing("mps_sk_connected")

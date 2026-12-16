@@ -487,6 +487,38 @@ export type BillingPaymentsResponse = {
 };
 
 /**
+ * BillingRateResponse
+ *
+ * One per-minute rate, as MPS charges it to this workspace.
+ */
+export type BillingRateResponse = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Price Per Minute
+     */
+    price_per_minute: number;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * Rounding Policy
+     */
+    rounding_policy: string;
+};
+
+/**
+ * BillingRatesResponse
+ */
+export type BillingRatesResponse = {
+    platform_fee?: BillingRateResponse | null;
+    dograh_models?: BillingRateResponse | null;
+};
+
+/**
  * Body_transcribe_audio_api_v1_workflow_recordings_transcribe_post
  */
 export type BodyTranscribeAudioApiV1WorkflowRecordingsTranscribePost = {
@@ -16265,6 +16297,45 @@ export type GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses = {
 };
 
 export type GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponse = GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses[keyof GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses];
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/billing/rates';
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetError = GetBillingRatesApiV1OrganizationsBillingRatesGetErrors[keyof GetBillingRatesApiV1OrganizationsBillingRatesGetErrors];
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingRatesResponse;
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetResponse = GetBillingRatesApiV1OrganizationsBillingRatesGetResponses[keyof GetBillingRatesApiV1OrganizationsBillingRatesGetResponses];
 
 export type DownloadBillingInvoiceApiV1OrganizationsBillingInvoicesPaymentOrderIdPdfGetData = {
     body?: never;

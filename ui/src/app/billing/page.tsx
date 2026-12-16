@@ -42,6 +42,7 @@ import { formatDateTime } from "@/lib/dateTime";
 import { trackMetaInitiateCheckout } from "@/lib/metaPixel";
 
 import { BillingLedgerFilters } from "./BillingLedgerFilters";
+import { BillingRatesCard } from "./BillingRatesCard";
 
 const LEDGER_PAGE_SIZE = 50;
 const PAGE_DESCRIPTION = "Credits, balance, and usage for this workspace.";
@@ -174,6 +175,10 @@ export default function BillingPage() {
     // that failed says nothing, and shows its error instead.
     const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
     const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
+    // Self-hosted workspaces have a rate only through the account they connected.
+    // The card loads per workspace, so it waits for one to be known.
+    const showRates = hasAppConfig && orgContext?.organization_id != null
+        && (!isOssMode || connectedAccount);
     const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
         && (!isOssMode || (!checkingDograh && billingConnected));
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;
@@ -370,7 +375,7 @@ export default function BillingPage() {
                 />
             )}
 
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className={`grid gap-4 ${showRates ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
                 <Card>
                     <CardHeader className="pb-2">
                         <CardDescription>{isOssMode ? "Credits remaining" : "Credit balance"}</CardDescription>
@@ -398,6 +403,14 @@ export default function BillingPage() {
                         </p>
                     </CardContent>
                 </Card>
+
+                {showRates && (
+                    <BillingRatesCard
+                        organizationId={orgContext?.organization_id}
+                        selfHosted={isOssMode}
+                        refreshKey={refreshKey}
+                    />
+                )}
             </div>
 
             {!isOssMode ? (

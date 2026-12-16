@@ -158,13 +158,17 @@ async def test_empty_cached_node_summary_is_regenerated():
 
 
 @pytest.mark.asyncio
-async def test_cached_node_summary_is_reused():
+@pytest.mark.parametrize(
+    "cached",
+    [{"summary": "Cached."}, "Cached."],
+    ids=["current-format", "legacy-plain-string"],
+)
+async def test_cached_node_summary_is_reused(cached):
     db = SimpleNamespace(update_definition_node_summaries=AsyncMock())
     llm = SimpleNamespace(run_inference=AsyncMock())
 
-    result = await _ensure(
-        _one_node_definition({"start": {"summary": "Cached."}}), llm, db
-    )
+    result = await _ensure(_one_node_definition({"start": cached}), llm, db)
 
-    assert result == {"start": {"summary": "Cached."}}
+    assert result == {"start": cached}
     llm.run_inference.assert_not_awaited()
+    db.update_definition_node_summaries.assert_not_awaited()

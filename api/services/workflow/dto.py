@@ -8,6 +8,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from api.schemas.answer_supervisor import DEFAULT_LISTENING_WINDOW_SECONDS
 from api.services.integrations import (
@@ -1212,10 +1213,15 @@ class ReactFlowDTO(BaseModel):
                     line_errors.append(
                         dict(
                             loc=("edges", idx),
-                            type="missing_node",
-                            msg="Edge references missing node",
+                            # from_exception_data only accepts pydantic's own
+                            # error type names as strings; a custom type must
+                            # be a PydanticCustomError, or it raises KeyError.
+                            type=PydanticCustomError(
+                                "missing_node",
+                                "Edge references missing node {endpoint}",
+                                {"edge_id": edge.id, "endpoint": endpoint},
+                            ),
                             input=edge.model_dump(mode="python"),
-                            ctx={"edge_id": edge.id, "endpoint": endpoint},
                         )
                     )
 

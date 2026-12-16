@@ -176,7 +176,9 @@ export default function BillingPage() {
     const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
     const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
     // Self-hosted workspaces have a rate only through the account they connected.
-    const showRates = hasAppConfig && (!isOssMode || connectedAccount);
+    // The card loads per workspace, so it waits for one to be known.
+    const showRates = hasAppConfig && orgContext?.organization_id != null
+        && (!isOssMode || connectedAccount);
     const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
         && (!isOssMode || (!checkingDograh && billingConnected));
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;

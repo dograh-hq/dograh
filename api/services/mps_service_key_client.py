@@ -718,8 +718,8 @@ class MPSServiceKeyClient:
                 return response.json()
             if response.status_code in (401, 403, 404):
                 logger.info(
-                    "MPS did not price the connected service key: {}",
-                    response.status_code,
+                    "MPS did not price the connected service key for org "
+                    f"{organization_id}: {response.status_code}"
                 )
                 return None
             raise MPSUnavailableError(operation, status_code=response.status_code)

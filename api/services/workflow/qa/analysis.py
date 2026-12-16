@@ -37,6 +37,21 @@ from api.utils.template_renderer import render_template
 _QA_LLM_ATTEMPTS = 3
 
 
+def _qa_tags(value: Any) -> list:
+    """Coerce the reply's "tags" field to the list that later steps iterate.
+
+    The QA prompt is user-editable, so the model can return null, a single
+    tag string or a single tag object instead of a list. Iterating null
+    crashes tag aggregation in run_integrations, and iterating a string
+    yields one tag per character.
+    """
+    if isinstance(value, list):
+        return value
+    if isinstance(value, (str, dict)):
+        return [value]
+    return []
+
+
 async def _run_llm_inference(
     llm,
     messages: list[dict],
@@ -268,7 +283,7 @@ async def run_per_node_qa_analysis(
                     "using empty QA result"
                 )
                 parsed = {}
-            node_result["tags"] = parsed.get("tags", [])
+            node_result["tags"] = _qa_tags(parsed.get("tags"))
             node_result["summary"] = parsed.get("summary", "")
             node_result["score"] = parsed.get("call_quality_score")
             node_result["overall_sentiment"] = parsed.get("overall_sentiment")
@@ -364,7 +379,7 @@ async def _run_whole_call_qa_analysis(
                 "QA result"
             )
             parsed = {}
-        node_result["tags"] = parsed.get("tags", [])
+        node_result["tags"] = _qa_tags(parsed.get("tags"))
         node_result["summary"] = parsed.get("summary", "")
         node_result["score"] = parsed.get("call_quality_score")
         node_result["overall_sentiment"] = parsed.get("overall_sentiment")

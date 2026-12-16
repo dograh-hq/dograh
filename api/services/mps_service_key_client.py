@@ -698,6 +698,42 @@ class MPSServiceKeyClient:
             )
             raise MPSUnavailableError(operation) from exc
 
+    async def get_service_key_pricing(
+        self, service_key: str, *, organization_id: int | None = None
+    ) -> dict | None:
+        """MPS prices for the account behind a Dograh service key.
+
+        For self-hosted installs, where the key is the only credential. None
+        when MPS will not price the key: one with no account, or an MPS that
+        predates the route.
+        """
+        operation = "get_service_key_pricing"
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(
+                    f"{self.base_url}/api/v1/billing/pricing/self",
+                    headers={"Authorization": f"Bearer {service_key}"},
+                )
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code in (401, 403, 404):
+                logger.info(
+                    "MPS did not price the connected service key: {}",
+                    response.status_code,
+                )
+                return None
+            raise MPSUnavailableError(operation, status_code=response.status_code)
+        except MPSUnavailableError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
+            )
+            raise
+        except httpx.RequestError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
+            )
+            raise MPSUnavailableError(operation) from exc
+
     async def ensure_billing_account_v2(
         self,
         organization_id: int,

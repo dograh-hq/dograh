@@ -972,8 +972,8 @@ class WebhookNodeData(BaseNodeData):
             "display_name": "System Prompt",
             "description": (
                 "Instructions to the QA reviewer LLM. Supports placeholders: "
-                "`{node_summary}`, `{previous_conversation_summary}`, "
-                "`{transcript}`, `{metrics}`."
+                "`{{node_summary}}`, `{{previous_conversation_summary}}`, "
+                "`{{transcript}}`, `{{metrics}}`."
             ),
             "spec_default": DEFAULT_QA_SYSTEM_PROMPT,
             "editor": "textarea",

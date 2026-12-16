@@ -21,7 +21,7 @@ export interface Qa {
      */
     qa_enabled?: boolean;
     /**
-     * Instructions to the QA reviewer LLM. Supports placeholders: `{node_summary}`, `{previous_conversation_summary}`, `{transcript}`, `{metrics}`.
+     * Instructions to the QA reviewer LLM. Supports placeholders: `{{node_summary}}`, `{{previous_conversation_summary}}`, `{{transcript}}`, `{{metrics}}`.
      */
     qa_system_prompt?: string;
     /**

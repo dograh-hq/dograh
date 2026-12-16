@@ -29,6 +29,7 @@ from api.services.workflow.node_specs import (
     PropertySpec,
     PropertyType,
     all_specs,
+    get_spec,
 )
 from api.services.workflow.workflow_graph import Node
 
@@ -617,3 +618,16 @@ def test_to_mcp_dict_retains_authoring_signal_startcall():
         "min_instances": 1,
         "max_instances": 1,
     }
+
+
+def test_qa_prompt_placeholders_in_the_help_text_render():
+    """The documented placeholders must be the syntax QA analysis substitutes."""
+    from api.utils.template_renderer import render_template
+
+    prop = next(p for p in get_spec("qa").properties if p.name == "qa_system_prompt")
+    documented = re.findall(r"`(\{[^`]*\})`", prop.description)
+    assert documented
+
+    names = [re.sub(r"[{}]", "", placeholder) for placeholder in documented]
+    rendered = render_template(" ".join(documented), {n: "X" for n in names})
+    assert rendered == " ".join("X" for _ in documented)

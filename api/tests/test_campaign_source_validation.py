@@ -224,6 +224,14 @@ def test_template_check_ignores_rows_that_are_never_dialled():
     assert dialled_but_empty.error.invalid_rows == [6]
 
 
+def test_template_check_without_a_phone_column_checks_every_row():
+    result = CampaignSourceSyncService.validate_template_columns(
+        ["first_name"], [["Alice"], [""]], {"first_name"}
+    )
+    assert not result.is_valid
+    assert result.error.invalid_rows == [3]
+
+
 @pytest.mark.parametrize(
     "headers",
     [

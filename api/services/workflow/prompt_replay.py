@@ -310,9 +310,9 @@ def replay_sample_metrics(results):
                 "ttft_p50_seconds": latencies[(len(latencies) - 1) // 2]
                 if latencies
                 else None,
-                "ttft_p90_seconds": latencies[
-                    min(len(latencies) - 1, int(len(latencies) * 0.9))
-                ]
+                # Nearest rank, like p50: the ceil(0.9 * n)-th value, in
+                # integer math so float error can't move the index.
+                "ttft_p90_seconds": latencies[(9 * len(latencies) + 9) // 10 - 1]
                 if latencies
                 else None,
                 "production_action_agreement": sum(

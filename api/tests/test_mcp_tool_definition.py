@@ -155,6 +155,33 @@ def test_namespace_function_name_is_deterministic():
     assert namespace_function_name(*args) == namespace_function_name(*args)
 
 
-def test_namespace_function_name_empty_remote_tool_name():
+def test_namespace_function_name_non_ascii_remote_tool_name():
     name = namespace_function_name("Acme MCP", "中文")
     assert FUNCTION_NAME_RE.match(name)
+
+
+def test_namespace_function_name_remote_tool_name_slugifying_to_empty():
+    name = namespace_function_name("Acme MCP", "!!!")
+    assert FUNCTION_NAME_RE.match(name)
+    assert "__tool_" in name
+
+
+def test_namespace_function_name_keeps_usable_remote_names():
+    for remote in ("get-user", "get_user", "getUser", "Search", "search"):
+        assert namespace_function_name("Acme MCP", remote) == f"mcp__acme_mcp__{remote}"
+
+
+def test_namespace_function_name_distinguishes_similar_remote_names():
+    names = [
+        namespace_function_name("Acme MCP", remote)
+        for remote in ("get-user", "get_user", "getUser", "Search", "search")
+    ]
+    assert len(set(names)) == len(names)
+
+
+def test_namespace_function_name_distinguishes_unusable_remote_names():
+    first = namespace_function_name("Acme MCP", "get user")
+    second = namespace_function_name("Acme MCP", "get.user")
+    assert FUNCTION_NAME_RE.match(first)
+    assert FUNCTION_NAME_RE.match(second)
+    assert first != second

@@ -20,6 +20,7 @@ from api.schemas.tool import (
 from api.services.workflow.workflow_graph import non_ascii_function_name
 
 MAX_FUNCTION_NAME_LENGTH = 64
+PROVIDER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 DEFAULT_TIMEOUT_SECS = DEFAULT_MCP_TIMEOUT_SECS
 DEFAULT_SSE_READ_TIMEOUT_SECS = DEFAULT_MCP_SSE_READ_TIMEOUT_SECS
@@ -71,6 +72,17 @@ def _ascii_slug(value: str) -> str:
     return _slugify(value)
 
 
+def _remote_name(value: str) -> str:
+    """Namespace the MCP server's own tool name, keeping usable names as they are."""
+    if PROVIDER_NAME_RE.fullmatch(value):
+        return value
+    if hashed_name := non_ascii_function_name(value):
+        return hashed_name
+    digest = hashlib.sha256(value.encode()).hexdigest()[:8]
+    slug = _slugify(value)
+    return f"{slug}_{digest}" if slug else f"tool_{digest}"
+
+
 def namespace_function_name(
     tool_name: str, mcp_tool_name: str, *, fallback: str = "server"
 ) -> str:
@@ -78,11 +90,12 @@ def namespace_function_name(
 
     ``slug`` is derived from the Dograh ToolModel name; if it slugifies to
     empty, ``fallback`` (e.g. first 8 chars of tool_uuid) is used instead.
-    The result is at most 64 characters of ``[a-z0-9_]``, as LLM providers
-    require; a hash keeps names that differ only past the cut distinct.
+    ``mcp_tool_name`` is kept as the server reports it when it is already
+    ``[A-Za-z0-9_-]``. The result is at most 64 characters, as LLM providers
+    require; a hash keeps names that would otherwise collide distinct.
     """
     slug = _ascii_slug(tool_name) or _ascii_slug(fallback) or "server"
-    remote = _ascii_slug(mcp_tool_name) or "tool"
+    remote = _remote_name(mcp_tool_name)
     name = f"mcp__{slug}__{remote}"
     if len(name) > MAX_FUNCTION_NAME_LENGTH:
         digest = hashlib.sha256(name.encode()).hexdigest()[:8]

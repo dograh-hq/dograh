@@ -14,6 +14,8 @@ from api.schemas.ai_model_configuration import (
 )
 from api.services.configuration.registry import (
     HOPPER_API_BASE_URL,
+    ITERACOMPUTE_API_BASE_URL,
+    ITERACOMPUTE_MODELS,
     ServiceConfig,
     ServiceProviders,
 )
@@ -53,6 +55,7 @@ class UserConfigurationValidator:
             ServiceProviders.OPENAI.value: self._check_openai_api_key,
             ServiceProviders.ATLASCLOUD.value: self._check_openai_api_key,
             ServiceProviders.HOPPER.value: self._check_openai_api_key,
+            ServiceProviders.ITERACOMPUTE.value: self._check_iteracompute_api_key,
             ServiceProviders.DEEPGRAM.value: self._check_deepgram_api_key,
             ServiceProviders.GROQ.value: self._check_groq_api_key,
             ServiceProviders.OPENROUTER.value: self._check_openrouter_api_key,
@@ -294,6 +297,7 @@ class UserConfigurationValidator:
             ServiceProviders.OPENAI.value,
             ServiceProviders.ATLASCLOUD.value,
             ServiceProviders.HOPPER.value,
+            ServiceProviders.ITERACOMPUTE.value,
             ServiceProviders.OPENAI_REALTIME.value,
         ):
             return validator(provider, api_key, service_config)
@@ -357,6 +361,62 @@ class UserConfigurationValidator:
             raise ValueError(
                 f"Failed to validate the {provider_name} API key. Please try again later."
             )
+
+    def _check_iteracompute_api_key(
+        self, model: str, api_key: str, service_config: Optional[ServiceConfig] = None
+    ) -> bool:
+        # GET /v1/models on IteraCompute is public (200 without auth), so verify the key
+        # via a minimal chat completions request. max_tokens=128 avoids reasoning-model
+        # minimum token checks before authentication is evaluated.
+        base_url = (
+            getattr(service_config, "base_url", None) if service_config else None
+        ) or ITERACOMPUTE_API_BASE_URL
+        target_model = (
+            getattr(service_config, "model", None) if service_config else None
+        ) or ITERACOMPUTE_MODELS[0]
+        client = openai.OpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=10.0,
+            max_retries=0,
+        )
+        try:
+            client.chat.completions.create(
+                model=target_model,
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=128,
+            )
+            return True
+        except openai.AuthenticationError as exc:
+            raise ValueError(
+                f"Invalid IteraCompute API key. The key was rejected by the API at "
+                f"{base_url}. "
+                "Please verify your key at https://iteracompute.com/api-keys."
+            ) from exc
+        except openai.PermissionDeniedError as exc:
+            status_code = getattr(exc, "status_code", 403) or 403
+            raise ValueError(
+                f"IteraCompute denied permission for model '{target_model}' at "
+                f"{base_url} (HTTP {status_code}). Please check that your API key "
+                "has access to this model."
+            ) from exc
+        except openai.APIConnectionError as exc:
+            raise ValueError(
+                f"Could not connect to the IteraCompute API at {base_url}. "
+                "Please verify that the base_url is correct and reachable, and try again."
+            ) from exc
+        except openai.APIError as exc:
+            raise ValueError(
+                f"The IteraCompute API at {base_url} returned an error while "
+                "validating the API key. Please verify that the model, base_url, "
+                "and API key are valid."
+            ) from exc
+        except Exception as exc:
+            raise ValueError(
+                f"Failed to validate the IteraCompute API key using the API at "
+                f"{base_url}. Please verify that the base_url is correct and reachable, "
+                "and that the API key is valid."
+            ) from exc
 
     def _check_deepgram_api_key(self, model: str, api_key: str) -> bool:
         try:

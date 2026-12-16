@@ -577,6 +577,11 @@ def psql(sql: str, db: str = "postgres") -> str:
     """
     rt = runtime()
     pg = rt.container("postgres")
+    if pg is None:
+        die(
+            f"no postgres container in the shared infra '{INFRA_PROJECT}'",
+            "`uv run scripts/dev.py setup` creates it",
+        )
     cmd = [rt.cli, "exec", pg, "psql", "-U", PG_USER, "-d", db, "-tAc", sql]
     p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
     if p.returncode != 0:

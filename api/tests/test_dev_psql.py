@@ -69,3 +69,13 @@ def test_psql_failure_reports_stderr(dev_cli, monkeypatch):
     monkeypatch.setattr(dev_cli.subprocess, "run", run)
     with pytest.raises(dev_cli.DevError, match='database "x" does not exist'):
         dev_cli.psql("SELECT 1", db="x")
+
+
+def test_psql_without_postgres_container_reports_it(dev_cli, monkeypatch):
+    monkeypatch.setattr(
+        dev_cli,
+        "runtime",
+        lambda: SimpleNamespace(cli="docker", container=lambda _: None),
+    )
+    with pytest.raises(dev_cli.DevError, match="no postgres container"):
+        dev_cli.psql("SELECT 1")

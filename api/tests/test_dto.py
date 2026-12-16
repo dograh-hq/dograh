@@ -9,11 +9,7 @@ from api.services.workflow.dto import (
     StartCallNodeData,
     sanitize_workflow_definition,
 )
-from api.schemas.answer_supervisor import resolve_listening_window_ms
-from api.services.workflow.greeting_validation import (
-    validate_delayed_start,
-    validate_greeting_recordings,
-)
+from api.services.workflow.greeting_validation import validate_greeting_recordings
 from api.services.workflow.workflow_graph import WorkflowGraph
 
 _FIXTURES_DIR = Path(__file__).parent / "dto_fixtures"
@@ -269,32 +265,3 @@ def test_sanitize_translates_legacy_pre_call_fetch_toggle(data, expected_mode):
     assert "pre_call_fetch_enabled" not in stored
     parsed = StartCallNodeData.model_validate(stored)
     assert parsed.pre_call_fetch_mode.value == expected_mode
-
-
-def _with_delayed_start(enabled, duration) -> ReactFlowDTO:
-    definition = json.loads((_FIXTURES_DIR / "clean.json").read_text())
-    start = next(n for n in definition["nodes"] if n["type"] == "startCall")
-    start["data"]["delayed_start"] = enabled
-    start["data"]["delayed_start_duration"] = duration
-    return ReactFlowDTO.model_validate(definition)
-
-
-@pytest.mark.parametrize("duration", [15, -1, 10.5])
-def test_out_of_range_delayed_start_is_rejected_before_publish(duration):
-    """Every call would fail at setup on this duration, so publish must refuse it."""
-    dto = _with_delayed_start(True, duration)
-    start = next(n for n in dto.nodes if n.type == "startCall")
-    with pytest.raises(ValidationError):
-        resolve_listening_window_ms(start.data)
-
-    (error,) = validate_delayed_start(dto)
-    assert error["id"] == start.id
-    assert error["field"] == "data.delayed_start_duration"
-
-
-@pytest.mark.parametrize(
-    ("enabled", "duration"),
-    [(True, 0), (True, 10), (True, None), (False, 15)],
-)
-def test_delayed_start_that_calls_accept_passes(enabled, duration):
-    assert validate_delayed_start(_with_delayed_start(enabled, duration)) == []

@@ -48,7 +48,9 @@ class CampaignSourceSyncService(ABC):
         for header in headers:
             name = header.strip()
             folded = name.casefold()
-            if folded in seen:
+            # Blank header cells (spacer or trailing columns in a spreadsheet
+            # export) name nothing, so they cannot be ambiguous.
+            if folded and folded in seen:
                 raise ValueError(
                     f"Duplicate CSV column '{name}'. Column names must be unique ignoring case."
                 )

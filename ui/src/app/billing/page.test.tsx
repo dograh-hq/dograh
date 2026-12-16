@@ -396,6 +396,17 @@ describe("your rates", () => {
         expect(mocks.getRates).not.toHaveBeenCalled();
     });
 
+    it("reloads rates with the balance on Refresh", async () => {
+        mocks.getRates.mockResolvedValue({ data: { platform_fee: usd(0.01), dograh_models: usd(0.04) } });
+        render(<BillingPage />);
+        await screen.findByText("4¢/min");
+        expect(mocks.getRates).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+        await waitFor(() => expect(mocks.getRates).toHaveBeenCalledTimes(2));
+    });
+
     it("waits for the workspace before showing rates", async () => {
         mocks.orgContext = null;
         render(<BillingPage />);

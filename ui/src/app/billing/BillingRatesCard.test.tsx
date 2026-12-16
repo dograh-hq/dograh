@@ -27,6 +27,13 @@ describe("BillingRatesCard", () => {
         expect(screen.getByText("Rounded up in 1-second increments per call.")).toBeTruthy();
     });
 
+    it("says so when MPS prices nothing for the workspace", async () => {
+        mocks.getRates.mockResolvedValue({ data: { platform_fee: null, dograh_models: null } });
+        render(<BillingRatesCard organizationId={42} />);
+
+        expect(await screen.findByText("Rates are not available right now.")).toBeTruthy();
+    });
+
     it("says so when the rates cannot be loaded", async () => {
         mocks.getRates.mockResolvedValue({ error: { detail: "MPS is unavailable" } });
         render(<BillingRatesCard organizationId={42} />);

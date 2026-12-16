@@ -23,6 +23,11 @@ from api.services.configuration.options import (
     GOOGLE_VERTEX_DEFAULT_LOCATION,
     GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
 )
+from api.services.configuration.options.openai import (
+    ASTRA_MODEL_PATTERN,
+    LUNA_MODEL_PATTERN,
+    openai_uses_responses,
+)
 from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
     ELEVENLABS_DIALOGUE_TTS_MODEL_PATTERN,
@@ -45,6 +50,7 @@ from api.services.pipecat.google_credentials import (
 )
 from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
 from api.services.pipecat.tts_cache.runtime import get_speech_cache
@@ -116,6 +122,10 @@ from pipecat.services.minimax.tts import MiniMaxTTSService, MiniMaxTTSSettings
 from pipecat.services.openai._constants import OPENAI_SAMPLE_RATE
 from pipecat.services.openai.base_llm import OpenAILLMSettings
 from pipecat.services.openai.llm import OpenAILLMService as BaseOpenAILLMService
+from pipecat.services.openai.responses.llm import (
+    OpenAIResponsesLLMSettings,
+    OpenAIResponsesReasoningConfig,
+)
 from pipecat.services.openai.stt import (
     OpenAISTTService,
     OpenAISTTSettings,
@@ -1407,7 +1417,7 @@ def _migrate_deprecated_google_model(model: str) -> str:
 # reverse that, and on Chat Completions they accept function tools only with
 # "none". Omitting the field does not help, because some releases default to
 # an effort that rejects tools. Workflow transitions are sent as tools, so
-# every newer release has to send "none".
+# the later Chat Completions releases have to send "none".
 _GPT5_MINIMAL_EFFORT_MODEL = re.compile(r"gpt-5(?:-mini|-nano)?(?:-\d{4}-\d{2}-\d{2})?")
 
 
@@ -1487,6 +1497,24 @@ def create_llm_service_from_provider(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
+        if provider == ServiceProviders.OPENAI.value and openai_uses_responses(
+            model, base_url
+        ):
+            # Use the provider's defaults for unknown models. Only tune
+            # reasoning for latency when we know the model accepts it.
+            responses_settings = OpenAIResponsesLLMSettings(
+                model=model, use_provider_thinking_default=True
+            )
+            if re.search(ASTRA_MODEL_PATTERN, model):
+                responses_settings.reasoning = OpenAIResponsesReasoningConfig(
+                    effort="low"
+                )
+            return DograhOpenAIResponsesLLMService(
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key,
+                settings=responses_settings,
+                **kwargs,
+            )
         if "gpt-5" in model:
             return OpenAILLMService(
                 enable_direct_mode=enable_direct_mode,
@@ -1502,7 +1530,7 @@ def create_llm_service_from_provider(
             )
         # Luna defaults to medium reasoning, which rejects Chat Completions tools.
         settings = OpenAILLMSettings(model=model, **sampling_settings)
-        if model.rsplit("/", 1)[-1] == "gpt-6-luna":
+        if re.search(LUNA_MODEL_PATTERN, model):
             settings.extra = {"reasoning_effort": "none"}
         return OpenAILLMService(
             enable_direct_mode=enable_direct_mode,

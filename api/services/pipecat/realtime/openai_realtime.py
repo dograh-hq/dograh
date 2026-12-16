@@ -95,6 +95,9 @@ class DograhOpenAIRealtimeLLMService(
             return
         await super().process_frame(frame, direction)
 
+    def _handle_unknown_server_event(self, message):
+        """Provider extensions can consume events outside the Realtime schema."""
+
     async def _receive_task_handler(self):
         """Dispatch response.created as well as the pinned upstream events.
 
@@ -124,6 +127,7 @@ class DograhOpenAIRealtimeLLMService(
         async for message in self._websocket:
             evt = events.parse_server_event(message)
             if evt is None:
+                self._handle_unknown_server_event(message)
                 continue
             if handler := handlers.get(evt.type):
                 await handler(evt)

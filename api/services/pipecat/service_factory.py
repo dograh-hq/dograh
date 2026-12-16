@@ -1500,11 +1500,9 @@ def create_llm_service_from_provider(
         if provider == ServiceProviders.OPENAI.value and openai_uses_responses(
             model, base_url
         ):
-            # Use the provider's defaults for unknown models. Only tune
-            # reasoning for latency when we know the model accepts it.
-            responses_settings = OpenAIResponsesLLMSettings(
-                model=model, use_provider_thinking_default=True
-            )
+            # Pipecat uses low-latency defaults for known models and leaves
+            # unknown models alone. Its table doesn't cover Astra 6.3 yet.
+            responses_settings = OpenAIResponsesLLMSettings(model=model)
             if re.search(ASTRA_MODEL_PATTERN, model):
                 responses_settings.reasoning = OpenAIResponsesReasoningConfig(
                     effort="low"

@@ -8,7 +8,6 @@ from openai.types.responses import (
     ResponseFunctionToolCall,
     ResponseIncompleteEvent,
     ResponseOutputItemAddedEvent,
-    ResponseOutputItemDoneEvent,
     ResponseReasoningItem,
     ResponseTextDeltaEvent,
 )
@@ -46,7 +45,9 @@ class DograhOpenAIResponsesLLMService(
         try:
             await super().cleanup()
         finally:
-            await self._client.close()
+            # The pinned Pipecat predates client cleanup in upstream #6947.
+            if not self._client.is_closed():
+                await self._client.close()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         if isinstance(frame, BotStoppedSpeakingFrame):
@@ -91,14 +92,6 @@ class DograhOpenAIResponsesLLMService(
                     await self.stop_ttfb_metrics()
                     if isinstance(event.item, ResponseFunctionToolCall):
                         await self.stop_ttfat_metrics()
-                elif isinstance(event, ResponseOutputItemDoneEvent):
-                    item = event.item
-                    if isinstance(item, ResponseReasoningItem):
-                        await self._append_reasoning_message(
-                            item.id,
-                            [s.model_dump() for s in item.summary or []],
-                            item.encrypted_content,
-                        )
                 elif isinstance(event, ResponseCompletedEvent):
                     response = event.response
                     await self._report_usage(response.usage)
@@ -132,13 +125,22 @@ class DograhOpenAIResponsesLLMService(
         if result is None:
             return
         response, text = result
-        # A dropped stream may have announced tools with partial arguments.
-        # Only the completed response supplies the final, ordered calls.
-        native = {
-            item.call_id: item.model_dump()
-            for item in response.output
-            if isinstance(item, ResponseFunctionToolCall)
-        }
+        # A stream can fail after output_item.done. Only a completed response
+        # may contribute reasoning to later turns or supply calls to execute.
+        native = {}
+        for item in response.output:
+            if isinstance(item, ResponseReasoningItem):
+                if (
+                    not self._tool_response_interrupted
+                    and generation == self._tool_response_generation
+                ):
+                    await self._append_reasoning_message(
+                        item.id,
+                        [s.model_dump() for s in item.summary or []],
+                        item.encrypted_content,
+                    )
+            elif isinstance(item, ResponseFunctionToolCall):
+                native[item.call_id] = item.model_dump()
         calls = self._process_function_calls(context, native)
         calls.extend(
             self._recover_spoken_tool_calls(

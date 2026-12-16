@@ -76,7 +76,7 @@ def test_gpt41_sends_no_reasoning_effort():
 
 @pytest.mark.parametrize(
     "model",
-    ["gpt-5.99-test", "gpt-6.2-sol", "gpt-7-test", "unseen-model"],
+    ["gpt-5.99-test", "gpt-7-test", "unseen-model"],
 )
 @pytest.mark.parametrize("base_url", [None, "https://API.OPENAI.COM/v1/"])
 async def test_new_openai_models_use_responses_with_provider_defaults(model, base_url):
@@ -92,6 +92,13 @@ async def test_new_openai_models_use_responses_with_provider_defaults(model, bas
         not {"reasoning", "reasoning_effort", "verbosity", "temperature", "top_p"}
         & params.keys()
     )
+
+
+async def test_known_responses_models_keep_pipecat_reasoning_default():
+    service = create_llm_service_from_provider("openai", "gpt-6.1-sol", "test-key")
+    async with service._client:
+        params = await service._workflow_params(LLMContext())
+    assert params["reasoning"] == {"effort": "low"}
 
 
 @pytest.mark.parametrize(

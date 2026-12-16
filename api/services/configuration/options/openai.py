@@ -15,7 +15,7 @@ LUNA_MODEL_PATTERN = rf"(^|/)gpt-6-luna{_SNAPSHOT}$"
 OPENAI_CHAT_MODEL_PATTERN = (
     rf"(^|/)(?:{_LEGACY_CHAT}|{_GPT5_CHAT}{_SNAPSHOT}$)|{LUNA_MODEL_PATTERN}"
 )
-ASTRA_MODEL_PATTERN = r"(^|/)gpt-6\.3-astra$"
+ASTRA_MODEL_PATTERN = rf"(^|/)gpt-6\.3-astra{_SNAPSHOT}$"
 
 
 def openai_uses_responses(model: str, base_url: str | None) -> bool:

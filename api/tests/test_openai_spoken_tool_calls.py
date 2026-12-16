@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import httpx2
 import pytest
+from openai import DefaultAsyncHttpxClient
 from openai.types.chat import ChatCompletionChunk
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.clocks.system_clock import SystemClock
@@ -15,6 +18,7 @@ from pipecat.frames.frames import (
     FunctionCallResultProperties,
     InterruptionFrame,
     LLMContextFrame,
+    LLMMessagesAppendFrame,
     LLMTextFrame,
     LLMThoughtTextFrame,
     StartFrame,
@@ -127,28 +131,34 @@ def speech(frames):
     return "".join(f.text for f in frames if isinstance(f, LLMTextFrame)).strip()
 
 
-def install_responses_stream(monkeypatch, events):
-    requests = []
+@pytest.fixture
+def responses_stream(monkeypatch):
+    # Match the OpenAI SDK's transport (httpx on 2.x, httpx2 on 3.x).
+    http = httpx if issubclass(DefaultAsyncHttpxClient, httpx.AsyncClient) else httpx2
+    events, requests = [], []
 
-    async def respond(client, request, **kwargs):
+    def respond(request):
         requests.append(request)
-        return httpx.Response(
+        return http.Response(
             200,
             headers={"Content-Type": "text/event-stream"},
             content="".join(f"data: {json.dumps(event)}\n\n" for event in events),
-            request=request,
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
-    return requests
+    monkeypatch.setattr(
+        "pipecat.services.openai.responses.llm.DefaultAsyncHttpxClient",
+        partial(DefaultAsyncHttpxClient, transport=http.MockTransport(respond)),
+    )
+    return events, requests
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "openai/gpt-6.3-astra-2026-12-10"])
 async def test_astra_streams_tools_via_responses_and_waits_for_playback(
-    monkeypatch, interrupted
+    responses_stream, interrupted, model
 ):
-    model = "gpt-6.3-astra"
+    events, requests = responses_stream
     service, frames, calls = instrument(
         create_llm_service_from_provider(
             "openai", model, "offline-key", base_url="https://example.com/v1"
@@ -164,7 +174,7 @@ async def test_astra_streams_tools_via_responses_and_waits_for_playback(
         "arguments": "{}",
         "call_id": "call_1",
     }
-    events = [
+    events[:] = [
         {
             "type": "response.output_text.delta",
             "delta": "Goodbye! default_api:end_call{}",
@@ -176,7 +186,6 @@ async def test_astra_streams_tools_via_responses_and_waits_for_playback(
             "response": {"id": "resp_1", "model": model, "output": [tool]},
         },
     ]
-    requests = install_responses_stream(monkeypatch, events)
     async with service._client:
         await service._process_context(ctx)
     (request,) = requests
@@ -201,8 +210,9 @@ async def test_astra_streams_tools_via_responses_and_waits_for_playback(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["gpt-6.3-astra", "unseen-model"])
 async def test_responses_tool_only_turn_preserves_reasoning_and_result(
-    monkeypatch, model
+    responses_stream, model
 ):
+    events, requests = responses_stream
     service = create_llm_service_from_provider("openai", model, "offline-key")
     ctx = context()
     ctx.add_message({"role": "user", "content": "Call tomorrow"})
@@ -218,7 +228,7 @@ async def test_responses_tool_only_turn_preserves_reasoning_and_result(
         "call_id": "call_2",
         "arguments": json.dumps({"reason": "tomorrow"}),
     }
-    events = [
+    events[:] = [
         {"type": "response.output_item.done", "item": reasoning},
         {"type": "response.output_item.done", "item": tool},
         {
@@ -230,7 +240,6 @@ async def test_responses_tool_only_turn_preserves_reasoning_and_result(
             },
         },
     ]
-    requests = install_responses_stream(monkeypatch, events)
 
     async def save(params):
         events[:] = [
@@ -294,13 +303,23 @@ async def test_responses_tool_only_turn_preserves_reasoning_and_result(
         },
     ],
 )
-async def test_astra_unfinished_stream_cannot_trigger_a_transition(
-    monkeypatch, terminal_event
+async def test_astra_unfinished_stream_discards_tools_and_reasoning(
+    responses_stream, terminal_event
 ):
+    events, _ = responses_stream
     service, frames, calls = instrument(
         create_llm_service_from_provider("openai", "gpt-6.3-astra", "offline-key")
     )
-    events = [
+    events[:] = [
+        {
+            "type": "response.output_item.done",
+            "item": {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [],
+                "encrypted_content": "opaque",
+            },
+        },
         {"type": "response.output_text.delta", "delta": "default_api:end_call{}"},
         {
             "type": "response.output_item.added",
@@ -309,10 +328,10 @@ async def test_astra_unfinished_stream_cannot_trigger_a_transition(
     ]
     if terminal_event:
         events.append(terminal_event)
-    install_responses_stream(monkeypatch, events)
     async with service._client:
         await service._process_context(context())
     assert not calls and not speech(frames)
+    assert not any(isinstance(frame, LLMMessagesAppendFrame) for frame in frames)
     service.push_error.assert_awaited_once()
 
 

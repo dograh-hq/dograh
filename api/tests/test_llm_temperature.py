@@ -184,9 +184,17 @@ def test_unsupported_models_omit_temperature_even_after_model_override(provider,
     assert _request_temperature(service) is None
 
 
-def test_astra_temperature_constraint_is_specific_to_openai():
-    model = "openai/gpt-6.3-astra"
-    assert _config("openai", model=model, temperature=0.5).temperature is None
+@pytest.mark.parametrize(
+    "model", ["openai/gpt-6.3-astra", "openai/gpt-6.3-astra-2026-12-10"]
+)
+def test_astra_temperature_constraint_is_specific_to_openai(model):
+    for base_url in ("https://api.openai.com/v1", "https://proxy.example.com/v1"):
+        assert (
+            _config(
+                "openai", model=model, base_url=base_url, temperature=0.5
+            ).temperature
+            is None
+        )
     assert _config("atlascloud", model=model, temperature=0.5).temperature == 0.5
 
 

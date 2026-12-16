@@ -569,11 +569,20 @@ def infra_up() -> dict[str, int]:
 
 
 def psql(sql: str, db: str = "postgres") -> str:
+    """Run one statement and return its output rows.
+
+    Only stdout is returned. The server can write a warning to stderr on every
+    connection (a collation version mismatch once the postgres image moves to
+    a newer glibc), and callers that parse rows would read it as one.
+    """
     rt = runtime()
     pg = rt.container("postgres")
-    return run(
-        [rt.cli, "exec", pg, "psql", "-U", PG_USER, "-d", db, "-tAc", sql], capture=True
-    ).stdout.strip()
+    cmd = [rt.cli, "exec", pg, "psql", "-U", PG_USER, "-d", db, "-tAc", sql]
+    p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    if p.returncode != 0:
+        tail = "\n".join((p.stderr + p.stdout).strip().splitlines()[-25:])
+        die(f"command failed ({p.returncode}): {' '.join(cmd)}\n{tail}")
+    return p.stdout.strip()
 
 
 def sql_str(s: str) -> str:

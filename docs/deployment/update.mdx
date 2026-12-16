@@ -103,6 +103,33 @@ curl -k https://YOUR_SERVER_IP/api/v1/health      # remote
 curl http://localhost:8000/api/v1/health           # local
 ```
 
+## Postgres collation version mismatch
+
+Postgres records the operating system's text-sorting (collation) version when it creates a database. If the database later runs on a different OS release, Postgres logs this on every connection:
+
+```text
+WARNING:  database "postgres" has a collation version mismatch
+DETAIL:  The database was created using collation version 2.41, but the operating system provides version 2.36.
+```
+
+`docker-compose.yaml` pins the Postgres image to one Debian release so updates don't change the OS under your data. An install whose database was created by a different release sees the warning once after updating. For example, an install made in December 2026 while the unpinned image ran on Debian 13 sees it on the update that brought the pin.
+
+Dograh keeps working, but indexes on text columns can disagree with the new sort order until they are rebuilt. Rebuild them and record the new version once, from the directory with your `docker-compose.yaml` (prefix `docker` with `sudo` if that is how you run it). Each table is locked while its indexes rebuild, so run this when no calls are in progress:
+
+<CodeGroup>
+```bash macOS/Linux
+for db in $(docker compose exec -T postgres psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datallowconn"); do
+  docker compose exec -T postgres psql -U postgres -d "$db" -c "REINDEX DATABASE $db"
+  docker compose exec -T postgres psql -U postgres -c "ALTER DATABASE $db REFRESH COLLATION VERSION"
+done
+```
+```powershell Windows
+foreach ($db in (docker compose exec -T postgres psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datallowconn")) { docker compose exec -T postgres psql -U postgres -d $db -c "REINDEX DATABASE $db"; docker compose exec -T postgres psql -U postgres -c "ALTER DATABASE $db REFRESH COLLATION VERSION" }
+```
+</CodeGroup>
+
+On the Helm chart's internal Postgres, run the same two statements for each database with `kubectl exec` into the Postgres pod, as the `postgresql.auth.username` user.
+
 ## Roll back
 
 `update_remote.sh` saves backups of every file it touched. To roll back, restore them and recreate the stack — the exact commands (including the timestamp it used) are printed at the end of the script's output. The generic form:

@@ -27,7 +27,10 @@
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    # Pinned, Debian release included: a data volume must keep running on the OS
+    # it was created under. Read "Postgres collation version mismatch" in
+    # https://docs.dograh.com/deployment/update before changing it.
+    image: pgvector/pgvector:1.0.0-pg17-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres

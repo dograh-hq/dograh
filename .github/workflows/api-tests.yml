@@ -24,7 +24,8 @@ jobs:
       postgres:
         # pgvector image: api/alembic/versions/dc33eef8dabe_add_document_tables.py
         # runs CREATE EXTENSION vector, which plain postgres doesn't ship.
-        image: pgvector/pgvector:pg17
+        # Same pin as docker-compose.yaml.
+        image: pgvector/pgvector:1.0.0-pg17-bookworm
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

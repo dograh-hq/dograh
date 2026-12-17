@@ -1088,6 +1088,12 @@ def _tag(db: str) -> None:
     psql(f'COMMENT ON DATABASE "{db}" IS {sql_str("dograh-dev root=" + str(ROOT))}')
 
 
+def _create_database(db: str) -> None:
+    # Postgres refuses to clone template1 after a glibc change on a retained
+    # volume. The pristine template0 has no collation-dependent user objects.
+    psql(f'CREATE DATABASE "{db}" TEMPLATE template0')
+
+
 def _db_comments() -> dict[str, str]:
     rows = psql(
         "SELECT datname || '|' || coalesce(shobj_description(oid, 'pg_database'), '') "
@@ -1110,7 +1116,7 @@ def _registry(sql: str) -> str:
 def _ensure_registry() -> None:
     if not psql(f"SELECT 1 FROM pg_database WHERE datname='{REGISTRY_DB}'"):
         try:
-            psql(f'CREATE DATABASE "{REGISTRY_DB}"')
+            _create_database(REGISTRY_DB)
         except DevError:  # another checkout created it at the same moment
             if not psql(f"SELECT 1 FROM pg_database WHERE datname='{REGISTRY_DB}'"):
                 raise
@@ -1167,7 +1173,7 @@ def _claim(db: str, adopt: bool) -> str:
         f"FROM pg_database WHERE datname='{db}'"
     )
     if not row:
-        psql(f'CREATE DATABASE "{db}"')
+        _create_database(db)
         _tag(db)
         return "created"
     owner = _owner(row[1:])

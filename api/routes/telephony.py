@@ -969,6 +969,9 @@ async def handle_inbound_run(request: Request):
                 from_phone_number_id=phone_row.id,
             )
             await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run_id)
+            # Tag the rest of this request's logs (answer, stream setup) with
+            # the run, so they show up when a call is traced by run id.
+            set_current_run_id(workflow_run_id)
 
             quota_result = await authorize_workflow_run_start(
                 workflow_id=workflow_id,
@@ -1143,6 +1146,9 @@ async def handle_inbound_telephony(
                 from_phone_number_id=workflow_context.get("from_phone_number_id"),
             )
             await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run_id)
+            # Tag the rest of this request's logs (answer, stream setup) with
+            # the run, so they show up when a call is traced by run id.
+            set_current_run_id(workflow_run_id)
 
             quota_result = await authorize_workflow_run_start(
                 workflow_id=workflow_id,

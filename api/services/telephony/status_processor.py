@@ -43,6 +43,9 @@ IN_FLIGHT_STATUSES = frozenset(
 RETRYABLE_NOT_CONNECTED_STATUSES = frozenset(
     {TelephonyCallStatus.BUSY, TelephonyCallStatus.NO_ANSWER}
 )
+# Disposition and tag for a call that connected and ended without the agent
+# ever joining it (the media stream never started).
+AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"
 
 
 def _status_value(value: object) -> str:
@@ -114,6 +117,11 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
         )
         return
 
+    logger.info(
+        f"[run {workflow_run_id}] Telephony status update: status={status_value}, "
+        f"run_state={workflow_run.state}, duration={status.duration}"
+    )
+
     telephony_callback_logs = workflow_run.logs.get("telephony_status_callbacks", [])
     telephony_callback_log = {
         "status": status_value,
@@ -139,7 +147,49 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
         # Pipeline finalization owns campaign health accounting. A completed
         # phone call can still have ended because STT/LLM/TTS failed.
 
-        if workflow_run.state != WorkflowRunState.COMPLETED.value:
+        if (
+            workflow_run.state == WorkflowRunState.INITIALIZED.value
+            and not workflow_run.is_completed
+        ):
+            # The call connected and ended, but the run never left
+            # 'initialized': the media stream did not start, so no agent
+            # joined and pipeline finalization will never run for it. Record
+            # that outcome here and fire the post-call integrations, or the
+            # run ends 'completed' with nothing to tell it from a real call.
+            logger.warning(
+                f"[run {workflow_run_id}] Call completed but the agent never "
+                f"started (run still 'initialized'); marking it "
+                f"{AGENT_NOT_STARTED_DISPOSITION}"
+            )
+            existing_context = workflow_run.gathered_context or {}
+            gathered_context = {
+                "call_tags": append_unique_tags(
+                    existing_context.get("call_tags", []),
+                    [AGENT_NOT_STARTED_DISPOSITION],
+                ),
+                "call_disposition": AGENT_NOT_STARTED_DISPOSITION,
+                "mapped_call_disposition": await map_disposition(
+                    workflow_run.workflow.organization_id,
+                    AGENT_NOT_STARTED_DISPOSITION,
+                ),
+                "call_status": normalized_status.value,
+            }
+            if status.call_id:
+                gathered_context["call_id"] = status.call_id
+
+            await db_client.update_workflow_run(
+                run_id=workflow_run_id,
+                is_completed=True,
+                state=WorkflowRunState.COMPLETED.value,
+                gathered_context=gathered_context,
+                usage_info={
+                    "call_duration_seconds": _duration_seconds(status.duration)
+                },
+            )
+            await _enqueue_integrations_for_unconnected_run(
+                workflow_run_id, AGENT_NOT_STARTED_DISPOSITION
+            )
+        elif workflow_run.state != WorkflowRunState.COMPLETED.value:
             await db_client.update_workflow_run(
                 run_id=workflow_run_id,
                 is_completed=True,

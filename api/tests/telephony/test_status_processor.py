@@ -159,3 +159,106 @@ async def test_failed_call_records_twilio_sip_and_error_codes(
     assert gathered["telephony_sip_code"] == "404"
     assert gathered["telephony_error_code"] == "13224"
     assert gathered["call_status"] == "failed"
+
+
+def _completed_call_patches():
+    return (
+        patch("api.services.telephony.status_processor.db_client"),
+        patch("api.services.telephony.status_processor.campaign_call_dispatcher"),
+        patch(
+            "api.services.telephony.status_processor.enqueue_job",
+            new_callable=AsyncMock,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_completed_call_whose_agent_never_started_is_marked_and_fires_integrations(
+    no_disposition_mapping,
+):
+    """The carrier connected and ended the call, but the media stream never
+    started, so the run is still 'initialized' and no pipeline will finalize it."""
+    workflow_run = SimpleNamespace(
+        id=321,
+        campaign_id=None,
+        queued_run_id=None,
+        state=WorkflowRunState.INITIALIZED.value,
+        is_completed=False,
+        logs={"telephony_status_callbacks": []},
+        gathered_context={"call_id": "call-321"},
+        workflow=SimpleNamespace(organization_id=7),
+    )
+    status = StatusCallbackRequest(
+        call_id="call-321", status=TelephonyCallStatus.COMPLETED, duration="11"
+    )
+
+    db_patch, dispatcher_patch, enqueue_patch = _completed_call_patches()
+    with (
+        db_patch as mock_db,
+        dispatcher_patch as mock_dispatcher,
+        enqueue_patch as mock_enqueue,
+    ):
+        mock_db.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
+        mock_db.update_workflow_run = AsyncMock()
+        mock_dispatcher.release_call_slot = AsyncMock(return_value=True)
+
+        await _process_status_update(321, status)
+
+    completion_update = mock_db.update_workflow_run.await_args_list[1].kwargs
+    assert completion_update["is_completed"] is True
+    assert completion_update["state"] == WorkflowRunState.COMPLETED.value
+    assert completion_update["usage_info"] == {"call_duration_seconds": 11}
+    assert completion_update["gathered_context"] == {
+        "call_tags": ["agent_not_started"],
+        "call_disposition": "agent_not_started",
+        "mapped_call_disposition": "agent_not_started",
+        "call_status": "completed",
+        "call_id": "call-321",
+    }
+    mock_enqueue.assert_awaited_once_with(
+        FunctionNames.RUN_INTEGRATIONS_POST_WORKFLOW_RUN, 321
+    )
+    mock_dispatcher.release_call_slot.assert_awaited_once_with(321)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state,is_completed",
+    [
+        (WorkflowRunState.RUNNING.value, False),
+        (WorkflowRunState.COMPLETED.value, True),
+    ],
+)
+async def test_completed_call_whose_agent_ran_is_left_to_pipeline_finalization(
+    no_disposition_mapping, state, is_completed
+):
+    workflow_run = SimpleNamespace(
+        id=654,
+        campaign_id=None,
+        queued_run_id=None,
+        state=state,
+        is_completed=is_completed,
+        logs={"telephony_status_callbacks": []},
+        gathered_context={"call_id": "call-654"},
+        workflow=SimpleNamespace(organization_id=7),
+    )
+    status = StatusCallbackRequest(
+        call_id="call-654", status=TelephonyCallStatus.COMPLETED, duration="42"
+    )
+
+    db_patch, dispatcher_patch, enqueue_patch = _completed_call_patches()
+    with (
+        db_patch as mock_db,
+        dispatcher_patch as mock_dispatcher,
+        enqueue_patch as mock_enqueue,
+    ):
+        mock_db.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
+        mock_db.update_workflow_run = AsyncMock()
+        mock_dispatcher.release_call_slot = AsyncMock(return_value=True)
+
+        await _process_status_update(654, status)
+
+    for call in mock_db.update_workflow_run.await_args_list:
+        assert "gathered_context" not in call.kwargs
+        assert "usage_info" not in call.kwargs
+    mock_enqueue.assert_not_awaited()

@@ -11,6 +11,7 @@ from typing import Optional
 from loguru import logger
 from pydantic import BaseModel
 
+from api.constants import AGENT_NOT_STARTED_DISPOSITION
 from api.db import db_client
 from api.db.workflow_run_client import append_unique_tags
 from api.enums import TelephonyCallStatus, WorkflowRunState
@@ -43,9 +44,6 @@ IN_FLIGHT_STATUSES = frozenset(
 RETRYABLE_NOT_CONNECTED_STATUSES = frozenset(
     {TelephonyCallStatus.BUSY, TelephonyCallStatus.NO_ANSWER}
 )
-# Disposition and tag for a call that connected and ended without the agent
-# ever joining it (the media stream never started).
-AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"
 
 
 def _status_value(value: object) -> str:
@@ -156,39 +154,54 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
             # joined and pipeline finalization will never run for it. Record
             # that outcome here and fire the post-call integrations, or the
             # run ends 'completed' with nothing to tell it from a real call.
-            logger.warning(
-                f"[run {workflow_run_id}] Call completed but the agent never "
-                f"started (run still 'initialized'); marking it "
-                f"{AGENT_NOT_STARTED_DISPOSITION}"
-            )
-            existing_context = workflow_run.gathered_context or {}
+            organization_id = workflow_run.workflow.organization_id
             gathered_context = {
-                "call_tags": append_unique_tags(
-                    existing_context.get("call_tags", []),
-                    [AGENT_NOT_STARTED_DISPOSITION],
-                ),
                 "call_disposition": AGENT_NOT_STARTED_DISPOSITION,
                 "mapped_call_disposition": await map_disposition(
-                    workflow_run.workflow.organization_id,
-                    AGENT_NOT_STARTED_DISPOSITION,
+                    organization_id, AGENT_NOT_STARTED_DISPOSITION
                 ),
                 "call_status": normalized_status.value,
             }
             if status.call_id:
                 gathered_context["call_id"] = status.call_id
 
-            await db_client.update_workflow_run(
-                run_id=workflow_run_id,
-                is_completed=True,
-                state=WorkflowRunState.COMPLETED.value,
+            # The state above is a read from before this callback's own
+            # writes, and the stream may have started since. Closing the run
+            # is therefore a claim against the pipeline's own
+            # initialized -> running claim: whichever takes the row first owns
+            # the run's outcome and its integrations, never both.
+            closed = await db_client.complete_workflow_run_if_initialized(
+                workflow_run_id,
+                organization_id,
                 gathered_context=gathered_context,
+                call_tags=[AGENT_NOT_STARTED_DISPOSITION],
                 usage_info={
                     "call_duration_seconds": _duration_seconds(status.duration)
                 },
             )
-            await _enqueue_integrations_for_unconnected_run(
-                workflow_run_id, AGENT_NOT_STARTED_DISPOSITION
-            )
+            if closed:
+                logger.warning(
+                    f"[run {workflow_run_id}] Call completed but the agent never "
+                    f"started (run still 'initialized'); marked "
+                    f"{AGENT_NOT_STARTED_DISPOSITION}"
+                )
+                try:
+                    await _enqueue_integrations_for_unconnected_run(
+                        workflow_run_id, AGENT_NOT_STARTED_DISPOSITION
+                    )
+                except Exception as e:
+                    # The run is already closed, so a retried callback will
+                    # not come back here: say loudly that its webhooks are lost.
+                    logger.error(
+                        f"[run {workflow_run_id}] Could not enqueue post-call "
+                        f"integrations for {AGENT_NOT_STARTED_DISPOSITION} run: {e}"
+                    )
+            else:
+                logger.info(
+                    f"[run {workflow_run_id}] Run left 'initialized' while its "
+                    f"completed callback was being processed; pipeline "
+                    f"finalization owns its outcome"
+                )
         elif workflow_run.state != WorkflowRunState.COMPLETED.value:
             await db_client.update_workflow_run(
                 run_id=workflow_run_id,

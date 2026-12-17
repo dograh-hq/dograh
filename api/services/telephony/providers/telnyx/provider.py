@@ -533,6 +533,10 @@ class TelnyxProvider(TelephonyProvider):
                     continue
                 waited = min(seconds_since_answer, time.monotonic() - opened_at)
                 if waited >= STREAM_START_TIMEOUT_SECONDS:
+                    # The frame may have landed while the lookup above was in
+                    # flight; a frame in hand always beats the deadline.
+                    if receive.done():
+                        return receive.result()
                     raise _StreamStartTimeout(seconds_since_answer, call_control_id)
         finally:
             if not receive.done():
@@ -546,11 +550,14 @@ class TelnyxProvider(TelephonyProvider):
         also reads as ``None`` so it can never end a healthy call.
         """
         try:
-            run = await db_client.get_workflow_run_by_id(workflow_run_id)
-            if not run or run.is_completed:
+            state = await db_client.get_workflow_run_answer_state(workflow_run_id)
+            if not state:
                 return None, None
-            call_control_id = (run.gathered_context or {}).get("call_id")
-            callbacks = (run.logs or {}).get("telephony_status_callbacks") or []
+            is_completed, gathered_context, logs = state
+            if is_completed:
+                return None, None
+            call_control_id = (gathered_context or {}).get("call_id")
+            callbacks = (logs or {}).get("telephony_status_callbacks") or []
             for callback in callbacks:
                 if callback.get("status") in _ANSWERED_STATUSES:
                     answered_at = datetime.fromisoformat(callback["timestamp"])

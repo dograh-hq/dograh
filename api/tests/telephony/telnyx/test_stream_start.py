@@ -8,7 +8,6 @@ in silence, and must keep waiting while the call is still ringing.
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -42,10 +41,10 @@ def _run(*, answered_seconds_ago: float | None, is_completed: bool = False):
         callbacks.append(
             {"status": "in-progress", "timestamp": answered_at.isoformat()}
         )
-    return SimpleNamespace(
-        is_completed=is_completed,
-        gathered_context={"call_id": "v3:call-1"},
-        logs={"telephony_status_callbacks": callbacks},
+    return (
+        is_completed,
+        {"call_id": "v3:call-1"},
+        {"telephony_status_callbacks": callbacks},
     )
 
 
@@ -74,7 +73,7 @@ async def _handle(websocket, *, run, hangup=None):
         ),
         patch(f"{PROVIDER_MODULE}.log_failure") as mock_log_failure,
     ):
-        mock_db.get_workflow_run_by_id = AsyncMock(return_value=run)
+        mock_db.get_workflow_run_answer_state = AsyncMock(return_value=run)
         await asyncio.wait_for(
             _provider().handle_websocket(
                 websocket, workflow_id=1, organization_id=2, workflow_run_id=3
@@ -183,7 +182,9 @@ async def test_failed_answer_lookup_never_ends_the_call(fast_timeouts):
             new_callable=AsyncMock,
         ) as hangup,
     ):
-        mock_db.get_workflow_run_by_id = AsyncMock(side_effect=RuntimeError("db down"))
+        mock_db.get_workflow_run_answer_state = AsyncMock(
+            side_effect=RuntimeError("db down")
+        )
         await asyncio.wait_for(
             _provider().handle_websocket(
                 websocket, workflow_id=1, organization_id=2, workflow_run_id=3
@@ -193,3 +194,54 @@ async def test_failed_answer_lookup_never_ends_the_call(fast_timeouts):
     await closer
 
     hangup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_call_that_already_ended_is_not_hung_up(fast_timeouts):
+    """Once the hangup callback has closed the run there is nothing to end;
+    Telnyx closes the socket itself."""
+    websocket = _FakeWebSocket()
+    websocket.frames.put_nowait(json.dumps({"event": "connected"}))
+
+    async def close_later():
+        await asyncio.sleep(0.2)
+        websocket.frames.put_nowait(WebSocketDisconnect(code=1005))
+
+    closer = asyncio.create_task(close_later())
+    pipeline, hangup, log_failure = await _handle(
+        websocket, run=_run(answered_seconds_ago=30, is_completed=True)
+    )
+    await closer
+
+    pipeline.assert_not_awaited()
+    hangup.assert_not_awaited()
+    log_failure.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_frame_that_lands_during_the_answer_lookup_is_kept(fast_timeouts):
+    """A slow lookup can outlast the deadline; a frame received meanwhile wins."""
+    websocket = _FakeWebSocket()
+    start_frame = json.dumps(
+        {
+            "event": "start",
+            "stream_id": "stream-1",
+            "start": {"call_control_id": "v3:call-1"},
+        }
+    )
+
+    async def slow_lookup(_run_id):
+        websocket.frames.put_nowait(start_frame)
+        await asyncio.sleep(0.1)  # past the patched deadline
+        return _run(answered_seconds_ago=30)
+
+    with patch(f"{PROVIDER_MODULE}.db_client") as mock_db:
+        mock_db.get_workflow_run_answer_state = slow_lookup
+        frame = await asyncio.wait_for(
+            _provider()._receive_before_stream_start(
+                websocket, 3, opened_at=telnyx_provider.time.monotonic() - 30
+            ),
+            timeout=HARD_TIMEOUT_SECONDS,
+        )
+
+    assert frame == start_frame

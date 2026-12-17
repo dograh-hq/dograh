@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import HTTPException
 from loguru import logger
 
+from api.constants import AGENT_NOT_STARTED_DISPOSITION
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported
@@ -430,6 +431,26 @@ async def _run_pipeline_telephony_impl(
     if await db_client.mark_workflow_run_running(workflow_run_id, organization_id):
         logger.info(
             f"[run {workflow_run_id}] Set workflow run state to 'running' for {provider_name} provider"
+        )
+    else:
+        # The one lost claim that must not run the pipeline: the call's
+        # completed callback closed the run as "agent never started" and has
+        # already fired its integrations. The call is over, and finalizing it
+        # a second time would report the same run twice.
+        current_run = await db_client.get_workflow_run(
+            workflow_run_id, organization_id=organization_id
+        )
+        current_context = getattr(current_run, "gathered_context", None) or {}
+        if current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION:
+            logger.warning(
+                f"[run {workflow_run_id}] Stream started after the call was "
+                f"closed as {AGENT_NOT_STARTED_DISPOSITION}; not starting the pipeline"
+            )
+            return
+        logger.info(
+            f"[run {workflow_run_id}] Run was no longer 'initialized' at stream "
+            f"start (state={getattr(current_run, 'state', None)}); starting the "
+            f"pipeline anyway"
         )
 
     telephony_configuration_id = None

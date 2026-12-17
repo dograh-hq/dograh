@@ -60,6 +60,23 @@ def test_reserve_redis_claims_one_index_when_postgres_warns(dev_cli, monkeypatch
     assert rows == {1: str(dev_cli.ROOT)}
 
 
+def test_registry_and_worktree_databases_use_template0(dev_cli, monkeypatch):
+    created = []
+
+    def psql(sql, db="postgres"):
+        if sql.startswith("CREATE DATABASE"):
+            created.append(sql)
+        return ""
+
+    monkeypatch.setattr(dev_cli, "psql", psql)
+    dev_cli._ensure_registry()
+    assert dev_cli._claim("dograh_worktree", adopt=False) == "created"
+    assert created == [
+        f'CREATE DATABASE "{dev_cli.REGISTRY_DB}" TEMPLATE template0',
+        'CREATE DATABASE "dograh_worktree" TEMPLATE template0',
+    ]
+
+
 def test_psql_failure_reports_stderr(dev_cli, monkeypatch):
     def run(cmd, **kwargs):
         return subprocess.CompletedProcess(

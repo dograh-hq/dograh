@@ -105,30 +105,40 @@ curl http://localhost:8000/api/v1/health           # local
 
 ## Postgres collation version mismatch
 
-Postgres records the operating system's text-sorting (collation) version when it creates a database. If the database later runs on a different OS release, Postgres logs this on every connection:
+Dograh pins Postgres to Debian 12 (Bookworm). On December 8, 2026, the old `pgvector/pgvector:pg17` image [switched to Debian 13 (Trixie)](https://github.com/pgvector/pgvector/blob/v1.0.0/CHANGELOG.md#100-2026-12-08). The two releases use different versions of the library that Postgres uses to sort text.
+
+**Rebuild indexes once after updating** if either of these applies to your Postgres volume.
+
+- You see the warning below. It repeats on every connection until you repair the database.
+- Your volume started on Bookworm and then accepted writes or built indexes on Trixie. Switching back to Bookworm clears the warning, but queries can still miss rows because of stale indexes.
 
 ```text
 WARNING:  database "postgres" has a collation version mismatch
 DETAIL:  The database was created using collation version 2.41, but the operating system provides version 2.36.
 ```
 
-`docker-compose.yaml` pins the Postgres image to one Debian release so updates don't change the OS under your data. An install whose database was created by a different release sees the warning once after updating. For example, an install made in December 2026 while the unpinned image ran on Debian 13 sees it on the update that brought the pin.
+Schedule a maintenance window. The repair covers all databases that accept connections, including `template1`, and blocks writes to each table while its indexes rebuild.
 
-Dograh keeps working, but indexes on text columns can disagree with the new sort order until they are rebuilt. Rebuild them and record the new version once, from the directory with your `docker-compose.yaml` (prefix `docker` with `sudo` if that is how you run it). Each table is locked while its indexes rebuild, so run this when no calls are in progress:
+From the directory containing `docker-compose.yaml`, open a shell in the Postgres container. This command works from macOS, Linux, and Windows PowerShell. Use `sudo` if needed.
 
-<CodeGroup>
-```bash macOS/Linux
-for db in $(docker compose exec -T postgres psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datallowconn"); do
-  docker compose exec -T postgres psql -U postgres -d "$db" -c "REINDEX DATABASE $db"
-  docker compose exec -T postgres psql -U postgres -c "ALTER DATABASE $db REFRESH COLLATION VERSION"
-done
+```bash
+docker compose exec postgres bash
 ```
-```powershell Windows
-foreach ($db in (docker compose exec -T postgres psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datallowconn")) { docker compose exec -T postgres psql -U postgres -d $db -c "REINDEX DATABASE $db"; docker compose exec -T postgres psql -U postgres -c "ALTER DATABASE $db REFRESH COLLATION VERSION" }
-```
-</CodeGroup>
 
-On the Helm chart's internal Postgres, run the same two statements for each database with `kubectl exec` into the Postgres pod, as the `postgresql.auth.username` user.
+For the Helm chart's internal Postgres, open a Bash shell in the Postgres pod with `kubectl exec` instead.
+
+Inside the container, paste the entire block. It updates the recorded collation versions only if every database rebuild succeeds.
+
+```bash
+reindexdb --all -U "$POSTGRES_USER" && psql -X -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+SELECT format('ALTER DATABASE %I REFRESH COLLATION VERSION', datname)
+FROM pg_database
+WHERE datallowconn AND datcollversion <> pg_database_collation_actual_version(oid)
+\gexec
+SQL
+```
+
+Warnings during the rebuild are expected. If a command fails, fix the reported error and rerun the whole block. Type `exit` to leave the container. New connections should no longer show the warning.
 
 ## Roll back
 

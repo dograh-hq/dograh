@@ -116,3 +116,48 @@ async def test_stream_start_after_agent_not_started_close_skips_the_pipeline(
     )
 
     setup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_reread_after_lost_claim_still_starts_the_pipeline(monkeypatch):
+    """Not knowing why the claim was lost must not drop a live call."""
+    workflow = SimpleNamespace(
+        organization_id=7, workflow_configurations=None, user_id=99
+    )
+    workflow_run = SimpleNamespace(
+        workflow_id=1,
+        initial_context={},
+        definition=SimpleNamespace(workflow_configurations={}),
+    )
+    monkeypatch.setattr(
+        run_pipeline_module.db_client, "get_workflow", AsyncMock(return_value=workflow)
+    )
+    monkeypatch.setattr(
+        run_pipeline_module.db_client,
+        "get_workflow_run",
+        AsyncMock(side_effect=[workflow_run, RuntimeError("db down")]),
+    )
+    monkeypatch.setattr(
+        run_pipeline_module.db_client,
+        "mark_workflow_run_running",
+        AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(
+        "api.services.configuration.run_model_configuration."
+        "get_effective_ai_model_configuration_for_run",
+        AsyncMock(side_effect=_ReachedSetup),
+    )
+    monkeypatch.setattr(
+        run_pipeline_module.call_concurrency, "unregister_active_call", AsyncMock()
+    )
+
+    with pytest.raises(_ReachedSetup):
+        await run_pipeline_module.run_pipeline_telephony(
+            websocket=object(),
+            provider_name="telnyx",
+            workflow_id=1,
+            workflow_run_id=44,
+            organization_id=7,
+            call_id="call-1",
+            transport_kwargs={},
+        )

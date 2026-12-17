@@ -424,10 +424,11 @@ async def _run_pipeline_telephony_impl(
     # connects: some carriers open the socket while the callee is still
     # ringing, and the status callback reads 'initialized' as "the pipeline
     # never started" when deciding whether an unanswered call needs its
-    # post-call integrations. A lost claim still runs the pipeline: a stream
-    # only starts on answer, so a terminal run here is an answered call whose
-    # hangup callback won the race, and pipeline finalization is what records
-    # its outcome and fires its webhooks.
+    # post-call integrations. A lost claim still runs the pipeline, with the
+    # one exception handled below: a stream only starts on answer, so a
+    # terminal run here is normally an answered call whose hangup callback won
+    # the race, and pipeline finalization is what records its outcome and
+    # fires its webhooks.
     if await db_client.mark_workflow_run_running(workflow_run_id, organization_id):
         logger.info(
             f"[run {workflow_run_id}] Set workflow run state to 'running' for {provider_name} provider"
@@ -437,9 +438,18 @@ async def _run_pipeline_telephony_impl(
         # completed callback closed the run as "agent never started" and has
         # already fired its integrations. The call is over, and finalizing it
         # a second time would report the same run twice.
-        current_run = await db_client.get_workflow_run(
-            workflow_run_id, organization_id=organization_id
-        )
+        try:
+            current_run = await db_client.get_workflow_run(
+                workflow_run_id, organization_id=organization_id
+            )
+        except Exception as e:
+            # Not knowing why the claim was lost is no reason to drop a live
+            # call: fall back to starting the pipeline.
+            logger.error(
+                f"[run {workflow_run_id}] Could not re-read the run after a "
+                f"lost claim; starting the pipeline: {e}"
+            )
+            current_run = None
         current_context = getattr(current_run, "gathered_context", None) or {}
         if current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION:
             logger.warning(

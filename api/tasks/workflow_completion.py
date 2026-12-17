@@ -14,6 +14,7 @@ from api.services.workflow.final_extraction import run_final_extraction
 from api.services.workflow_run_billing import (
     report_completed_workflow_run_platform_usage,
 )
+from api.tasks.rasen_results import enqueue_rasen_results
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 
 
@@ -75,6 +76,10 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
                     run.workflow_id, disposition
                 ),
             )
+        )
+    if (run.annotations or {}).get("rasen_call_id"):
+        operations.append(
+            ("rasen_results", lambda: enqueue_rasen_results(workflow_run_id))
         )
     operations.extend(
         [

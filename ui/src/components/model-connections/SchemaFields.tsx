@@ -1,7 +1,7 @@
 "use client";
 
 import { ExternalLink, Plus, X } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -63,6 +63,30 @@ function StringListInput({ id, name, values, onChange, secret, required, provide
     </div>;
 }
 
+function SliderInput({ id, schema, slider, value, onChange, nullable }: {
+    id: string; schema: FieldSchema; slider: NonNullable<FieldSchema["slider"]>; value: unknown; onChange: (value: unknown) => void; nullable: boolean;
+}) {
+    const numeric = schema.anyOf?.find(option => option.type === "number" || option.type === "integer") || schema;
+    const min = schema.minimum ?? numeric.minimum ?? 0;
+    const max = schema.maximum ?? numeric.maximum ?? 100;
+    const current = typeof value === "number" ? value : slider.unset;
+    const third = (current - min) / (max - min || 1);
+    const step = third < 1 / 3 ? 0 : third > 2 / 3 ? 2 : 1;
+    const text = slider.labels ? slider.labels[step] : String(current);
+    return <div className="space-y-1.5">
+        <div className="flex items-center gap-3">
+            <input id={id} type="range" min={min} max={max} step={slider.step} value={current} aria-valuetext={text}
+                onChange={event => onChange(Number(event.target.value))}
+                className="h-5 min-w-0 flex-1 cursor-pointer accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50" />
+            {!slider.labels && <span className="min-w-10 text-right text-xs tabular-nums text-muted-foreground">{text}</span>}
+        </div>
+        {slider.labels && <div className="flex justify-between text-xs text-muted-foreground" aria-hidden="true">
+            {slider.labels.map((label, index) => <span key={label} className={index === step ? "font-medium text-foreground" : undefined}>{label}</span>)}
+        </div>}
+        {nullable && value != null && <button type="button" className="text-xs underline" onClick={() => onChange(null)}>Use provider default</button>}
+    </div>;
+}
+
 function ValueInput({ id, name, schema, value, onChange, secret, required, provider, providerConnectionUuid, connectionRevision, model, language }: {
     id: string; name: string; schema: FieldSchema; value: unknown; onChange: (value: unknown) => void;
     secret: boolean; required: boolean; provider?: string; providerConnectionUuid?: string; connectionRevision?: number; model?: string; language?: string;
@@ -101,6 +125,9 @@ function ValueInput({ id, name, schema, value, onChange, secret, required, provi
             </div>)}
         </div>;
         return <StringListInput id={id} name={name} provider={provider} secret={secret} required={required} values={values} onChange={onChange} />;
+    }
+    if (schema.slider && numeric && !enumerated) {
+        return <SliderInput id={id} schema={schema} slider={schema.slider} value={value} onChange={onChange} nullable={nullable} />;
     }
     if (numeric && !enumerated) {
         return <Input id={id} type="number" value={value == null ? "" : String(value)} required={required && !nullable}
@@ -168,7 +195,7 @@ export function SchemaFields({ schema, values, onChange, secret = false, configu
             // Remount a dependent input when what it depends on changes, so local
             // control state such as manual entry does not outlive the old choice.
             const resetKey = field.reset_on_change?.map(dependency => `${dependency}=${String(resolvedValues[dependency] ?? "")}`).join("|");
-            return <div key={name} className={`space-y-1.5 ${fullWidth ? "sm:col-span-2" : ""}`}>
+            return <Fragment key={name}><div className={`space-y-1.5 ${fullWidth ? "sm:col-span-2" : ""}`}>
                 <div className="flex min-h-6 items-center justify-between gap-2">
                     <Label id={`${id}-label`} htmlFor={id} className="capitalize">{label}</Label>
                 </div>
@@ -193,7 +220,9 @@ export function SchemaFields({ schema, values, onChange, secret = false, configu
                         {field.docs_label || "Learn more"}<ExternalLink className="h-3 w-3" />
                     </a>}
                 </p>}
-            </div>;
+            </div>
+                {field.note && <p className="text-xs text-muted-foreground sm:col-span-2">{field.note}</p>}
+            </Fragment>;
         })}
     </div>;
 }

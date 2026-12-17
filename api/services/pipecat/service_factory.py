@@ -1683,8 +1683,67 @@ def create_llm_service_from_provider(
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
 
 
+def _create_rasen_realtime_service(config, call_tags, workflow_name):
+    from api.services.pipecat.realtime.rasen_api import RasenAgentSpec, RasenAPI
+    from api.services.pipecat.realtime.rasen_realtime import (
+        DograhRasenRealtimeLLMService,
+    )
+    from pipecat.services.openai.realtime.events import (
+        AudioConfiguration,
+        AudioInput,
+        InputAudioTranscription,
+        SemanticTurnDetection,
+        SessionProperties,
+    )
+    from pipecat.utils.run_context import get_current_run_id
+
+    _validate_runtime_service_url(config.base_url, "base_url")
+    parsed = urlparse(config.base_url)
+    scheme = {"http": "ws", "https": "wss"}.get(parsed.scheme, parsed.scheme)
+    socket_url = urlunparse(
+        (scheme, parsed.netloc, f"{parsed.path.rstrip('/')}/realtime", "", "", "")
+    )
+    api_key = config.api_key
+    metadata = {"source": "dograh", **call_tags}
+    if run_id := get_current_run_id():
+        metadata["dograh_run_id"] = str(run_id)
+    session = {"metadata": metadata}
+    if config.response_patience is not None:
+        session["patience"] = config.response_patience
+    audio_input = AudioInput(
+        transcription=InputAudioTranscription(),
+        # "auto" lets the patience setting decide; Rasen refuses the other three with it.
+        turn_detection=SemanticTurnDetection(eagerness="auto"),
+    )
+    return DograhRasenRealtimeLLMService(
+        api_key=api_key,
+        base_url=socket_url,
+        rasen_api=RasenAPI(api_key, config.base_url),
+        agent_spec=RasenAgentSpec.from_config(
+            config, call_tags["dograh_workflow_id"], workflow_name
+        ),
+        rasen_session=session,
+        noise_reduction=(
+            None
+            if config.noise_suppression is None
+            else {"type": "near_field", "strength": config.noise_suppression / 100}
+        ),
+        settings=DograhRasenRealtimeLLMService.Settings(
+            model="rasen-realtime",
+            session_properties=SessionProperties(
+                audio=AudioConfiguration(input=audio_input)
+            ),
+        ),
+    )
+
+
 @_report_service_factory_failures(ErrorSource.LLM, config_section="realtime")
-def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
+def create_realtime_llm_service(
+    user_config,
+    audio_config: "AudioConfig",
+    call_tags: dict[str, str] | None = None,
+    workflow_name: str | None = None,
+):
     """Create a realtime (speech-to-speech) LLM service that handles STT+LLM+TTS.
 
     These services bypass separate STT/TTS and handle audio directly via
@@ -1789,6 +1848,10 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
                     ),
                 ),
             ),
+        )
+    elif provider == ServiceProviders.RASEN_REALTIME.value:
+        return _create_rasen_realtime_service(
+            realtime_config, call_tags or {}, workflow_name or ""
         )
     elif provider == ServiceProviders.ULTRAVOX_REALTIME.value:
         from api.services.pipecat.realtime.ultravox_realtime import (

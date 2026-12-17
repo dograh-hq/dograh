@@ -86,6 +86,30 @@ describe("provider field controls", () => {
         expect(onSave).toHaveBeenLastCalledWith({ model: "custom-again" });
     });
 
+    it("renders a slider field with the provider value until the user moves it, and can return to the default", () => {
+        const onSave = vi.fn();
+        const schema: FieldSchema = { properties: {
+            patience: { title: "Response patience", default: null, anyOf: [{ type: "integer", minimum: 0, maximum: 100 }, { type: "null" }],
+                slider: { step: 5, unset: 50, labels: ["Faster replies", "Balanced", "More patient"] } },
+            noise: { title: "Noise level", default: null, anyOf: [{ type: "integer", minimum: 0, maximum: 100 }, { type: "null" }], slider: { step: 1, unset: 25 } },
+        } };
+        render(<Editor schema={schema} initial={{}} onSave={onSave} />);
+        const patience = screen.getByLabelText("Response patience") as HTMLInputElement;
+        expect([patience.type, patience.value, patience.step, patience.getAttribute("aria-valuetext")]).toEqual(["range", "50", "5", "Balanced"]);
+        expect((screen.getByLabelText("Noise level") as HTMLInputElement).value).toBe("25");
+        expect(screen.queryByRole("button", { name: "Use provider default" })).toBeNull();
+        fireEvent.change(patience, { target: { value: "10" } });
+        fireEvent.change(screen.getByLabelText("Noise level"), { target: { value: "0" } });
+        expect(patience.getAttribute("aria-valuetext")).toBe("Faster replies");
+        expect(screen.getByText("0")).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(onSave).toHaveBeenLastCalledWith({ patience: 10, noise: 0 });
+        fireEvent.click(screen.getAllByRole("button", { name: "Use provider default" })[0]);
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(onSave).toHaveBeenLastCalledWith({ patience: null, noise: 0 });
+        expect(patience.getAttribute("aria-valuetext")).toBe("Balanced");
+    });
+
     it("offers numeric enum values as labelled choices and saves them as numbers", () => {
         const onSave = vi.fn();
         const schema: FieldSchema = { properties: {

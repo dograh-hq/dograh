@@ -316,6 +316,7 @@ def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     if provider in {
         ServiceProviders.OPENAI_REALTIME.value,
         ServiceProviders.AZURE_REALTIME.value,
+        ServiceProviders.RASEN_REALTIME.value,
     }:
         # OpenAI-compatible Realtime services already emit speaking-state frames
         # and interruption events from the provider, so the aggregator should
@@ -670,6 +671,36 @@ async def _run_pipeline(
             unregister_worker_active_call(workflow_run_id)
 
 
+def realtime_call_tags(workflow, definition) -> dict[str, str]:
+    """Tags that let a provider file the call under its workflow and version."""
+    tags = {
+        "dograh_workflow_id": str(workflow.workflow_uuid),
+        "dograh_workflow_definition_id": str(definition.id),
+    }
+    if definition.version_number is not None:
+        tags["dograh_workflow_version"] = str(definition.version_number)
+    return tags
+
+
+async def save_rasen_call_id(workflow_run_id: int, rasen_call_id: str) -> None:
+    """Save the Rasen call id on the run. Without it the call's results are not
+    fetched, so try 3 times; the call goes on either way."""
+    for attempt in range(3):
+        try:
+            await db_client.update_workflow_run(
+                workflow_run_id, annotations={"rasen_call_id": rasen_call_id}
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - the call goes on
+            logger.warning(
+                f"Saving Rasen call {rasen_call_id} on the run failed "
+                f"(attempt {attempt + 1}): {exc}"
+            )
+            if attempt < 2:
+                await asyncio.sleep(1 + attempt)
+    logger.error(f"Rasen call {rasen_call_id} is not saved on the run")
+
+
 async def _run_pipeline_impl(
     transport,
     workflow_id: int,
@@ -846,7 +877,12 @@ async def _run_pipeline_impl(
     # has settled in `PipecatEngine.finalize_initial_agent`, so the fetch can
     # still choose those models. A realtime call's one service is call-owned.
     if is_realtime:
-        llm = create_realtime_llm_service(user_config, audio_config)
+        llm = create_realtime_llm_service(
+            user_config,
+            audio_config,
+            realtime_call_tags(workflow, run_definition),
+            workflow.name,
+        )
         stt = None
         # Realtime services don't implement run_inference, so create a
         # separate text LLM for variable extraction and other out-of-band
@@ -1136,6 +1172,16 @@ async def _run_pipeline_impl(
         pipeline_sample_rate=audio_config.pipeline_sample_rate,
     )
     engine.set_fetch_recording_audio(fetch_audio)
+
+    if (
+        is_realtime
+        and user_config.realtime.provider == ServiceProviders.RASEN_REALTIME.value
+    ):
+
+        @llm.event_handler("on_rasen_call_started")
+        async def on_rasen_call_started(_service, rasen_call_id):
+            # Not in the gathered context, where a workflow variable could replace it.
+            await save_rasen_call_id(workflow_run_id, rasen_call_id)
 
     if is_realtime and voicemail_config.get("enabled", False):
         logger.info(

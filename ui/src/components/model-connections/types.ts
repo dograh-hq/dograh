@@ -28,6 +28,11 @@ export interface FieldSchema {
     allow_custom_input?: boolean;
     voice_catalog?: "dropdown" | "dialog";
     option_labels?: Record<string, string>;
+    /** Render a bounded number as a range. `unset` is the provider value shown while the field is empty;
+     * three `labels` name the lower, middle and upper third instead of the number. */
+    slider?: { step: number; unset: number; labels?: [string, string, string] };
+    /** A line of help text across the form, below the row of this field. */
+    note?: string;
     model_options?: Record<string, string[]>;
     visible_for_models?: string[];
     /** Sibling fields whose change invalidates this field's value, e.g. a voice scoped to a model. */

@@ -311,3 +311,7 @@ BUILDER_CHECKPOINT_RETENTION_DAYS = max(
 BUILDER_PROMPT_CACHE_ENABLED = (
     os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
 )
+
+# Disposition and tag for a call that connected and ended without the agent
+# ever joining it (the media stream never started).
+AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"

@@ -23,6 +23,7 @@ from api.services.configuration.options import (
     GOOGLE_VERTEX_DEFAULT_LOCATION,
     GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
 )
+from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
 from api.services.configuration.options.openai import (
     ASTRA_MODEL_PATTERN,
     LUNA_MODEL_PATTERN,
@@ -1834,6 +1835,18 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
             ),
         )
     elif provider == ServiceProviders.GOOGLE_REALTIME.value:
+        if model.removeprefix("models/") == GEMINI_LIVE_DUPLEX:
+            from api.services.pipecat.realtime.gemini_duplex import (
+                DograhGeminiDuplexLLMService,
+            )
+
+            return DograhGeminiDuplexLLMService(
+                api_key=api_key,
+                settings=DograhGeminiDuplexLLMService.Settings(
+                    model=GEMINI_LIVE_DUPLEX, voice=voice or "Puck", language=language
+                ),
+            )
+
         from api.services.pipecat.realtime.gemini_live import (
             DograhGeminiLiveLLMService,
         )

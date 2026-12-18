@@ -22,6 +22,7 @@ from api.schemas.workflow_configurations import (
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
+from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
 from api.services.configuration.registry import ServiceProviders
 from api.services.integrations import (
     IntegrationRuntimeContext,
@@ -269,7 +270,10 @@ def _create_non_realtime_user_turn_stop_strategies(
 def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     """Return user turn strategies and optional local VAD for realtime providers."""
 
-    if provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1":
+    if (provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1") or (
+        provider == ServiceProviders.GOOGLE_REALTIME.value
+        and (model or "").removeprefix("models/") == GEMINI_LIVE_DUPLEX
+    ):
         # Live keeps listening while speaking and handles barge-in itself.
         return (
             UserTurnStrategies(

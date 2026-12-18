@@ -270,7 +270,9 @@ def _create_non_realtime_user_turn_stop_strategies(
 def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     """Return user turn strategies and optional local VAD for realtime providers."""
 
-    if (provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1") or (
+    if (
+        provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1"
+    ) or (
         provider == ServiceProviders.GOOGLE_REALTIME.value
         and (model or "").removeprefix("models/") == GEMINI_LIVE_DUPLEX
     ):

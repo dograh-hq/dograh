@@ -17,37 +17,40 @@ run ids — rather than a bare counter — keeps register/unregister idempotent 
 makes the in-flight runs inspectable for debugging.
 """
 
+from opentelemetry.metrics import Meter, NoOpMeter
+
 _active_run_ids: set[int] = set()
-# Process totals are read at scrape time. Registration must never depend on
-# importing or invoking the metrics SDK before the call's cleanup guard.
-_started = 0
-_exited = 0
+
+
+def configure_counters(meter: Meter | None = None) -> None:
+    """Bind to this worker's meter at startup and detach it on shutdown."""
+    global _started, _exited
+    if meter is None:
+        meter = NoOpMeter("dograh.observability")
+    _started = meter.create_counter("dograh_pipelines_started")
+    _exited = meter.create_counter("dograh_pipelines_exited")
+    # Expose zero before the first call.
+    _started.add(0)
+    _exited.add(0)
+
+
+configure_counters()
 
 
 def register_active_call(workflow_run_id: int) -> None:
     """Mark a pipeline run as active in this worker."""
-    global _started
     if workflow_run_id not in _active_run_ids:
         _active_run_ids.add(workflow_run_id)
-        _started += 1
+        _started.add(1)
 
 
 def unregister_active_call(workflow_run_id: int) -> None:
     """Mark a pipeline run as finished in this worker."""
-    global _exited
     if workflow_run_id in _active_run_ids:
         _active_run_ids.discard(workflow_run_id)
-        _exited += 1
+        _exited.add(1)
 
 
 def active_call_count() -> int:
     """Number of pipeline runs currently active in this worker."""
     return len(_active_run_ids)
-
-
-def pipelines_started() -> int:
-    return _started
-
-
-def pipelines_exited() -> int:
-    return _exited

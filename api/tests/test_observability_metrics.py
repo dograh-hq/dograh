@@ -36,8 +36,6 @@ from api.services.pipecat.worker_runner import run_pipeline_worker
 def runtime(monkeypatch):
     metrics.stop()
     monkeypatch.setattr(active_calls, "_active_run_ids", set())
-    monkeypatch.setattr(active_calls, "_started", 0)
-    monkeypatch.setattr(active_calls, "_exited", 0)
     monkeypatch.setattr(metrics, "ENABLE_PROMETHEUS_METRICS", True)
     metrics.start()
     yield metrics.get_runtime()
@@ -378,14 +376,33 @@ def test_monitoring_token_and_worker_snapshot(runtime, monkeypatch):
             ).status_code
             == 403
         )
-        assert (
-            client.get(
-                "/metrics", headers={"Authorization": "Bearer reader"}
-            ).status_code
-            == 200
-        )
+        for header in ("Bearer reader", "bearer   reader", "BEARER reader"):
+            assert (
+                client.get("/metrics", headers={"Authorization": header}).status_code
+                == 200
+            )
+        for header in ("Basic reader", "Bearer", "Bearer bad", "Bearer reader extra"):
+            assert (
+                client.get("/metrics", headers={"Authorization": header}).status_code
+                == 403
+            )
     for event in ("started", "exited"):
         assert samples(runtime, f"dograh_pipelines_{event}_total")[0].value == 1
     assert (
         samples(runtime, "dograh_event_loop_lag_seconds", stat="p95")[0].value == 0.025
     )
+
+
+def test_pipeline_counters_reset_on_worker_restart(runtime):
+    active_calls.register_active_call(123)
+    active_calls.unregister_active_call(123)
+    assert samples(runtime, "dograh_pipelines_started_total")[0].value == 1
+    metrics.stop()
+    active_calls.register_active_call(456)
+    active_calls.unregister_active_call(456)
+    metrics.start()
+    for event in ("started", "exited"):
+        assert (
+            samples(metrics.get_runtime(), f"dograh_pipelines_{event}_total")[0].value
+            == 0
+        )

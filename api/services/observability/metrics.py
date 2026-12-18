@@ -71,7 +71,9 @@ class RuntimeMetrics:
         meter = self.provider.get_meter("dograh.observability")
         meter.create_observable_gauge(
             "dograh_active_calls",
-            callbacks=[lambda _options: [Observation(active_calls.active_call_count())]],
+            callbacks=[
+                lambda _options: [Observation(active_calls.active_call_count())]
+            ],
             description=(
                 "Voice pipelines running in this worker, including setup and teardown"
             ),
@@ -79,16 +81,8 @@ class RuntimeMetrics:
         meter.create_observable_gauge(
             "dograh_event_loop_lag",
             unit="s",
-            description="Worker event loop delay over the last 60 seconds",
+            description="Worker event loop delay over the last 600 probes (about 60s when idle)",
             callbacks=[_loop_lag],
-        )
-        meter.create_observable_counter(
-            "dograh_pipelines_started",
-            callbacks=[lambda _: [Observation(active_calls.pipelines_started())]],
-        )
-        meter.create_observable_counter(
-            "dograh_pipelines_exited",
-            callbacks=[lambda _: [Observation(active_calls.pipelines_exited())]],
         )
         self.ai_latency = meter.create_histogram(
             "dograh_ai_latency",
@@ -125,6 +119,8 @@ class RuntimeMetrics:
             description="Cached audio duration",
         )
 
+        active_calls.configure_counters(meter)
+
     def render(self) -> bytes:
         from prometheus_client import generate_latest
 
@@ -133,6 +129,7 @@ class RuntimeMetrics:
             return generate_latest(self.registry)
 
     def shutdown(self) -> None:
+        active_calls.configure_counters()
         self.provider.shutdown()
 
 

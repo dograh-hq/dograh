@@ -1,3 +1,4 @@
+# When METRICS_SCRAPE_TOKEN is set, mount prometheus-bearer.yml instead.
 global:
   scrape_interval: 5s
 

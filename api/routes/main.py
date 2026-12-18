@@ -276,8 +276,13 @@ def prometheus_metrics(
         # Production ingress appends X-Forwarded-For. Scrapers connect directly.
         if x_forwarded_for is not None:
             raise HTTPException(status_code=404)
-        if not secrets.compare_digest(
-            (authorization or "").encode(), f"Bearer {METRICS_SCRAPE_TOKEN}".encode()
+        parts = (authorization or "").split()
+        if (
+            len(parts) != 2
+            or parts[0].lower() != "bearer"
+            or not secrets.compare_digest(
+                parts[1].encode(), METRICS_SCRAPE_TOKEN.encode()
+            )
         ):
             raise HTTPException(status_code=403, detail="Forbidden")
     else:

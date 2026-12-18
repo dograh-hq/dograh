@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
-from api.db.models import CampaignModel, TelephonyConfigurationModel
+from api.db.models import CampaignModel, OrganizationModel, TelephonyConfigurationModel
 
 
 class TelephonyConfigurationInUseError(Exception):
@@ -177,6 +177,9 @@ class TelephonyConfigurationClient(BaseDBClient):
                 select(TelephonyConfigurationModel).where(
                     TelephonyConfigurationModel.provider == provider,
                     TelephonyConfigurationModel.inactive.is_(False),
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                 )
             )
             return list(result.scalars().all())
@@ -192,6 +195,9 @@ class TelephonyConfigurationClient(BaseDBClient):
                     TelephonyConfigurationModel.credentials.op("->>")("waba_id")
                     == waba_id,
                     TelephonyConfigurationModel.inactive.is_(False),
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                 )
             )
             return list(result.scalars().all())
@@ -228,6 +234,9 @@ class TelephonyConfigurationClient(BaseDBClient):
                 )
                 == verify_token,
                 TelephonyConfigurationModel.inactive.is_(False),
+                TelephonyConfigurationModel.organization_id.in_(
+                    OrganizationModel.active_ids()
+                ),
             )
             result = await session.execute(stmt)
             return result.scalars().first()

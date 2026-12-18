@@ -9,8 +9,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from api.services.workflow.builder_runtime import scenarios
+from api.tests.support.builder_harness import ScriptedModel, tool_call
 from api.tests.test_workflow_builder import VALID_CODE
-from api.tests.test_workflow_builder_runtime import ScriptedModel, tool_call
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures/builder/scenarios.json").read_text()

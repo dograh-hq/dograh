@@ -10,7 +10,9 @@ from api.schemas.service_key import (
     CreateServiceKeyResponse,
     ServiceKeyResponse,
 )
-from api.services.auth.depends import get_service_key_user, get_user
+from api.services.auth.depends import get_service_key_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.mps_service_key_client import mps_service_key_client
 
 router = APIRouter()
@@ -19,7 +21,7 @@ router = APIRouter()
 @router.get("/user/service-keys", response_model=List[ServiceKeyResponse])
 async def get_service_keys(
     include_archived: bool = False,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
 ):
     """Get all service keys for the user's organization."""
     try:
@@ -47,7 +49,11 @@ async def get_service_keys(
         raise HTTPException(status_code=500, detail="Failed to retrieve service keys")
 
 
-@router.post("/user/service-keys", response_model=CreateServiceKeyResponse)
+@router.post(
+    "/user/service-keys",
+    response_model=CreateServiceKeyResponse,
+    dependencies=[Depends(require(Perm.CREDENTIALS_MANAGE))],
+)
 async def create_service_key(
     request: CreateServiceKeyRequest,
     user: UserModel = Depends(get_service_key_user),
@@ -76,7 +82,7 @@ async def create_service_key(
 @router.delete("/user/service-keys/{service_key_id}")
 async def archive_service_key(
     service_key_id: str,  # Changed from int to str since MPS uses string IDs
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ):
     """Archive a service key."""
     try:
@@ -117,7 +123,9 @@ async def archive_service_key(
 @router.put("/user/service-keys/{service_key_id}/reactivate")
 async def reactivate_service_key(
     service_key_id: str,  # Changed from int to str since MPS uses string IDs
-    user: UserModel = Depends(get_user),  # Kept for consistency but not used
+    user: UserModel = Depends(
+        require(Perm.CREDENTIALS_MANAGE)
+    ),  # Kept for consistency but not used
 ):
     """
     Reactivate an archived service key.

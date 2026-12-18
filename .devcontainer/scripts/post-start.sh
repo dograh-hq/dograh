@@ -14,5 +14,5 @@ Start the backend:
 Start the UI in another terminal:
   cd ui && npm run dev -- --hostname 0.0.0.0
 
-URLs and other workflow notes: docs/contribution/setup.mdx
+URLs and other workflow notes: docs/contribution/reference.mdx (Devcontainer)
 EOF

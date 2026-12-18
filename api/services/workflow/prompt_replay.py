@@ -31,13 +31,14 @@ from pipecat.services.settings import LLMSettings
 
 from api.db import db_client
 from api.services.configuration.model_connections import resolve_model_configuration
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.usage_metrics import gross_prompt_tokens
 from api.services.pipecat.worker_runner import run_pipeline_worker
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.final_extraction import _close_llm
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.pipecat_engine_context_composer import (
     compose_system_prompt_for_node,
 )
@@ -45,6 +46,7 @@ from api.services.workflow.prompt_preview import preview_node_functions
 from api.services.workflow.prompt_variables import (
     CallContextMessage,
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
 )
@@ -69,6 +71,7 @@ def reconstruct_replay_turns(run, graph):
     sequential execution within one reply from separate model requests. Older
     logs without either use completed tool batches as approximate boundaries.
     """
+    initial = run_template_context(run)
     history, items = [], []
     node_id = graph.start_node_id
     clock = (
@@ -139,7 +142,7 @@ def reconstruct_replay_turns(run, graph):
                         "run_id": run.id,
                         "node_id": selected,
                         "clock": clock,
-                        "initial": run.initial_context or {},
+                        "initial": initial,
                         "history": deepcopy(history),
                         "expected": {"text": "", "tool_calls": []},
                     }
@@ -361,12 +364,18 @@ async def compare_recent_prompts(
             try:
                 node = graph.nodes[item["node_id"]]
                 layout = config.model_copy(update={"mode": mode})
+                render_context = (
+                    call_variable_context(item["initial"], {})
+                    if mode == "call_context"
+                    else item["initial"]
+                )
                 with template_clock(item["clock"]):
-                    prompt = compose_system_prompt_for_node(
+                    prompt = await asyncio.to_thread(
+                        compose_system_prompt_for_node,
                         node=node,
                         workflow=graph,
                         format_prompt=lambda text: render_template(
-                            text, item["initial"]
+                            text, render_context
                         ),
                         has_recordings=has_recordings,
                         prompt_variables=layout,
@@ -375,7 +384,7 @@ async def compare_recent_prompts(
                     if mode == "call_context":
                         values = resolve_call_variables(
                             prompt_templates(graph),
-                            call_variable_context(item["initial"], {}),
+                            render_context,
                             include_weekday=layout.include_weekday,
                         )
                         if values:
@@ -385,7 +394,11 @@ async def compare_recent_prompts(
                     LLMSettings(system_instruction=prompt.text, max_tokens=2048)
                 )
                 tools = ToolsSchema(standard_tools=functions[node.id])
-                if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
+                if (
+                    mode == "call_context"
+                    and not node_has_jinja_prompt(node, graph)
+                    and hasattr(llm, "configure_prompt_cache")
+                ):
                     llm.configure_prompt_cache(
                         organization_id=organization_id,
                         workflow_id=workflow_id,
@@ -490,7 +503,7 @@ async def compare_recent_prompts(
                         max_tokens=256,
                         response_schema=judge_schema,
                     )
-                parsed = parse_llm_json(response) if response else None
+                parsed = parse_llm_response(response, expected="json")
                 return (
                     parsed
                     if isinstance(parsed, dict)

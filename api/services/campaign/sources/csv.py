@@ -18,10 +18,6 @@ from api.services.storage import storage_fs
 class CSVSyncService(CampaignSourceSyncService):
     """Implementation for CSV file synchronization"""
 
-    GREETING_OVERRIDE_TYPE_COLUMN = "greeting_override_type"
-    GREETING_OVERRIDE_TEXT_COLUMN = "greeting_override_text"
-    GREETING_OVERRIDE_RECORDING_ID_COLUMN = "greeting_override_recording_id"
-
     @classmethod
     def _build_context_variables(
         cls, headers: List[str], row_values: List[str]
@@ -163,7 +159,7 @@ class CSVSyncService(CampaignSourceSyncService):
     def _parse_csv(self, csv_content: str) -> List[List[str]]:
         """Parse CSV content into rows"""
         try:
-            csv_file = StringIO(csv_content)
+            csv_file = StringIO(csv_content.removeprefix("\ufeff"))
             reader = csv.reader(csv_file)
             return list(reader)
         except Exception as e:

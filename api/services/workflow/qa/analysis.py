@@ -14,7 +14,7 @@ from api.errors.failure import (
     log_failure,
     mark_failure_reported,
 )
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.workflow.dto import QANodeData
 from api.services.workflow.qa.conversation import (
     build_conversation_structure,
@@ -94,7 +94,7 @@ async def _generate_conversation_summary(
     ]
 
     try:
-        summary = (
+        summary = parse_llm_response(
             # A missing summary only degrades QA context for later nodes, so
             # its failure is reported at WARNING rather than ERROR.
             await _run_llm_inference(
@@ -102,8 +102,8 @@ async def _generate_conversation_summary(
                 messages,
                 CONVERSATION_SUMMARY_SYSTEM_PROMPT,
                 failure_log_level="WARNING",
-            )
-            or ""
+            ),
+            expected="text",
         )
 
         span_name = f"conversation-summary-before-{node_name}"
@@ -178,9 +178,11 @@ async def run_per_node_qa_analysis(
     parent_ctx = setup_langfuse_parent_context(workflow_run)
 
     node_results: dict[str, Any] = {}
-    prior_conversation: list[dict] = []  # Running accumulation of all prior nodes
+    first_event_by_node: dict[str | None, int] = {}
+    for event_index, event in enumerate(rtf_events):
+        first_event_by_node.setdefault(event.get("node_id"), event_index)
 
-    for idx, (node_id, node_name, node_events) in enumerate(node_splits):
+    for node_id, node_name, node_events in node_splits:
         # Build this node's conversation and transcript
         node_conversation = build_conversation_structure(node_events)
         node_transcript = format_transcript(node_conversation)
@@ -193,17 +195,22 @@ async def run_per_node_qa_analysis(
         # Get node summary
         node_summary = get_node_summary_text(node_summaries, node_id)
 
-        # Generate conversation summary from prior nodes (if not first)
+        # Use the original timeline, including earlier nodes that only called tools.
         previous_conversation_summary = ""
-        if idx > 0 and prior_conversation:
-            prior_transcript = format_transcript(prior_conversation)
-            previous_conversation_summary = await _generate_conversation_summary(
-                llm,
-                model,
-                prior_transcript,
-                parent_ctx,
-                node_name,
+        first_event_index = first_event_by_node[node_id]
+        if first_event_index > 0:
+            prior_events = rtf_events[:first_event_index]
+            prior_transcript = format_transcript(
+                build_conversation_structure(prior_events)
             )
+            if prior_transcript:
+                previous_conversation_summary = await _generate_conversation_summary(
+                    llm,
+                    model,
+                    prior_transcript,
+                    parent_ctx,
+                    node_name,
+                )
 
         # Substitute placeholders in the user's system prompt
         template_context = {
@@ -212,7 +219,9 @@ async def run_per_node_qa_analysis(
             "transcript": node_transcript,
             "metrics": json.dumps(node_metrics, indent=2),
         }
-        system_content = render_template(system_prompt, template_context)
+        system_content = await asyncio.to_thread(
+            render_template, system_prompt, template_context
+        )
 
         messages = [
             {"role": "user", "content": f"## Transcript\n{node_transcript}"},
@@ -234,7 +243,6 @@ async def run_per_node_qa_analysis(
                 "summary": "",
                 "score": None,
             }
-            prior_conversation.extend(node_conversation)
             continue
 
         # Trace
@@ -249,8 +257,8 @@ async def run_per_node_qa_analysis(
             "raw_response": raw_response,
         }
         try:
-            parsed = parse_llm_json(raw_response)
-            # parse_llm_json can return a list (e.g. when the model emits a
+            parsed = parse_llm_response(raw_response, expected="json")
+            # The model can return a list (e.g. when it emits a
             # top-level JSON array); coerce non-dict results so the .get()
             # lookups below don't raise AttributeError.
             if not isinstance(parsed, dict):
@@ -270,9 +278,6 @@ async def run_per_node_qa_analysis(
             node_result["score"] = None
 
         node_results[node_id] = node_result
-
-        # Append this node's conversation to running total
-        prior_conversation.extend(node_conversation)
 
     return {
         "node_results": node_results,
@@ -327,7 +332,9 @@ async def _run_whole_call_qa_analysis(
         "transcript": transcript,
         "metrics": json.dumps(metrics, indent=2),
     }
-    system_content = render_template(system_prompt, template_context)
+    system_content = await asyncio.to_thread(
+        render_template, system_prompt, template_context
+    )
     messages = [
         {"role": "user", "content": f"## Transcript\n{transcript}"},
     ]
@@ -346,8 +353,8 @@ async def _run_whole_call_qa_analysis(
         "raw_response": raw_response,
     }
     try:
-        parsed = parse_llm_json(raw_response)
-        # parse_llm_json can return a list (e.g. when the model emits a
+        parsed = parse_llm_response(raw_response, expected="json")
+        # The model can return a list (e.g. when it emits a
         # top-level JSON array); coerce non-dict results so the .get()
         # lookups below don't raise AttributeError.
         if not isinstance(parsed, dict):

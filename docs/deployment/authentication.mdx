@@ -11,6 +11,17 @@ To offer social logins (Google, GitHub, and others), you can delegate sign-in to
 The active provider is controlled by the backend `AUTH_PROVIDER` variable (`local` by default). The frontend discovers the provider — and, for Stack, its public client config — at runtime from the backend's `/api/v1/health` response, so the browser bundle never needs Stack values baked in at build time.
 </Note>
 
+## Account settings
+
+Open the account menu at the bottom of the sidebar and select **Account Settings**. You can view your profile and change your password even if you have no workspace.
+
+Choose a new password of at least eight characters.
+
+- **Change an existing password.** Enter your current password, then enter and confirm the new password. Select **Change password**.
+- **Set your first Stack password.** If your Stack account has a sign-in email and your project allows password sign-in, enter and confirm the new password and select **Set password**. You won't see a **Current password** field.
+
+With local authentication, your current browser stays signed in and previous sessions expire. With Stack Auth, the form sends your password directly to Stack.
+
 ## How it works
 
 1. The backend reads `AUTH_PROVIDER` and the Stack settings from its environment.

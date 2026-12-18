@@ -23,6 +23,7 @@ from api.services.workflow.prompt_variables import (
     DEFAULT_CALL_CONTEXT_NOTE,
     CallContextMessage,
     call_variable_context,
+    node_has_jinja_prompt,
     prompt_templates,
     resolve_call_variables,
 )
@@ -93,6 +94,7 @@ async def build_prompt_preview(
         else definition.template_context_variables or {}
     )
     context = call_variable_context(initial, gathered_values or {})
+    render_context = context if config.mode == "call_context" else initial
     values = resolve_call_variables(
         prompt_templates(graph), context, include_weekday=config.include_weekday
     )
@@ -148,6 +150,7 @@ async def build_prompt_preview(
     extraction_sources = {
         v.name for node in graph.nodes.values() for v in node.extraction_variables or []
     }
+    missing_by_placeholder: dict[str, bool] = {}
     nodes = []
     try:
         for node in graph.nodes.values():
@@ -156,7 +159,7 @@ async def build_prompt_preview(
             prompt = compose_system_prompt_for_node(
                 node=node,
                 workflow=graph,
-                format_prompt=lambda text: render_template(text, initial),
+                format_prompt=lambda text: render_template(text, render_context),
                 has_recordings=has_recordings,
                 prompt_variables=config,
             )
@@ -168,15 +171,24 @@ async def build_prompt_preview(
                     (graph.nodes[graph.global_node_id].prompt or "") + "\n" + template
                 )
             refs = list(re.finditer(TEMPLATE_VAR_PATTERN, template))
-            unresolved = sorted(
-                {
-                    match.group(1).strip()
-                    for match in refs
-                    if not match.group(2)
-                    and not is_builtin_variable(match.group(1).strip())
-                    and match.group(1).strip().split(".")[-1] not in extraction_sources
-                    and not render_template(match.group(0), context)
-                }
+            unresolved = set()
+            for match in refs:
+                name = match.group(1).strip()
+                if (
+                    match.group(2)
+                    or is_builtin_variable(name)
+                    or name.split(".")[-1] in extraction_sources
+                ):
+                    continue
+                placeholder = match.group(0)
+                if placeholder not in missing_by_placeholder:
+                    missing_by_placeholder[placeholder] = not render_template(
+                        placeholder, context
+                    )
+                if missing_by_placeholder[placeholder]:
+                    unresolved.add(name)
+            static = config.mode == "call_context" and not node_has_jinja_prompt(
+                node, graph
             )
             nodes.append(
                 NodePromptPreview(
@@ -185,20 +197,22 @@ async def build_prompt_preview(
                     system_prompt=prompt.text,
                     tools=tools,
                     variables=list(dict.fromkeys(match.group(0) for match in refs)),
-                    unresolved_variables=unresolved,
+                    unresolved_variables=sorted(unresolved),
                     static_tokens_estimate=token_estimate(
                         prompt.text + json.dumps(tools)
                     )
-                    if config.mode == "call_context"
+                    if static
                     else 0,
                     per_call_tokens_estimate=token_estimate(
-                        call_context or prompt.text + json.dumps(tools)
+                        call_context
+                        if static and call_context
+                        else (call_context or "") + prompt.text + json.dumps(tools)
                     ),
                 )
             )
-            if cache_service and node.id in live_tool_nodes:
+            if static and cache_service and node.id in live_tool_nodes:
                 nodes[-1].cache_status = "requires_live_tools"
-            elif cache_service:
+            elif static and cache_service:
                 from api.services.pipecat.prompt_cache import get_prompt_cache_registry
 
                 cache_service.configure_prompt_cache(
@@ -278,6 +292,7 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
             if (
                 node.id == graph.global_node_id
                 or node.prompt is None
+                or node_has_jinja_prompt(node, graph)
                 or node.id in live_tool_nodes
             ):
                 continue

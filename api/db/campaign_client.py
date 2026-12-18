@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import DateTime, and_, case, cast, func, or_, text, update
+from sqlalchemy import DateTime, String, and_, case, cast, func, or_, text, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
@@ -11,6 +11,7 @@ from api.db.base_client import BaseDBClient
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
     CampaignModel,
+    OrganizationModel,
     QueuedRunModel,
     WorkflowDefinitionModel,
     WorkflowModel,
@@ -327,7 +328,14 @@ class CampaignClient(BaseDBClient):
                 .where(
                     WorkflowRunModel.id == workflow_run_id,
                     WorkflowRunModel.campaign_id == campaign_id,
-                    WorkflowModel.organization_id == organization_id,
+                    or_(
+                        WorkflowModel.organization_id == organization_id,
+                        and_(
+                            reason == "voicemail",
+                            WorkflowModel.organization_id.is_(None),
+                            WorkflowModel.id == campaign.workflow_id,
+                        ),
+                    ),
                 )
                 .with_for_update(of=WorkflowRunModel)
             )
@@ -504,17 +512,37 @@ class CampaignClient(BaseDBClient):
     async def get_campaigns(
         self,
         organization_id: int,
-    ) -> list[CampaignModel]:
-        """Get all campaigns for organization"""
-        async with self.async_session() as session:
-            query = (
-                select(CampaignModel)
-                .where(CampaignModel.organization_id == organization_id)
-                .order_by(CampaignModel.created_at.desc())
-            )
+        *,
+        limit: int | None,
+        offset: int,
+        sort_by: str,
+        sort_order: str,
+    ) -> tuple[list[CampaignModel], int]:
+        columns = {
+            "id": CampaignModel.id,
+            "created_at": CampaignModel.created_at,
+            "name": func.lower(CampaignModel.name),
+            "state": cast(CampaignModel.state, String),
+        }
+        # Keep tied values in a stable order across page boundaries.
+        order = [columns[sort_by]]
+        if sort_by != "id":
+            order.append(CampaignModel.id)
+        if sort_order == "desc":
+            order = [column.desc() for column in order]
 
-            result = await session.execute(query)
-            return list(result.scalars().all())
+        scope = CampaignModel.organization_id == organization_id
+        query = select(CampaignModel).where(scope).order_by(*order)
+        async with self.async_session() as session:
+            if limit is None:
+                campaigns = list((await session.scalars(query)).all())
+                return campaigns, len(campaigns)
+
+            total = await session.scalar(
+                select(func.count()).select_from(CampaignModel).where(scope)
+            )
+            campaigns = await session.scalars(query.offset(offset).limit(limit))
+            return list(campaigns.all()), total
 
     async def get_latest_campaign(
         self,
@@ -647,7 +675,7 @@ class CampaignClient(BaseDBClient):
                     joinedload(WorkflowRunModel.workflow),
                     joinedload(WorkflowRunModel.definition),
                 )
-                .order_by(order_clause)
+                .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -707,11 +735,18 @@ class CampaignClient(BaseDBClient):
         - All inserts/updates happen in a single transaction.
         """
         async with self.async_session() as session:
-            parent_meta = dict(parent_campaign.orchestrator_metadata or {})
+            # The route's detached parent can predate another redial request.
+            parent_row = await session.scalar(
+                select(CampaignModel)
+                .where(CampaignModel.id == parent_campaign.id)
+                .with_for_update()
+            )
+            if parent_row is None:
+                raise ValueError(f"Campaign {parent_campaign.id} not found")
+
+            parent_meta = dict(parent_row.orchestrator_metadata or {})
             if parent_meta.get("redialed_campaign_id"):
-                raise ValueError(
-                    f"Campaign {parent_campaign.id} has already been redialed"
-                )
+                raise ValueError(f"Campaign {parent_row.id} has already been redialed")
 
             child_meta = {
                 k: v
@@ -724,23 +759,23 @@ class CampaignClient(BaseDBClient):
                     "traffic_split",
                 )
             }
-            child_meta["parent_campaign_id"] = parent_campaign.id
+            child_meta["parent_campaign_id"] = parent_row.id
 
             child = CampaignModel(
                 name=new_name,
-                workflow_id=parent_campaign.workflow_id,
-                source_type=parent_campaign.source_type,
-                source_id=parent_campaign.source_id,
-                telephony_configuration_id=parent_campaign.telephony_configuration_id,
-                created_by=parent_campaign.created_by,
-                organization_id=parent_campaign.organization_id,
+                workflow_id=parent_row.workflow_id,
+                source_type=parent_row.source_type,
+                source_id=parent_row.source_id,
+                telephony_configuration_id=parent_row.telephony_configuration_id,
+                created_by=parent_row.created_by,
+                organization_id=parent_row.organization_id,
                 retry_config=(
                     retry_config
                     if retry_config
                     else CampaignModel.retry_config.default.arg
                 ),
                 orchestrator_metadata=child_meta,
-                rate_limit_per_second=parent_campaign.rate_limit_per_second,
+                rate_limit_per_second=parent_row.rate_limit_per_second,
                 total_rows=len(queued_runs_data),
                 source_sync_status="completed",
             )
@@ -752,11 +787,6 @@ class CampaignClient(BaseDBClient):
             session.add_all([QueuedRunModel(**data) for data in queued_runs_data])
 
             parent_meta["redialed_campaign_id"] = child.id
-            parent_stmt = select(CampaignModel).where(
-                CampaignModel.id == parent_campaign.id
-            )
-            parent_result = await session.execute(parent_stmt)
-            parent_row = parent_result.scalar_one()
             parent_row.orchestrator_metadata = parent_meta
             parent_row.updated_at = datetime.now(UTC)
 
@@ -871,6 +901,35 @@ class CampaignClient(BaseDBClient):
                 raise e
             await session.refresh(campaign)
         return campaign
+
+    async def finish_campaign_source_sync(
+        self, campaign_id: int, organization_id: int, rows_synced: int
+    ) -> str:
+        """Record successful source sync without overriding an accepted pause."""
+        async with self.async_session() as session:
+            campaign = await session.scalar(
+                select(CampaignModel)
+                .where(
+                    CampaignModel.id == campaign_id,
+                    CampaignModel.organization_id == organization_id,
+                )
+                .with_for_update()
+            )
+            if campaign is None:
+                raise ValueError(f"Campaign {campaign_id} not found")
+
+            now = datetime.now(UTC)
+            campaign.source_sync_status = "completed"
+            campaign.source_last_synced_at = now
+            campaign.updated_at = now
+            if campaign.state in {"syncing", "running"}:
+                campaign.state = "running" if rows_synced else "completed"
+                if not rows_synced:
+                    campaign.completed_at = now
+
+            state = campaign.state
+            await session.commit()
+            return state
 
     async def update_campaign_settings(
         self,
@@ -1338,6 +1397,7 @@ class CampaignClient(BaseDBClient):
                     WorkflowRunModel.definition_id,
                     WorkflowRunModel.campaign_id,
                     WorkflowRunModel.created_at,
+                    WorkflowRunModel.call_type,
                     WorkflowRunModel.initial_context,
                     WorkflowRunModel.gathered_context,
                     WorkflowRunModel.cost_info,
@@ -1396,7 +1456,10 @@ class CampaignClient(BaseDBClient):
         async with self.async_session() as session:
             query = (
                 select(CampaignModel)
-                .where(CampaignModel.state.in_(statuses))
+                .where(
+                    CampaignModel.state.in_(statuses),
+                    CampaignModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
                 .order_by(CampaignModel.created_at.desc())
             )
             result = await session.execute(query)

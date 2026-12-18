@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Local Enterprise builds copy components into this gitignored directory. */
+@source "../enterprise/**/*.tsx";
+
 @plugin "tailwindcss-animate";
 
 @custom-variant dark (&:is(.dark *));

@@ -622,7 +622,7 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     from httpx import ASGITransport, AsyncClient
 
     from api.routes.model_connections import router
-    from api.services.auth.depends import get_user_with_selected_organization
+    from api.services.auth.depends import get_user
 
     row = connection(provider, keys="private-secret")
     row.name = "Production account"
@@ -631,8 +631,8 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     )
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=1)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=1
     )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -876,3 +876,49 @@ async def test_dograh_cannot_be_a_fallback_target(catalog, mode, condition):
             1, api_override={"llm_fallback": policy}
         )
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model, exposes_eot",
+    [
+        ("nova-3-general", False),
+        ("nova-3-medical", False),
+        ("custom-nova-model", False),
+        ("flux-general-en", True),
+        ("flux-general-multi", True),
+    ],
+)
+@pytest.mark.parametrize("custom_settings", [False, True])
+async def test_only_flux_snapshots_include_eot_settings(
+    catalog, model, exposes_eot, custom_settings
+):
+    managed = connection()
+    catalog(managed, default=True)
+    deepgram = catalog(connection(provider="deepgram"))
+    turn_settings = {
+        "eot_threshold": 0.95,
+        "eager_eot_threshold": 0.6,
+        "eot_timeout_ms": 15000,
+    }
+    if not custom_settings:
+        turn_settings = {
+            "eot_threshold": 0.7,
+            "eager_eot_threshold": 0.5,
+            "eot_timeout_ms": 3000,
+        }
+    supplied_settings = turn_settings if custom_settings else {}
+    result = await service.resolve_model_configuration(
+        1,
+        workflow_override={
+            "stt": selection(deepgram, model=model, **supplied_settings)
+        },
+    )
+    settings = result.snapshot["services"]["stt"]["settings"]
+    serialized = result.effective.model_dump(mode="json")["stt"]
+    assert settings["model"] == model
+    for values in (settings, serialized):
+        if exposes_eot:
+            assert {key: values[key] for key in turn_settings} == turn_settings
+        else:
+            assert turn_settings.keys().isdisjoint(values)

@@ -32,7 +32,7 @@ export function BuilderPromptPlaceholder({ examples, active }: Props) {
 
     useEffect(() => {
         if (!active) { setText(''); return; }
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
             setText(staticPick.current);
             return;
         }

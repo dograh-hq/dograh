@@ -6,9 +6,16 @@ the same as the model vendor's limits. Keep source links beside each policy.
 
 import math
 import re
+from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import Field
+
+from api.services.configuration.options.openai import (
+    ASTRA_MODEL_PATTERN,
+    OPENAI_CHAT_MODEL_PATTERN,
+    OPENAI_HOST,
+)
 
 TEMPERATURE_DESCRIPTION = (
     "Sampling temperature. Lower values give more predictable responses. "
@@ -66,18 +73,28 @@ GEMINI_RULES = [
     GEMINI_RULE,
 ]
 
-TEMPERATURE_POLICIES = {
+TEMPERATURE_POLICIES: dict[str, dict[str, Any]] = {
     "openai": {
         "maximum": 2.0,
         "custom_endpoint": {
             "field": "base_url",
-            "default_hostname": "api.openai.com",
+            "default_hostname": OPENAI_HOST,
             "maximum": 2.0,
             "description": TEMPERATURE_DESCRIPTION
             + " Limits depend on your server and model.",
+            "model_constraints": [
+                OPENAI_REASONING_RULE,
+                {"pattern": ASTRA_MODEL_PATTERN, "supported": False},
+            ],
         },
-        "docs_url": "https://developers.openai.com/api/reference/resources/chat",
-        "model_constraints": [OPENAI_REASONING_RULE],
+        "docs_url": "https://developers.openai.com/api/docs/guides/deployment-checklist",
+        # New models may require reasoning and reject temperature. Only
+        # offer sampling on the known Chat Completions models that accept it.
+        "model_constraints": [
+            OPENAI_REASONING_RULE,
+            {"pattern": OPENAI_CHAT_MODEL_PATTERN, "supported": True},
+            {"pattern": ".+", "supported": False},
+        ],
     },
     "atlascloud": {
         "maximum": 2.0,
@@ -182,7 +199,7 @@ def resolve_temperature(
     custom_endpoint = policy.get("custom_endpoint")
     hostname = urlsplit(base_url).hostname if custom_endpoint and base_url else None
     if custom_endpoint and hostname and hostname != custom_endpoint["default_hostname"]:
-        policy = {**policy, "maximum": None}
+        policy = {**policy, **custom_endpoint, "maximum": None}
     for rule in policy.get("model_constraints", []):
         if re.search(rule["pattern"], model):
             policy = {**policy, **rule}

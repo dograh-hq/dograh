@@ -629,6 +629,9 @@ async def execute_text_chat_pending_turn(
     ):
         fetched = await execute_pre_call_fetch_result(
             url=start_node.pre_call_fetch_url,
+            method=start_node.pre_call_fetch_method,
+            custom_headers=start_node.pre_call_fetch_headers,
+            body_template=start_node.pre_call_fetch_body,
             credential_uuid=start_node.pre_call_fetch_credential_uuid,
             call_context_vars=initial_context,
             workflow_id=workflow_id,
@@ -852,7 +855,7 @@ async def execute_text_chat_pending_turn(
         opening_marker = capture_processor.activity_count
         opening_expects_llm = pending_user_message is None and (
             current_node_id == target_node_id
-            or engine.get_node_greeting(target_node_id) is None
+            or await asyncio.to_thread(engine.get_node_greeting, target_node_id) is None
         )
         if opening_expects_llm:
             response_window.note_direct_context_request()

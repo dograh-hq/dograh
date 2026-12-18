@@ -2,12 +2,14 @@
 
 from typing import Any
 
+from loguru import logger
 from pydantic import ValidationError
 
 from api.db import db_client
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.layout import reconcile_positions
+from api.services.workflow.lint import lint_workflow, render_spoken
 from api.services.workflow.tool_name_validation import (
     validate_workflow_tool_name_collisions,
 )
@@ -22,10 +24,16 @@ async def preview_workflow_code(
         return {"valid": False, "error": "Workflow code exceeds 100,000 characters."}
     try:
         parsed = await parse_code(code, tidy=tidy)
-    except TsBridgeError:
+    except TsBridgeError as exc:
+        # Almost always a broken install (missing packages, old Node), so
+        # retrying or editing the workflow cannot fix it. Say what failed.
+        logger.error(f"Workflow validator could not run: {exc}")
         return {
             "valid": False,
-            "error": "Workflow validator is unavailable. Try again.",
+            "error": (
+                f"Workflow validator could not run. {exc.cause} "
+                "This is a server problem, not an error in the workflow code."
+            ),
         }
     if not parsed.get("ok"):
         return {"valid": False, "errors": parsed.get("errors", [])}
@@ -43,6 +51,10 @@ async def preview_workflow_code(
     issues = validate_trigger_paths(payload)
     if issues:
         return {"valid": False, "error": "\n".join(issue.message for issue in issues)}
+    # Templates the renderer would speak aloud as written, with how to fix each.
+    lint_errors, lint_warnings = lint_workflow(payload)
+    if lint_errors:
+        return {"valid": False, "errors": lint_errors, "warnings": lint_warnings}
     errors = await validate_workflow_tool_name_collisions(payload, organization_id)
     if errors:
         return {"valid": False, "errors": errors}
@@ -111,4 +123,12 @@ async def preview_workflow_code(
                     "valid": False,
                     "error": f"Unknown or unavailable {kind} reference. Use the organization's catalog.",
                 }
-    return {"valid": True, "name": name, "code": code, "workflow": payload}
+    return {
+        "valid": True,
+        "name": name,
+        "code": code,
+        "workflow": payload,
+        "warnings": lint_warnings,
+        # Greetings and transition speech as a caller would hear them.
+        "rendered": render_spoken(payload),
+    }

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import CAMPAIGN_PROCESSING_CLAIM_TIMEOUT_SECONDS
@@ -101,6 +101,116 @@ async def campaign_data(sessions):
             delete(OrganizationModel).where(OrganizationModel.id == org.id)
         )
         await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pause_during_sync", "has_contacts", "expected_state"),
+    [
+        pytest.param(False, False, "completed", id="empty"),
+        pytest.param(False, True, "running", id="contacts"),
+        pytest.param(True, False, "paused", id="paused-empty"),
+        pytest.param(True, True, "paused", id="paused-contacts"),
+    ],
+)
+async def test_source_sync_preserves_campaign_pause(
+    campaign_data,
+    sessions,
+    monkeypatch,
+    pause_during_sync,
+    has_contacts,
+    expected_state,
+):
+    from api.services.campaign.runner import campaign_runner_service
+    from api.tasks import campaign_tasks
+
+    campaign = campaign_data.campaign
+    rows_synced = len(campaign_data.rows) if has_contacts else 0
+    if not has_contacts:
+        async with sessions() as session:
+            await session.execute(
+                delete(QueuedRunModel).where(QueuedRunModel.campaign_id == campaign.id)
+            )
+            await session.commit()
+    await db_client.update_campaign(
+        campaign_id=campaign.id, state="syncing", source_sync_status="in_progress"
+    )
+
+    async def sync_source(campaign_id):
+        if pause_during_sync:
+            await campaign_runner_service.pause_campaign(campaign_id)
+        return rows_synced
+
+    publisher = SimpleNamespace(publish_sync_completed=AsyncMock())
+    monkeypatch.setattr(
+        campaign_tasks,
+        "get_sync_service",
+        lambda _: SimpleNamespace(sync_source_data=sync_source),
+    )
+    monkeypatch.setattr(
+        campaign_tasks,
+        "get_campaign_event_publisher",
+        AsyncMock(return_value=publisher),
+    )
+
+    await campaign_tasks.sync_campaign_source({}, campaign.id)
+
+    saved = await db_client.get_campaign(campaign.id, campaign.organization_id)
+    assert saved.state == expected_state
+    assert saved.source_sync_status == "completed"
+    assert saved.source_last_synced_at is not None
+    assert (saved.completed_at is not None) == (expected_state == "completed")
+    if expected_state == "running":
+        publisher.publish_sync_completed.assert_awaited_once_with(
+            campaign_id=campaign.id,
+            total_rows=rows_synced,
+            source_type=campaign.source_type,
+            source_id=campaign.source_id,
+        )
+    else:
+        publisher.publish_sync_completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_source_sync_waits_for_an_uncommitted_pause(campaign_data, sessions):
+    campaign = campaign_data.campaign
+    await db_client.update_campaign(
+        campaign_id=campaign.id, state="syncing", source_sync_status="in_progress"
+    )
+
+    async with sessions() as pause_session:
+        await pause_session.execute(
+            update(CampaignModel)
+            .where(CampaignModel.id == campaign.id)
+            .values(state="paused")
+        )
+        pause_pid = await pause_session.scalar(text("SELECT pg_backend_pid()"))
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            completion = tasks.create_task(
+                db_client.finish_campaign_source_sync(
+                    campaign.id, campaign.organization_id, rows_synced=0
+                )
+            )
+            # Wait until PostgreSQL observes contention, regardless of task timing.
+            while not await pause_session.scalar(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+                    "AND :pause_pid = ANY(pg_blocking_pids(pid)))"
+                ),
+                {"pause_pid": pause_pid},
+            ):
+                assert not completion.done()
+                await asyncio.sleep(0.01)
+
+            await pause_session.commit()
+            assert await completion == "paused"
+
+    saved = await db_client.get_campaign(campaign.id, campaign.organization_id)
+    assert saved.state == "paused"
+    assert saved.source_sync_status == "completed"
+    assert saved.source_last_synced_at is not None
+    assert saved.completed_at is None
 
 
 @pytest.fixture
@@ -709,6 +819,76 @@ async def test_disabled_retries_do_not_block_completion(
     assert (
         await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is not None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_dropped_voicemail_schedules_one_retry_before_run_ends(
+    finished_campaign, sessions, legacy
+):
+    from api.enums import AnswerAction
+    from api.schemas.answer_supervisor import AnswerSupervisorConfig
+    from api.services.pipecat.answer_classification import MachineSubtype
+    from api.services.pipecat.processors.answer_supervisor import AnswerVerdict
+    from api.services.workflow.answer_handling import handle_answer
+    from api.services.workflow.pipecat_engine import PipecatEngine
+
+    s = finished_campaign
+    await db_client.update_campaign(
+        s.campaign.id,
+        retry_config={
+            "enabled": True,
+            "max_retries": 1,
+            "retry_delay_seconds": 120,
+            "retry_on_voicemail": True,
+        },
+    )
+    if legacy:
+        async with sessions() as session:
+            await session.execute(
+                update(WorkflowModel)
+                .where(WorkflowModel.id == s.run.workflow_id)
+                .values(organization_id=None)
+            )
+            await session.commit()
+    # The verdict lands while the call is still live.
+    await db_client.update_workflow_run(s.run.id, state="running", is_completed=False)
+    engine = PipecatEngine(
+        workflow=None, call_context_vars={}, workflow_run_id=s.run.id
+    )
+    engine.end_call_with_reason = AsyncMock()
+    supervisor = SimpleNamespace(
+        config=AnswerSupervisorConfig(),
+        wait_for_verdict=AsyncMock(
+            return_value=AnswerVerdict(
+                AnswerAction.DROP, "voicemail", MachineSubtype.VOICEMAIL
+            )
+        ),
+        commit=lambda verdict: True,
+        wait_closed=AsyncMock(side_effect=asyncio.Event().wait),
+    )
+
+    async def retries():
+        async with sessions() as session:
+            rows = await session.scalars(
+                select(QueuedRunModel).where(
+                    QueuedRunModel.parent_queued_run_id == s.rows[0].id
+                )
+            )
+            return [(r.retry_reason, r.retry_count) for r in rows]
+
+    await asyncio.wait_for(handle_answer(engine, supervisor), 5)
+    assert await retries() == [("voicemail", 1)]
+    engine.end_call_with_reason.assert_awaited_once_with(
+        "voicemail_detected", abort_immediately=True
+    )
+    # Another path deciding for the same run must not add a second retry.
+    await schedule_campaign_retry(s.run, "voicemail", organization_id=s.org.id)
+    assert await retries() == [("voicemail", 1)]
+    # The carrier's completed callback can make the run terminal at any point
+    # after hangup; the queued retry keeps the campaign open.
+    await db_client.update_workflow_run(s.run.id, state="completed", is_completed=True)
+    assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is None
 
 
 @pytest.mark.asyncio

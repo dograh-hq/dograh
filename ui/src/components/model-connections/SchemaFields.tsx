@@ -19,6 +19,10 @@ import type { FieldSchema, ServiceRole } from "./types";
 
 const PROVIDER_DEFAULT = "__provider_default__";
 
+function credentialLabel(name: string, provider?: string) {
+    return name === "api_key" ? (provider === "dograh" ? "Service Key" : "API Key") : undefined;
+}
+
 function optionLabel(name: string, value: string, schema: FieldSchema) {
     if (schema.option_labels?.[value]) return schema.option_labels[value];
     if (name === "language" || name === "language_hints") return LANGUAGE_DISPLAY_NAMES[value] || value;
@@ -40,10 +44,10 @@ function JsonInput({ id, value, onChange, required }: { id: string; value: unkno
     }} />;
 }
 
-function StringListInput({ id, name, values, onChange, secret, required }: {
-    id: string; name: string; values: string[]; onChange: (values: string[]) => void; secret: boolean; required: boolean;
+function StringListInput({ id, name, values, onChange, secret, required, provider }: {
+    id: string; name: string; values: string[]; onChange: (values: string[]) => void; secret: boolean; required: boolean; provider?: string;
 }) {
-    const label = name === "api_key" ? "API key" : name.replaceAll("_", " ");
+    const label = (secret && credentialLabel(name, provider)) || name.replaceAll("_", " ");
     return <div className="space-y-2">
         {values.map((value, index) => <div key={index} className="flex gap-2">
             <Input id={index === 0 ? id : `${id}-${index}`} aria-label={index ? `${label} ${index + 1}` : undefined}
@@ -54,7 +58,7 @@ function StringListInput({ id, name, values, onChange, secret, required }: {
                 onClick={() => onChange(values.filter((_, i) => i !== index))}><X className="h-4 w-4" /></Button>}
         </div>)}
         <Button type="button" variant="outline" size="sm" onClick={() => onChange([...values, ""])}>
-            <Plus className="h-4 w-4" />{name === "api_key" ? "Add API Key" : `Add ${label}`}
+            <Plus className="h-4 w-4" />Add {label}
         </Button>
     </div>;
 }
@@ -83,7 +87,7 @@ function ValueInput({ id, name, schema, value, onChange, secret, required, provi
     const [custom, setCustom] = useState(false);
 
     if (canPool) {
-        return <StringListInput id={id} name={name} secret required={required} values={Array.isArray(value) ? value : [String(value || "")]}
+        return <StringListInput id={id} name={name} provider={provider} secret required={required} values={Array.isArray(value) ? value : [String(value || "")]}
             onChange={next => onChange(next.length === 1 ? next[0] : next)} />;
     }
     if (concrete.type === "array") {
@@ -96,7 +100,7 @@ function ValueInput({ id, name, schema, value, onChange, secret, required, provi
                 <Label htmlFor={`${id}-${option}`} className="cursor-pointer text-sm font-normal">{optionLabel(name, option, schema)}</Label>
             </div>)}
         </div>;
-        return <StringListInput id={id} name={name} secret={secret} required={required} values={values} onChange={onChange} />;
+        return <StringListInput id={id} name={name} provider={provider} secret={secret} required={required} values={values} onChange={onChange} />;
     }
     if (numeric && !enumerated) {
         return <Input id={id} type="number" value={value == null ? "" : String(value)} required={required && !nullable}
@@ -136,7 +140,7 @@ function ValueInput({ id, name, schema, value, onChange, secret, required, provi
         </div>;
     }
     return <Input id={id} type={secret ? "password" : "text"} value={value == null ? "" : String(value)} required={required}
-        autoComplete={secret ? "new-password" : "off"} placeholder={nullable ? "Provider default" : undefined}
+        autoComplete={secret ? "new-password" : "off"} placeholder={secret && credentialLabel(name, provider) ? `Enter ${credentialLabel(name, provider)}` : nullable ? "Provider default" : undefined}
         onChange={event => onChange(event.target.value || (nullable ? null : ""))} />;
 }
 
@@ -159,7 +163,7 @@ export function SchemaFields({ schema, values, onChange, secret = false, configu
             const editing = !configured || replacing.includes(name);
             const removing = configured && values[name] === null;
             const suggestions = field.model_options?.[String(resolvedValues.model || "")];
-            const label = field.title || name.replaceAll("_", " ");
+            const label = (secret && credentialLabel(name, provider)) || field.title || name.replaceAll("_", " ");
             const fullWidth = field.multiline || field.type === "array" || field.anyOf?.some(option => option.type === "array") || (role === "tts" && name === "voice");
             // Remount a dependent input when what it depends on changes, so local
             // control state such as manual entry does not outlive the old choice.

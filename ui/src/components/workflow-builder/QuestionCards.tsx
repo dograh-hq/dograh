@@ -9,8 +9,10 @@ import { Textarea } from '@/components/ui/textarea';
 
 type Answers = Record<string, Record<string, string[]>>;
 
-export function QuestionCards({ pending, disabled, onSubmit }: {
+export function QuestionCards({ pending, disabled, onSubmit, onSkip, skipLabel = 'Skip' }: {
     pending: BuilderInterrupt[]; disabled: boolean; onSubmit: (answers: Answers) => void;
+    /** Continue without answering. The builder then states what it assumed. */
+    onSkip?: () => void; skipLabel?: string;
 }) {
     const [selected, setSelected] = useState<Record<string, string[]>>({});
     const [custom, setCustom] = useState<Record<string, string>>({});
@@ -55,6 +57,9 @@ export function QuestionCards({ pending, disabled, onSubmit }: {
                         if (question.kind === 'single') setSelected(current => ({ ...current, [key]: [] }));
                     }} />)}
         </fieldset>)}
-        <Button type="submit" disabled={!complete || disabled}>Continue</Button>
+        <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" disabled={!complete || disabled}>Continue</Button>
+            {onSkip && pending.some(item => item.skippable) && <Button type="button" variant="ghost" disabled={disabled} onClick={onSkip}>{skipLabel}</Button>}
+        </div>
     </form>;
 }

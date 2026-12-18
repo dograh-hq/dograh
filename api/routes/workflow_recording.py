@@ -20,7 +20,8 @@ from api.schemas.workflow_recording import (
     RecordingUploadResponseSchema,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
@@ -66,7 +67,7 @@ def _build_response(rec) -> RecordingResponseSchema:
 )
 async def get_upload_urls(
     request: BatchRecordingUploadRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Generate presigned PUT URLs for uploading one or more audio recordings."""
     try:
@@ -126,7 +127,7 @@ async def get_upload_urls(
 )
 async def create_recordings(
     request: BatchRecordingCreateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Create one or more recording records after audio files have been uploaded."""
     committed = False
@@ -192,7 +193,7 @@ async def list_recordings(
     tts_voice_id: Annotated[
         Optional[str], Query(description="Filter by TTS voice ID")
     ] = None,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """List recordings for the organization, optionally filtered."""
     try:
@@ -222,7 +223,7 @@ async def list_recordings(
 )
 async def delete_recording(
     recording_id: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Soft delete a recording."""
     try:
@@ -258,7 +259,7 @@ async def delete_recording(
 async def update_recording(
     id: int,
     request: RecordingUpdateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Update the recording_id (descriptive name) of a recording."""
     try:
@@ -313,7 +314,7 @@ async def update_recording(
 async def transcribe_audio(
     file: UploadFile = File(...),
     language: str = Form("en"),
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Transcribe an uploaded audio file using MPS STT."""
     try:

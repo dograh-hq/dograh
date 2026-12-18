@@ -126,7 +126,7 @@ describe('before approving', () => {
         fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'new@acme.dev' } });
         fireEvent.click(screen.getByRole('button', { name: 'Email me a sign-in link' }));
         expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeDefined();
-        expect(screen.getByRole('status').textContent).toContain('We sent a sign-in link to new@acme.dev.');
+        expect(screen.getByRole('status').textContent).toContain('We sent a sign-in email to new@acme.dev.');
         expect(state.sendEmail).toHaveBeenCalledWith('new@acme.dev', {
             callbackUrl: `${window.location.origin}/handler/magic-link-callback?after_auth_return_to=${encodeURIComponent('/connect?code=BCDF-GHJK')}`,
         });
@@ -171,6 +171,7 @@ describe('before approving', () => {
         state.user = { ...state.user!, primaryEmailVerified: false };
         render(<ConnectPage />);
         expect(screen.getByRole('heading', { name: 'Verify your email to continue' })).toBeDefined();
+        expect(screen.getByRole('button', { name: 'Send verification email' })).toBeDefined();
         await waitFor(() => expect(state.getRequest).not.toHaveBeenCalled());
     });
 });

@@ -1,6 +1,9 @@
 """ARQ worker configuration - setup logging before importing tasks"""
 
+import asyncio
+import contextlib
 import ssl
+from pathlib import Path
 from urllib.parse import urlparse
 
 from api.constants import REDIS_URL, TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES
@@ -62,6 +65,7 @@ REDIS_SETTINGS = RedisSettings(
     ssl_check_hostname=False if use_ssl else None,
 )
 
+from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
@@ -80,22 +84,44 @@ from api.tasks.text_chat_inactivity import (
     sweep_inactive_text_chat_sessions,
 )
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
-from api.tasks.workflow_builder import process_builder_run, sweep_builder_runs
 from api.tasks.managed_rentals import sync_managed_rentals
+from api.tasks.workflow_builder import (
+    process_builder_run,
+    sweep_builder_checkpoints,
+    sweep_builder_runs,
+)
 from api.tasks.workflow_completion import (
     process_workflow_completion,
     sweep_workflow_completions,
 )
 
+# Touched from the worker's event loop; the liveness probe fails when it goes
+# stale. A process that only exists is not alive: on 2026-12-05 every worker's
+# loop had exited while the process sat in interpreter shutdown for hours,
+# and a check of PID 1's command line kept reporting the pods healthy.
+HEARTBEAT_PATH = Path("/tmp/dograh-arq-worker.heartbeat")
+HEARTBEAT_INTERVAL_SECONDS = 10
+
+
+async def _beat(path: Path, interval: float) -> None:
+    while True:
+        try:
+            path.touch()
+        except OSError:
+            logger.exception("Could not write the worker heartbeat")
+        await asyncio.sleep(interval)
+
 
 async def startup(ctx: dict) -> None:
-    """Route post-call spans to each org's own Langfuse project, as the API does.
+    """Route post-call spans to each org's own Langfuse project, as the API
+    does, then start the heartbeat.
 
     Without the org exporters, spans from an org that connected its own
     Langfuse export to Dograh's project under that org's trace ids. It
     subscribes to credential changes before loading them, so a change made
     during startup is not missed. Failures are logged rather than raised:
-    tracing must never stop the worker.
+    tracing must never stop the worker. The heartbeat starts last, so a worker
+    that hangs here never reports itself alive.
     """
     sync_manager = WorkerSyncManager(REDIS_URL)
     sync_manager.register(
@@ -112,12 +138,22 @@ async def startup(ctx: dict) -> None:
         await load_all_org_langfuse_credentials()
     except Exception:
         logger.exception("Failed to load org Langfuse credentials")
+    ctx["heartbeat"] = asyncio.create_task(
+        _beat(HEARTBEAT_PATH, HEARTBEAT_INTERVAL_SECONDS)
+    )
 
 
 async def shutdown(ctx: dict) -> None:
-    sync_manager = ctx.get("worker_sync_manager")
-    if sync_manager:
-        await sync_manager.stop()
+    try:
+        sync_manager = ctx.get("worker_sync_manager")
+        if sync_manager:
+            await sync_manager.stop()
+    finally:
+        heartbeat = ctx.get("heartbeat")
+        if heartbeat:
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
 
 
 class WorkerSettings:
@@ -128,7 +164,11 @@ class WorkerSettings:
         run_integrations_post_workflow_run,
         func(process_workflow_completion, timeout=300),
         sync_campaign_source,
-        process_campaign_batch,
+        # Same deadline the dispatcher budgets its batch phases against.
+        func(
+            process_campaign_batch,
+            timeout=CampaignCallDispatcher.BATCH_JOB_TIMEOUT,
+        ),
         process_knowledge_base_document,
         deliver_webhook,
         complete_inactive_text_chat_session,
@@ -137,6 +177,7 @@ class WorkerSettings:
     cron_jobs = [
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
+        cron(sweep_builder_checkpoints, hour=3, minute=20),
         cron(
             sweep_workflow_completions,
             minute=set(range(0, 60, 15)),

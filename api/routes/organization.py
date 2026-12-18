@@ -53,8 +53,14 @@ from api.schemas.telephony_phone_number import (
 )
 from api.services.auth.depends import (
     get_user,
-    get_user_with_selected_organization,
 )
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
+from api.services.authz.permissions import Perm
 from api.services.configuration.masking import is_mask_of, mask_key
 from api.services.observability.call_events.configuration import (
     check_connection,
@@ -213,7 +219,7 @@ async def get_current_organization_context(user: UserModel = Depends(get_user)):
     "/telephony-providers/metadata",
     response_model=TelephonyProvidersMetadataResponse,
 )
-async def get_telephony_providers_metadata(user: UserModel = Depends(get_user)):
+async def get_telephony_providers_metadata(user: UserModel = Depends(require())):
     """Return the list of available telephony providers and their form schemas.
 
     The UI uses this to render the configuration form generically instead of
@@ -280,7 +286,9 @@ async def get_telephony_providers_metadata(user: UserModel = Depends(get_user)):
     "/telephony-config-warnings",
     response_model=TelephonyConfigWarningsResponse,
 )
-async def get_telephony_config_warnings(user: UserModel = Depends(get_user)):
+async def get_telephony_config_warnings(
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
+):
     """Return aggregated warning counts for the current org's telephony configs.
 
     Surfaces provider configs missing webhook-verification credentials.
@@ -332,7 +340,7 @@ class DispositionCodesResponse(BaseModel):
 
 @router.get("/disposition-codes", response_model=DispositionCodesResponse)
 async def get_disposition_codes(
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require()),
 ):
     """Serve the disposition catalog so clients never hardcode the list.
 
@@ -356,7 +364,7 @@ async def get_disposition_codes(
 
 @router.get("/preferences", response_model=OrganizationPreferencesResponse)
 async def get_preferences(
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
 ):
     organization_id = user.selected_organization_id
     return await get_organization_preferences_response(organization_id)
@@ -365,8 +373,15 @@ async def get_preferences(
 @router.put("/preferences", response_model=OrganizationPreferencesResponse)
 async def save_preferences(
     request: OrganizationPreferences,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require()),
+    context: AuthContext = Depends(get_auth_context),
 ):
+    # Whoever places a test call saves the number they dialled. Every other
+    # field is a workspace setting.
+    only_test_number = request.model_fields_set <= {"test_phone_number"}
+    ensure_permission(
+        context, Perm.CALLS_CREATE if only_test_number else Perm.ORG_MANAGE
+    )
     try:
         return await update_organization_preferences(
             user.selected_organization_id, request
@@ -389,7 +404,7 @@ def _preferences_validation_error(exc: ValueError) -> HTTPException:
 @router.post("/call-events/test", response_model=CallEventsConnectionResult)
 async def test_call_events_connection(
     request: CallEventsSettings,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.ORG_MANAGE)),
 ):
     try:
         settings = await resolve_settings(user.selected_organization_id, request)
@@ -416,7 +431,7 @@ async def test_call_events_connection(
     include_in_schema=False,
 )
 async def get_model_configuration_preferences_legacy(
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
 ):
     return await get_preferences(user=user)
 
@@ -607,7 +622,9 @@ async def _sync_inbound_for_phone_number(
 
 
 @router.get("/telephony-configs", response_model=TelephonyConfigurationListResponse)
-async def list_telephony_configurations(user: UserModel = Depends(get_user)):
+async def list_telephony_configurations(
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
+):
     """List the org's telephony configurations with phone-number counts."""
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -659,7 +676,7 @@ async def list_telephony_configurations(user: UserModel = Depends(get_user)):
 @router.post("/telephony-configs", response_model=TelephonyConfigurationDetail)
 async def create_telephony_configuration(
     request: TelephonyConfigurationCreateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     """Create a new telephony configuration for the org."""
     if not user.selected_organization_id:
@@ -714,7 +731,7 @@ async def create_telephony_configuration(
     "/telephony-configs/{config_id}", response_model=TelephonyConfigurationDetail
 )
 async def get_telephony_configuration_by_id(
-    config_id: int, user: UserModel = Depends(get_user)
+    config_id: int, user: UserModel = Depends(require(Perm.SETTINGS_READ))
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -733,7 +750,7 @@ async def get_telephony_configuration_by_id(
 async def update_telephony_configuration(
     config_id: int,
     request: TelephonyConfigurationUpdateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -793,7 +810,9 @@ async def update_telephony_configuration(
     "/telephony-configs/{config_id}/set-default-outbound",
     response_model=TelephonyConfigurationDetail,
 )
-async def set_default_outbound(config_id: int, user: UserModel = Depends(get_user)):
+async def set_default_outbound(
+    config_id: int, user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE))
+):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
@@ -821,7 +840,7 @@ async def set_default_outbound(config_id: int, user: UserModel = Depends(get_use
     response_model=TelephonyConfigurationDetail,
 )
 async def reactivate_telephony_configuration(
-    config_id: int, user: UserModel = Depends(get_user)
+    config_id: int, user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE))
 ):
     """Clear the inactive flag so connection workers pick the config up again.
 
@@ -848,7 +867,7 @@ async def reactivate_telephony_configuration(
 
 @router.delete("/telephony-configs/{config_id}")
 async def delete_telephony_configuration(
-    config_id: int, user: UserModel = Depends(get_user)
+    config_id: int, user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE))
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1004,7 +1023,9 @@ async def _reject_duplicate_trunk_name(
 
 
 @router.get("/telephony-configs/{config_id}/trunks", response_model=TrunkListResponse)
-async def list_telephony_trunks(config_id: int, user: UserModel = Depends(get_user)):
+async def list_telephony_trunks(
+    config_id: int, user: UserModel = Depends(require(Perm.SETTINGS_READ))
+):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
@@ -1026,7 +1047,7 @@ async def list_telephony_trunks(config_id: int, user: UserModel = Depends(get_us
 async def create_telephony_trunk(
     config_id: int,
     request: TrunkCreateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1069,7 +1090,7 @@ async def update_telephony_trunk(
     config_id: int,
     trunk_id: int,
     request: TrunkUpdateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1125,7 +1146,9 @@ async def update_telephony_trunk(
 
 @router.delete("/telephony-configs/{config_id}/trunks/{trunk_id}")
 async def delete_telephony_trunk(
-    config_id: int, trunk_id: int, user: UserModel = Depends(get_user)
+    config_id: int,
+    trunk_id: int,
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1202,7 +1225,9 @@ async def _ensure_workflow_belongs_to_org(workflow_id: int, organization_id: int
     "/telephony-configs/{config_id}/phone-numbers",
     response_model=PhoneNumberListResponse,
 )
-async def list_phone_numbers(config_id: int, user: UserModel = Depends(get_user)):
+async def list_phone_numbers(
+    config_id: int, user: UserModel = Depends(require(Perm.SETTINGS_READ))
+):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
     await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
@@ -1217,7 +1242,9 @@ async def list_phone_numbers(config_id: int, user: UserModel = Depends(get_user)
     "/telephony-configs/{config_id}/phone-numbers/sync",
     response_model=PhoneNumberSyncResponse,
 )
-async def sync_phone_numbers(config_id: int, user: UserModel = Depends(get_user)):
+async def sync_phone_numbers(
+    config_id: int, user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE))
+):
     """Import the provider account's numbers onto this configuration.
 
     Adds rows for numbers the account holds and refreshes the ones already
@@ -1283,7 +1310,7 @@ async def search_available_phone_numbers(
         pattern=r"^\d{1,10}$",
         description="Leading digits to match, e.g. an area code such as 415.",
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     """Numbers the organization could rent on this managed configuration."""
     if not user.selected_organization_id:
@@ -1313,7 +1340,7 @@ async def search_available_phone_numbers(
 async def purchase_phone_number(
     config_id: int,
     request: PhoneNumberPurchaseRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     """Rent a number and add it to this managed configuration.
 
@@ -1353,7 +1380,7 @@ async def purchase_phone_number(
 async def create_phone_number(
     config_id: int,
     request: PhoneNumberCreateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1433,7 +1460,7 @@ async def create_phone_number(
 async def get_phone_number(
     config_id: int,
     phone_number_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1453,7 +1480,7 @@ async def update_phone_number(
     config_id: int,
     phone_number_id: int,
     request: PhoneNumberUpdateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1514,7 +1541,7 @@ async def update_phone_number(
 async def set_default_caller_id(
     config_id: int,
     phone_number_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1530,7 +1557,7 @@ async def set_default_caller_id(
 async def delete_phone_number(
     config_id: int,
     phone_number_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.TELEPHONY_MANAGE)),
 ):
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1601,7 +1628,9 @@ class LangfuseCredentialsResponse(BaseModel):
 
 
 @router.get("/langfuse-credentials", response_model=LangfuseCredentialsResponse)
-async def get_langfuse_credentials(user: UserModel = Depends(get_user)):
+async def get_langfuse_credentials(
+    user: UserModel = Depends(require(Perm.SETTINGS_READ)),
+):
     """Get Langfuse credentials for the user's organization with masked sensitive fields."""
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1627,7 +1656,7 @@ async def get_langfuse_credentials(user: UserModel = Depends(get_user)):
 @router.post("/langfuse-credentials")
 async def save_langfuse_credentials(
     request: LangfuseCredentialsRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
 ):
     """Save Langfuse credentials for the user's organization."""
     if not user.selected_organization_id:
@@ -1670,7 +1699,9 @@ async def save_langfuse_credentials(
 
 
 @router.delete("/langfuse-credentials")
-async def delete_langfuse_credentials(user: UserModel = Depends(get_user)):
+async def delete_langfuse_credentials(
+    user: UserModel = Depends(require(Perm.CREDENTIALS_MANAGE)),
+):
     """Delete Langfuse credentials for the user's organization."""
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -1737,7 +1768,9 @@ class CampaignDefaultsResponse(BaseModel):
 
 
 @router.get("/campaign-defaults", response_model=CampaignDefaultsResponse)
-async def get_campaign_defaults(user: UserModel = Depends(get_user)):
+async def get_campaign_defaults(
+    user: UserModel = Depends(require(Perm.CAMPAIGNS_READ)),
+):
     """Get campaign limits for the user's organization.
 
     Returns the organization's concurrent call limit and default retry configuration.

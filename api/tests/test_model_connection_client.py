@@ -9,7 +9,7 @@ from fastapi import FastAPI
 
 from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.routes import model_connections as routes
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.depends import get_user
 from api.services.configuration.model_connections import (
     dograh_key_connection_uuids,
     dograh_model_configuration_spec,
@@ -43,6 +43,31 @@ async def test_connected_credentials_and_receipt_are_idempotent(db_session):
     ] == first
     other = await create_org(db_session)
     assert await db_session.get_configuration_values(other, ["connect:test"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_connect_records_the_account_apart_from_provider_keys(db_session):
+    org = await create_org(db_session)
+    await connect_key(db_session, org)
+    key = "DOGRAH_CONNECTED_ACCOUNT"
+    assert (await db_session.get_configuration_values(org, [key]))[key] == {
+        "service_key": "connected",
+        "team_name": "Acme",
+        "key_prefix": "mps_sk_con",
+    }
+    # Replacing the provider key leaves the connected account alone; connecting
+    # again moves it.
+    [connection] = await db_session.list_provider_connections(org)
+    await db_session.update_provider_connection(
+        org, connection.uuid, changes={"credentials": {"api_key": "pasted"}}
+    )
+    assert (await db_session.get_configuration_values(org, [key]))[key][
+        "service_key"
+    ] == "connected"
+    await connect_key(db_session, org, key="second", receipt="connect:second")
+    assert (await db_session.get_configuration_values(org, [key]))[key][
+        "service_key"
+    ] == "second"
 
 
 @pytest.mark.asyncio
@@ -303,8 +328,8 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
     monkeypatch.setattr(resolver, "db_client", db_session)
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=org)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=org
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

@@ -72,9 +72,9 @@ async def test_node_setup_automatically_selects_cache_policy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["inline", "call_context"])
-@pytest.mark.parametrize("has_mcp", [False, True])
+@pytest.mark.parametrize("node_kind", ["static", "mcp", "jinja"])
 async def test_publish_uses_layout_without_a_separate_cache_flag(
-    monkeypatch, mode, has_mcp
+    monkeypatch, mode, node_kind
 ):
     from api.services.workflow import prompt_preview
 
@@ -104,6 +104,9 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
         lambda: SimpleNamespace(tasks={"other-workflow": unrelated}),
     )
     graph = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    has_mcp = node_kind == "mcp"
+    if node_kind == "jinja":
+        graph["nodes"][0]["data"]["prompt"] = "{% if vip %}Priority{% endif %}"
     if has_mcp:
         graph["nodes"][0]["data"]["tool_uuids"] = [
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -136,8 +139,10 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
     finally:
         unrelated.cancel()
     if mode == "call_context":
-        assert llm.prewarm_prompt_cache.call_count == (1 if has_mcp else 2)
-        if has_mcp:
+        assert llm.prewarm_prompt_cache.call_count == (
+            2 if node_kind == "static" else 1
+        )
+        if node_kind != "static":
             assert llm.prewarm_prompt_cache.call_args.kwargs["node_id"] == "2"
         assert all(
             call.kwargs["enabled"] for call in llm.configure_prompt_cache.call_args_list
@@ -148,7 +153,9 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", [None, "composition", "construction"])
+@pytest.mark.parametrize(
+    "failure_stage", [None, "composition", "construction", "inference"]
+)
 async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     monkeypatch, failure_stage
 ):
@@ -218,6 +225,8 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         services.append(llm)
         return llm
 
+    optimized_inferences = set()
+
     async def infer(llm, context):
         optimized = (
             "## CALL VARIABLES"
@@ -225,6 +234,10 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         )
         assert llm.configure_prompt_cache.called == optimized
         assert llm.prewarm_prompt_cache.called == optimized
+        if optimized:
+            optimized_inferences.add(id(llm))
+            if failure_stage == "inference" and len(optimized_inferences) == 1:
+                raise ValueError("Failed optimized inference")
         return {
             "text": "Hi",
             "tool_calls": [],
@@ -245,7 +258,9 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     )
     assert result["valid_turns"] == (0 if failure_stage else 1)
     assert result["failed_turns"] == (1 if failure_stage else 0)
-    assert sum(service.prewarm_prompt_cache.called for service in services) == 2
+    assert {
+        id(service) for service in services if service.prewarm_prompt_cache.called
+    } == optimized_inferences
     assert "explicit" not in PromptReplayRequest.model_json_schema()["properties"]
 
 
@@ -286,13 +301,13 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
     load_tools = AsyncMock(return_value=[])
     monkeypatch.setattr(pipecat_engine, "compose_functions_for_node", load_tools)
     agent = SimpleNamespace(
-        workflow=object(),
+        workflow=SimpleNamespace(global_node_id=None),
         prompt_variables=PromptVariablesConfiguration(mode="call_context"),
         prompt_prewarm_nodes=set(),
         llm=SimpleNamespace(prewarm_prompt_cache=Mock(return_value=[])),
     )
     node = SimpleNamespace(
-        out={key: SimpleNamespace(id=key) for key in ("bad", "good")}
+        out={key: SimpleNamespace(id=key, prompt="Static") for key in ("bad", "good")}
     )
     engine = SimpleNamespace(_format_prompt=lambda value: value, _has_recordings=False)
     await PipecatEngine._prewarm_reachable_prompts(engine, agent, node, None)
@@ -300,3 +315,68 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
     load_tools.assert_awaited_once()
     assert agent.prompt_prewarm_nodes == {"good"}
     assert agent.llm.prewarm_prompt_cache.call_args.kwargs["node_id"] == "good"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("times_out", [False, True])
+async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
+    three_node_workflow,
+    monkeypatch,
+    times_out,
+):
+    from api.services.workflow.dto import ExtractionVariableDTO
+    from pipecat.tests import MockLLMService
+
+    source = three_node_workflow.nodes[three_node_workflow.start_node_id]
+    node = next(iter(source.out.values()))
+    node.prompt = "{% if vip and gathered_context.vip and not initial_context.vip %}Priority{% else %}Standard{% endif %}"
+    llm = MockLLMService(mock_chunks=[])
+    llm.configure_prompt_cache = Mock()
+    llm.prewarm_prompt_cache = Mock()
+    engine = PipecatEngine(
+        llm=llm,
+        context=LLMContext(),
+        workflow=three_node_workflow,
+        call_context_vars={"vip": False},
+        workflow_run_id=1,
+        prompt_variables=PromptVariablesConfiguration(mode="call_context"),
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def extract(*args):
+        started.set()
+        await release.wait()
+        return {"vip": True}
+
+    source.extraction_enabled = True
+
+    source.extraction_variables = [
+        ExtractionVariableDTO(name="vip", type="boolean", prompt="Identify VIP")
+    ]
+    engine._variable_extraction_manager = SimpleNamespace(_perform_extraction=extract)
+    await engine._perform_variable_extraction_if_needed(source, run_in_background=True)
+    await asyncio.wait_for(started.wait(), 2)
+    extraction = next(iter(engine._pending_extraction_tasks))
+    if times_out:
+        monkeypatch.setattr(
+            "api.services.workflow.pipecat_engine.PROMPT_EXTRACTION_WAIT_SECONDS", 0
+        )
+    prepare = asyncio.create_task(engine._setup_llm_context(node))
+    await asyncio.sleep(0)
+    assert not prepare.done()
+    try:
+        if not times_out:
+            release.set()
+        await asyncio.wait_for(prepare, 5)
+        assert engine.active_agent.system_prompt == (
+            "Standard" if times_out else "Priority"
+        )
+        if times_out:
+            assert not extraction.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(extraction, 5)
+    assert engine._gathered_context["vip"] is True
+    assert llm.configure_prompt_cache.call_args.kwargs["enabled"] is False
+    llm.prewarm_prompt_cache.assert_not_called()

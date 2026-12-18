@@ -82,7 +82,7 @@ export function ConnectionEditor({ catalog, connection, onSaved, providerKeys, r
     }}>
         {!embedded && <div className="space-y-2">
             <h1 className="text-2xl font-bold">{connection ? "Edit Provider Connection" : "Add Provider"}</h1>
-            <p className="text-sm text-muted-foreground">Connect provider accounts, like OpenAI, Google Gemini, ElevenLabs using API Keys, then reuse it in your model configurations.</p>
+            <p className="text-sm text-muted-foreground">Connect provider accounts with their credentials, then reuse them in your model configurations.</p>
         </div>}
         {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{error}</p>}
         <div className="space-y-1.5">
@@ -105,7 +105,7 @@ export function ConnectionEditor({ catalog, connection, onSaved, providerKeys, r
             </fieldset>}
             {Object.keys(entry.credential_fields).length > 0 && <fieldset className="space-y-3">
                 <legend className="mb-2 text-sm font-semibold">Credentials</legend>
-                <SchemaFields key={`credentials-${provider}`} secret schema={{ properties: entry.credential_fields, required: entry.credential_required }} values={credentials}
+                <SchemaFields key={`credentials-${provider}`} secret provider={provider} schema={{ properties: entry.credential_fields, required: entry.credential_required }} values={credentials}
                     configuredFields={connection?.configured_credentials} onChange={(field, value) => setCredentials(previous => changeField(previous, field, value))} />
             </fieldset>}
         </>}

@@ -6,7 +6,7 @@ from loguru import logger
 from sqlalchemy import and_, insert, select, update
 
 from api.db.base_client import BaseDBClient
-from api.db.models import AgentTriggerModel
+from api.db.models import AgentTriggerModel, OrganizationModel
 from api.enums import TriggerState
 
 
@@ -40,7 +40,8 @@ class AgentTriggerClient(BaseDBClient):
         """
         async with self.async_session() as session:
             query = select(AgentTriggerModel).where(
-                AgentTriggerModel.trigger_path == trigger_path
+                AgentTriggerModel.trigger_path == trigger_path,
+                AgentTriggerModel.organization_id.in_(OrganizationModel.active_ids()),
             )
 
             if active_only:

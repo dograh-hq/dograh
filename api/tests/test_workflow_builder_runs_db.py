@@ -49,6 +49,13 @@ async def run_client(test_engine):
                 text("CREATE TABLE organizations (id INTEGER PRIMARY KEY)")
             )
             await conn.run_sync(UserModel.__table__.create)
+            # Admission checks that the run's conversation exists.
+            await conn.execute(
+                text(
+                    "CREATE TABLE workflow_builder_conversations (id VARCHAR(36) PRIMARY KEY, "
+                    "organization_id INTEGER NOT NULL, user_id INTEGER NOT NULL)"
+                )
+            )
             await conn.execute(text("INSERT INTO organizations VALUES (1), (2)"))
             await conn.execute(
                 text(
@@ -63,13 +70,22 @@ async def run_client(test_engine):
             await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
 
 
-def scope():
-    return {"organization_id": 1, "user_id": 3, "session_id": str(uuid4())}
+async def scope(client):
+    """A conversation of user 3 in organisation 1, for runs to be admitted into."""
+    owner = {"organization_id": 1, "user_id": 3, "session_id": str(uuid4())}
+    async with client.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO workflow_builder_conversations VALUES (:session_id, 1, 3)"
+            ),
+            owner,
+        )
+    return owner
 
 
 @pytest.mark.asyncio
 async def test_admission_is_atomic_first_request_wins_and_scope_is_enforced(run_client):
-    owner = scope()
+    owner = await scope(run_client)
     request = {"request_id": str(uuid4()), "message": "Original"}
     rows = await asyncio.gather(
         *(run_client.admit_builder_run(**owner, request=request) for _ in range(3))
@@ -96,7 +112,7 @@ async def test_admission_is_atomic_first_request_wins_and_scope_is_enforced(run_
 
 @pytest.mark.asyncio
 async def test_worker_lock_events_cancellation_and_recovery(run_client):
-    owner = scope()
+    owner = await scope(run_client)
     id = str(uuid4())
     await run_client.admit_builder_run(**owner, request={"request_id": id})
     async with run_client.claim_builder_run(id) as first:
@@ -124,7 +140,7 @@ async def test_worker_lock_events_cancellation_and_recovery(run_client):
 
 @pytest.mark.asyncio
 async def test_cancelled_worker_releases_connection_lock(run_client):
-    owner = scope()
+    owner = await scope(run_client)
     id = str(uuid4())
     await run_client.admit_builder_run(**owner, request={"request_id": id})
     started = asyncio.Event()
@@ -212,7 +228,7 @@ async def test_migration_matches_models_and_downgrades_cleanly(run_client):
 async def test_stop_queued_run_finishes_without_worker_and_cannot_be_claimed(
     run_client,
 ):
-    owner = scope()
+    owner = await scope(run_client)
     run_id = str(uuid4())
     await run_client.admit_builder_run(**owner, request={"request_id": run_id})
     assert not await run_client.cancel_builder_run(

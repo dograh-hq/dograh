@@ -38,6 +38,7 @@ export async function getStackServerApp(): Promise<StackServerApp<boolean, strin
         projectId: stackConfig.projectId,
         publishableClientKey: stackConfig.publishableClientKey,
         urls: {
+          accountSettings: "/account-settings",
           afterSignIn: "/after-sign-in"
         }
       });

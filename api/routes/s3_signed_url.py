@@ -9,7 +9,13 @@ from pydantic import BaseModel, Field
 
 from api.db import db_client
 from api.enums import StorageBackend
-from api.services.auth.depends import get_user
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
+from api.services.authz.permissions import Perm
 from api.services.storage import get_storage_for_backend, storage_fs
 
 
@@ -40,7 +46,25 @@ class PresignedUploadUrlResponse(BaseModel):
 router = APIRouter(prefix="/s3", tags=["s3"])
 
 
-ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base")
+ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base", "ambient-noise")
+# Call audio captured for the Noveum integration, keyed by workflow run.
+_NOVEUM_CALL_AUDIO = re.compile(r"recordings/(\d+)/noveum/.+")
+
+
+def _permission_for_key(key: str) -> Perm:
+    """What reading a storage key needs, by the kind of file it is.
+
+    Anything that is not a known org-scoped building block is a call artifact
+    (a transcript or recording of a real call), which is call content.
+    """
+    prefix = key.split("/", 1)[0]
+    if _extract_org_id_from_key(key) is not None:
+        if prefix == "campaigns":
+            return Perm.CAMPAIGNS_READ
+        # knowledge_base/... and recordings/{org}/{recording_id}/... are
+        # things agents are built from.
+        return Perm.WORKFLOWS_READ
+    return Perm.CALLS_CONTENT_READ
 
 
 def _extract_org_id_from_key(key: str) -> Optional[int]:
@@ -59,6 +83,9 @@ def _extract_org_id_from_key(key: str) -> Optional[int]:
         and parts[1].isdigit()
     ):
         return int(parts[1])
+    if _NOVEUM_CALL_AUDIO.fullmatch(key):
+        # recordings/{run_id}/noveum/...: the number is a run, not a workspace.
+        return None
     recording_match = re.fullmatch(r"recordings/(\d+)/[a-zA-Z0-9_-]+/.+", key)
     if recording_match:
         return int(recording_match.group(1))
@@ -73,11 +100,14 @@ def _extract_legacy_workflow_run_id(key: str) -> Optional[int]:
       - ``recordings/{run_id}.wav``
       - ``recordings/{run_id}/user.wav``
       - ``recordings/{run_id}/bot.wav``
+      - ``recordings/{run_id}/noveum/...``
 
     Returns ``None`` when the key does not match a legacy pattern.
     """
     if key.startswith("transcripts/") and key.endswith(".txt"):
         run_id_str = key[len("transcripts/") : -4]
+    elif noveum_match := _NOVEUM_CALL_AUDIO.fullmatch(key):
+        run_id_str = noveum_match.group(1)
     else:
         recording_match = re.fullmatch(
             r"recordings/(\d+)(?:\.wav|/(?:user|bot)\.wav)", key
@@ -177,12 +207,14 @@ async def get_signed_url(
             "When omitted the backend is inferred from the resource."
         ),
     ] = None,
-    user=Depends(get_user),
+    user=Depends(require()),
+    context: AuthContext = Depends(get_auth_context),
 ):
     """Return a short-lived signed URL for a file stored on S3 / MinIO.
 
     Access Control:
-    * Known org-scoped keys (for example ``campaigns/{org_id}/...`` and
+    * Known org-scoped keys (for example ``campaigns/{org_id}/...``,
+      ``ambient-noise/{org_id}/{workflow_id}/...``, and
       ``recordings/{org_id}/{recording_id}/...``) are authorized by matching the
       org_id against the requesting user's organization.
     * Legacy keys (``recordings/{run_id}.wav``, ``transcripts/{run_id}.txt``)
@@ -193,6 +225,11 @@ async def get_signed_url(
     # ------------------------------------------------------------------
     # 1. Authorize
     # ------------------------------------------------------------------
+    # Superusers may fetch any organization's files for support; a workspace
+    # role only describes what someone may do in their own workspace.
+    if not user.is_superuser:
+        ensure_permission(context, _permission_for_key(key))
+
     workflow_run = None
 
     org_id = _extract_org_id_from_key(key)
@@ -245,7 +282,7 @@ async def get_signed_url(
 )
 async def get_file_metadata(
     key: Annotated[str, Query(description="S3 object key")],
-    user=Depends(get_user),
+    user=Depends(require(Perm.CALLS_READ)),
 ):
     """Get file metadata including creation timestamp for debugging.
 
@@ -299,7 +336,7 @@ async def get_file_metadata(
 )
 async def get_presigned_upload_url(
     request: PresignedUploadUrlRequest,
-    user=Depends(get_user),
+    user=Depends(require(Perm.CAMPAIGNS_WRITE)),
 ):
     """Generate a presigned PUT URL for direct CSV file upload to S3/MinIO.
 

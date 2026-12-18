@@ -2,13 +2,14 @@
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from api.db import db_client
 from api.db.models import (
@@ -385,6 +386,92 @@ async def test_redial_copies_split_and_keeps_contact_assignment(data):
     assert pick_variant(campaign_split(child), "+15550000001") == pick_variant(
         campaign_split(campaign), "+15550000001"
     )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_redials_create_only_one_child(data, sessions):
+    parent = await db_client.update_campaign(data.campaign.id, state="completed")
+    recipient = {
+        "campaign_id": 0,
+        "source_uuid": data.row.source_uuid,
+        "context_variables": data.row.context_variables,
+    }
+
+    backend_pids = []
+
+    @asynccontextmanager
+    async def redial_session():
+        async with sessions() as session:
+            backend_pids.append(await session.scalar(select(func.pg_backend_pid())))
+            yield session
+
+    tasks = []
+    try:
+        with patch.object(db_client, "async_session", redial_session):
+            async with sessions() as blocker:
+                await blocker.scalar(
+                    select(CampaignModel)
+                    .where(CampaignModel.id == parent.id)
+                    .with_for_update()
+                )
+                tasks = [
+                    asyncio.create_task(
+                        db_client.create_redial_campaign(
+                            parent, name, None, [recipient.copy()]
+                        )
+                    )
+                    for name in ("first redial", "second redial")
+                ]
+
+                async def both_requests_are_blocked():
+                    # Hold the parent until both real transactions contend for it.
+                    # Without the fix, they reach its UPDATE after inserting children;
+                    # with the fix, they block before reading the redial marker.
+                    while True:
+                        if len(backend_pids) == 2:
+                            blockers = [
+                                await blocker.scalar(select(func.pg_blocking_pids(pid)))
+                                for pid in backend_pids
+                            ]
+                            if all(blockers):
+                                return
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(both_requests_are_blocked(), timeout=5)
+                await blocker.rollback()
+            results = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), timeout=5
+            )
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait_for(
+            asyncio.gather(*tasks, return_exceptions=True), timeout=5
+        )
+    children = [result for result in results if isinstance(result, CampaignModel)]
+    errors = [result for result in results if isinstance(result, ValueError)]
+    assert len(children) == len(errors) == 1, results
+    assert "has already been redialed" in str(errors[0])
+    child = children[0]
+
+    async with sessions() as session:
+        current_parent = await session.get(CampaignModel, parent.id)
+        child_ids = await session.scalars(
+            select(CampaignModel.id).where(
+                CampaignModel.organization_id == data.org.id,
+                CampaignModel.id != parent.id,
+            )
+        )
+        assert child_ids.all() == [child.id]
+        assert current_parent.orchestrator_metadata["redialed_campaign_id"] == child.id
+        queued = (
+            await session.scalars(
+                select(QueuedRunModel).where(QueuedRunModel.campaign_id == child.id)
+            )
+        ).all()
+        assert len(queued) == 1
+        assert queued[0].source_uuid == recipient["source_uuid"]
+        assert queued[0].context_variables == recipient["context_variables"]
 
 
 @pytest.mark.asyncio

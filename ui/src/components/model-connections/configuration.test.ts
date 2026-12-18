@@ -117,6 +117,24 @@ describe("model connection editor settings", () => {
         expect(configurationForMode("cascade", dograh, catalog, available).llm_fallback).toBeUndefined();
     });
 
+    it("applies the selected endpoint's constraints when saving a custom model", () => {
+        const schema = { properties: {
+            model: {},
+            temperature: {
+                model_constraints: [{ pattern: ".+", supported: false }],
+                custom_endpoint: {
+                    field: "base_url", default_hostname: "api.openai.com", maximum: 2, description: "Custom range",
+                    model_constraints: [{ pattern: "^gateway-reasoner$", supported: false }],
+                },
+            },
+        } };
+        const settings = { model: "unseen-model", temperature: 0.25 };
+        const proxy = { base_url: "https://proxy.example.org/v1" };
+        expect(cleanSettings(settings, schema, { base_url: "https://api.openai.com/v1" })).toEqual({ model: "unseen-model" });
+        expect(cleanSettings(settings, schema, proxy)).toEqual(settings);
+        expect(cleanSettings({ ...settings, model: "gateway-reasoner" }, schema, proxy)).toEqual({ model: "gateway-reasoner" });
+    });
+
     it("removes both numeric maximum declarations for custom endpoints", () => {
         const result = fieldForModel({ anyOf: [{ type: "number", maximum: 2 }, { type: "null" }], custom_endpoint: { field: "base_url", default_hostname: "api.openai.com", maximum: 2, description: "Custom range" } }, { base_url: "https://models.example.com/v1" });
         expect(result.maximum).toBeUndefined();

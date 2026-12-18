@@ -2,7 +2,7 @@ import json
 import re
 import uuid
 from datetime import datetime
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -36,7 +36,14 @@ from api.schemas.workflow import (
 )
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import (
+    AuthContext,
+    ensure_permission,
+    get_auth_context,
+    require,
+)
+from api.services.authz.permissions import Perm
+from api.services.authz.redaction import redact_run, redact_runs
 from api.services.configuration.ai_model_configuration import (
     WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY,
 )
@@ -58,6 +65,10 @@ from api.services.workflow.dto import ReactFlowDTO, sanitize_workflow_definition
 from api.services.workflow.duplicate import duplicate_workflow
 from api.services.workflow.errors import ItemKind, WorkflowError
 from api.services.workflow.greeting_validation import validate_greeting_recordings
+from api.services.workflow.initial_context import run_template_context
+from api.services.workflow.jinja_validation import (
+    validate_workflow_jinja_templates,
+)
 from api.services.workflow.layout import tidy_positions
 from api.services.workflow.prompt_preview import (
     PromptPreviewGraphError,
@@ -100,7 +111,7 @@ class ValidateWorkflowResponse(BaseModel):
 
 
 def _trigger_conflict_http_exception(
-    workflow_definition: Optional[dict], conflicting_paths: list[str]
+    workflow_definition: dict | None, conflicting_paths: list[str]
 ) -> HTTPException:
     """Build a 409 with the same detail shape as validate's 422 so the editor
     can highlight the offending trigger node(s) using the same code path."""
@@ -144,9 +155,9 @@ def _trigger_path_validation_http_exception(
 
 
 async def _validate_workflow_definition(
-    workflow_definition: Optional[dict],
+    workflow_definition: dict | None,
     organization_id: int,
-    exclude_workflow_id: Optional[int] = None,
+    exclude_workflow_id: int | None = None,
 ) -> list[WorkflowError]:
     """Run DTO, greeting, graph, tool-name, and trigger checks on a definition.
 
@@ -159,7 +170,7 @@ async def _validate_workflow_definition(
         return errors
 
     # ----------- DTO Validation ------------
-    dto: Optional[ReactFlowDTO] = None
+    dto: ReactFlowDTO | None = None
     try:
         dto = ReactFlowDTO.model_validate(workflow_definition)
     except ValidationError as exc:
@@ -184,6 +195,9 @@ async def _validate_workflow_definition(
                 message=issue.message,
             )
         )
+
+    # ----------- Jinja Template Syntax Check ------------
+    errors.extend(validate_workflow_jinja_templates(workflow_definition))
 
     errors.extend(
         await validate_workflow_tool_name_collisions(
@@ -229,7 +243,7 @@ def _validation_errors_http_exception(
 
 
 def _node_instance_validation_errors(
-    workflow_definition: Optional[dict],
+    workflow_definition: dict | None,
 ) -> list[WorkflowError]:
     """Validate spec-driven max_instances without requiring a complete draft."""
     if not workflow_definition:
@@ -250,7 +264,7 @@ def _node_instance_validation_errors(
 
 
 def _transition_tool_name_validation_errors(
-    workflow_definition: Optional[dict],
+    workflow_definition: dict | None,
 ) -> list[WorkflowError]:
     """Validate transition names without requiring a complete draft DTO."""
     if not workflow_definition:
@@ -327,6 +341,7 @@ class WorkflowCountResponse(BaseModel):
     total: int
     active: int
     archived: int
+    uncategorized: int
 
 
 class WorkflowTemplateResponse(BaseModel):
@@ -424,7 +439,8 @@ class CreateWorkflowTemplateRequest(BaseModel):
 
 @router.post("/layout", response_model=WorkflowLayoutResponse)
 async def layout_workflow(
-    payload: WorkflowLayoutRequest, user: UserModel = Depends(get_user)
+    payload: WorkflowLayoutRequest,
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Tidy Up positions for an unsaved canvas, using the same layout applied
     when an agent is first created. Nothing is persisted."""
@@ -443,7 +459,7 @@ async def layout_workflow(
 @router.post("/{workflow_id}/validate")
 async def validate_workflow(
     workflow_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ValidateWorkflowResponse:
     """
     Validate all nodes in a workflow to ensure they have required fields.
@@ -512,7 +528,8 @@ def _transform_schema_errors(
     ),
 )
 async def create_workflow(
-    request: CreateWorkflowRequest, user: UserModel = Depends(get_user)
+    request: CreateWorkflowRequest,
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """
     Create a new workflow from the client
@@ -539,6 +556,10 @@ async def create_workflow(
     )
     if tool_name_errors:
         raise _validation_errors_http_exception(tool_name_errors)
+
+    jinja_errors = validate_workflow_jinja_templates(workflow_definition)
+    if jinja_errors:
+        raise _validation_errors_http_exception(jinja_errors, status_code=422)
 
     # Validate trigger path uniqueness BEFORE creating the workflow so we
     # don't leave an orphaned workflow record when the trigger conflicts.
@@ -596,7 +617,7 @@ async def create_workflow(
 @router.post("/create/template")
 async def create_workflow_from_template(
     request: CreateWorkflowTemplateRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """
     Create a new workflow from a natural language template request.
@@ -717,7 +738,7 @@ async def create_workflow_from_template(
         logger.error(f"Unexpected error creating workflow from template: {e}")
         raise HTTPException(
             status_code=500,
-            detail=f"An unexpected error occurred: {str(e)}",
+            detail=f"An unexpected error occurred: {e!s}",
         )
 
 
@@ -728,7 +749,7 @@ class WorkflowSummaryResponse(BaseModel):
 
 @router.get("/count")
 async def get_workflow_count(
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> WorkflowCountResponse:
     """Get workflow counts for the authenticated user's organization.
 
@@ -743,10 +764,11 @@ async def get_workflow_count(
         total=counts["total"],
         active=counts["active"],
         archived=counts["archived"],
+        uncategorized=counts["uncategorized"],
     )
 
 
-def _validate_status_filter(status: Optional[str]) -> List[str]:
+def _validate_status_filter(status: str | None) -> list[str]:
     """Parse and validate a workflow ``status`` query filter.
 
     Accepts a single value or a comma-separated list. Returns the list of
@@ -779,12 +801,12 @@ def _validate_status_filter(status: Optional[str]) -> List[str]:
     ),
 )
 async def get_workflows(
-    user: UserModel = Depends(get_user),
-    status: Optional[str] = Query(
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
+    status: str | None = Query(
         None,
         description="Filter by status - can be single value (active/archived) or comma-separated (active,archived)",
     ),
-) -> List[WorkflowListResponse]:
+) -> list[WorkflowListResponse]:
     """Get all workflows for the authenticated user's organization.
 
     Returns a lightweight response with only essential fields for listing.
@@ -808,6 +830,37 @@ async def get_workflows(
             organization_id=user.selected_organization_id, status=None
         )
 
+    return await _workflow_list_response(workflows)
+
+
+@router.get("/listing")
+async def list_agents(
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
+    status: Literal["active", "archived"] = "active",
+    folder_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    uncategorized: bool = False,
+    page: Annotated[int, Query(ge=1, le=2147483647)] = 1,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    sort_by: Literal["created_at", "id", "name"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
+) -> list[WorkflowListResponse]:
+    """List a page of agents within one section of the agent directory."""
+    if folder_id is not None and uncategorized:
+        raise HTTPException(status_code=422, detail="Choose a folder or uncategorized")
+    workflows = await db_client.get_all_workflows_for_listing(
+        organization_id=user.selected_organization_id,
+        status=status,
+        folder_id=folder_id,
+        uncategorized=uncategorized,
+        limit=limit,
+        offset=(page - 1) * limit,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    return await _workflow_list_response(workflows)
+
+
+async def _workflow_list_response(workflows) -> list[WorkflowListResponse]:
     # Get run counts for all workflows in a single query
     workflow_ids = [workflow.id for workflow in workflows]
     run_counts = await db_client.get_workflow_run_counts(workflow_ids)
@@ -835,7 +888,7 @@ async def get_workflows(
 )
 async def get_workflow(
     workflow_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> WorkflowResponse:
     """Get a single workflow by ID.
 
@@ -889,7 +942,8 @@ async def get_workflow(
 async def preview_workflow_prompts(
     workflow_id: int,
     request: PromptPreviewRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ):
     workflow = await db_client.get_workflow(
         workflow_id, organization_id=user.selected_organization_id
@@ -901,12 +955,14 @@ async def preview_workflow_prompts(
     )
     values, gathered = request.sample_values, None
     if request.sample_run_id is not None:
+        # A real call's variables are rendered into the preview.
+        ensure_permission(context, Perm.CALLS_CONTENT_READ)
         run = await db_client.get_workflow_run(
             request.sample_run_id, organization_id=user.selected_organization_id
         )
         if run is None or run.workflow_id != workflow_id:
             raise HTTPException(status_code=404, detail="Workflow run not found")
-        values, gathered = run.initial_context or {}, run.gathered_context or {}
+        values, gathered = run_template_context(run), run.gathered_context or {}
     try:
         return await build_prompt_preview(
             definition=definition,
@@ -925,7 +981,9 @@ async def preview_workflow_prompts(
 
 @router.post("/{workflow_id}/prompt-replay", response_model=PromptReplayResponse)
 async def replay_workflow_prompts(
-    workflow_id: int, request: PromptReplayRequest, user: UserModel = Depends(get_user)
+    workflow_id: int,
+    request: PromptReplayRequest,
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ, Perm.CALLS_CONTENT_READ)),
 ):
     from api.services.workflow.prompt_replay import compare_recent_prompts
 
@@ -959,7 +1017,7 @@ class WorkflowVersionSummaryResponse(BaseModel):
 
 @router.get("/{workflow_id}/version-summaries")
 async def get_workflow_version_summaries(
-    workflow_id: int, user: UserModel = Depends(get_user)
+    workflow_id: int, user: UserModel = Depends(require(Perm.WORKFLOWS_READ))
 ) -> list[WorkflowVersionSummaryResponse]:
     workflow_name = await db_client.get_workflow_name(
         workflow_id, organization_id=user.selected_organization_id
@@ -976,7 +1034,7 @@ async def get_workflow_versions(
     workflow_id: int,
     limit: int | None = Query(None, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
     version_number: Annotated[int | None, Query(ge=1)] = None,
     status: Literal["draft", "published", "archived"] | None = None,
 ) -> list[WorkflowVersionResponse]:
@@ -1026,7 +1084,7 @@ async def update_workflow_version_metadata(
     workflow_id: int,
     definition_id: int,
     request: UpdateWorkflowVersionMetadataRequest,
-    user: Annotated[UserModel, Depends(get_user)],
+    user: Annotated[UserModel, Depends(require(Perm.WORKFLOWS_WRITE))],
 ) -> WorkflowVersionMetadataResponse:
     """Edit release notes on a published or archived version without republishing."""
     version = await db_client.update_workflow_version_metadata(
@@ -1049,7 +1107,7 @@ async def update_workflow_version_metadata(
 async def publish_workflow(
     workflow_id: int,
     request: PublishWorkflowRequest | None = None,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_PUBLISH)),
     background_tasks: BackgroundTasks = None,
 ):
     """Publish the current draft version of a workflow.
@@ -1137,7 +1195,7 @@ async def publish_workflow(
 @router.post("/{workflow_id}/create-draft")
 async def create_workflow_draft(
     workflow_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowVersionResponse:
     """Create a draft version from the current published version.
 
@@ -1170,12 +1228,12 @@ async def create_workflow_draft(
 
 @router.get("/summary")
 async def get_workflows_summary(
-    user: UserModel = Depends(get_user),
-    status: Optional[str] = Query(
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
+    status: str | None = Query(
         None,
         description="Filter by status (e.g. 'active' or 'archived'). Omit to return all.",
     ),
-) -> List[WorkflowSummaryResponse]:
+) -> list[WorkflowSummaryResponse]:
     """Get minimal workflow information (id and name only) for all workflows"""
     statuses = _validate_status_filter(status)
     if statuses:
@@ -1201,7 +1259,7 @@ async def get_workflows_summary(
 async def update_workflow_status(
     workflow_id: int,
     request: UpdateWorkflowStatusRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """
     Update the status of a workflow (e.g., archive/unarchive).
@@ -1246,7 +1304,7 @@ async def update_workflow_status(
 async def move_workflow_to_folder(
     workflow_id: int,
     request: MoveWorkflowToFolderRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowListResponse:
     """Move a workflow into a folder, or to "Uncategorized" (folder_id=null).
 
@@ -1294,7 +1352,7 @@ async def move_workflow_to_folder(
 async def update_workflow(
     workflow_id: int,
     request: UpdateWorkflowRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """
     Update an existing workflow.
@@ -1335,6 +1393,12 @@ async def update_workflow(
             raise _validation_errors_http_exception(
                 tool_name_errors,
                 status_code=409,
+            )
+        jinja_errors = validate_workflow_jinja_templates(workflow_definition)
+        if jinja_errors:
+            raise _validation_errors_http_exception(
+                jinja_errors,
+                status_code=422,
             )
         if workflow_definition:
             existing_workflow = await db_client.get_workflow(
@@ -1461,7 +1525,7 @@ async def update_workflow(
 @router.post("/{workflow_id}/duplicate")
 async def duplicate_workflow_endpoint(
     workflow_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """Duplicate a workflow including its definition, configuration, recordings, and triggers."""
     try:
@@ -1507,7 +1571,7 @@ async def duplicate_workflow_endpoint(
 async def create_workflow_run(
     workflow_id: int,
     request: CreateWorkflowRunRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_CREATE)),
 ) -> CreateWorkflowRunResponse:
     """
     Create a new workflow run when the user decides to execute the workflow via chat or voice
@@ -1573,7 +1637,10 @@ async def create_workflow_run(
 
 @router.get("/{workflow_id}/runs/{run_id}")
 async def get_workflow_run(
-    workflow_id: int, run_id: int, user: UserModel = Depends(get_user)
+    workflow_id: int,
+    run_id: int,
+    user: UserModel = Depends(require(Perm.CALLS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ) -> WorkflowRunResponseSchema:
     run = await db_client.get_workflow_run(
         run_id, organization_id=user.selected_organization_id
@@ -1587,14 +1654,18 @@ async def get_workflow_run(
     has_user_recording = has_recording_track(run.extra, "user")
     has_bot_recording = has_recording_track(run.extra, "bot")
     if (
-        run.transcript_url
-        or run.recording_url
-        or has_user_recording
-        or has_bot_recording
-    ) and not public_access_token:
+        context.can_read_call_content
+        and (
+            run.transcript_url
+            or run.recording_url
+            or has_user_recording
+            or has_bot_recording
+        )
+        and not public_access_token
+    ):
         public_access_token = await db_client.ensure_public_access_token(run.id)
 
-    return {
+    payload = {
         "id": run.id,
         "workflow_id": run.workflow_id,
         "name": run.name,
@@ -1627,15 +1698,16 @@ async def get_workflow_run(
         "logs": run.logs,
         "annotations": run.annotations,
     }
+    return redact_run(payload, context)
 
 
 class WorkflowRunsResponse(BaseModel):
-    runs: List[WorkflowRunResponseSchema]
+    runs: list[WorkflowRunResponseSchema]
     total_count: int
     page: int
     limit: int
     total_pages: int
-    applied_filters: Optional[List[dict]] = None
+    applied_filters: list[dict] | None = None
 
 
 @router.get("/{workflow_id}/runs")
@@ -1643,14 +1715,13 @@ async def get_workflow_runs(
     workflow_id: int,
     page: int = Query(1, ge=1, description="Page number (starts from 1)"),
     limit: int = Query(50, ge=1, le=100, description="Number of items per page"),
-    filters: Optional[str] = Query(None, description="JSON-encoded filter criteria"),
-    sort_by: Optional[str] = Query(
+    filters: str | None = Query(None, description="JSON-encoded filter criteria"),
+    sort_by: str | None = Query(
         None, description="Field to sort by (e.g., 'duration', 'created_at')"
     ),
-    sort_order: Optional[str] = Query(
-        "desc", description="Sort order ('asc' or 'desc')"
-    ),
-    user: UserModel = Depends(get_user),
+    sort_order: str | None = Query("desc", description="Sort order ('asc' or 'desc')"),
+    user: UserModel = Depends(require(Perm.CALLS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ) -> WorkflowRunsResponse:
     """
     Get workflow runs with optional filtering and sorting.
@@ -1696,7 +1767,7 @@ async def get_workflow_runs(
     total_pages = (total_count + limit - 1) // limit
 
     return WorkflowRunsResponse(
-        runs=runs,
+        runs=redact_runs(runs, context),
         total_count=total_count,
         page=page,
         limit=limit,
@@ -1708,11 +1779,11 @@ async def get_workflow_runs(
 @router.get("/{workflow_id}/report")
 async def download_workflow_report(
     workflow_id: int,
-    user: UserModel = Depends(get_user),
-    start_date: Optional[datetime] = Query(
+    user: UserModel = Depends(require(Perm.CALLS_CONTENT_READ)),
+    start_date: datetime | None = Query(
         None, description="Filter runs created on or after this datetime (ISO 8601)"
     ),
-    end_date: Optional[datetime] = Query(
+    end_date: datetime | None = Query(
         None, description="Filter runs created on or before this datetime (ISO 8601)"
     ),
 ) -> StreamingResponse:
@@ -1737,7 +1808,7 @@ async def download_workflow_report(
 
 
 @router.get("/templates")
-async def get_workflow_templates() -> List[WorkflowTemplateResponse]:
+async def get_workflow_templates() -> list[WorkflowTemplateResponse]:
     """
     Get all available workflow templates.
 
@@ -1761,7 +1832,8 @@ async def get_workflow_templates() -> List[WorkflowTemplateResponse]:
 
 @router.post("/templates/duplicate")
 async def duplicate_workflow_template(
-    request: DuplicateTemplateRequest, user: UserModel = Depends(get_user)
+    request: DuplicateTemplateRequest,
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """
     Duplicate a workflow template to create a new workflow for the user.
@@ -1850,7 +1922,7 @@ class AmbientNoiseUploadResponse(BaseModel):
 )
 async def get_ambient_noise_upload_url(
     request: AmbientNoiseUploadRequest,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Generate a presigned PUT URL for uploading a custom ambient noise file."""
     # Verify user owns this workflow

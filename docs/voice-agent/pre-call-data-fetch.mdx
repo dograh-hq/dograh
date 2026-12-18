@@ -8,7 +8,7 @@ Pre-Call Data Fetch lets you enrich the call context and select model settings b
 ## How It Works
 
 1. Dograh resolves and saves the call's model setup from the organization default, the workflow override, and the API-trigger override, checks billing and quota, and connects the call.
-2. As soon as the call is connected, Dograh sends a **POST** request to your endpoint. The caller hears a ringer while the request is in flight. For outbound calls this happens after the callee answers.
+2. As soon as the call is connected, Dograh sends a request to your endpoint (**POST** by default). The caller hears a ringer while the request is in flight. For outbound calls this happens after the callee answers.
 3. Your API returns context variables, model overrides, or both.
 4. Dograh merges the context, applies any model overrides to the agent's LLM, LLM fallback, and TTS, and validates the result.
 5. The agent starts and plays its greeting.
@@ -20,12 +20,15 @@ Open the [**Start Call**](/voice-agent/start-call) node editor and expand **Adva
 | Field | Description |
 | --- | --- |
 | **Pre-Call Data Fetch** | **Disabled**, **Always**, **Inbound calls only**, or **Outbound calls only**. Calls without an inbound or outbound direction run the fetch only in **Always** mode. |
-| **Endpoint URL** | The URL Dograh will send the POST request to. |
+| **HTTP Method** | **POST** (default) or **GET**. GET requests have no body. |
+| **Endpoint URL** | The URL Dograh sends the request to. Supports [template variables](#template-variables). |
 | **Authentication** | Optional credential for authenticating the request. Supports API key, bearer token, basic auth, and custom header. |
+| **Custom Headers** | Optional extra headers. Values support [template variables](#template-variables). |
+| **Request Body** | JSON body of a POST request. Prefilled with the default payload below; edit it to send the fields your endpoint needs. |
 
 ## Request Format
 
-Dograh sends a `POST` request with the following JSON payload:
+Unless you edit the **Request Body**, Dograh sends a `POST` request with the following JSON payload:
 
 ```json
 {
@@ -47,9 +50,34 @@ Dograh sends a `POST` request with the following JSON payload:
 | `call_inbound.from_number` | The caller's phone number (`caller_number` from initial context). |
 | `call_inbound.to_number` | The called phone number (`called_number` from initial context). |
 
-The `Content-Type` header is `application/json`. If you configured a credential, its authentication header is included. Caller and callee numbers are supplied when known at the time the call connects.
+POST requests have the `Content-Type: application/json` header. If you configured a credential, its authentication header is included. Caller and callee numbers are supplied when known at the time the call connects.
 
-The request includes an `Idempotency-Key` header such as `dograh-pre-call-456`. Dograh sends the request once per call. Make your endpoint idempotent using this key if it performs writes or other side effects.
+The request includes an `Idempotency-Key` header such as `dograh-pre-call-456`. Dograh sends the request once per call. Make your endpoint idempotent using this key if it performs writes or other side effects. Custom headers cannot replace the `Idempotency-Key` or the credential's authentication header.
+
+## Template Variables
+
+The endpoint URL, custom header values, and request body are rendered for each call with `{{variable}}` placeholders. You can use:
+
+- Any key in the call's [initial context](/core-concepts/context-and-variables#initial_context), such as `caller_number`, `called_number`, context passed through an API trigger, or the columns of the contact's row in a campaign CSV. `{{initial_context.key}}` works too.
+- `{{agent_id}}` (the workflow ID) and `{{workflow_run_id}}`.
+
+A variable that has no value renders as an empty string in the body, header values, and URL query string. In the URL path or host, a missing value skips the request instead, so the call continues without fetched data rather than calling a different endpoint. Values in the URL are URL-encoded. In the body, a value that is exactly one placeholder keeps its type, so `"{{workflow_run_id}}"` is sent as a number and an object stays an object.
+
+For example, for a campaign CSV with `id_zona` and `id_campagna` columns, a GET request could use:
+
+```text
+https://api.example.com/bot/slot?id_zona={{id_zona}}&id_campagna={{id_campagna}}
+```
+
+or a POST request could send:
+
+```json
+{
+  "id_zona": "{{id_zona}}",
+  "id_campagna": "{{id_campagna}}",
+  "workflow_run_id": "{{workflow_run_id}}"
+}
+```
 
 ## Expected Response Format
 

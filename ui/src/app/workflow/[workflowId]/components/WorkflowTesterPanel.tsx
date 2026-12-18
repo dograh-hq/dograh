@@ -2,7 +2,7 @@
 
 import { Loader2, MessageSquareText, Mic, Phone, RefreshCw, X } from "lucide-react";
 import posthog from "posthog-js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { createWorkflowRunApiV1WorkflowWorkflowIdRunsPost } from "@/client/sdk.gen";
@@ -54,55 +54,17 @@ export function WorkflowTesterPanel({
     const { markActionCompleted } = useOnboarding();
     const { checking: checkingModelSetup, ensureSetup, setupModal } = useModelSetup('call', isVisible);
     const { isAuthenticated, loading: authLoading, getAccessToken } = auth;
-    const [accessToken, setAccessToken] = useState<string | null>(null);
     const [activeMode, setActiveMode] = useState<"audio" | "text">("audio");
     const [chatMode, setChatMode] = useState<"manual" | "simulated">("manual");
     const [chatSessionKey, setChatSessionKey] = useState(0);
     const [chatActive, setChatActive] = useState(false);
     const [voiceRunId, setVoiceRunId] = useState<number | null>(null);
     const [creatingVoiceRun, setCreatingVoiceRun] = useState(false);
-    const [tokenReady, setTokenReady] = useState(false);
+    const tokenReady = !authLoading;
     const runTestButtonRef = useRef<HTMLButtonElement>(null);
 
-    useEffect(() => {
-        let ignore = false;
-
-        const hydrateAccessToken = async () => {
-            if (!isAuthenticated || authLoading) return;
-            try {
-                const token = await getAccessToken();
-                if (!ignore) {
-                    setAccessToken(token);
-                }
-            } catch (error) {
-                if (!ignore) {
-                    toast.error(getErrorMessage(error));
-                }
-            } finally {
-                if (!ignore) {
-                    setTokenReady(true);
-                }
-            }
-        };
-
-        if (authLoading) {
-            return;
-        }
-
-        if (!isAuthenticated) {
-            setTokenReady(true);
-            return;
-        }
-
-        hydrateAccessToken();
-
-        return () => {
-            ignore = true;
-        };
-    }, [authLoading, getAccessToken, isAuthenticated]);
-
     const createVoiceRun = useCallback(async () => {
-        if (!accessToken || disabled) return;
+        if (!isAuthenticated || disabled) return;
         if (!await ensureSetup()) return;
         setCreatingVoiceRun(true);
         try {
@@ -130,9 +92,9 @@ export function WorkflowTesterPanel({
         } finally {
             setCreatingVoiceRun(false);
         }
-    }, [accessToken, disabled, ensureSetup, markActionCompleted, workflowId, workflowOrigin]);
+    }, [isAuthenticated, disabled, ensureSetup, markActionCompleted, workflowId, workflowOrigin]);
 
-    const authUnavailableReason = tokenReady && !accessToken
+    const authUnavailableReason = tokenReady && !isAuthenticated
         ? "Authentication is required before testing can start."
         : null;
     const effectiveDisabledReason = disabledReason ?? authUnavailableReason;
@@ -143,7 +105,7 @@ export function WorkflowTesterPanel({
         activeMode === "audio" &&
         !voiceRunId &&
         tokenReady &&
-        !!accessToken &&
+        isAuthenticated &&
         !testerBlocked;
 
     const handleModeChange = (value: string) => {
@@ -199,7 +161,7 @@ export function WorkflowTesterPanel({
                                 <Skeleton className="h-14 rounded-xl" />
                                 <Skeleton className="h-80 rounded-xl" />
                             </div>
-                        ) : !accessToken ? (
+                        ) : !isAuthenticated ? (
                             <DisabledNotice
                                 reason={authUnavailableReason ?? "Authentication is required before browser tests can start."}
                             />
@@ -208,7 +170,7 @@ export function WorkflowTesterPanel({
                                 workflowId={workflowId}
                                 workflowRunId={voiceRunId}
                                 initialContextVariables={initialContextVariables}
-                                accessToken={accessToken}
+                                getAccessToken={getAccessToken}
                                 onReset={() => setVoiceRunId(null)}
                                 onNodeTransition={onRuntimeNodeTransition}
                             />
@@ -266,7 +228,7 @@ export function WorkflowTesterPanel({
                             <ManualTextChatPanel
                                 key={chatSessionKey}
                                 workflowId={workflowId}
-                                ready={tokenReady && !!accessToken && !checkingModelSetup}
+                                ready={tokenReady && isAuthenticated && !checkingModelSetup}
                                 beforeStart={ensureSetup}
                                 initialContextVariables={initialContextVariables}
                                 disabled={testerBlocked}

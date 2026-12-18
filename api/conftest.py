@@ -295,6 +295,28 @@ class _TestSessionContext:
         return False
 
 
+@pytest.fixture(autouse=True)
+def fake_users_are_workspace_owners(monkeypatch):
+    """Let tests that fake the signed-in user get past permission checks.
+
+    Routes check the caller's workspace role. Real authentication puts that
+    role on the user object; most tests instead override ``get_user`` with a
+    bare stand-in and do not care about roles. A user object with no role at
+    all is looked up in the membership table, which for such a stand-in has no
+    row, so every one of those tests would get a 403.
+
+    This makes that lookup answer "owner". It only applies to user objects
+    that carry no role: a test about permissions sets ``organization_role`` on
+    its user (or patches ``_stored_role`` itself) and is unaffected, and so is
+    anything that goes through the real ``get_user``.
+    """
+
+    async def owner(user, organization_id):
+        return "owner"
+
+    monkeypatch.setattr("api.services.authz.context._stored_role", owner)
+
+
 @pytest.fixture(scope="function")
 async def db_session(async_session: AsyncSession):
     """

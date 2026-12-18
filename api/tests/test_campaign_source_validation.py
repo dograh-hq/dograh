@@ -7,9 +7,14 @@ A PBX dials extensions, SIP URIs and dial strings naming a trunk, and demanding
 E.164 there rejects the only addresses its customer has.
 """
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
 
 from api.services.campaign.source_sync import CampaignSourceSyncService
+from api.services.campaign.sources import csv as csv_source
 from api.services.telephony.outbound_readiness import requires_e164_destinations
 
 HEADERS = ["phone_number", "name"]
@@ -82,6 +87,49 @@ def test_blank_rows_are_skipped_not_rejected():
     assert _validate([["1001", "a"], ["", ""]], require_e164=False).is_valid
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "csv_content",
+    [
+        "phone_number,customer_name\r\n+14155550100,Jane\r\n",
+        "customer_name,phone_number\r\nJane,+14155550100\r\n",
+    ],
+    ids=["phone_number_first", "context_column_first"],
+)
+async def test_utf8_bom_is_ignored_in_campaign_csv(csv_content, monkeypatch):
+    file_key = "campaigns/contacts.csv"
+    signed_url = "https://storage.example.test/contacts.csv"
+    get_signed_url = AsyncMock(return_value=signed_url)
+    monkeypatch.setattr(csv_source.storage_fs, "aget_signed_url", get_signed_url)
+
+    async def serve_csv(request):
+        assert str(request.url) == signed_url
+        return httpx.Response(200, content=csv_content.encode("utf-8-sig"))
+
+    transport = httpx.MockTransport(serve_csv)
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        csv_source.httpx, "AsyncClient", lambda: real_async_client(transport=transport)
+    )
+    db = SimpleNamespace(
+        get_campaign_by_id=AsyncMock(return_value=SimpleNamespace(source_id=file_key)),
+        bulk_create_queued_runs=AsyncMock(),
+        update_campaign=AsyncMock(),
+    )
+    monkeypatch.setattr(csv_source, "db_client", db)
+    service = csv_source.CSVSyncService()
+
+    result = await service.validate_source(file_key)
+    assert result.is_valid, result.error
+    assert set(result.headers) == {"phone_number", "customer_name"}
+    assert await service.sync_source_data(42) == 1
+    queued_runs = db.bulk_create_queued_runs.await_args.args[0]
+    assert queued_runs[0]["context_variables"] == {
+        "phone_number": "+14155550100",
+        "customer_name": "Jane",
+    }
+
+
 # --------------------------------------------------------------------------
 # Where the policy comes from
 # --------------------------------------------------------------------------
@@ -114,3 +162,59 @@ async def test_unknown_configuration_keeps_the_strict_rule():
     """Never accept a destination on the strength of a provider we can't see."""
     assert await requires_e164_destinations(1, 1, db=_DB(None)) is True
     assert await requires_e164_destinations(1, 1, db=_DB(_Row("gone"))) is True
+
+
+@pytest.mark.asyncio
+async def test_csv_preserves_spelling_and_matches_required_columns(monkeypatch):
+    db = SimpleNamespace(
+        get_campaign_by_id=AsyncMock(
+            return_value=SimpleNamespace(source_id="contacts")
+        ),
+        bulk_create_queued_runs=AsyncMock(),
+        update_campaign=AsyncMock(),
+    )
+    monkeypatch.setattr(csv_source, "db_client", db)
+    service = csv_source.CSVSyncService()
+    data = [
+        [
+            "Phone_Number",
+            " firstName ",
+            "Straße",
+            "Greeting_Override_Type",
+            "GREETING_OVERRIDE_TEXT",
+        ],
+        ["+14155550100", "Jane", "Main", "text", "Hello {{FIRSTNAME}}"],
+    ]
+    service._fetch_csv_data = AsyncMock(return_value=data)
+    result = await service.validate_source("contacts")
+    assert result.is_valid
+    assert service.validate_template_columns(
+        result.headers, result.rows, {"firstName", "firstname", "FIRSTNAME", "STRASSE"}
+    ).is_valid
+    invalid = service.validate_template_columns(
+        result.headers, [["1001", ""]], {"FIRSTNAME"}
+    )
+    assert not invalid.is_valid and invalid.error.invalid_rows == [2]
+    assert await service.sync_source_data(1) == 1
+    assert db.bulk_create_queued_runs.await_args.args[0][0]["context_variables"] == {
+        "phone_number": "+14155550100",
+        "firstName": "Jane",
+        "Straße": "Main",
+        "greeting_override": {"type": "text", "text": "Hello {{FIRSTNAME}}"},
+    }
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        ["phone_number", "FirstName", "firstname"],
+        ["phone_number", "Straße", "STRASSE"],
+        ["phone_number", " Phone_Number "],
+    ],
+)
+def test_ambiguous_headers_rejected(headers):
+    result = CampaignSourceSyncService.validate_source_data(
+        headers, [["1001"]], require_e164=False
+    )
+    assert not result.is_valid
+    assert "Duplicate CSV column" in result.error.message

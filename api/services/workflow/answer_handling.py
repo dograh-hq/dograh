@@ -9,10 +9,13 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.enums import AnswerAction
 from api.schemas.answer_supervisor import AnswerMessage
+from api.services.campaign.campaign_retry import schedule_voicemail_retry
 from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlayback
 
 if TYPE_CHECKING:
     from api.services.workflow.pipecat_engine import PipecatEngine
+
+VOICEMAIL_RETRY_TIMEOUT_SECONDS = 1.0
 
 ANSWER_TERMINAL_REASONS = (
     "machine_timeout",
@@ -46,7 +49,11 @@ async def _speak(
                 else (
                     {"recording_id": message.recording_id}
                     if message.recording_id
-                    else {"text": engine._format_prompt(message.text)}
+                    else {
+                        "text": await asyncio.to_thread(
+                            engine._format_prompt, message.text
+                        )
+                    }
                 )
             ),
             mute_user=mute_user,
@@ -207,6 +214,21 @@ async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | 
                     "ivr": "ivr_detected",
                 }.get(verdict.reason, verdict.reason)
             engine.set_call_disposition(reason)
+            if verdict.action == AnswerAction.DROP and verdict.reason in (
+                "voicemail",
+                "no_message",
+            ):
+                # Queue before hangup so the campaign sees the retry before
+                # the carrier marks this run complete. A slow DB must not
+                # keep the call connected indefinitely.
+                try:
+                    async with asyncio.timeout(VOICEMAIL_RETRY_TIMEOUT_SECONDS):
+                        await schedule_voicemail_retry(engine._workflow_run_id)
+                except Exception:
+                    logger.exception(
+                        "Failed to schedule voicemail retry for run {}",
+                        engine._workflow_run_id,
+                    )
             await engine.end_call_with_reason(reason, abort_immediately=True)
             return
     finally:

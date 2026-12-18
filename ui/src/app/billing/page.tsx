@@ -30,7 +30,9 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
+import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
 import { detailFromError } from "@/lib/apiError";
@@ -40,8 +42,10 @@ import { formatDateTime } from "@/lib/dateTime";
 import { trackMetaInitiateCheckout } from "@/lib/metaPixel";
 
 import { BillingLedgerFilters } from "./BillingLedgerFilters";
+import { BillingRatesCard } from "./BillingRatesCard";
 
 const LEDGER_PAGE_SIZE = 50;
+const PAGE_DESCRIPTION = "Credits, balance, and usage for this workspace.";
 
 const formatCredits = (value: number | null | undefined) => (
     (value ?? 0).toLocaleString(undefined, {
@@ -93,6 +97,34 @@ const getRunHref = (entry: MpsCreditLedgerEntryResponse) => {
     return `/workflow/${entry.workflow_id}/run/${entry.workflow_run_id}`;
 };
 
+/**
+ * Hosted credits belong to the selected workspace. People in several
+ * workspaces otherwise read a new workspace's empty balance as lost credits.
+ */
+function WorkspaceCreditsNote({ workspaceName, empty }: { workspaceName: string | null; empty: boolean }) {
+    const name = workspaceName ?? "this workspace";
+    if (empty) {
+        return (
+            <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
+                <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="text-sm text-amber-900 dark:text-amber-200">
+                    <p className="font-medium">{workspaceName ? `${workspaceName} has no credits` : "This workspace has no credits"}</p>
+                    <p className="mt-1">Credits aren&apos;t shared between workspaces, so credits in your other workspaces can&apos;t be used here. Add credits to this workspace to run calls or agent builder in it.</p>
+                </div>
+            </div>
+        );
+    }
+    return (
+        <div className="flex gap-3 rounded-lg border p-4">
+            <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-muted-foreground" />
+            <div className="text-sm text-muted-foreground">
+                <p className="font-medium text-foreground">Credits are per workspace</p>
+                <p className="mt-1">This balance can only be used in {name}. Credits aren&apos;t shared between workspaces, so add credits to each workspace you run calls in.</p>
+            </div>
+        </div>
+    );
+}
+
 const getPageFromSearchParams = (
     searchParams: { get: (name: string) => string | null },
 ) => {
@@ -107,12 +139,16 @@ export default function BillingPage() {
     const auth = useAuth();
     const { config, loading: configLoading } = useAppConfig();
     const { orgContext, loading: orgLoading } = useOrgConfig();
+    const { access } = useAccess();
+    const workspaceName = access?.workspace?.name ?? null;
+    const inSeveralWorkspaces = (access?.workspaces?.length ?? 0) > 1;
     const organizationTimezone = useOrganizationTimezone();
     const [credits, setCredits] = useState<MpsBillingCreditsResponse | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshKey, setRefreshKey] = useState(0);
     const [fetchError, setFetchError] = useState<string | null>(null);
     const [purchasing, setPurchasing] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
     const currentPage = getPageFromSearchParams(searchParams);
     const activity = getBillingActivity(searchParams.get("activity"));
     const period = getBillingPeriod(searchParams.get("period"));
@@ -124,10 +160,27 @@ export default function BillingPage() {
 
     const hasAppConfig = !configLoading && config !== null;
     const isOssMode = hasAppConfig && config.deploymentMode === "oss";
-    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable";
+    const dograh = useDograhAccount(isOssMode);
+    const checkingDograh = isOssMode && (dograh.isChecking || dograh.status === "loading");
+    // The status describes the Dograh key the models run on. Billing belongs to
+    // the account this workspace connected, which stays valid when that key is
+    // replaced or removed, so the balance is still requested and decides.
+    const keyNeedsConnection = isOssMode && (dograh.status === "missing" || dograh.status === "invalid");
     const totalQuota = credits?.total_quota ?? 0;
     const remainingCredits = credits?.remaining_credits ?? 0;
     const usedCredits = credits?.total_credits_used ?? 0;
+    const connectedAccount = credits?.connected_account ?? false;
+    const connectedAccountName = credits?.connected_account_name ?? null;
+    // Only an answer that says so means no account is connected. A request
+    // that failed says nothing, and shows its error instead.
+    const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
+    const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
+    // Self-hosted workspaces have a rate only through the account they connected.
+    // The card loads per workspace, so it waits for one to be known.
+    const showRates = hasAppConfig && orgContext?.organization_id != null
+        && (!isOssMode || connectedAccount);
+    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
+        && (!isOssMode || (!checkingDograh && billingConnected));
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;
 
     const ledgerEntries = useMemo(() => credits?.ledger_entries ?? [], [credits?.ledger_entries]);
@@ -136,11 +189,13 @@ export default function BillingPage() {
     const ledgerTotalPages = credits?.total_pages ?? 0;
 
     useEffect(() => {
-        if (auth.loading || configLoading || orgLoading) {
+        if (auth.loading || configLoading || orgLoading || checkingDograh) {
             return;
         }
 
         if (!auth.isAuthenticated) {
+            setCredits(null);
+            setFetchError(null);
             setLoading(false);
             return;
         }
@@ -180,12 +235,18 @@ export default function BillingPage() {
         };
         void fetchCredits();
         return () => controller.abort();
-    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading,
+    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading, checkingDograh, keyNeedsConnection,
         orgContext?.organization_id, isOssMode, currentPage, activity,
         startDate, endDate, organizationTimezone, refreshKey]);
 
-    const handleRefresh = () => {
-        setRefreshKey(value => value + 1);
+    const handleRefresh = async () => {
+        setRefreshing(true);
+        try {
+            if (isOssMode) await dograh.refresh();
+            setRefreshKey(value => value + 1);
+        } finally {
+            setRefreshing(false);
+        }
     };
 
     const updateUrlParams = useCallback((updates: Record<string, string | null>, resetPage = true) => {
@@ -229,9 +290,9 @@ export default function BillingPage() {
         }
     };
 
-    if ((loading && !credits && !fetchError) || configLoading || orgLoading) {
+    if ((loading && !credits && !fetchError) || auth.loading || configLoading || orgLoading || checkingDograh) {
         return (
-            <PageLayout title="Billing" description="Credits, balance, and account usage for your organization.">
+            <PageLayout title="Billing" description={PAGE_DESCRIPTION}>
                 <div className="grid gap-4 md:grid-cols-2">
                     <Skeleton className="h-36 rounded-lg" />
                     <Skeleton className="h-36 rounded-lg" />
@@ -241,12 +302,41 @@ export default function BillingPage() {
         );
     }
 
+    const refreshButton = <Button variant="outline" onClick={handleRefresh} disabled={loading || refreshing}>
+        <RefreshCw className={`h-4 w-4 mr-2 ${loading || refreshing ? "animate-spin" : ""}`} />
+        Refresh
+    </Button>;
+
+    if (needsDograhConnection) {
+        const reconnect = dograh.status === "invalid";
+        return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
+            <Card>
+                <CardHeader>
+                    <CardTitle>{reconnect ? "Reconnect your Dograh account" : "Connect Dograh to use credits"}</CardTitle>
+                    <CardDescription>{reconnect
+                        ? "Your Dograh Service Key is no longer valid. Reconnect your account or replace the key in Providers to view your balance and add credits."
+                        : "Connect a Dograh account to view your balance and add credits for Dograh-managed services."}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                    <p className="text-sm text-muted-foreground">If you use your own provider keys, those providers bill you directly.</p>
+                    <div className="flex flex-wrap gap-2">
+                        <Button asChild><Link href="/model-configurations">{reconnect ? "Reconnect Dograh account" : "Connect Dograh account"}</Link></Button>
+                        <Button variant="outline" asChild><Link href="/provider-connections">Manage provider keys</Link></Button>
+                    </div>
+                </CardContent>
+            </Card>
+        </PageLayout>;
+    }
+
+    if (isOssMode && fetchError) {
+        return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
+            <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{fetchError}</p>
+        </PageLayout>;
+    }
+
     return (
-        <PageLayout title="Billing" description="Credits, balance, and account usage for your organization."
-            actions={<><Button variant="outline" onClick={handleRefresh} disabled={loading}>
-                <RefreshCw className={`h-4 w-4 mr-2 ${loading ? "animate-spin" : ""}`} />
-                Refresh
-            </Button>
+        <PageLayout title="Billing" description={PAGE_DESCRIPTION}
+            actions={<>{refreshButton}
                 {hasAppConfig && !isOssMode && (
                     <Button variant="outline" asChild>
                         <Link href="/billing/invoices">
@@ -261,17 +351,31 @@ export default function BillingPage() {
                         {purchasing ? "Opening..." : "Add Credits"}
                     </Button>
                 )}</>}>
-            {isOssMode && (
+            {isOssMode && dograh.status === "unknown" && (
+                <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">We couldn&apos;t verify your Dograh connection. Refresh to check again before adding credits.</p>
+            )}
+            {isOssMode && billingConnected && (
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="text-sm text-amber-900 dark:text-amber-200">
-                        <p className="font-medium">Credits for Dograh-managed models</p>
-                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this installation. After payment, return here and refresh your balance. Connect models in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> if you have not already.</p>
+                        <p className="font-medium">{connectedAccount
+                            ? `Balance of your connected Dograh account${connectedAccountName ? ` (${connectedAccountName})` : ""}`
+                            : "Credits for Dograh-managed models"}</p>
+                        {connectedAccount && (
+                            <p className="mt-1">Calls are charged to the Dograh key in their model configuration. Usage on a key from a different account does not appear in this balance.</p>
+                        )}
+                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance. Connect models in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> if you have not already.</p>
                     </div>
                 </div>
             )}
+            {!isOssMode && inSeveralWorkspaces && (
+                <WorkspaceCreditsNote
+                    workspaceName={workspaceName}
+                    empty={credits !== null && !fetchError && remainingCredits <= 0}
+                />
+            )}
 
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className={`grid gap-4 ${showRates ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
                 <Card>
                     <CardHeader className="pb-2">
                         <CardDescription>{isOssMode ? "Credits remaining" : "Credit balance"}</CardDescription>
@@ -281,7 +385,9 @@ export default function BillingPage() {
                         </CardTitle>
                     </CardHeader>
                     <CardContent>
-                        <p className="text-sm text-muted-foreground">1 credit = 1 cent</p>
+                        <p className="text-sm text-muted-foreground">
+                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = 1 cent` : "1 credit = 1 cent"}
+                        </p>
                     </CardContent>
                 </Card>
 
@@ -292,10 +398,19 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {isOssMode ? "Usage for your configured Dograh key" : "Total ledger debits"}
+                            {!isOssMode ? "Total ledger debits" : connectedAccount
+                                ? "Usage on your connected Dograh account" : "Usage for your configured Dograh Service Key"}
                         </p>
                     </CardContent>
                 </Card>
+
+                {showRates && (
+                    <BillingRatesCard
+                        organizationId={orgContext?.organization_id}
+                        selfHosted={isOssMode}
+                        refreshKey={refreshKey}
+                    />
+                )}
             </div>
 
             {!isOssMode ? (

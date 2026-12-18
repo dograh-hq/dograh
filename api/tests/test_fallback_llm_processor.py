@@ -1008,3 +1008,16 @@ async def test_only_winner_is_accepted_by_dograh_tool_owner(
     await engine.active_agent.finish_tool_calls()
     assert len(saved) == 1
     assert len(engine._gathered_context["tool_results"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_fallback_keeps_child_extensions_owned_by_each_service(harness):
+    router = harness.llm
+    assert router._settings is not router.primary._settings
+    extensions = []
+    for service in (router, *router._services):
+        assert service._settings.extensions
+        for extension in service._settings.extensions:
+            assert extension.attached_service is service
+            assert all(extension is not other for other in extensions)
+            extensions.append(extension)

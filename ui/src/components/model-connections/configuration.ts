@@ -47,10 +47,13 @@ export function fieldForModel(schema: FieldSchema, values: Record<string, unknow
         } catch { /* Incomplete URL: retain standard constraints until valid. */ }
         result = { ...result, maximum: isCustom ? undefined : endpoint.maximum,
             anyOf: result.anyOf?.map(option => option.type === "number" ? { ...option, maximum: isCustom ? undefined : endpoint.maximum } : option) };
-        if (isCustom) result.description = endpoint.description;
+        if (isCustom) {
+            result.description = endpoint.description;
+            result.model_constraints = endpoint.model_constraints ?? schema.model_constraints;
+        }
     }
     const model = String(values.model || "");
-    const rule = schema.model_constraints?.find(item => matchesModel(item.pattern, model));
+    const rule = result.model_constraints?.find(item => matchesModel(item.pattern, model));
     if (rule) result = { ...result, ...rule };
     return result;
 }

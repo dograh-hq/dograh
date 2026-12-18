@@ -19,6 +19,7 @@ import { NODE_DOCUMENTATION_URLS } from "@/constants/documentation";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { validatePromptSyntax } from "@/lib/jinjaValidator";
 import { cn } from "@/lib/utils";
 import { createUuid } from "@/lib/uuid";
 import { resolveWebhookBaseUrl } from "@/lib/webhookUrl";
@@ -491,7 +492,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
     // Immutable creation origin, for manual edit/delete attribution.
     const createdVia = useWorkflowStore((state) => state.createdVia);
     const nodeWorkflowId = useWorkflowStore((state) => state.workflowId);
-    const { saveWorkflow, tools, documents, recordings } = useWorkflow();
+    const { saveWorkflow, tools, documents, recordings, readOnly } = useWorkflow();
     const { bySpecName } = useNodeSpecs();
     const { config: appConfig } = useAppConfig();
     const spec = bySpecName.get(type);
@@ -556,6 +557,17 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
             JSON.stringify(data.mcp_tool_filters ?? {})
         );
     }, [values, data, spec, propertyNames]);
+
+    const jinjaError = useMemo(() => {
+        for (const key of ["prompt", "greeting", "extraction_prompt"]) {
+            const val = values[key];
+            if (typeof val === "string") {
+                const res = validatePromptSyntax(val);
+                if (!res.isValid) return res.error;
+            }
+        }
+        return null;
+    }, [values]);
 
     const handleSave = async () => {
         if (!spec) return;
@@ -654,6 +666,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
                             }}
                             variant="outline"
                             size="icon"
+                            disabled={readOnly}
                         >
                             <Trash2Icon />
                         </Button>
@@ -667,6 +680,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
                 nodeData={data}
                 title={dialogTitle}
                 onSave={handleSave}
+                error={jinjaError}
                 isDirty={isDirty}
                 documentationUrl={docUrl}
             >

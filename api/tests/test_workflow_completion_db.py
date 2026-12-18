@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from api.db.models import WorkflowModel
+from api.db.workflow_completion_client import MAX_COMPLETION_ATTEMPTS
 from api.services.telephony import ari_manager, external_pbx_writeback
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 from api.tasks import workflow_completion
@@ -503,6 +504,88 @@ async def test_recovery_retries_only_failed_steps(
     run = await client.get_workflow_run_by_id(run_id)
     assert run.extra["workflow_completion"]["status"] == "done"
     assert run_id not in await client.get_overdue_workflow_completions()
+
+
+def _install_operations(monkeypatch, client, calls, failing=()):
+    """Replace every completion step with a recorder; ``failing`` steps raise."""
+
+    def step(name):
+        async def operation(*_args, **_kwargs):
+            calls.append(name)
+            if name in failing:
+                raise TimeoutError(f"{name} unavailable")
+
+        return operation
+
+    monkeypatch.setattr(workflow_completion, "db_client", client)
+    monkeypatch.setattr(workflow_completion, "run_final_extraction", AsyncMock())
+    monkeypatch.setattr(client, "add_call_disposition_code", step("disposition"))
+    for name, function in (
+        ("integrations", "run_integrations_post_workflow_run"),
+        ("billing", "report_completed_workflow_run_platform_usage"),
+        ("pbx", "sync_external_pbx_call_record"),
+    ):
+        monkeypatch.setattr(workflow_completion, function, step(name))
+
+
+@pytest.mark.asyncio
+async def test_billing_is_reported_before_integrations_run(completion_db, monkeypatch):
+    client, _, run_id = completion_db
+    await prepare(client, run_id)
+    calls = []
+    _install_operations(monkeypatch, client, calls, failing={"integrations"})
+    with pytest.raises(RuntimeError, match="Workflow completion failed: integrations"):
+        await workflow_completion.process_workflow_completion(None, run_id)
+    assert calls == ["disposition", "billing", "integrations", "pbx"]
+    run = await client.get_workflow_run_by_id(run_id)
+    assert "billing" in run.extra["workflow_completion"]["steps"]
+
+
+@pytest.mark.asyncio
+async def test_recovery_gives_up_after_max_attempts(completion_db, monkeypatch):
+    """A step that never succeeds is retried a bounded number of times."""
+    client, organization_id, run_id = completion_db
+    await prepare(client, run_id)
+    calls = []
+    _install_operations(monkeypatch, client, calls, failing={"integrations"})
+    failures = []
+    monkeypatch.setattr(
+        workflow_completion,
+        "log_failure",
+        lambda failure, **context: failures.append((failure, context)),
+    )
+
+    async def expire_lease():
+        run = await client.get_workflow_run_by_id(run_id)
+        state = run.extra["workflow_completion"]
+        await client.update_workflow_run(
+            run_id,
+            extra={"workflow_completion": {**state, "lease_until": time.time() - 1}},
+        )
+
+    for _ in range(MAX_COMPLETION_ATTEMPTS):
+        with pytest.raises(RuntimeError, match="integrations"):
+            await workflow_completion.process_workflow_completion(None, run_id)
+        await expire_lease()
+        assert run_id in await client.get_overdue_workflow_completions()
+
+    assert calls.count("integrations") == MAX_COMPLETION_ATTEMPTS
+    # Steps that succeeded once are not repeated by later attempts.
+    assert calls.count("billing") == 1
+
+    await workflow_completion.process_workflow_completion(None, run_id)
+    assert calls.count("integrations") == MAX_COMPLETION_ATTEMPTS
+    run = await client.get_workflow_run_by_id(run_id)
+    state = run.extra["workflow_completion"]
+    assert state["status"] == "abandoned"
+    assert state["attempts"] == MAX_COMPLETION_ATTEMPTS
+    assert run_id not in await client.get_overdue_workflow_completions()
+    assert (
+        await client.claim_workflow_completion(run_id, organization_id, "later") is None
+    )
+    [(failure, context)] = failures
+    assert failure.code == "workflow-completion-abandoned"
+    assert context["workflow_run_id"] == run_id
 
 
 @pytest.mark.asyncio

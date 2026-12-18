@@ -31,6 +31,7 @@ from api.enums import PostHogEvent
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
+from api.services.authz.permissions import Perm
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.tool_name_validation import (
@@ -95,7 +96,7 @@ async def create_workflow(code: str) -> dict[str, Any]:
       another workflow in this organization; rename it and resubmit.
     - `bridge_error` — internal/transient; retry once, then surface it.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     # 1. Parse + spec-validate via the Node TS validator.
     try:

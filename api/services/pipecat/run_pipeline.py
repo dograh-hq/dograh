@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import HTTPException
 from loguru import logger
 
+from api.constants import AGENT_NOT_STARTED_DISPOSITION
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported
@@ -91,7 +92,10 @@ from api.services.workflow.answer_classification_service import (
     AnswerClassificationService,
 )
 from api.services.workflow.dto import ReactFlowDTO
-from api.services.workflow.initial_context import merge_external_initial_context
+from api.services.workflow.initial_context import (
+    merge_external_initial_context,
+    run_template_context,
+)
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.workflow_graph import WorkflowGraph
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
@@ -420,13 +424,43 @@ async def _run_pipeline_telephony_impl(
     # connects: some carriers open the socket while the callee is still
     # ringing, and the status callback reads 'initialized' as "the pipeline
     # never started" when deciding whether an unanswered call needs its
-    # post-call integrations. A lost claim still runs the pipeline: a stream
-    # only starts on answer, so a terminal run here is an answered call whose
-    # hangup callback won the race, and pipeline finalization is what records
-    # its outcome and fires its webhooks.
+    # post-call integrations. A lost claim still runs the pipeline, with the
+    # one exception handled below: a stream only starts on answer, so a
+    # terminal run here is normally an answered call whose hangup callback won
+    # the race, and pipeline finalization is what records its outcome and
+    # fires its webhooks.
     if await db_client.mark_workflow_run_running(workflow_run_id, organization_id):
         logger.info(
             f"[run {workflow_run_id}] Set workflow run state to 'running' for {provider_name} provider"
+        )
+    else:
+        # The one lost claim that must not run the pipeline: the call's
+        # completed callback closed the run as "agent never started" and has
+        # already fired its integrations. The call is over, and finalizing it
+        # a second time would report the same run twice.
+        try:
+            current_run = await db_client.get_workflow_run(
+                workflow_run_id, organization_id=organization_id
+            )
+        except Exception as e:
+            # Not knowing why the claim was lost is no reason to drop a live
+            # call: fall back to starting the pipeline.
+            logger.error(
+                f"[run {workflow_run_id}] Could not re-read the run after a "
+                f"lost claim; starting the pipeline: {e}"
+            )
+            current_run = None
+        current_context = getattr(current_run, "gathered_context", None) or {}
+        if current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION:
+            logger.warning(
+                f"[run {workflow_run_id}] Stream started after the call was "
+                f"closed as {AGENT_NOT_STARTED_DISPOSITION}; not starting the pipeline"
+            )
+            return
+        logger.info(
+            f"[run {workflow_run_id}] Run was no longer 'initialized' at stream "
+            f"start (state={getattr(current_run, 'state', None)}); starting the "
+            f"pipeline anyway"
         )
 
     telephony_configuration_id = None
@@ -685,10 +719,10 @@ async def _run_pipeline_impl(
 
     # The start request's variables win over what the run was created with;
     # the pre-call fetch, applied once the caller is connected, wins over both.
-    merged_call_context_vars = {
-        **(workflow_run.initial_context or {}),
-        **merge_external_initial_context({}, call_context_vars),
-    }
+    merged_call_context_vars = run_template_context(workflow_run)
+    merged_call_context_vars.update(
+        merge_external_initial_context({}, call_context_vars)
+    )
 
     # Use the actual run ID even if persisted context contains a stale value.
     merged_call_context_vars["workflow_run_id"] = workflow_run_id
@@ -780,6 +814,9 @@ async def _run_pipeline_impl(
         pre_call_fetch_task = asyncio.create_task(
             execute_pre_call_fetch_result(
                 url=start_node.pre_call_fetch_url,
+                method=start_node.pre_call_fetch_method,
+                custom_headers=start_node.pre_call_fetch_headers,
+                body_template=start_node.pre_call_fetch_body,
                 credential_uuid=start_node.pre_call_fetch_credential_uuid,
                 call_context_vars=merged_call_context_vars,
                 workflow_id=workflow_id,

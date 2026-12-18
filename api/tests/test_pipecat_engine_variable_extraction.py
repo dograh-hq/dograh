@@ -245,7 +245,9 @@ async def test_extraction_uses_dedicated_llm(simple_workflow: WorkflowGraph):
     """Extraction must not fall back to the conversational LLM when one is supplied."""
     conversation_llm = SimpleNamespace(run_inference=AsyncMock())
     extraction_llm = SimpleNamespace(
-        run_inference=AsyncMock(return_value='{"user_intent": "support"}'),
+        run_inference=AsyncMock(
+            return_value='Resolved {{user_intent}}: {"user_intent": "support"}'
+        ),
         model_name="variable-extraction-model",
     )
     context = LLMContext(messages=[{"role": "user", "content": "I need help"}])

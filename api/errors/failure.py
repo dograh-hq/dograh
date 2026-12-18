@@ -17,6 +17,8 @@ import httpx
 from loguru import logger
 from pipecat.utils.run_context import get_current_org_id
 
+from api.errors import BlockedOutboundDestination
+
 
 class ErrorSource(str, Enum):
     LLM = "llm"
@@ -457,6 +459,18 @@ def classify_exception(
     internal_message = redact_failure_message(
         f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
     )
+    if isinstance(exc, BlockedOutboundDestination):
+        return DograhFailure(
+            source=source,
+            type=ErrorType.CONFIG_ERROR,
+            code="outbound-destination-blocked",
+            internal_message=internal_message,
+            external_message="The configured endpoint must use a public address.",
+            provider=_normalize_provider(provider),
+            error_owner=ErrorOwner.USER,
+            retryable=False,
+            context=failure_context,
+        )
     status_code = extract_http_status(exc)
     provider_error_code = extract_provider_error_code(exc, http_status=status_code)
     if status_code is not None:

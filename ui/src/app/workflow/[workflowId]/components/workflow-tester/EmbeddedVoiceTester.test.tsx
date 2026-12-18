@@ -67,7 +67,7 @@ describe("EmbeddedVoiceTester auto-start", () => {
     const props = {
         workflowId: 1,
         workflowRunId: 1,
-        accessToken: "token",
+        getAccessToken: async () => "token",
         onReset: vi.fn(),
     };
 
@@ -391,7 +391,7 @@ describe("EmbeddedVoiceTester spent run", () => {
             <EmbeddedVoiceTester
                 workflowId={1}
                 workflowRunId={630140}
-                accessToken="token"
+                getAccessToken={async () => "token"}
                 onReset={onReset}
             />
         );

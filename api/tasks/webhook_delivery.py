@@ -36,6 +36,7 @@ from api.errors.failure import (
 )
 from api.tasks.function_names import FunctionNames
 from api.utils.credential_auth import build_auth_header
+from api.utils.url_security import OutboundResponseBodyError, user_http_client
 
 # HTTP statuses that are worth retrying even though the server answered.
 _RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
@@ -288,23 +289,24 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
             headers=headers,
         )
 
-        async with httpx.AsyncClient() as client:
-            if method in ("POST", "PUT", "PATCH"):
+        try:
+            async with user_http_client(timeout=timeout) as client:
                 response = await client.request(
                     method=method,
                     url=delivery.endpoint_url,
-                    json=delivery.payload,
+                    json=(
+                        delivery.payload if method in ("POST", "PUT", "PATCH") else None
+                    ),
                     headers=headers,
                     timeout=timeout,
                 )
-            else:  # GET, DELETE
-                response = await client.request(
-                    method=method,
-                    url=delivery.endpoint_url,
-                    headers=headers,
-                    timeout=timeout,
-                )
-
+        except OutboundResponseBodyError as exc:
+            # Delivery depends on the receiver's status, even if we discard its body.
+            response = httpx.Response(
+                exc.status_code,
+                request=httpx.Request(method, delivery.endpoint_url),
+                text=str(exc),
+            )
         response.raise_for_status()
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code

@@ -284,7 +284,7 @@ def register_event_handlers(
                 engine.call_monitor.activate()
                 engine.opening.prepare(engine.release_opening_input())
                 return
-            greeting = engine.get_start_greeting()
+            greeting = await asyncio.to_thread(engine.get_start_greeting)
             recorded = greeting and greeting[0] in {"audio", "audio_recording_id"}
             if not recorded and not await engine.wait_for_generation_ready():
                 return

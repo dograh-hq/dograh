@@ -11,6 +11,7 @@ from typing import Optional
 from loguru import logger
 from pydantic import BaseModel
 
+from api.constants import AGENT_NOT_STARTED_DISPOSITION
 from api.db import db_client
 from api.db.workflow_run_client import append_unique_tags
 from api.enums import TelephonyCallStatus, WorkflowRunState
@@ -114,6 +115,11 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
         )
         return
 
+    logger.info(
+        f"[run {workflow_run_id}] Telephony status update: status={status_value}, "
+        f"run_state={workflow_run.state}, duration={status.duration}"
+    )
+
     telephony_callback_logs = workflow_run.logs.get("telephony_status_callbacks", [])
     telephony_callback_log = {
         "status": status_value,
@@ -139,7 +145,64 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
         # Pipeline finalization owns campaign health accounting. A completed
         # phone call can still have ended because STT/LLM/TTS failed.
 
-        if workflow_run.state != WorkflowRunState.COMPLETED.value:
+        if (
+            workflow_run.state == WorkflowRunState.INITIALIZED.value
+            and not workflow_run.is_completed
+        ):
+            # The call connected and ended, but the run never left
+            # 'initialized': the media stream did not start, so no agent
+            # joined and pipeline finalization will never run for it. Record
+            # that outcome here and fire the post-call integrations, or the
+            # run ends 'completed' with nothing to tell it from a real call.
+            organization_id = workflow_run.workflow.organization_id
+            gathered_context = {
+                "call_disposition": AGENT_NOT_STARTED_DISPOSITION,
+                "mapped_call_disposition": await map_disposition(
+                    organization_id, AGENT_NOT_STARTED_DISPOSITION
+                ),
+                "call_status": normalized_status.value,
+            }
+            if status.call_id:
+                gathered_context["call_id"] = status.call_id
+
+            # The state above is a read from before this callback's own
+            # writes, and the stream may have started since. Closing the run
+            # is therefore a claim against the pipeline's own
+            # initialized -> running claim: whichever takes the row first owns
+            # the run's outcome and its integrations, never both.
+            closed = await db_client.complete_workflow_run_if_initialized(
+                workflow_run_id,
+                organization_id,
+                gathered_context=gathered_context,
+                call_tags=[AGENT_NOT_STARTED_DISPOSITION],
+                usage_info={
+                    "call_duration_seconds": _duration_seconds(status.duration)
+                },
+            )
+            if closed:
+                logger.warning(
+                    f"[run {workflow_run_id}] Call completed but the agent never "
+                    f"started (run still 'initialized'); marked "
+                    f"{AGENT_NOT_STARTED_DISPOSITION}"
+                )
+                try:
+                    await _enqueue_integrations_for_unconnected_run(
+                        workflow_run_id, AGENT_NOT_STARTED_DISPOSITION
+                    )
+                except Exception as e:
+                    # The run is already closed, so a retried callback will
+                    # not come back here: say loudly that its webhooks are lost.
+                    logger.error(
+                        f"[run {workflow_run_id}] Could not enqueue post-call "
+                        f"integrations for {AGENT_NOT_STARTED_DISPOSITION} run: {e}"
+                    )
+            else:
+                logger.info(
+                    f"[run {workflow_run_id}] Run left 'initialized' while its "
+                    f"completed callback was being processed; pipeline "
+                    f"finalization owns its outcome"
+                )
+        elif workflow_run.state != WorkflowRunState.COMPLETED.value:
             await db_client.update_workflow_run(
                 run_id=workflow_run_id,
                 is_completed=True,

@@ -69,7 +69,7 @@ class TwilioConferenceStrategy(TransferStrategy):
             auth = aiohttp.BasicAuth(account_sid, auth_token)
 
             conference_name = transfer_context.conference_name
-            # Diagnostic: subscribe the conference to join/leave events (local only).
+            # Report conference join/leave events for observability (conference_debug).
             backend, _ = await get_backend_endpoints()
             conf_attrs = conference_status_attrs(
                 backend, transfer_context.transfer_id

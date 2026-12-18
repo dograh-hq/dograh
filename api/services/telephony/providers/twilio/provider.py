@@ -708,7 +708,7 @@ class TwilioProvider(TelephonyProvider):
             f"{backend_endpoint}/api/v1/telephony/transfer-result/{transfer_id}"
         )
 
-        # Diagnostic: subscribe the conference to join/leave events (local only).
+        # Report conference join/leave events for observability (conference_debug).
         conf_attrs = conference_status_attrs(backend_endpoint, transfer_id)
 
         # Inline TwiML: when the destination answers, put them into the conference

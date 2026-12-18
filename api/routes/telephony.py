@@ -1230,9 +1230,31 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
     # Get transfer context from Redis for additional information
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
+    if transfer_context is None:
+        # Unknown or expired transfer: nothing is waiting on this result, and the
+        # signature cannot be verified without the run, so do not process it.
+        logger.info(f"transfer-result for unknown transfer {transfer_id}; ignoring")
+        return {"status": "ignored", "reason": "unknown_transfer"}
 
-    original_call_sid = transfer_context.original_call_sid if transfer_context else None
-    conference_name = transfer_context.conference_name if transfer_context else None
+    # Verify the Twilio webhook signature before processing any status (this
+    # route is Twilio-only). Resolve the provider from the transfer's run, as the
+    # introduction route does; it is reused for the completed-status cleanup.
+    run = await db_client.get_workflow_run_by_id(transfer_context.workflow_run_id)
+    workflow = await db_client.get_workflow_by_id(run.workflow_id) if run else None
+    if run is None or workflow is None:
+        logger.warning(
+            f"transfer-result could not resolve run/workflow for {transfer_id}"
+        )
+        return {"status": "ignored", "reason": "unresolved_run"}
+    provider = await get_telephony_provider_for_run(run, workflow.organization_id)
+    if not await provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        logger.warning(f"Invalid signature on transfer-result for {transfer_id}")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    original_call_sid = transfer_context.original_call_sid
+    conference_name = transfer_context.conference_name
 
     # Determine the result based on call status with user-friendly messaging
     if call_status in ("in-progress", "answered"):
@@ -1273,46 +1295,14 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
             "end_call": True,
         }
     elif call_status == "completed":
-        # Destination leg ended. The caller is redirected into the conference
-        # only on DESTINATION_ANSWERED, so a destination that answered then
-        # dropped before both legs joined leaves the caller alone -- hang it up.
-        # Idempotent: after a normal bridge endConferenceOnExit already evicted
-        # the caller (harmless 404); a destination that never answered never
-        # redirected the caller, so it is left untouched.
-        previous = await call_transfer_manager.get_transfer_result(transfer_id)
-        if (
-            previous is not None
-            and previous.type == TransferEventType.DESTINATION_ANSWERED
-            and transfer_context is not None
-            # Act only on the destination leg we dialed, not a stray callback.
-            and transfer_context.call_sid
-            and call_sid == transfer_context.call_sid
-            and original_call_sid
-        ):
-            try:
-                run = await db_client.get_workflow_run_by_id(
-                    transfer_context.workflow_run_id
-                )
-                workflow = (
-                    await db_client.get_workflow_by_id(run.workflow_id)
-                    if run
-                    else None
-                )
-                if run and workflow:
-                    provider = await get_telephony_provider_for_run(
-                        run, workflow.organization_id
-                    )
-                    if provider.supports_transfer_cleanup():
-                        logger.info(
-                            f"[Transfer] Destination {call_sid} completed before "
-                            f"bridge for {transfer_id}; hanging up stranded caller "
-                            f"{original_call_sid}"
-                        )
-                        await provider.end_transfer_leg(original_call_sid)
-            except Exception as error:
-                logger.warning(
-                    f"Stranded-caller cleanup failed for {transfer_id}: {error}"
-                )
+        # Destination leg ended. Let the coordinator decide: hang up a stranded
+        # caller if the destination had answered, or block a late answer if it
+        # completed first. The decision and the external hangup live in the
+        # service, not here.
+        if provider.supports_transfer_cleanup():
+            await call_transfer_manager.handle_destination_completed(
+                transfer_context, provider, call_sid
+            )
         return {"status": "ignored", "reason": "destination_completed"}
     else:
         # Intermediate status (ringing, in-progress, etc.), don't complete yet

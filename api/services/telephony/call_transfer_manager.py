@@ -279,31 +279,33 @@ class CallTransferManager:
         into an empty conference. ``provider`` supplies the leg-cancel primitive
         (``end_transfer_leg``) and is expected to have opted into cleanup.
 
-        Returns True when this was a genuine caller-abandoned-before-bridge (so
-        the run can record the ``caller_abandoned_during_transfer``
-        disposition); False when the destination had already answered -- the
-        normal post-answer redirect, or a post-answer caller drop that the
-        destination-side callback cleanup handles instead.
+        Returns True only when this call wins the pending-transfer claim -- the
+        destination had not answered or failed yet -- so the run can record the
+        ``caller_abandoned_during_transfer`` disposition. Returns False when a
+        prior outcome already exists (answered, busy, no-answer) or Redis is
+        unavailable, leaving that outcome untouched.
         """
-        claimed = await self.publish_transfer_event(
-            TransferEvent(
-                type=TransferEventType.TRANSFER_FAILED,
-                transfer_id=context.transfer_id,
-                original_call_sid=context.original_call_sid,
-                transfer_call_sid=context.call_sid,
-                status="failed",
-                action="transfer_failed",
-                reason="caller_hangup",
-            ),
-            only_if_pending=True,
+        event = TransferEvent(
+            type=TransferEventType.TRANSFER_FAILED,
+            transfer_id=context.transfer_id,
+            original_call_sid=context.original_call_sid,
+            transfer_call_sid=context.call_sid,
+            status="failed",
+            action="transfer_failed",
+            reason="caller_hangup",
         )
-        if (
-            claimed is not None
-            and claimed.type == TransferEventType.DESTINATION_ANSWERED
-        ):
-            # The destination already answered: leave the redirect/bridge alone.
+        claimed = await self.publish_transfer_event(event, only_if_pending=True)
+        # Act only when THIS event won the pending claim. publish_transfer_event
+        # returns the same object on a successful nx claim, and a different one
+        # (the prior result) or None otherwise. A transfer that already answered
+        # or failed (busy/no-answer), or a Redis error, must not be relabelled a
+        # caller abandonment nor have its destination cancelled.
+        if claimed is not event:
             return False
 
+        # The transfer was still pending: the destination had not answered, so
+        # cancel the orphaned leg. A leg dialed but not yet stored (call_sid
+        # still None) is cancelled by the handler once its SID is known.
         if context.call_sid:
             try:
                 await provider.end_transfer_leg(context.call_sid)
@@ -313,6 +315,50 @@ class CallTransferManager:
                     type(error).__name__,
                 )
         return True
+
+    async def handle_destination_completed(
+        self, context: TransferContext, provider, destination_call_sid: str
+    ) -> None:
+        """Destination leg of a transfer reported ``completed``.
+
+        Acts only on the destination leg we dialed. If the destination had
+        answered, the caller was redirected into the conference, so a completed
+        now may leave the caller alone -- hang it up (idempotent: after a normal
+        bridge ``endConferenceOnExit`` already evicted the caller, so this is a
+        harmless 404). If the destination completed before any answer was
+        recorded (out-of-order delivery, or answered-then-instantly-dropped),
+        record a terminal failure so a late answer callback cannot revive the
+        transfer and send the caller into a dead conference.
+        """
+        if not context.call_sid or destination_call_sid != context.call_sid:
+            # Not the destination leg we dialed; ignore stray callbacks.
+            return
+
+        previous = await self.get_transfer_result(context.transfer_id)
+        if previous is not None and previous.type == TransferEventType.DESTINATION_ANSWERED:
+            if context.original_call_sid:
+                try:
+                    await provider.end_transfer_leg(context.original_call_sid)
+                except Exception as error:
+                    logger.warning(
+                        "Stranded-caller cleanup failed error={}",
+                        type(error).__name__,
+                    )
+        elif previous is None:
+            # Block a late answer from reviving a transfer whose destination has
+            # already gone. only_if_pending keeps a concurrent real answer safe.
+            await self.publish_transfer_event(
+                TransferEvent(
+                    type=TransferEventType.TRANSFER_FAILED,
+                    transfer_id=context.transfer_id,
+                    original_call_sid=context.original_call_sid,
+                    transfer_call_sid=context.call_sid,
+                    status="failed",
+                    action="transfer_failed",
+                    reason="destination_completed",
+                ),
+                only_if_pending=True,
+            )
 
     async def cleanup(self):
         """Clean up Redis connections."""

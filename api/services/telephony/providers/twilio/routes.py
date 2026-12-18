@@ -210,11 +210,10 @@ async def transfer_introduction(
 
 @router.post("/twilio/conference-status/{transfer_id}", include_in_schema=False)
 async def conference_status(transfer_id: str, request: Request):
-    """Diagnostic-only: log Twilio conference participant events.
+    """Log Twilio conference participant events (start/end/join/leave).
 
-    Receives start/end/join/leave events for the transfer conference so the
-    exact per-leg join/leave timing is observable (not otherwise in our logs).
-    No signature verification and no side effects — purely an investigation aid.
+    Records per-leg join/leave timing for the transfer conference -- otherwise
+    absent from our logs -- for diagnosing transfers. Logs only, no side effects.
     """
     data = dict(await request.form())
 

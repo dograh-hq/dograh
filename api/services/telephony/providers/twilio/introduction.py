@@ -32,7 +32,7 @@ def introduction_twiml(
     dial = SubElement(response, "Dial")
     conf_attrs = {"endConferenceOnExit": "true", "beep": "false"}
     if conference_status_url:
-        # Diagnostic: observe conference join/leave timing (local only).
+        # Report conference join/leave events for observability (conference_debug).
         conf_attrs["statusCallback"] = conference_status_url
         conf_attrs["statusCallbackEvent"] = CONFERENCE_STATUS_EVENTS
         conf_attrs["statusCallbackMethod"] = "POST"

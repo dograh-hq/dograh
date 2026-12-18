@@ -630,6 +630,7 @@ class TestTransferDispositionRace:
         )
         transfer_manager = SimpleNamespace(
             store_transfer_context=AsyncMock(),
+            get_transfer_result=AsyncMock(return_value=None),
             wait_for_transfer_completion=AsyncMock(return_value=transfer_event),
         )
         params = SimpleNamespace(
@@ -704,6 +705,7 @@ class TestTransferDispositionRace:
         # No completion event arrives -> the waiter returns None (timeout).
         transfer_manager = SimpleNamespace(
             store_transfer_context=AsyncMock(),
+            get_transfer_result=AsyncMock(return_value=None),
             wait_for_transfer_completion=AsyncMock(return_value=None),
         )
         params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
@@ -786,6 +788,7 @@ class TestTransferDispositionRace:
         )
         transfer_manager = SimpleNamespace(
             store_transfer_context=AsyncMock(),
+            get_transfer_result=AsyncMock(return_value=None),
             wait_for_transfer_completion=AsyncMock(return_value=failed_event),
         )
         params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
@@ -863,6 +866,7 @@ async def test_transfer_wait_is_extended_for_an_introduction():
     )
     transfer_manager = SimpleNamespace(
         store_transfer_context=AsyncMock(),
+        get_transfer_result=AsyncMock(return_value=None),
         wait_for_transfer_completion=AsyncMock(return_value=answered),
     )
     params = SimpleNamespace(arguments={}, result_callback=AsyncMock())

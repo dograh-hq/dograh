@@ -52,11 +52,11 @@ class FakeRedis:
         return len(keys)
 
 
-def _provider(supports: bool = True):
-    return SimpleNamespace(
-        supports_transfer_cleanup=lambda: supports,
-        end_transfer_leg=AsyncMock(),
-    )
+def _provider():
+    # The coordinator does not read supports_transfer_cleanup() -- that gate
+    # lives at the call sites (event handler / route) -- so the stub only needs
+    # the leg-cancel primitive.
+    return SimpleNamespace(end_transfer_leg=AsyncMock())
 
 
 def _context(call_sid: str | None = "dest-token"):
@@ -107,6 +107,44 @@ async def test_caller_gone_after_destination_answered_leaves_it_bridged():
     assert result.type == TransferEventType.DESTINATION_ANSWERED
 
 
+async def test_caller_gone_after_transfer_already_failed_is_noop():
+    manager = CallTransferManager(redis_client=FakeRedis())
+    # A prior terminal failure (e.g. destination busy) is already recorded; a
+    # later caller hangup must not be relabelled a caller abandonment.
+    await manager.publish_transfer_event(
+        TransferEvent(
+            type=TransferEventType.TRANSFER_FAILED,
+            transfer_id="t-123",
+            original_call_sid="caller-sid",
+            reason="busy",
+        ),
+        only_if_pending=True,
+    )
+    provider = _provider()
+
+    aborted = await manager.abort_transfer_if_caller_gone(_context(), provider)
+
+    assert aborted is False
+    provider.end_transfer_leg.assert_not_awaited()
+    result = await manager.get_transfer_result("t-123")
+    assert result.type == TransferEventType.TRANSFER_FAILED
+    assert result.reason == "busy"
+
+
+async def test_caller_gone_redis_error_is_noop():
+    class BrokenRedis(FakeRedis):
+        async def set(self, *args, **kwargs):
+            raise RuntimeError("redis down")
+
+    manager = CallTransferManager(redis_client=BrokenRedis())
+    provider = _provider()
+
+    aborted = await manager.abort_transfer_if_caller_gone(_context(), provider)
+
+    assert aborted is False
+    provider.end_transfer_leg.assert_not_awaited()
+
+
 async def test_caller_gone_without_destination_sid_is_noop_cancel():
     manager = CallTransferManager(redis_client=FakeRedis())
     provider = _provider()
@@ -117,6 +155,80 @@ async def test_caller_gone_without_destination_sid_is_noop_cancel():
 
     assert aborted is True
     provider.end_transfer_leg.assert_not_awaited()
+
+
+async def test_destination_completed_after_answer_hangs_up_caller():
+    manager = CallTransferManager(redis_client=FakeRedis())
+    await manager.publish_transfer_event(
+        TransferEvent(
+            type=TransferEventType.DESTINATION_ANSWERED,
+            transfer_id="t-123",
+            original_call_sid="caller-sid",
+        )
+    )
+    provider = _provider()
+
+    await manager.handle_destination_completed(_context(), provider, "dest-token")
+
+    provider.end_transfer_leg.assert_awaited_once_with("caller-sid")
+
+
+async def test_destination_completed_before_answer_blocks_revival():
+    manager = CallTransferManager(redis_client=FakeRedis())
+    provider = _provider()
+
+    # No answer recorded yet: completed arrives first.
+    await manager.handle_destination_completed(_context(), provider, "dest-token")
+
+    provider.end_transfer_leg.assert_not_awaited()
+    result = await manager.get_transfer_result("t-123")
+    assert result.type == TransferEventType.TRANSFER_FAILED
+    assert result.reason == "destination_completed"
+    # A late answer can no longer win the claim.
+    late = await manager.publish_transfer_event(
+        TransferEvent(
+            type=TransferEventType.DESTINATION_ANSWERED,
+            transfer_id="t-123",
+            original_call_sid="caller-sid",
+        )
+    )
+    assert late.type == TransferEventType.TRANSFER_FAILED
+
+
+async def test_destination_completed_ignores_wrong_call_sid():
+    manager = CallTransferManager(redis_client=FakeRedis())
+    await manager.publish_transfer_event(
+        TransferEvent(
+            type=TransferEventType.DESTINATION_ANSWERED,
+            transfer_id="t-123",
+            original_call_sid="caller-sid",
+        )
+    )
+    provider = _provider()
+
+    await manager.handle_destination_completed(_context(), provider, "some-other-sid")
+
+    provider.end_transfer_leg.assert_not_awaited()
+
+
+async def test_destination_completed_after_failure_is_noop():
+    manager = CallTransferManager(redis_client=FakeRedis())
+    await manager.publish_transfer_event(
+        TransferEvent(
+            type=TransferEventType.TRANSFER_FAILED,
+            transfer_id="t-123",
+            original_call_sid="caller-sid",
+            reason="no-answer",
+        ),
+        only_if_pending=True,
+    )
+    provider = _provider()
+
+    await manager.handle_destination_completed(_context(), provider, "dest-token")
+
+    provider.end_transfer_leg.assert_not_awaited()
+    result = await manager.get_transfer_result("t-123")
+    assert result.reason == "no-answer"
 
 
 def test_cleanup_dispositions_are_system_codes():

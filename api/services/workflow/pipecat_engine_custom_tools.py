@@ -983,6 +983,27 @@ class CustomToolManager:
                 transfer_context.call_sid = call_sid
                 await call_transfer_manager.store_transfer_context(transfer_context)
 
+                # The caller may have hung up while transfer_call was still
+                # dialing -- before the destination SID was known, so the
+                # caller-gone cleanup could not cancel it. If the transfer is
+                # already terminal, cancel this freshly-dialed leg now so it does
+                # not answer into an empty conference. The wait below then
+                # returns that outcome immediately.
+                early_result = await call_transfer_manager.get_transfer_result(
+                    transfer_id
+                )
+                if (
+                    call_sid
+                    and early_result is not None
+                    and early_result.type == TransferEventType.TRANSFER_FAILED
+                ):
+                    try:
+                        await provider.end_transfer_leg(call_sid)
+                    except Exception as cancel_error:
+                        logger.warning(
+                            f"Failed to cancel late-dialed transfer leg: {cancel_error}"
+                        )
+
                 # Wait for status callback completion using Redis pub/sub
                 logger.info(
                     "Transfer call initiated "

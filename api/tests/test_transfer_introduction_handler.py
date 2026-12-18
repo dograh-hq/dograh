@@ -44,6 +44,7 @@ async def test_introduction_preparation_and_dial_order(
     )
     transfer_manager = SimpleNamespace(
         store_transfer_context=AsyncMock(),
+        get_transfer_result=AsyncMock(return_value=None),
         publish_transfer_event=AsyncMock(return_value=outcome),
         wait_for_transfer_completion=AsyncMock(
             return_value=outcome if completion == "answered" else None

@@ -1224,12 +1224,12 @@ async def test_buy_managed_number_sends_the_tenant_number_key_and_provider_param
     assert result == rental
     [call] = calls
     assert call["method"] == "POST"
-    assert call["url"] == f"{client.base_url}/api/v1/plivo/numbers"
+    assert call["url"] == f"{client.base_url}/api/v1/telephony/plivo/numbers"
     assert call["headers"]["X-Stack-Team-Id"] == TEAM_ID
     assert call["json"] == {
         "number": "+14155550100",
         "idempotency_key": "key-123456",
-        "app_id": "app-1",
+        "params": {"app_id": "app-1"},
     }
     # A buy that times out early leaves the customer looking at an error for
     # a number that was bought.

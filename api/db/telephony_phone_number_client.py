@@ -421,8 +421,13 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 row.telephony_trunk_id = telephony_trunk_id
             elif clear_trunk:
                 row.telephony_trunk_id = None
+            rental = ((row.extra_metadata or {}).get(PROVIDER_METADATA_KEY) or {}).get(
+                "rental"
+            ) or {}
             if is_active is not None:
-                row.is_active = is_active
+                row.is_active = is_active and (
+                    not rental or rental.get("status") == "active"
+                )
             if country_code is not None:
                 row.country_code = country_code
             if extra_metadata is not None:
@@ -469,6 +474,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
 
             changed = False
             current = dict(row.extra_metadata or {})
+            rental = (current.get(PROVIDER_METADATA_KEY) or {}).get("rental")
+            if rental:
+                provider_metadata = {**provider_metadata, "rental": rental}
             if current.get(PROVIDER_METADATA_KEY) != provider_metadata:
                 current[PROVIDER_METADATA_KEY] = dict(provider_metadata)
                 row.extra_metadata = current
@@ -487,8 +495,14 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         self, phone_number_id: int, telephony_configuration_id: int
     ) -> Optional[TelephonyPhoneNumberModel]:
         async with self.async_session() as session:
-            row = await session.get(TelephonyPhoneNumberModel, phone_number_id)
-            if not row or row.telephony_configuration_id != telephony_configuration_id:
+            row = await session.get(
+                TelephonyPhoneNumberModel, phone_number_id, with_for_update=True
+            )
+            if (
+                not row
+                or row.telephony_configuration_id != telephony_configuration_id
+                or not row.is_active
+            ):
                 return None
             await self._clear_default_caller_id(session, telephony_configuration_id)
             row.is_default_caller_id = True
@@ -533,3 +547,64 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             )
             .values(is_default_caller_id=False)
         )
+
+    async def managed_rental_configurations(self, after_id=0):
+        async with self.async_session() as session:
+            return list(
+                (
+                    await session.scalars(
+                        select(TelephonyConfigurationModel)
+                        .where(
+                            TelephonyConfigurationModel.id > after_id,
+                            TelephonyConfigurationModel.credentials[
+                                "managed_by"
+                            ].as_string()
+                            == "dograh-mps",
+                        )
+                        .order_by(TelephonyConfigurationModel.id)
+                        .limit(100)
+                    )
+                ).all()
+            )
+
+    async def apply_rental_snapshot(self, config_id, organization_id, rental):
+        """Apply authoritative state under a row lock; never revive a terminal rental."""
+        async with self.async_session() as session:
+            rows = (
+                await session.scalars(
+                    select(TelephonyPhoneNumberModel)
+                    .where(
+                        TelephonyPhoneNumberModel.telephony_configuration_id
+                        == config_id,
+                        TelephonyPhoneNumberModel.organization_id == organization_id,
+                    )
+                    .with_for_update()
+                )
+            ).all()
+            for row in rows:
+                metadata = dict(row.extra_metadata or {})
+                provider = dict(metadata.get(PROVIDER_METADATA_KEY) or {})
+                previous = provider.get("rental") or {}
+                if previous.get("rental_id") != rental["rental_id"]:
+                    continue
+                if (
+                    previous.get("status") in ("releasing", "released", "failed")
+                    and rental["status"] == "active"
+                ):
+                    continue
+                provider["rental"] = {
+                    key: rental.get(key)
+                    for key in (
+                        "rental_id",
+                        "status",
+                        "monthly_price_credits",
+                        "current_period_start",
+                        "current_period_end",
+                    )
+                }
+                metadata[PROVIDER_METADATA_KEY] = provider
+                row.extra_metadata = metadata
+                if rental["status"] != "active":
+                    row.is_active = False
+                    row.is_default_caller_id = False
+            await session.commit()

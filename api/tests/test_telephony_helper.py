@@ -1,11 +1,17 @@
 """Tests for shared telephony webhook request parsing."""
 
 from urllib.parse import urlencode
+import base64
+import hashlib
+import json
+import time
+from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
 
 from api.utils.telephony_helper import parse_webhook_request
+from api.utils import webhook_capture
 
 
 def _request(
@@ -90,3 +96,80 @@ async def test_parse_webhook_request_empty_get_raises():
 
     with pytest.raises(ValueError, match="Unable to parse webhook data"):
         await parse_webhook_request(request)
+
+
+@pytest.mark.asyncio
+async def test_capture_preserves_wire_body_query_and_duplicate_fields(monkeypatch):
+    records = []
+    monkeypatch.setattr(
+        webhook_capture,
+        "logger",
+        SimpleNamespace(
+            info=lambda template, record: records.append(json.loads(record))
+        ),
+    )
+    monkeypatch.setenv("TELEPHONY_WEBHOOK_CAPTURE_UNTIL", str(time.time() + 60))
+    body = b"CallUUID=capture-test&AuthID=SA_FIRST&AuthID=SA_SECOND&CallerName=%2B123"
+    query = b"AuthID=SA_QUERY&ServerPort=5060"
+    request = _request(
+        method="POST",
+        body=body,
+        query_string=query,
+        content_type=b"application/x-www-form-urlencoded",
+    )
+    request.scope["headers"].extend(
+        [
+            (b"authid", b"SA_HEADER"),
+            (b"authorization", b"Bearer test-secret"),
+            (b"cookie", b"session=test-session"),
+        ]
+    )
+    parsed, raw = await parse_webhook_request(request)
+    received, result = records
+    assert base64.b64decode(received["body_base64"]) == body
+    assert received["body_sha256"] == hashlib.sha256(body).hexdigest()
+    assert received["body_length"] == len(body)
+    assert received["body_truncated"] is False
+    assert base64.b64decode(received["query_base64"]) == query
+    assert ["authid", "SA_HEADER"] in received["headers"]
+    assert "test-secret" not in json.dumps(records)
+    assert "test-session" not in json.dumps(records)
+    assert received["capture_id"] == result["capture_id"]
+    assert result["payload"] == parsed
+    assert parsed["AuthID"] == "SA_SECOND"
+    assert "ServerPort" not in parsed  # Existing body-first parsing is unchanged.
+    assert raw.encode() == body
+    assert await request.body() == body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("until", [None, "0", "invalid"])
+async def test_capture_disabled_or_expired_does_not_log(monkeypatch, until):
+    records = []
+    monkeypatch.setattr(
+        webhook_capture,
+        "logger",
+        SimpleNamespace(info=lambda *args: records.append(args)),
+    )
+    if until is None:
+        monkeypatch.delenv("TELEPHONY_WEBHOOK_CAPTURE_UNTIL", raising=False)
+    else:
+        monkeypatch.setenv("TELEPHONY_WEBHOOK_CAPTURE_UNTIL", until)
+    parsed, _ = await parse_webhook_request(_request(query_string=b"AuthID=SA_TEST"))
+    assert parsed == {"AuthID": "SA_TEST"}
+    assert records == []
+
+
+@pytest.mark.asyncio
+async def test_capture_excludes_other_routes(monkeypatch):
+    records = []
+    monkeypatch.setattr(
+        webhook_capture,
+        "logger",
+        SimpleNamespace(info=lambda *args: records.append(args)),
+    )
+    monkeypatch.setenv("TELEPHONY_WEBHOOK_CAPTURE_UNTIL", str(time.time() + 60))
+    request = _request(query_string=b"AuthID=SA_TEST")
+    request.scope["path"] = "/api/v1/other"
+    await parse_webhook_request(request)
+    assert records == []

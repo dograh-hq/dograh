@@ -312,3 +312,49 @@ async def test_a_configuration_with_bought_numbers_cannot_be_deleted(org, mps):
     await routes.delete_phone_number(org.config.id, bought.id, org.user)
     result = await routes.delete_telephony_configuration(org.config.id, org.user)
     assert result["message"] == "Telephony configuration deleted"
+
+
+async def test_polling_disables_released_number_and_preserves_terminal_state(org, mps):
+    first = await _buy(org)
+    await org.db.set_default_caller_id(first.id, org.config.id)
+    await org.db.apply_rental_snapshot(
+        org.config.id, org.id, {**RENTAL, "status": "released"}
+    )
+    row = await org.db.get_phone_number_for_config(first.id, org.config.id)
+    assert not row.is_active and not row.is_default_caller_id
+    await org.db.apply_rental_snapshot(org.config.id, org.id, RENTAL)
+    row = await org.db.update_phone_number(first.id, org.config.id, is_active=True)
+    assert not row.is_active
+    assert row.extra_metadata["provider"]["rental"]["status"] == "released"
+    await org.db.refresh_phone_number_from_provider(
+        first.id, org.config.id, provider_metadata={"number": NUMBER}
+    )
+    row = await org.db.get_phone_number_for_config(first.id, org.config.id)
+    assert row.extra_metadata["provider"]["rental"]["status"] == "released"
+    assert await org.db.set_default_caller_id(first.id, org.config.id) is None
+
+
+async def test_polling_scoped_to_organization_and_managed_configs(org, mps):
+    first = await _buy(org)
+    configs = await org.db.managed_rental_configurations()
+    assert org.config.id in [c.id for c in configs]
+    await org.db.apply_rental_snapshot(
+        org.config.id, org.id + 999, {**RENTAL, "status": "released"}
+    )
+    row = await org.db.get_phone_number_for_config(first.id, org.config.id)
+    assert row.is_active
+
+
+async def test_confirmed_purchase_failure_is_machine_readable(org, mps):
+    mps.buy.side_effect = MPSRequestRejectedError(
+        "buy_managed_number",
+        status_code=409,
+        code="purchase_failed",
+        message="Plivo declined: account verification required. Credits refunded.",
+    )
+    with pytest.raises(HTTPException) as error:
+        await _buy(org)
+    assert error.value.detail == {
+        "error": "purchase_failed",
+        "message": "Plivo declined: account verification required. Credits refunded.",
+    }

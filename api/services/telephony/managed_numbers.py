@@ -42,9 +42,12 @@ _RENTAL_FIELDS = (
 class ManagedNumberError(Exception):
     """A rental request the customer has to change before it can succeed."""
 
-    def __init__(self, message: str, *, status_code: int = 400):
+    def __init__(
+        self, message: str, *, status_code: int = 400, code: str | None = None
+    ):
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
 def _is_managed(configuration: TelephonyConfigurationModel) -> bool:
@@ -81,7 +84,11 @@ def rental_of(phone_number: TelephonyPhoneNumberModel) -> dict[str, Any] | None:
 
 async def configuration_has_rented_numbers(configuration_id: int) -> bool:
     numbers = await db_client.list_phone_numbers_for_config(configuration_id)
-    return any(rental_of(number) for number in numbers)
+    return any(
+        rental_of(number)
+        and rental_of(number).get("status") not in ("released", "failed")
+        for number in numbers
+    )
 
 
 def _require_purchase_spec(configuration: TelephonyConfigurationModel) -> ProviderSpec:
@@ -94,7 +101,9 @@ def _require_purchase_spec(configuration: TelephonyConfigurationModel) -> Provid
 
 
 def _rejected(error: MPSRequestRejectedError) -> ManagedNumberError:
-    return ManagedNumberError(error.message, status_code=error.status_code)
+    return ManagedNumberError(
+        error.message, status_code=error.status_code, code=error.code
+    )
 
 
 async def search_numbers(

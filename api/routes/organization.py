@@ -1334,7 +1334,13 @@ async def purchase_phone_number(
             label=request.label,
         )
     except managed_numbers.ManagedNumberError as e:
-        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        # Only a confirmed terminal failure permits a fresh purchase identity.
+        detail = (
+            {"error": e.code, "message": str(e)}
+            if e.code == "purchase_failed"
+            else str(e)
+        )
+        raise HTTPException(status_code=e.status_code, detail=detail) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return _phone_number_to_response(row)
@@ -1473,7 +1479,15 @@ async def update_phone_number(
         telephony_trunk_id=request.telephony_trunk_id,
         is_active=request.is_active,
         country_code=request.country_code,
-        extra_metadata=request.extra_metadata,
+        extra_metadata=(
+            {
+                key: value
+                for key, value in request.extra_metadata.items()
+                if key != PROVIDER_METADATA_KEY
+            }
+            if request.extra_metadata is not None
+            else None
+        ),
         clear_inbound_workflow=request.clear_inbound_workflow,
         clear_trunk=request.clear_trunk,
     )

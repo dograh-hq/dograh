@@ -60,6 +60,7 @@ export function BuyPhoneNumberDialog({
   // One key per number the customer decides to buy, reused when they retry,
   // so a request that timed out can never buy (or charge for) a second one.
   const [purchaseKey, setPurchaseKey] = useState("");
+  const pendingKey = `managed-number-purchase:${configId}`;
 
   useEffect(() => {
     if (!open) return;
@@ -68,7 +69,18 @@ export function BuyPhoneNumberDialog({
     setSelected(null);
     setLabel("");
     setError(null);
-  }, [open]);
+    try {
+      const saved = localStorage.getItem(pendingKey);
+      if (saved) {
+        const pending = JSON.parse(saved);
+        if (pending.number?.number && typeof pending.key === "string") {
+          setSelected(pending.number);
+          setPurchaseKey(pending.key);
+          setError("A previous purchase may be pending. Retry to confirm it without paying twice.");
+        }
+      }
+    } catch { /* Storage may be unavailable. In-dialog retries still work. */ }
+  }, [open, pendingKey]);
 
   const search = async () => {
     setSearching(true);
@@ -112,6 +124,9 @@ export function BuyPhoneNumberDialog({
     setBuying(true);
     setError(null);
     try {
+      localStorage.setItem(pendingKey, JSON.stringify({number: selected, key: purchaseKey}));
+    } catch { /* Keep the in-memory retry identity. */ }
+    try {
       const token = await getAccessToken();
       const res =
         await purchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePost(
@@ -126,9 +141,21 @@ export function BuyPhoneNumberDialog({
           },
         );
       if (res.error) {
-        setError(detailFromError(res.error, "Failed to buy this number"));
+        const detail = (res.error as { detail?: unknown }).detail;
+        if (detail && typeof detail === "object" && "error" in detail &&
+            detail.error === "purchase_failed" && "message" in detail &&
+            typeof detail.message === "string") {
+          setError(detail.message);
+          // The backend confirmed failure and reversed any debit. A new click
+          // may create a new purchase. Timeouts/pending results keep the old key.
+          try { localStorage.removeItem(pendingKey); } catch { /* optional persistence */ }
+          setPurchaseKey(newPurchaseKey());
+        } else {
+          setError(detailFromError(res.error, "Failed to buy this number"));
+        }
         return;
       }
+      try { localStorage.removeItem(pendingKey); } catch { /* optional persistence */ }
       toast.success(`${selected.number} added to this configuration`);
       onPurchased();
       onOpenChange(false);
@@ -238,7 +265,9 @@ export function BuyPhoneNumberDialog({
             />
             <p className="text-xs text-muted-foreground">
               {price} credits are charged now for the first month. Releasing a
-              number later is permanent: it goes back to the carrier.
+              number later is permanent: it goes back to the carrier. It renews monthly;
+              insufficient credits at renewal cause permanent release without a grace period.
+              Carrier calls are charged separately after completion at carrier cost.
             </p>
           </div>
         )}

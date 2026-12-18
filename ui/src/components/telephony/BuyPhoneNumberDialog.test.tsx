@@ -59,6 +59,7 @@ async function searchAndPick() {
 
 describe("BuyPhoneNumberDialog", () => {
   beforeEach(() => {
+    localStorage.clear();
     mocks.search.mockReset().mockResolvedValue({ data: { numbers: [AVAILABLE] } });
     mocks.purchase.mockReset();
   });
@@ -130,4 +131,29 @@ describe("BuyPhoneNumberDialog", () => {
     );
     expect(props.onPurchased).not.toHaveBeenCalled();
   });
+  it("starts a new attempt only after a confirmed failed purchase", async () => {
+    mocks.purchase.mockResolvedValueOnce({error: {detail: {
+      error: "purchase_failed", message: "Plivo declined: account verification required. Credits refunded.",
+    }}}).mockResolvedValueOnce({data: {id: 1}});
+    const props = renderDialog();
+    await searchAndPick();
+    fireEvent.click(screen.getByRole("button", {name: "Buy for 50 credits"}));
+    expect((await screen.findByRole("alert")).textContent).toContain("account verification required");
+    expect(localStorage.getItem("managed-number-purchase:70")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Buy for 50 credits"}));
+    await waitFor(() => expect(props.onPurchased).toHaveBeenCalled());
+    const [first, second] = mocks.purchase.mock.calls.map(([options]) => options.body.idempotency_key);
+    expect(second).not.toBe(first);
+  });
+
+});
+
+it("recovers a pending purchase after reload using its original key", async () => {
+  localStorage.setItem("managed-number-purchase:70", JSON.stringify({ number: AVAILABLE, key: "original-purchase-key" }));
+  mocks.purchase.mockResolvedValue({ data: { id: 1 } });
+  renderDialog();
+  fireEvent.click(await screen.findByRole("button", { name: "Buy for 50 credits" }));
+  await waitFor(() => expect(mocks.purchase).toHaveBeenCalled());
+  expect(mocks.purchase.mock.lastCall?.[0].body.idempotency_key).toBe("original-purchase-key");
+  await waitFor(() => expect(localStorage.getItem("managed-number-purchase:70")).toBeNull());
 });

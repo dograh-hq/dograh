@@ -404,7 +404,7 @@ class MPSServiceKeyClient:
             params["pattern"] = pattern
         data = await self._managed_numbers_request(
             "GET",
-            f"/api/v1/{provider}/numbers/available",
+            f"/api/v1/telephony/{provider}/numbers/available",
             operation="search_managed_numbers",
             organization_id=organization_id,
             created_by=created_by,
@@ -428,11 +428,15 @@ class MPSServiceKeyClient:
         """Rent a number; replaying ``idempotency_key`` returns the same rental."""
         rental = await self._managed_numbers_request(
             "POST",
-            f"/api/v1/{provider}/numbers",
+            f"/api/v1/telephony/{provider}/numbers",
             operation="buy_managed_number",
             organization_id=organization_id,
             created_by=created_by,
-            json={"number": number, "idempotency_key": idempotency_key, **params},
+            json={
+                "number": number,
+                "idempotency_key": idempotency_key,
+                "params": params,
+            },
             # MPS calls the provider to buy and then to read the number back.
             # Timing out early is the costly mistake: the customer sees an
             # error for a number that was bought (a retry with the same key
@@ -442,6 +446,16 @@ class MPSServiceKeyClient:
         if not {"rental_id", "number", "status"}.issubset(rental):
             raise MPSUnavailableError("buy_managed_number")
         return rental
+
+    async def managed_rental_page(self, provider, organization_id, after_id=0):
+        return await self._managed_numbers_request(
+            "GET",
+            f"/api/v1/telephony/{provider}/numbers",
+            operation="sync_managed_numbers",
+            organization_id=organization_id,
+            created_by=None,
+            params={"after_id": after_id},
+        )
 
     async def release_managed_number(
         self,
@@ -454,7 +468,7 @@ class MPSServiceKeyClient:
         """Give a rented number back. Irreversible; MPS makes it idempotent."""
         return await self._managed_numbers_request(
             "DELETE",
-            f"/api/v1/{provider}/numbers/{rental_id}",
+            f"/api/v1/telephony/{provider}/numbers/{rental_id}",
             operation="release_managed_number",
             organization_id=organization_id,
             created_by=created_by,

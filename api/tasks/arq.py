@@ -81,6 +81,7 @@ from api.tasks.text_chat_inactivity import (
 )
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
 from api.tasks.workflow_builder import process_builder_run, sweep_builder_runs
+from api.tasks.managed_rentals import sync_managed_rentals
 from api.tasks.workflow_completion import (
     process_workflow_completion,
     sweep_workflow_completions,
@@ -134,6 +135,7 @@ class WorkerSettings:
         finalize_completed_text_chat,
     ]
     cron_jobs = [
+        cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
         cron(
             sweep_workflow_completions,

@@ -643,7 +643,7 @@ export default function TelephonyConfigurationDetailPage() {
                         {rentalOf(n) && (
                           <Badge variant="outline">
                             Bought ·{" "}
-                            {formatCredits(rentalOf(n)?.monthly_price_credits)} credits/mo
+                            {rentalOf(n)?.status === "active" ? `${formatCredits(rentalOf(n)?.monthly_price_credits)} credits/mo` : `Rental ${rentalOf(n)?.status}`}
                           </Badge>
                         )}
                       </div>

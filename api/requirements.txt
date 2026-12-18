@@ -39,6 +39,8 @@ jinja2==3.1.6
 # Drop this pin once aiortc releases https://github.com/aiortc/aiortc/pull/1524
 # (issue #1525); tests/test_webrtc_dtls_handshake.py shows when it is safe.
 cryptography<51
+# Used directly by the API key validator since Pipecat dropped the SDK.
+deepgram-sdk>=6.1.1,<8
 
 # Conversational workflow builder (runtime and checkpoints live in Dograh)
 langchain-core==1.6.6

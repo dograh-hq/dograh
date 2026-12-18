@@ -18,18 +18,36 @@ makes the in-flight runs inspectable for debugging.
 """
 
 _active_run_ids: set[int] = set()
+# Process totals are read at scrape time. Registration must never depend on
+# importing or invoking the metrics SDK before the call's cleanup guard.
+_started = 0
+_exited = 0
 
 
 def register_active_call(workflow_run_id: int) -> None:
     """Mark a pipeline run as active in this worker."""
-    _active_run_ids.add(workflow_run_id)
+    global _started
+    if workflow_run_id not in _active_run_ids:
+        _active_run_ids.add(workflow_run_id)
+        _started += 1
 
 
 def unregister_active_call(workflow_run_id: int) -> None:
     """Mark a pipeline run as finished in this worker."""
-    _active_run_ids.discard(workflow_run_id)
+    global _exited
+    if workflow_run_id in _active_run_ids:
+        _active_run_ids.discard(workflow_run_id)
+        _exited += 1
 
 
 def active_call_count() -> int:
     """Number of pipeline runs currently active in this worker."""
     return len(_active_run_ids)
+
+
+def pipelines_started() -> int:
+    return _started
+
+
+def pipelines_exited() -> int:
+    return _exited

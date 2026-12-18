@@ -14,7 +14,7 @@ from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, V
 from opentelemetry.sdk.resources import Resource
 
 from api.constants import ENABLE_PROMETHEUS_METRICS
-from api.services.observability.active_calls import active_call_count
+from api.services.observability import active_calls, loop_lag
 
 LATENCY_BUCKETS = (
     0.025,
@@ -34,6 +34,13 @@ LATENCY_BUCKETS = (
     30,
     60,
 )
+
+
+def _loop_lag(_options):
+    window = loop_lag.stats()
+    if window["samples"]:
+        for stat in ("p95", "max"):
+            yield Observation(window[f"{stat}_ms"] / 1000, {"stat": stat})
 
 
 class RuntimeMetrics:
@@ -64,10 +71,24 @@ class RuntimeMetrics:
         meter = self.provider.get_meter("dograh.observability")
         meter.create_observable_gauge(
             "dograh_active_calls",
-            callbacks=[lambda _options: [Observation(active_call_count())]],
+            callbacks=[lambda _options: [Observation(active_calls.active_call_count())]],
             description=(
                 "Voice pipelines running in this worker, including setup and teardown"
             ),
+        )
+        meter.create_observable_gauge(
+            "dograh_event_loop_lag",
+            unit="s",
+            description="Worker event loop delay over the last 60 seconds",
+            callbacks=[_loop_lag],
+        )
+        meter.create_observable_counter(
+            "dograh_pipelines_started",
+            callbacks=[lambda _: [Observation(active_calls.pipelines_started())]],
+        )
+        meter.create_observable_counter(
+            "dograh_pipelines_exited",
+            callbacks=[lambda _: [Observation(active_calls.pipelines_exited())]],
         )
         self.ai_latency = meter.create_histogram(
             "dograh_ai_latency",

@@ -36,6 +36,8 @@ from api.services.pipecat.worker_runner import run_pipeline_worker
 def runtime(monkeypatch):
     metrics.stop()
     monkeypatch.setattr(active_calls, "_active_run_ids", set())
+    monkeypatch.setattr(active_calls, "_started", 0)
+    monkeypatch.setattr(active_calls, "_exited", 0)
     monkeypatch.setattr(metrics, "ENABLE_PROMETHEUS_METRICS", True)
     metrics.start()
     yield metrics.get_runtime()
@@ -308,12 +310,14 @@ async def test_only_user_to_bot_latency_is_exported_from_existing_observer(runti
     ) == pytest.approx(1)
 
 
-def test_scrape_exports_only_the_three_requested_metric_families(runtime):
+def test_scrape_exports_only_expected_metric_families(runtime):
     runtime.ai_latency.record(0.2, {"service": "CartesiaTTSService", "kind": "ttfb"})
     runtime.response_latency.record(1.0, {"kind": "user_to_bot"})
     families = text_string_to_metric_families(runtime.render().decode())
     assert {family.name for family in families} == {
         "dograh_active_calls",
+        "dograh_pipelines_started",
+        "dograh_pipelines_exited",
         "dograh_ai_latency_seconds",
         "dograh_response_latency_seconds",
     }
@@ -351,3 +355,37 @@ def test_disabled_scrape_returns_404_and_is_not_in_public_schema(monkeypatch):
     with TestClient(app) as client:
         assert client.get("/api/v1/metrics").status_code == 404
     assert "/api/v1/metrics" not in app.openapi()["paths"]
+
+
+def test_monitoring_token_and_worker_snapshot(runtime, monkeypatch):
+    monkeypatch.setattr("api.constants.METRICS_SCRAPE_TOKEN", "reader")
+    monkeypatch.setattr("api.constants.DOGRAH_DEVOPS_SECRET", "ops")
+    monkeypatch.setattr(metrics.loop_lag, "_samples", [25.0] * 100)
+    for _ in range(2):
+        active_calls.register_active_call(1)
+    for _ in range(2):
+        active_calls.unregister_active_call(1)
+    app = FastAPI()
+    app.add_api_route("/metrics", main_routes.prometheus_metrics)
+    with TestClient(app) as client:
+        assert (
+            client.get("/metrics", headers={"X-Forwarded-For": "192.0.2.1"}).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                "/metrics", headers={"X-Dograh-Devops-Secret": "ops"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                "/metrics", headers={"Authorization": "Bearer reader"}
+            ).status_code
+            == 200
+        )
+    for event in ("started", "exited"):
+        assert samples(runtime, f"dograh_pipelines_{event}_total")[0].value == 1
+    assert (
+        samples(runtime, "dograh_event_loop_lag_seconds", stat="p95")[0].value == 0.025
+    )

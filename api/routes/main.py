@@ -262,15 +262,27 @@ def prometheus_metrics(
         str | None,
         Header(alias=DOGRAH_DEVOPS_SECRET_HEADER),
     ] = None,
+    authorization: Annotated[str | None, Header()] = None,
+    x_forwarded_for: Annotated[str | None, Header()] = None,
 ) -> Response:
     """Prometheus exposition for this worker; scrape each worker directly."""
-    from api.constants import DOGRAH_DEVOPS_SECRET
+    from api.constants import DOGRAH_DEVOPS_SECRET, METRICS_SCRAPE_TOKEN
     from api.services.observability.metrics import get_runtime
 
     runtime = get_runtime()
     if runtime is None:
         raise HTTPException(status_code=404, detail="Metrics are disabled")
-    _verify_devops_secret(DOGRAH_DEVOPS_SECRET, x_dograh_devops_secret)
+    if METRICS_SCRAPE_TOKEN:
+        # Production ingress appends X-Forwarded-For. Scrapers connect directly.
+        if x_forwarded_for is not None:
+            raise HTTPException(status_code=404)
+        if not secrets.compare_digest(
+            (authorization or "").encode(), f"Bearer {METRICS_SCRAPE_TOKEN}".encode()
+        ):
+            raise HTTPException(status_code=403, detail="Forbidden")
+    else:
+        # Preserve existing self-hosted Prometheus configurations.
+        _verify_devops_secret(DOGRAH_DEVOPS_SECRET, x_dograh_devops_secret)
     from prometheus_client import CONTENT_TYPE_LATEST
 
     # A synchronous handler runs collection/serialization in FastAPI's thread

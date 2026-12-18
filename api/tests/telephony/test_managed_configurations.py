@@ -123,6 +123,7 @@ async def test_rotated_credentials_update_the_row_through_the_routing_guard(db):
     ("row", "expected"),
     [
         (_row({"managed_by": MANAGED_BY}), True),
+        (_row({"managed_by": MANAGED_BY}, name="Sales calls"), True),
         # A customer's own account on the same provider is not ours.
         (_row({"auth_id": "MA-customer"}, name="My Plivo"), False),
         # Same name, but not provisioned by us.

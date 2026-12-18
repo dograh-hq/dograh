@@ -77,6 +77,7 @@ from api.tasks.campaign_tasks import (
     sync_campaign_source,
 )
 from api.tasks.knowledge_base_processing import process_knowledge_base_document
+from api.tasks.managed_rentals import sync_managed_rentals
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 from api.tasks.text_chat_completion import finalize_completed_text_chat
 from api.tasks.text_chat_inactivity import (
@@ -84,7 +85,6 @@ from api.tasks.text_chat_inactivity import (
     sweep_inactive_text_chat_sessions,
 )
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
-from api.tasks.managed_rentals import sync_managed_rentals
 from api.tasks.workflow_builder import (
     process_builder_run,
     sweep_builder_checkpoints,

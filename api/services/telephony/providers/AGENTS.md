@@ -208,7 +208,13 @@ key, and deleting the row releases it through MPS first.
 
 ### Inbound webhook routing
 
-When multiple configs of the same provider live in one org (e.g. two Twilio sub-accounts), the inbound dispatcher matches the webhook to a config by `credentials[<account_id_credential_field>]`. Set this to whatever your provider stamps on inbound payloads (`account_sid` for Twilio, `auth_id` for Plivo, etc.). Set `""` only when the provider truly has no account-id concept (e.g. ARI — there's at most one config per org).
+Set `account_id_credential_field` to the credential identifying the provider
+account (for example, Twilio's `account_sid`). Use `""` only if the provider has
+no account identifier. When the provider omits the account ID but signs for the
+receiving account, set `inbound_account_verifier` as well. The dispatcher checks
+all active registrations for the number and requires exactly one verified
+account. Plivo uses the subaccount's V3 signature here. Its parent signature
+cannot distinguish sibling accounts.
 
 ### `configure_inbound` defaults to no-op
 

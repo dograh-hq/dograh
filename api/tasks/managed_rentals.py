@@ -1,6 +1,7 @@
 """Pull rental state from MPS. MPS never calls Dograh."""
 
 from loguru import logger
+
 from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.services.mps_service_key_client import mps_service_key_client

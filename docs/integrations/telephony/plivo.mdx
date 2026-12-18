@@ -7,7 +7,31 @@ description: "Configure Plivo for voice communication in Dograh AI"
 
 Plivo is a cloud communications platform that provides global voice and messaging APIs. Dograh AI's Plivo integration uses Plivo's XML and WebSocket streaming to power your voice agents.
 
-## Prerequisites
+## Rent a number on hosted Dograh
+
+If you see **Dograh Plivo** under **Telephony configurations**, your workspace
+already has a managed [Plivo subaccount](https://www.plivo.com/docs/account/concepts/subaccounts).
+You don't need your own Plivo credentials for this configuration.
+
+1. Open **Dograh Plivo** and select **Buy number**. Search by US area code or
+   leave it blank. Only US local voice numbers are available.
+2. Select a number, check its monthly price in credits, and confirm the purchase.
+   Inventory can change between search and purchase. If the request times out,
+   reopen the dialog in the same browser and retry the pending purchase.
+3. Edit the number and assign an **Inbound workflow**. Call the number to test
+   the agent. To use it for outbound calls, select it as your caller ID.
+
+Dograh links the number to the subaccount's Plivo Application automatically.
+The purchase dialog doesn't collect identity documents. If Plivo requires
+additional verification, contact support before retrying.
+
+The first month is charged immediately. You pay the carrier's call charges
+separately after calls end, in addition to the usual agent usage charges.
+Keep enough credits for monthly renewal. If your balance is insufficient at
+renewal, the number is released without a grace period. **Release number**
+returns it permanently to the carrier without refunding the current month.
+
+## Prerequisites for your own Plivo account
 
 Before setting up Plivo integration, you'll need:
 
@@ -52,6 +76,12 @@ Before setting up Plivo integration, you'll need:
 3. Check call logs for successful connection
 
 ## Inbound Calling Setup
+
+Dograh checks [Plivo's V3 signature](https://www.plivo.com/docs/voice/concepts/signature-validation)
+against the active configurations for the called number. Exactly one must verify.
+For a subaccount, use its own Auth Token. The parent signature alone cannot
+identify which subaccount received a call. If you use a reverse proxy, preserve
+the public URL and Plivo signature headers.
 
 Plivo numbers don't carry an `answer_url` directly — the URL lives on a Plivo **Application**, and each number is linked to one application. **When you save an inbound workflow on a phone number, Dograh automatically pushes the webhook URL to your Plivo Application's `answer_url`** (provided the credentials are correct). You don't need to set the webhook by hand. If Dograh auto-created the application during configuration save, the `answer_url` is already set and this push is a no-op.
 

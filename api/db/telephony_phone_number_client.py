@@ -293,8 +293,27 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         number; returns None on zero matches or when multiple configs would
         race for the same call.
         """
+        candidates = await self.list_inbound_routes_by_called_number(
+            provider, to_number, country_hint, limit=2
+        )
+        return candidates[0] if len(candidates) == 1 else None
+
+    async def list_inbound_routes_by_called_number(
+        self,
+        provider: str,
+        to_number: str,
+        country_hint: str | None = None,
+        *,
+        organization_id: int | None = None,
+        limit: int | None = None,
+    ) -> list[tuple[TelephonyConfigurationModel, TelephonyPhoneNumberModel]]:
+        """Active routing candidates. Authenticate before using any tenant's route.
+
+        Include numbers without a workflow. A missing workflow on the signing
+        account must never divert the call to another account.
+        """
         if not (provider and to_number):
-            return None
+            return []
 
         normalized = normalize_telephony_address(to_number, country_hint=country_hint)
 
@@ -308,6 +327,8 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyPhoneNumberModel.organization_id
+                    == TelephonyConfigurationModel.organization_id,
                     TelephonyConfigurationModel.organization_id.in_(
                         OrganizationModel.active_ids()
                     ),
@@ -316,13 +337,15 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                     TelephonyPhoneNumberModel.is_active.is_(True),
                     TelephonyConfigurationModel.inactive.is_(False),
                 )
-                .limit(2)
             )
+            if organization_id is not None:
+                stmt = stmt.where(
+                    TelephonyConfigurationModel.organization_id == organization_id
+                )
+            if limit is not None:
+                stmt = stmt.limit(limit)
             result = await session.execute(stmt)
-            rows = result.all()
-            if len(rows) == 1:
-                return rows[0][0], rows[0][1]
-            return None
+            return [(config, phone) for config, phone in result]
 
     async def find_inbound_routing_conflicts(
         self,
@@ -591,6 +614,22 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         )
 
     async def managed_rental_configurations(self, after_id=0):
+        """Only poll live organizations with local rentals to reconcile."""
+        has_rental = (
+            select(TelephonyPhoneNumberModel.id)
+            .where(
+                TelephonyPhoneNumberModel.telephony_configuration_id
+                == TelephonyConfigurationModel.id,
+                TelephonyPhoneNumberModel.organization_id
+                == TelephonyConfigurationModel.organization_id,
+                TelephonyPhoneNumberModel.extra_metadata[PROVIDER_METADATA_KEY][
+                    "rental"
+                ]["rental_id"]
+                .as_string()
+                .is_not(None),
+            )
+            .exists()
+        )
         async with self.async_session() as session:
             return list(
                 (
@@ -598,6 +637,10 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                         select(TelephonyConfigurationModel)
                         .where(
                             TelephonyConfigurationModel.id > after_id,
+                            TelephonyConfigurationModel.organization_id.in_(
+                                OrganizationModel.active_ids()
+                            ),
+                            has_rental,
                             TelephonyConfigurationModel.credentials[
                                 "managed_by"
                             ].as_string()
@@ -619,6 +662,10 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                         TelephonyPhoneNumberModel.telephony_configuration_id
                         == config_id,
                         TelephonyPhoneNumberModel.organization_id == organization_id,
+                        TelephonyPhoneNumberModel.extra_metadata[PROVIDER_METADATA_KEY][
+                            "rental"
+                        ]["rental_id"].as_string()
+                        == rental["rental_id"],
                     )
                     .with_for_update()
                 )
@@ -627,11 +674,10 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 metadata = dict(row.extra_metadata or {})
                 provider = dict(metadata.get(PROVIDER_METADATA_KEY) or {})
                 previous = provider.get("rental") or {}
-                if previous.get("rental_id") != rental["rental_id"]:
-                    continue
                 if (
-                    previous.get("status") in ("releasing", "released", "failed")
-                    and rental["status"] == "active"
+                    previous.get("status") in ("released", "failed")
+                    or previous.get("status") == "releasing"
+                    and rental["status"] in ("active", "purchasing")
                 ):
                     continue
                 provider["rental"] = {

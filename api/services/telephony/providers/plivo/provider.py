@@ -380,21 +380,39 @@ class PlivoProvider(TelephonyProvider):
             to_number=normalize_telephony_address(to_raw).canonical if to_raw else "",
             direction=webhook_data.get("Direction", ""),
             call_status=webhook_data.get("CallStatus", ""),
-            account_id=webhook_data.get("AuthID") or webhook_data.get("ParentAuthID"),
+            # ParentAuthID is shared by sibling subaccounts. Keep it in the
+            # signed payload, but never use it to identify the receiving account.
+            account_id=webhook_data.get("AuthID"),
             raw_data=webhook_data,
         )
 
     @staticmethod
     def validate_account_id(config_data: dict, webhook_account_id: str) -> bool:
-        if webhook_account_id:
-            return config_data.get("auth_id") == webhook_account_id
-        # AuthID is not always present in Plivo webhooks (undocumented field).
-        # Fall back to checking that the org has a Plivo config at all.
-        logger.warning(
-            "Plivo webhook missing AuthID/ParentAuthID - "
-            "falling back to config existence check"
+        return (
+            bool(webhook_account_id)
+            and config_data.get("auth_id") == webhook_account_id
         )
-        return bool(config_data.get("auth_id"))
+
+    @classmethod
+    async def verify_inbound_account(
+        cls,
+        config: dict[str, Any],
+        url: str,
+        webhook_data: dict[str, Any],
+        headers: dict[str, str],
+        body: str = "",
+    ) -> bool:
+        # MA-V3 authenticates the parent even on subaccount calls. Only V3
+        # distinguishes the actual account when several orgs list this number.
+        # https://www.plivo.com/docs/voice/concepts/signature-validation
+        if not config.get("auth_id") or not isinstance(config.get("auth_token"), str):
+            return False
+        return await cls(config).verify_webhook_signature(
+            url,
+            webhook_data,
+            headers.get("x-plivo-signature-v3", ""),
+            headers.get("x-plivo-signature-v3-nonce", ""),
+        )
 
     async def verify_inbound_signature(
         self,

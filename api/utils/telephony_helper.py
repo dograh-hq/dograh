@@ -9,7 +9,6 @@ from fastapi import Request
 from starlette.responses import HTMLResponse
 
 from api.constants import COUNTRY_CODES
-from api.utils.webhook_capture import capture_parsed_webhook, capture_received_webhook
 
 
 def numbers_match(
@@ -149,9 +148,7 @@ async def parse_webhook_request(request: Request) -> tuple[dict, str]:
     raising, so query params must be applied whenever JSON/form parsing
     yields no fields — not only in the ``except`` path.
     """
-    body_bytes = await request.body()
-    capture_id = capture_received_webhook(request, body_bytes)
-    raw_body = body_bytes.decode("utf-8", errors="replace")
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
     try:
         webhook_data = await request.json()
     except Exception:
@@ -165,7 +162,6 @@ async def parse_webhook_request(request: Request) -> tuple[dict, str]:
     if not webhook_data:
         raise ValueError("Unable to parse webhook data")
 
-    capture_parsed_webhook(capture_id, webhook_data)
     return webhook_data, raw_body
 
 

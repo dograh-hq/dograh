@@ -39,8 +39,8 @@ export const initiateCallApiV1TelephonyInitiateCallPost = <ThrowOnError extends 
  * Workflow-agnostic inbound dispatcher.
  *
  * All providers can point a single webhook at this endpoint instead of one
- * URL per workflow. The dispatcher resolves the org from the webhook's
- * account_id and the workflow from the called number's
+ * URL per workflow. The dispatcher resolves the org from the provider's
+ * account identifier or signature and the workflow from the called number's
  * ``inbound_workflow_id``. This is what ``configure_inbound`` writes into
  * each provider's resource so per-workflow webhook bookkeeping disappears.
  *
@@ -56,8 +56,8 @@ export const handleInboundRunApiV1TelephonyInboundRunGet = <ThrowOnError extends
  * Workflow-agnostic inbound dispatcher.
  *
  * All providers can point a single webhook at this endpoint instead of one
- * URL per workflow. The dispatcher resolves the org from the webhook's
- * account_id and the workflow from the called number's
+ * URL per workflow. The dispatcher resolves the org from the provider's
+ * account identifier or signature and the workflow from the called number's
  * ``inbound_workflow_id``. This is what ``configure_inbound`` writes into
  * each provider's resource so per-workflow webhook bookkeeping disappears.
  *

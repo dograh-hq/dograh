@@ -6,7 +6,7 @@ import { BuyPhoneNumberDialog } from "./BuyPhoneNumberDialog";
 const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   purchase: vi.fn(),
-  auth: { getAccessToken: vi.fn(async () => "token") },
+  auth: { user: { id: "test-user" }, loading: false },
 }));
 
 vi.stubGlobal(

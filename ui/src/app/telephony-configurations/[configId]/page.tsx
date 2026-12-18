@@ -358,9 +358,11 @@ export default function TelephonyConfigurationDetailPage() {
                 <Star className="h-4 w-4 mr-2" /> Set as default
               </Button>
             )}
-            <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
-              <Pencil className="h-4 w-4 mr-2" /> Edit credentials
-            </Button>
+            {!config.can_buy_phone_numbers && (
+              <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
+                <Pencil className="h-4 w-4 mr-2" /> Edit credentials
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent className="space-y-4">

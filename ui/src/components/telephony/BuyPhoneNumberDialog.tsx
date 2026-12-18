@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { createUuid } from "@/lib/uuid";
 
 import { formatCredits } from "./rentedPhoneNumber";
 
@@ -30,12 +31,6 @@ interface BuyPhoneNumberDialogProps {
   onOpenChange: (open: boolean) => void;
   configId: number;
   onPurchased: () => void;
-}
-
-function newPurchaseKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**
@@ -49,7 +44,7 @@ export function BuyPhoneNumberDialog({
   configId,
   onPurchased,
 }: BuyPhoneNumberDialogProps) {
-  const { getAccessToken } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [areaCode, setAreaCode] = useState("");
   const [results, setResults] = useState<AvailablePhoneNumber[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -83,15 +78,14 @@ export function BuyPhoneNumberDialog({
   }, [open, pendingKey]);
 
   const search = async () => {
+    if (authLoading || !user) return;
     setSearching(true);
     setError(null);
     setSelected(null);
     try {
-      const token = await getAccessToken();
       const res =
         await searchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGet(
           {
-            headers: { Authorization: `Bearer ${token}` },
             path: { config_id: configId },
             query: {
               country_iso: "US",
@@ -114,24 +108,25 @@ export function BuyPhoneNumberDialog({
   };
 
   const choose = (number: AvailablePhoneNumber) => {
-    if (selected?.number !== number.number) setPurchaseKey(newPurchaseKey());
+    if (selected?.number !== number.number) setPurchaseKey(createUuid());
     setSelected(number);
     setError(null);
   };
 
   const buy = async () => {
-    if (!selected) return;
+    if (!selected || authLoading || !user) return;
     setBuying(true);
     setError(null);
     try {
-      localStorage.setItem(pendingKey, JSON.stringify({number: selected, key: purchaseKey}));
+      localStorage.setItem(
+        pendingKey,
+        JSON.stringify({ number: selected, key: purchaseKey }),
+      );
     } catch { /* Keep the in-memory retry identity. */ }
     try {
-      const token = await getAccessToken();
       const res =
         await purchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePost(
           {
-            headers: { Authorization: `Bearer ${token}` },
             path: { config_id: configId },
             body: {
               number: selected.number,
@@ -149,7 +144,7 @@ export function BuyPhoneNumberDialog({
           // The backend confirmed failure and reversed any debit. A new click
           // may create a new purchase. Timeouts/pending results keep the old key.
           try { localStorage.removeItem(pendingKey); } catch { /* optional persistence */ }
-          setPurchaseKey(newPurchaseKey());
+          setPurchaseKey(createUuid());
         } else {
           setError(detailFromError(res.error, "Failed to buy this number"));
         }
@@ -264,10 +259,10 @@ export function BuyPhoneNumberDialog({
               disabled={buying}
             />
             <p className="text-xs text-muted-foreground">
-              {price} credits are charged now for the first month. Releasing a
-              number later is permanent: it goes back to the carrier. It renews monthly;
-              insufficient credits at renewal cause permanent release without a grace period.
-              Carrier calls are charged separately after completion at carrier cost.
+              You’ll pay {price} credits now and each month at renewal.
+              If your balance is too low at renewal, the carrier takes the number
+              back permanently. There’s no grace period. You’ll also pay the
+              carrier’s cost for each call after it ends.
             </p>
           </div>
         )}

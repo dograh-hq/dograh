@@ -16,6 +16,7 @@ from api import constants
 from api.db.models import OrganizationModel
 from api.errors.mps import MPSRequestRejectedError
 from api.routes import organization as routes
+from api.schemas.telephony_config import TelephonyConfigurationUpdateRequest
 from api.schemas.telephony_phone_number import (
     PhoneNumberCreateRequest,
     PhoneNumberPurchaseRequest,
@@ -132,7 +133,9 @@ def test_only_managed_configurations_of_a_renting_provider_can_buy(
     monkeypatch, provider, credentials, flag, can_buy
 ):
     monkeypatch.setattr(constants, "MANAGED_PLIVO_ENABLED", flag)
-    configuration = SimpleNamespace(provider=provider, credentials=credentials)
+    configuration = SimpleNamespace(
+        provider=provider, credentials=credentials, inactive=False
+    )
 
     assert (managed_numbers.number_purchase_spec(configuration) is not None) is can_buy
 
@@ -182,7 +185,37 @@ async def test_retrying_a_purchase_returns_the_same_number(org, mps):
     second = await _buy(org)
 
     assert second.id == first.id
+    mps.buy.assert_awaited_once()
     assert len(await org.db.list_phone_numbers_for_config(org.config.id)) == 1
+
+
+async def test_cannot_pay_again_for_a_released_row_before_removing_it(org, mps):
+    await _buy(org)
+    await org.db.apply_rental_snapshot(
+        org.config.id, org.id, {**RENTAL, "status": "released"}
+    )
+    with pytest.raises(HTTPException) as error:
+        await _buy(org, key="different-purchase")
+    assert error.value.status_code == 409
+    mps.buy.assert_awaited_once()
+
+
+async def test_polling_skips_managed_configurations_without_rentals(org):
+    configs = await org.db.managed_rental_configurations()
+    assert org.config.id not in [c.id for c in configs]
+
+
+@pytest.mark.parametrize("field", ["auth_id", "auth_token", "application_id"])
+async def test_cannot_replace_managed_account_even_when_sales_are_off(
+    org, monkeypatch, field
+):
+    monkeypatch.setattr(constants, "MANAGED_PLIVO_ENABLED", False)
+    request = TelephonyConfigurationUpdateRequest(
+        config={"provider": "plivo", **MANAGED, field: "replacement"}
+    )
+    with pytest.raises(HTTPException) as error:
+        await routes.update_telephony_configuration(org.config.id, request, org.user)
+    assert error.value.status_code == 409
 
 
 async def test_a_number_already_in_the_org_is_refused_before_paying(org, mps):
@@ -358,3 +391,30 @@ async def test_confirmed_purchase_failure_is_machine_readable(org, mps):
         "error": "purchase_failed",
         "message": "Plivo declined: account verification required. Credits refunded.",
     }
+
+
+async def test_sync_follows_mps_pages_and_applies_release_when_sales_are_off(
+    org, mps, monkeypatch
+):
+    from api.tasks import managed_rentals
+
+    first = await _buy(org)
+    monkeypatch.setattr(constants, "MANAGED_PLIVO_ENABLED", False)
+    monkeypatch.setattr(managed_rentals, "DEPLOYMENT_MODE", "saas")
+    pages = AsyncMock(
+        side_effect=[
+            {"rentals": [{**RENTAL, "rental_id": "older"}], "next_cursor": 12},
+            {"rentals": [{**RENTAL, "status": "released"}], "next_cursor": None},
+        ]
+    )
+    monkeypatch.setattr(
+        managed_rentals.mps_service_key_client, "managed_rental_page", pages
+    )
+    await managed_rentals.sync_managed_rentals({})
+    assert [call.args for call in pages.await_args_list] == [
+        ("plivo", org.id, 0),
+        ("plivo", org.id, 12),
+    ]
+    row = await org.db.get_phone_number_for_config(first.id, org.config.id)
+    assert not row.is_active
+    assert managed_numbers.rental_of(row)["status"] == "released"

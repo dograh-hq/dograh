@@ -1,13 +1,23 @@
 import base64
 import hashlib
 import hmac
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import pytest
 from starlette.requests import Request
 
+from api.db.models import (
+    OrganizationModel,
+    TelephonyConfigurationModel,
+    TelephonyPhoneNumberModel,
+    WorkflowModel,
+)
+from api.errors.telephony_errors import TELEPHONY_ERROR_MESSAGES, TelephonyError
+from api.routes.telephony import handle_inbound_run, handle_inbound_telephony
 from api.services.telephony.providers.plivo.provider import PlivoProvider
 from api.services.telephony.providers.plivo.routes import (
     handle_plivo_hangup_callback,
@@ -85,6 +95,215 @@ def _signature(
             hashlib.sha256,
         ).digest()
     ).decode("utf-8")
+
+
+@pytest.fixture
+async def shared_plivo_number(async_session, db_session):
+    """A parent and two sibling subaccounts all list the same number."""
+    routes = {}
+    for account in ("MA-parent", "SA-first", "SA-second"):
+        org = OrganizationModel(provider_id=f"plivo-routing-{uuid4()}")
+        async_session.add(org)
+        await async_session.flush()
+        config = TelephonyConfigurationModel(
+            organization_id=org.id,
+            provider="plivo",
+            name=account,
+            credentials={"auth_id": account, "auth_token": f"test-token-{account}"},
+        )
+        workflow = WorkflowModel(organization_id=org.id, name=account)
+        async_session.add_all([config, workflow])
+        await async_session.flush()
+        phone = TelephonyPhoneNumberModel(
+            organization_id=org.id,
+            telephony_configuration_id=config.id,
+            address="+12025550123",
+            address_normalized="+12025550123",
+            address_type="phone",
+            inbound_workflow_id=workflow.id,
+        )
+        async_session.add(phone)
+        routes[account] = (config, phone)
+    await async_session.flush()
+    return routes
+
+
+def _inbound_request(
+    *signers: str,
+    account_id: str | None = None,
+    path: str = "/api/v1/telephony/inbound/run",
+    tamper: bool = False,
+) -> Request:
+    form = {
+        "CallUUID": "inbound-test",
+        "Direction": "inbound",
+        "From": "12025550100",
+        "To": "12025550123",
+        "ParentAuthID": "MA-parent",
+    }
+    if account_id:
+        form["AuthID"] = account_id
+
+    def sign(account):
+        return _signature(
+            PlivoProvider({"auth_token": f"test-token-{account}"}),
+            path=path,
+            query={},
+            form_data=form,
+            nonce="1234",
+        )
+
+    headers = {
+        "X-Plivo-Signature-V3-Nonce": "1234",
+        "X-Plivo-Signature-MA-V3": sign("MA-parent"),
+    }
+    if signers:
+        headers["X-Plivo-Signature-V3"] = ",".join(map(sign, signers))
+    if tamper:
+        form["From"] = "12025550199"
+    return _request(path=path, query={}, form_data=form, headers=headers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("signer", "auth_id"),
+    [("SA-second", None), ("SA-first", "SA-first"), ("MA-parent", None)],
+)
+async def test_inbound_run_uses_only_the_v3_signer(
+    shared_plivo_number, signer, auth_id
+):
+    config, phone = shared_plivo_number[signer]
+    with (
+        patch("api.routes.telephony.call_concurrency", new=AsyncMock()) as slots,
+        patch(
+            "api.routes.telephony._create_inbound_workflow_run", return_value=123
+        ) as create,
+        patch("api.routes.telephony.set_current_run_id"),
+        patch(
+            "api.routes.telephony.authorize_workflow_run_start",
+            return_value=SimpleNamespace(has_quota=True),
+        ),
+        patch(
+            "api.routes.telephony.get_backend_endpoints",
+            return_value=("https://example.test", "wss://example.test"),
+        ),
+        patch(
+            "api.routes.telephony.ws_auth.build_media_ws_url",
+            return_value="wss://example.test/stream",
+        ),
+    ):
+        response = await handle_inbound_run(
+            _inbound_request("rotated-out", signer, account_id=auth_id)
+        )
+
+    assert b"<Stream " in response.body
+    slots.acquire_org_slot.assert_awaited_once_with(
+        config.organization_id, source="inbound:plivo", timeout=0
+    )
+    create.assert_awaited_once()
+    args, kwargs = create.await_args
+    assert args[0] == phone.inbound_workflow_id
+    assert args[2] == config.organization_id
+    assert args[4].account_id == auth_id
+    assert kwargs["telephony_configuration_id"] == config.id
+    assert kwargs["from_phone_number_id"] == phone.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("signers", "options"),
+    [
+        ((), {}),  # A valid parent signature alone cannot select an account.
+        (("unknown",), {}),
+        (("SA-first",), {"tamper": True}),
+        (("SA-first",), {"account_id": "SA-second"}),
+        (("SA-first", "SA-second"), {}),
+        (("SA-first", "SA-second"), {"account_id": "SA-first"}),
+    ],
+)
+async def test_inbound_run_rejects_unverified_or_ambiguous_routes_before_workflow(
+    shared_plivo_number, db_session, signers, options
+):
+    with (
+        patch.object(db_session, "get_workflow") as workflow,
+        patch("api.routes.telephony.call_concurrency", new=AsyncMock()) as slots,
+    ):
+        response = await handle_inbound_run(_inbound_request(*signers, **options))
+
+    assert (
+        TELEPHONY_ERROR_MESSAGES[TelephonyError.SIGNATURE_VALIDATION_FAILED].encode()
+        in response.body
+    )
+    workflow.assert_not_awaited()
+    slots.acquire_org_slot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_inbound_run_rejects_shared_key_even_if_only_one_workflow_is_set(
+    shared_plivo_number, async_session
+):
+    config, phone = shared_plivo_number["SA-second"]
+    config.credentials = {**config.credentials, "auth_token": "test-token-SA-first"}
+    phone.inbound_workflow_id = None
+    await async_session.flush()
+    response = await handle_inbound_run(_inbound_request("SA-first"))
+    assert (
+        TELEPHONY_ERROR_MESSAGES[TelephonyError.SIGNATURE_VALIDATION_FAILED].encode()
+        in response.body
+    )
+
+
+@pytest.mark.asyncio
+async def test_inbound_candidates_exclude_inactive_numbers_configs_and_deleted_orgs(
+    shared_plivo_number, async_session, db_session
+):
+    parent, _ = shared_plivo_number["MA-parent"]
+    _, first_phone = shared_plivo_number["SA-first"]
+    second, _ = shared_plivo_number["SA-second"]
+    parent.inactive = True
+    first_phone.is_active = False
+    org = await async_session.get(OrganizationModel, second.organization_id)
+    org.deleted_at = datetime.now(UTC)
+    await async_session.flush()
+
+    assert not await db_session.list_inbound_routes_by_called_number(
+        "plivo", "12025550123"
+    )
+    response = await handle_inbound_run(_inbound_request("SA-second"))
+    assert (
+        TELEPHONY_ERROR_MESSAGES[TelephonyError.SIGNATURE_VALIDATION_FAILED].encode()
+        in response.body
+    )
+
+
+@pytest.mark.asyncio
+async def test_inbound_run_does_not_fall_through_when_signer_has_no_workflow(
+    shared_plivo_number, async_session
+):
+    _, phone = shared_plivo_number["SA-first"]
+    phone.inbound_workflow_id = None
+    await async_session.flush()
+
+    response = await handle_inbound_run(_inbound_request("SA-first"))
+    assert (
+        TELEPHONY_ERROR_MESSAGES[TelephonyError.WORKFLOW_NOT_FOUND].encode()
+        in response.body
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_inbound_cannot_use_signature_from_another_org(
+    shared_plivo_number,
+):
+    _, phone = shared_plivo_number["SA-first"]
+    path = f"/api/v1/telephony/inbound/{phone.inbound_workflow_id}"
+    response = await handle_inbound_telephony(
+        phone.inbound_workflow_id, _inbound_request("SA-second", path=path)
+    )
+    assert (
+        TELEPHONY_ERROR_MESSAGES[TelephonyError.SIGNATURE_VALIDATION_FAILED].encode()
+        in response.body
+    )
 
 
 @pytest.mark.asyncio

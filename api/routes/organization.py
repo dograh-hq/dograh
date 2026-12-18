@@ -772,6 +772,13 @@ async def update_telephony_configuration(
         preserve_masked_fields(
             existing.provider, credentials, existing.credentials or {}
         )
+        if managed_numbers.managed_rental_spec(existing) and any(
+            value != existing.credentials.get(key) for key, value in credentials.items()
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Dograh manages these rental credentials. Create a separate configuration to use your own account.",
+            )
         credentials = await _run_preprocess_hook(
             existing.provider,
             credentials,

@@ -33,11 +33,9 @@ def managed_provider_specs() -> list[ProviderSpec]:
 
 def find_managed_configuration(rows: list[Any], spec: ProviderSpec):
     """The row Dograh provisioned for ``spec``, never a customer's own."""
-    name = spec.managed_provisioning.configuration_name
     for row in rows:
         if (
-            row.name == name
-            and row.provider == spec.name
+            row.provider == spec.name
             and (row.credentials or {}).get("managed_by") == MANAGED_BY
         ):
             return row

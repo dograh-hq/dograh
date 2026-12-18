@@ -73,39 +73,34 @@ async def _ensure_application_id(
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(endpoint, json=body, auth=auth) as response:
-                response_text = await response.text()
                 if response.status not in (200, 201, 202):
                     logger.error(
-                        f"[Plivo] applicationCreate failed: "
-                        f"HTTP {response.status} body={response_text}"
+                        "[Plivo] applicationCreate failed (HTTP {})", response.status
                     )
                     raise HTTPException(
                         status_code=response.status,
                         detail=(
                             f"Failed to auto-create Plivo Application: "
-                            f"HTTP {response.status} {response_text}"
+                            f"HTTP {response.status}"
                         ),
                     )
                 data = await response.json()
     except aiohttp.ClientError as e:
-        logger.error(f"[Plivo] applicationCreate transport error: {e}")
+        logger.error("[Plivo] applicationCreate transport error ({})", type(e).__name__)
         raise HTTPException(
             status_code=502,
-            detail=f"Failed to reach Plivo to auto-create application: {e}",
-        )
+            detail="Failed to reach Plivo to auto-create application",
+        ) from e
 
     created_id = data.get("app_id")
     if not created_id:
-        logger.error(f"[Plivo] applicationCreate response missing app_id: {data}")
+        logger.error("[Plivo] applicationCreate response missing app_id")
         raise HTTPException(
             status_code=502,
-            detail=f"Plivo applicationCreate response missing app_id: {data}",
+            detail="Plivo applicationCreate response missing app_id",
         )
 
-    logger.info(
-        f"[Plivo] auto-created Application '{app_name}' (id={created_id}) on "
-        f"account {auth_id}"
-    )
+    logger.info("[Plivo] auto-created inbound Application")
     return {**credentials, "application_id": str(created_id)}
 
 
@@ -147,6 +142,7 @@ SPEC = ProviderSpec(
     config_request_cls=PlivoConfigurationRequest,
     ui_metadata=_UI_METADATA,
     account_id_credential_field="auth_id",
+    inbound_account_verifier=PlivoProvider.verify_inbound_account,
     preprocess_credentials_on_save=_ensure_application_id,
     # Hosted organizations get a subaccount of Dograh's Plivo account. These
     # mark the row as ours; a customer's edit must not drop them.

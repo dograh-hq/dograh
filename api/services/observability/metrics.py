@@ -84,6 +84,11 @@ class RuntimeMetrics:
             description="Worker event loop delay over the last 600 probes (about 60s when idle)",
             callbacks=[_loop_lag],
         )
+        self.mps_presence_failures = meter.create_counter(
+            "dograh_mps_presence_failures",
+            description="Failed or unsupported managed voice presence updates",
+        )
+        self.mps_presence_failures.add(0)
         self.ai_latency = meter.create_histogram(
             "dograh_ai_latency",
             unit="s",

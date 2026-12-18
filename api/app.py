@@ -77,7 +77,12 @@ async def lifespan(app: FastAPI):
         await sync_manager.start()
         set_worker_sync_manager(sync_manager)
 
-        from api.services.observability import loop_exceptions, loop_lag, metrics
+        from api.services.observability import (
+            loop_exceptions,
+            loop_lag,
+            metrics,
+            mps_voice,
+        )
         from api.services.observability.call_events import (
             delivery as call_event_delivery,
         )
@@ -86,6 +91,7 @@ async def lifespan(app: FastAPI):
 
         # Event-loop lag gauge — per-pod saturation signal read off
         # /health/active-calls during autoscaling load tests.
+        mps_voice.start()
         metrics.start()
         loop_lag.start()
         # Routes exceptions that escape tasks and timer callbacks; demotes one
@@ -102,6 +108,7 @@ async def lifespan(app: FastAPI):
 
             await finish_streaming_text_chat_turns()
             await call_event_delivery.shutdown()
+            await mps_voice.shutdown()
             try:
                 await sync_manager.stop()
             finally:

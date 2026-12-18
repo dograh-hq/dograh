@@ -23,6 +23,18 @@ def uses_managed_model_services_v2(
     )
 
 
+def uses_managed_voice_services(config: EffectiveAIModelConfiguration) -> bool:
+    """Embeddings, post-call extraction and direct realtime audio do not count."""
+    return (
+        uses_managed_model_services_v2(config)
+        and not (config.is_realtime and config.realtime is not None)
+        and any(
+            _is_dograh_service(getattr(config, role, None))
+            for role in ("llm", "tts", "stt")
+        )
+    )
+
+
 def get_mps_correlation_id(initial_context: dict[str, Any] | None) -> str | None:
     if not initial_context:
         return None

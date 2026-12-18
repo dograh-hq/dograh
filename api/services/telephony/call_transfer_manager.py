@@ -269,6 +269,51 @@ class CallTransferManager:
             logger.error(f"[ARI Transfer] Error finding transfer context: {e}")
             return None
 
+    async def abort_transfer_if_caller_gone(
+        self, context: TransferContext, provider
+    ) -> bool:
+        """Caller leg dropped while a transfer was in flight.
+
+        If the destination has not yet answered, atomically claim the transfer
+        as failed and cancel the orphaned destination leg, so it does not answer
+        into an empty conference. ``provider`` supplies the leg-cancel primitive
+        (``end_transfer_leg``) and is expected to have opted into cleanup.
+
+        Returns True when this was a genuine caller-abandoned-before-bridge (so
+        the run can record the ``caller_abandoned_during_transfer``
+        disposition); False when the destination had already answered -- the
+        normal post-answer redirect, or a post-answer caller drop that the
+        destination-side callback cleanup handles instead.
+        """
+        claimed = await self.publish_transfer_event(
+            TransferEvent(
+                type=TransferEventType.TRANSFER_FAILED,
+                transfer_id=context.transfer_id,
+                original_call_sid=context.original_call_sid,
+                transfer_call_sid=context.call_sid,
+                status="failed",
+                action="transfer_failed",
+                reason="caller_hangup",
+            ),
+            only_if_pending=True,
+        )
+        if (
+            claimed is not None
+            and claimed.type == TransferEventType.DESTINATION_ANSWERED
+        ):
+            # The destination already answered: leave the redirect/bridge alone.
+            return False
+
+        if context.call_sid:
+            try:
+                await provider.end_transfer_leg(context.call_sid)
+            except Exception as error:
+                logger.warning(
+                    "Caller-gone transfer cleanup failed error={}",
+                    type(error).__name__,
+                )
+        return True
+
     async def cleanup(self):
         """Clean up Redis connections."""
         try:

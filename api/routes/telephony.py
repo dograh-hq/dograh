@@ -1272,6 +1272,48 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
             "call_sid": call_sid,
             "end_call": True,
         }
+    elif call_status == "completed":
+        # Destination leg ended. The caller is redirected into the conference
+        # only on DESTINATION_ANSWERED, so a destination that answered then
+        # dropped before both legs joined leaves the caller alone -- hang it up.
+        # Idempotent: after a normal bridge endConferenceOnExit already evicted
+        # the caller (harmless 404); a destination that never answered never
+        # redirected the caller, so it is left untouched.
+        previous = await call_transfer_manager.get_transfer_result(transfer_id)
+        if (
+            previous is not None
+            and previous.type == TransferEventType.DESTINATION_ANSWERED
+            and transfer_context is not None
+            # Act only on the destination leg we dialed, not a stray callback.
+            and transfer_context.call_sid
+            and call_sid == transfer_context.call_sid
+            and original_call_sid
+        ):
+            try:
+                run = await db_client.get_workflow_run_by_id(
+                    transfer_context.workflow_run_id
+                )
+                workflow = (
+                    await db_client.get_workflow_by_id(run.workflow_id)
+                    if run
+                    else None
+                )
+                if run and workflow:
+                    provider = await get_telephony_provider_for_run(
+                        run, workflow.organization_id
+                    )
+                    if provider.supports_transfer_cleanup():
+                        logger.info(
+                            f"[Transfer] Destination {call_sid} completed before "
+                            f"bridge for {transfer_id}; hanging up stranded caller "
+                            f"{original_call_sid}"
+                        )
+                        await provider.end_transfer_leg(original_call_sid)
+            except Exception as error:
+                logger.warning(
+                    f"Stranded-caller cleanup failed for {transfer_id}: {error}"
+                )
+        return {"status": "ignored", "reason": "destination_completed"}
     else:
         # Intermediate status (ringing, in-progress, etc.), don't complete yet
         logger.info(

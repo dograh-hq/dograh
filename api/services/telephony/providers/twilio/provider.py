@@ -885,3 +885,9 @@ class TwilioProvider(TelephonyProvider):
             True - Twilio provider supports call transfers
         """
         return True
+
+    def supports_transfer_cleanup(self) -> bool:
+        """Twilio's conference transfer has the pre-bridge window and a working
+        ``end_transfer_leg`` (POST Status=completed), so it participates in
+        transfer-stranding cleanup."""
+        return True

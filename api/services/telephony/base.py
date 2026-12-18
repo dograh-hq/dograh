@@ -9,6 +9,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from loguru import logger
+
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
@@ -600,6 +602,27 @@ class TelephonyProvider(ABC):
             True if provider supports call transfers, False otherwise
         """
         pass
+
+    def supports_transfer_cleanup(self) -> bool:
+        """Whether the transfer coordinator may cancel a transfer leg that is
+        left alone when the other leg drops before both are bridged. Requires a
+        working ``end_transfer_leg`` and a conference-style transfer with a
+        pre-bridge window. Default ``False``.
+        """
+        return False
+
+    async def end_transfer_leg(self, call_sid: str) -> None:
+        """Cancel a ringing transfer leg or hang up an answered one.
+
+        Default is a logged no-op so a provider without a leg-cancel primitive
+        does not error; overridden by providers that support transfer cleanup.
+        """
+        logger.warning(
+            "end_transfer_leg not implemented for provider {}; "
+            "stranded transfer leg {} not cleaned up",
+            getattr(self, "PROVIDER_NAME", type(self).__name__),
+            call_sid,
+        )
 
     async def transfer_external_pbx_call(
         self,

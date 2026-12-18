@@ -113,10 +113,13 @@ async def handle_twilio_status_callback(
         transfer = await manager.find_transfer_context_for_call(
             callback_data.get("CallSid", "")
         )
+        # Caller leg ended during a transfer: hang up the destination leg so it
+        # is not left alone in the conference. Idempotent, so a normal bridged
+        # hangup is a harmless 404.
         if (
             transfer
             and transfer.workflow_run_id == workflow_run_id
-            and transfer.introduction_audio_url
+            and provider.supports_transfer_cleanup()
         ):
             await caller_left(manager, transfer, provider)
 

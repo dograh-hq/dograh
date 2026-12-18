@@ -66,6 +66,7 @@ from loguru import logger
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
 from api.services.workflow import pipecat_engine_callbacks as engine_callbacks
 from api.services.workflow.answer_handling import ANSWER_TERMINAL_REASONS, handle_answer
+from api.services.workflow.transfer_dispositions import TRANSFER_CLEANUP_DISPOSITIONS
 from api.services.workflow.conversation_history import (
     build_conversation_history,
     normalize_conversation,
@@ -926,6 +927,7 @@ class PipecatEngine:
             EndTaskReason.PIPELINE_ERROR.value,
             EndTaskReason.VOICEMAIL_DETECTED.value,
             *ANSWER_TERMINAL_REASONS,
+            *TRANSFER_CLEANUP_DISPOSITIONS,
         )
         requests = [request for _, request in pending] if not skipped else []
         current = self._snapshot_extraction_request(self.active_agent.current_node)
@@ -1728,6 +1730,7 @@ class PipecatEngine:
             EndTaskReason.PIPELINE_ERROR.value,
             EndTaskReason.VOICEMAIL_DETECTED.value,
             *ANSWER_TERMINAL_REASONS,
+            *TRANSFER_CLEANUP_DISPOSITIONS,
         ):
             # Finish ordinary node extraction, then classify the call outcome
             # independently when the mechanical status is only a fallback.

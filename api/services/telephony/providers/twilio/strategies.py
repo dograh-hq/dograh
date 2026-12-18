@@ -99,13 +99,10 @@ class TwilioConferenceStrategy(TransferStrategy):
                             f"joined conference {conference_name}"
                         )
 
-                        # 3. Clean up transfer context after successful transfer
-                        if not transfer_context.introduction_audio_url:
-                            await self._cleanup_transfer_context(
-                                transfer_context.transfer_id
-                            )
-                        # Introduction URLs and hangup callbacks still need
-                        # context after the call is redirected. It expires by TTL.
+                        # Keep the transfer context through the bridge window (it
+                        # expires by TTL): the introduction URLs and the
+                        # stranding-cleanup callbacks resolve the leg SIDs from it
+                        # after the caller is redirected.
                         return True
                     elif response.status == 404:
                         logger.error(

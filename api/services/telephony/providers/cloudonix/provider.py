@@ -1506,6 +1506,12 @@ class CloudonixProvider(TelephonyProvider):
         """Cloudonix supports conference-based call transfers."""
         return True
 
+    def supports_transfer_cleanup(self) -> bool:
+        """Cloudonix's CXML conference transfer has the pre-bridge window and a
+        working ``end_transfer_leg`` (session DELETE), so it participates in
+        transfer-stranding cleanup."""
+        return True
+
     def supports_transfer_introduction(self) -> bool:
         """Cloudonix can play a transfer introduction to both parties.
 

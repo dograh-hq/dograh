@@ -128,7 +128,36 @@ async def test_wait_for_quiescence_settles_after_blocking_tool_cancelled():
 
 @pytest.mark.asyncio
 async def test_cancel_frame_with_followup_llm_turn_waits_for_llm_before_settling():
-    processor, response_window, _ = _make_capture_processor()
+    response_window = _ResponseWindowState()
+    context = LLMContext()
+    speech_playback = SimpleNamespace(
+        before_output=AsyncMock(),
+        after_output=lambda *_args, **_kwargs: None,
+        note_output=lambda *_args, **_kwargs: None,
+    )
+    engine = SimpleNamespace(
+        speech_playback=speech_playback,
+        should_mute_user=AsyncMock(),
+    )
+    processor = _TextChatCaptureProcessor(response_window, context, engine)
+    aggregator = LLMContextAggregatorPair(
+        context, assistant_params=LLMAssistantAggregatorParams()
+    ).assistant()
+    upstream_context_frames: list[LLMContextFrame] = []
+
+    async def forward_from_processor(frame, direction=FrameDirection.DOWNSTREAM):
+        if direction == FrameDirection.DOWNSTREAM:
+            await aggregator.process_frame(frame, direction)
+
+    async def forward_from_aggregator(frame, direction=FrameDirection.DOWNSTREAM):
+        if direction == FrameDirection.UPSTREAM:
+            if isinstance(frame, LLMContextFrame):
+                upstream_context_frames.append(frame)
+            await processor.process_frame(frame, direction)
+
+    processor.push_frame = forward_from_processor
+    aggregator.push_frame = forward_from_aggregator
+
     marker = processor.activity_count
     llm_completed = False
 
@@ -163,16 +192,22 @@ async def test_cancel_frame_with_followup_llm_turn_waits_for_llm_before_settling
             ),
             FrameDirection.DOWNSTREAM,
         )
-        await processor.process_frame(
-            LLMContextFrame(LLMContext()), FrameDirection.UPSTREAM
-        )
+
+        # Forwarding FunctionCallCancelFrame(run_llm=True) must cause the real
+        # assistant aggregator to push an upstream LLMContextFrame on its own.
+        assert len(upstream_context_frames) == 1
+        assert response_window.blocking_tool_call_ids == set()
+        assert response_window.pending_context_requests == 1
+
+        # Hold past TEXT_CHAT_IDLE_SETTLE_SECONDS (0.2s) while the follow-up
+        # context request and LLM response are in flight to prove quiescence waits.
+        await asyncio.sleep(0.25)
+        assert not waiter.done()
+
         await processor.process_frame(
             LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM
         )
-
-        # Hold the follow-up LLM turn open strictly past TEXT_CHAT_IDLE_SETTLE_SECONDS (0.2s)
-        # to prove _wait_for_quiescence does not settle prematurely after cancellation.
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(0.25)
         assert not waiter.done()
         assert not llm_completed
 
@@ -184,6 +219,13 @@ async def test_cancel_frame_with_followup_llm_turn_waits_for_llm_before_settling
         await waiter
         assert llm_completed is True
         assert response_window.frontier_is_idle
+        assert any(
+            msg.get("role") == "tool"
+            and msg.get("tool_call_id") == "call-followup"
+            and msg.get("content") == "CANCELLED"
+            for msg in context.get_messages()
+            if isinstance(msg, dict)
+        )
     finally:
         runner_task.cancel()
         with pytest.raises(asyncio.CancelledError):

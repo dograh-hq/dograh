@@ -22,6 +22,9 @@ from api.services.telephony.base import (
     ProviderSyncResult,
     TelephonyProvider,
 )
+from api.services.telephony.providers.twilio.conference_debug import (
+    conference_status_attrs,
+)
 from api.services.telephony.providers.twilio.introduction import introduction_urls
 from api.services.telephony.sip import first_sip_string, normalize_sip_headers
 from api.utils.common import get_backend_endpoints
@@ -705,12 +708,15 @@ class TwilioProvider(TelephonyProvider):
             f"{backend_endpoint}/api/v1/telephony/transfer-result/{transfer_id}"
         )
 
+        # Diagnostic: subscribe the conference to join/leave events (local only).
+        conf_attrs = conference_status_attrs(backend_endpoint, transfer_id)
+
         # Inline TwiML: when the destination answers, put them into the conference
         twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Say>You have answered a transfer call. Connecting you now.</Say>
     <Dial>
-        <Conference endConferenceOnExit="true">{conference_name}</Conference>
+        <Conference endConferenceOnExit="true"{conf_attrs}>{conference_name}</Conference>
     </Dial>
 </Response>"""
 

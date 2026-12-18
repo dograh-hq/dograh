@@ -18,6 +18,9 @@ from api.errors.failure import (
     classify_http_response,
     log_failure,
 )
+from api.services.telephony.providers.twilio.conference_debug import (
+    conference_status_attrs,
+)
 from api.services.telephony.providers.twilio.introduction import introduction_urls
 from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
@@ -66,15 +69,19 @@ class TwilioConferenceStrategy(TransferStrategy):
             auth = aiohttp.BasicAuth(account_sid, auth_token)
 
             conference_name = transfer_context.conference_name
+            # Diagnostic: subscribe the conference to join/leave events (local only).
+            backend, _ = await get_backend_endpoints()
+            conf_attrs = conference_status_attrs(
+                backend, transfer_context.transfer_id
+            )
             twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Dial>
-        <Conference endConferenceOnExit="true">{conference_name}</Conference>
+        <Conference endConferenceOnExit="true"{conf_attrs}>{conference_name}</Conference>
     </Dial>
 </Response>"""
             data = {"Twiml": twiml}
             if transfer_context.introduction_audio_url:
-                backend, _ = await get_backend_endpoints()
                 data = introduction_urls(backend, transfer_context.transfer_id)
 
             logger.info(

@@ -14,6 +14,9 @@ from starlette.responses import HTMLResponse, Response
 from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import get_telephony_provider_for_run
+from api.services.telephony.providers.twilio.conference_debug import (
+    conference_status_url,
+)
 from api.services.telephony.providers.twilio.introduction import (
     caller_left,
     introduction_twiml,
@@ -24,6 +27,7 @@ from api.services.telephony.status_processor import (
     _process_status_update,
 )
 from api.services.telephony.transfer_audio import get_transfer_audio
+from api.utils.common import get_backend_endpoints
 from api.services.telephony.transfer_event_protocol import TransferEventType
 
 router = APIRouter()
@@ -189,13 +193,56 @@ async def transfer_introduction(
     result = await manager.get_transfer_result(transfer_id)
     if result and result.type == TransferEventType.TRANSFER_FAILED:
         return Response("<Response><Hangup /></Response>", media_type="application/xml")
+    # Diagnostic: subscribe the conference to join/leave events (local only).
+    backend, _ = await get_backend_endpoints()
     return Response(
         introduction_twiml(
             transfer.conference_name,
             None if skip_audio else transfer.introduction_audio_url,
+            conference_status_url(backend, transfer_id),
         ),
         media_type="application/xml",
     )
+
+
+@router.post("/twilio/conference-status/{transfer_id}", include_in_schema=False)
+async def conference_status(transfer_id: str, request: Request):
+    """Diagnostic-only: log Twilio conference participant events.
+
+    Receives start/end/join/leave events for the transfer conference so the
+    exact per-leg join/leave timing is observable (not otherwise in our logs).
+    No signature verification and no side effects — purely an investigation aid.
+    """
+    data = dict(await request.form())
+
+    # Best-effort run correlation so the line shows up under the run in Axiom.
+    run_id = None
+    try:
+        manager = await get_call_transfer_manager()
+        ctx = await manager.get_transfer_context(transfer_id)
+        if ctx:
+            run_id = ctx.workflow_run_id
+            if run_id is not None:
+                set_current_run_id(run_id)
+    except Exception:
+        pass
+
+    logger.info(
+        "[ConferenceStatus] transfer_id={} run_id={} event={} conf_sid={} "
+        "friendly={} call_sid={} participant_label={} reason={} ts={} seq={}",
+        transfer_id,
+        run_id,
+        data.get("StatusCallbackEvent"),
+        data.get("ConferenceSid"),
+        data.get("FriendlyName"),
+        data.get("CallSid"),
+        data.get("ParticipantLabel"),
+        data.get("ReasonConferenceEnded"),
+        data.get("Timestamp"),
+        data.get("SequenceNumber"),
+    )
+    logger.debug("[ConferenceStatus] raw transfer_id={} data={}", transfer_id, data)
+    return Response(status_code=204)
 
 
 @router.post("/twilio/transfer-status/{transfer_id}", include_in_schema=False)

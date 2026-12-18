@@ -2,6 +2,9 @@
 
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from api.services.telephony.providers.twilio.conference_debug import (
+    CONFERENCE_STATUS_EVENTS,
+)
 from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
@@ -18,14 +21,22 @@ def introduction_urls(backend: str, transfer_id: str) -> dict[str, str]:
     }
 
 
-def introduction_twiml(conference_name: str, audio_url: str | None) -> str:
+def introduction_twiml(
+    conference_name: str,
+    audio_url: str | None,
+    conference_status_url: str | None = None,
+) -> str:
     response = Element("Response")
     if audio_url:
         SubElement(response, "Play").text = audio_url
     dial = SubElement(response, "Dial")
-    SubElement(
-        dial, "Conference", endConferenceOnExit="true", beep="false"
-    ).text = conference_name
+    conf_attrs = {"endConferenceOnExit": "true", "beep": "false"}
+    if conference_status_url:
+        # Diagnostic: observe conference join/leave timing (local only).
+        conf_attrs["statusCallback"] = conference_status_url
+        conf_attrs["statusCallbackEvent"] = CONFERENCE_STATUS_EVENTS
+        conf_attrs["statusCallbackMethod"] = "POST"
+    SubElement(dial, "Conference", conf_attrs).text = conference_name
     # A leg enters only AFTER its own clip finishes. The first waits alone;
     # two-way audio starts once the second also completes playback and enters.
     return tostring(response, encoding="unicode")

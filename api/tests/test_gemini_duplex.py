@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import (
     InputAudioRawFrame,
@@ -29,6 +30,7 @@ from api.services.pipecat.realtime.gemini_duplex import DograhGeminiDuplexLLMSer
 from api.services.pipecat.realtime.gemini_live import DograhGeminiLiveLLMService
 from api.services.pipecat.run_pipeline import _create_realtime_user_turn_config
 from api.services.pipecat.service_factory import create_realtime_llm_service
+from api.services.workflow.pipecat_engine_custom_tools import get_function_schema
 
 
 def create(model):
@@ -124,9 +126,15 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
         assert base64.b64decode(sockets[0].sent[-1]["data"]) == bytes(320)
         assert frame.audio != bytes(320)
         service._context.add_message({"role": "user", "content": "I need support."})
+        first_session = service._caption_session
+        first_vad = service._opening_vad
         sockets[1].connected.set()
         await service._update_settings(LLMSettings(system_instruction="Second node"))
         await asyncio.wait_for(service.wait_for_input_ready(), 2)
+        assert service._caption_session != first_session
+        assert (
+            service._opening_vad is not None and service._opening_vad is not first_vad
+        )
         assert sockets[0].sent[-1]["event_type"] == "interaction.complete"
         assert "Second node" in bodies[1]["system_instruction"]
         assert "Welcome!" not in bodies[1]["system_instruction"]
@@ -238,7 +246,13 @@ async def test_duplex_interleaved_transcripts_keep_speaker_and_id(monkeypatch):
             )
         )
     assert [
-        (type(frame), frame.metadata["duplex_transcript_id"], frame.text)
+        (
+            type(frame),
+            frame.metadata["duplex_transcript_id"].removeprefix(
+                service._caption_session + ":"
+            ),
+            frame.text,
+        )
         for call in push.await_args_list
         if isinstance(
             frame := call.args[0],
@@ -348,3 +362,24 @@ async def test_duplex_preserves_one_scripted_opening_and_other_instructions(
         )
     assert "input" not in body
     assert service._settings.system_instruction == persona
+
+
+@pytest.mark.asyncio
+async def test_duplex_routes_only_declared_transitions():
+    service = create("gemini-live-duplex-1")
+    service._context = LLMContext()
+    service.register_function("route", AsyncMock(), is_node_transition=True)
+    service.register_function("lookup", AsyncMock())
+    service._context.set_tools(
+        ToolsSchema(
+            standard_tools=[
+                get_function_schema("route", "Go to the main agenda when asked."),
+                get_function_schema("lookup", "Look up an appointment."),
+            ]
+        )
+    )
+    prompt = (await service._create_body())["system_instruction"]
+    assert "- route: Go to the main agenda when asked." in prompt
+    assert "- lookup:" not in prompt
+    service._context.set_tools(ToolsSchema(standard_tools=[]))
+    assert "main agenda" not in (await service._create_body())["system_instruction"]

@@ -11,7 +11,12 @@ export function updateDuplexTranscript(
     const index = messages.findIndex(message => message.id === id);
     const final = payload.final ?? false;
     if (index < 0) {
-        return [...messages, { id, type, text: payload.text.trimStart(), final, timestamp: new Date().toISOString() }];
+        // Duplex has one model turn at a time, but continuous audio can
+        // bridge two turns without a bot-stopped-speaking event.
+        const previousRows = type === "bot-text"
+            ? messages.map(row => row.type === "bot-text" && !row.final ? { ...row, final: true } : row)
+            : messages;
+        return [...previousRows, { id, type, text: payload.text.trimStart(), final, timestamp: new Date().toISOString() }];
     }
     const updated = [...messages];
     const previous = messages[index];

@@ -14,3 +14,14 @@ it("keeps overlapping captions in place and preserves model punctuation", () => 
         { type: "bot-text", text: "Mm-hmm.", final: false },
     ]);
 });
+
+it("closes the previous model turn when the next node reuses an ID", () => {
+    let rows = updateDuplexTranscript([], "bot-text", { duplex_transcript_id: "first:1", text: "Hello" });
+    rows = updateDuplexTranscript(rows, "user-transcription", { duplex_transcript_id: "first:2", text: "Wait" });
+    rows = updateDuplexTranscript(rows, "bot-text", { duplex_transcript_id: "second:1", text: "Sure" });
+    expect(rows).toMatchObject([
+        { text: "Hello", final: true },
+        { text: "Wait", final: false },
+        { text: "Sure", final: false },
+    ]);
+});

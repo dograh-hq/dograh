@@ -230,13 +230,17 @@ class CallMonitorProcessor(FrameProcessor):
         if self._idle_task and self._idle_task is not asyncio.current_task():
             self._idle_task.cancel()
 
-    def _arm_idle(self) -> None:
+    def _arm_idle(self, *, after_skipped_reminder: bool = False) -> None:
         if not self._idle_eligible() or self._deadline_kind == "idle":
             return
         self._cancel_deadline()
         self._deadline_kind = "idle"
         timeout = self.user_idle_timeout
-        if not self._user_spoke_after_greeting and self._greeting_finished():
+        if (
+            not after_skipped_reminder
+            and not self._user_spoke_after_greeting
+            and self._greeting_finished()
+        ):
             timeout = min(timeout, 3.0)
         self._deadline = asyncio.get_running_loop().call_later(
             timeout, self._idle_expired, self._revision
@@ -258,6 +262,16 @@ class CallMonitorProcessor(FrameProcessor):
                 )
             except Exception:
                 logger.warning("Call idle diagnostics failed")
+        # Audio-only providers cannot respond to an injected text reminder.
+        # Give the caller a full idle window instead of timing out the model.
+        if (
+            self._retry_count == 1
+            and getattr(self._response_source(), "supports_idle_reminder", True)
+            is False
+        ):
+            self._waiting_for_user = True
+            self._arm_idle(after_skipped_reminder=True)
+            return
         # Arm before queuing the reminder, including if the agent queue is stuck.
         self.expect_response()
         revision = self._revision

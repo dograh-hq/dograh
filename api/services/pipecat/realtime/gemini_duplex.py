@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from uuid import uuid4
 
 from api.services.pipecat.realtime.conversation import RealtimeConversationMixin
 from pipecat.audio.utils import is_silence
@@ -59,21 +60,30 @@ class DograhGeminiDuplexLLMService(
 ):
     """Let Google manage overlapping speech while Dograh controls workflow tools."""
 
+    # Live Duplex accepts continuous audio but no mid-session text turns.
+    supports_idle_reminder = False
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._opening_instruction = ""
         self._requested_greeting = None
         self._spoken_greeting = None
         self._playback_until = 0.0
-        self._opening_vad = SileroVADAnalyzer(
-            params=VADParams(start_secs=0.064, min_volume=0)
-        )
-        self._opening_vad.set_sample_rate(INPUT_SAMPLE_RATE)
+        self._start_caption_session()
         self._pending_user_starts = {}
         self._attached_socket = None
         self._session_tools = None
         # The upstream warning about omitted history does not apply here.
         self._warned_context_messages = True
+
+    def _start_caption_session(self):
+        # Provider transcript IDs are local to one interaction. A fresh node
+        # can reuse them while captions from the old node are still visible.
+        self._caption_session = uuid4().hex
+        self._opening_vad = SileroVADAnalyzer(
+            params=VADParams(start_secs=0.064, min_volume=0)
+        )
+        self._opening_vad.set_sample_rate(INPUT_SAMPLE_RATE)
 
     @property
     def opening_input_ready(self) -> bool:
@@ -123,6 +133,7 @@ class DograhGeminiDuplexLLMService(
             vad is not None
             and prepared.audio
             and await vad.analyze_audio(prepared.audio) == VADState.SPEAKING
+            and vad is self._opening_vad
         ):
             self._opening_vad = None
             await vad.cleanup()
@@ -141,11 +152,15 @@ class DograhGeminiDuplexLLMService(
 
     async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
         if isinstance(frame, TTSTextFrame) and self._model_turn:
-            frame.metadata["duplex_transcript_id"] = self._model_turn
+            frame.metadata["duplex_transcript_id"] = (
+                f"{self._caption_session}:{self._model_turn}"
+            )
         elif isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame)) and (
             transcript_id := getattr(frame.result, "transcript_id", None)
         ):
-            frame.metadata["duplex_transcript_id"] = transcript_id
+            frame.metadata["duplex_transcript_id"] = (
+                f"{self._caption_session}:{transcript_id}"
+            )
         if isinstance(frame, SpeechOutputAudioRawFrame):
             # Google can send continuous PCM faster than playback. Discard
             # only excess silence.
@@ -169,13 +184,36 @@ class DograhGeminiDuplexLLMService(
         body = await super()._create_body()
         self._session_tools = body.get("tools", [])
         prompt = body.get("system_instruction", "")
+        if self._session_tools:
+            # Duplex can interpret workflow destinations as outside resources.
+            # Supply the actual routing conditions without exposing tool output.
+            routes = [
+                f"- {tool['name']}: {tool.get('description', '')}"
+                for tool in self._session_tools
+                if tool.get("name") and self._function_is_node_transition(tool["name"])
+            ]
+            guidance = (
+                "Follow the workflow instructions when using available tools. "
+                "Wait for the result before confirming an action."
+            )
+            if routes:
+                guidance += (
+                    "\nThese functions navigate this conversation. Call the matching "
+                    "function immediately when its condition is met:\n"
+                    + "\n".join(routes)
+                )
+            prompt = guidance + "\n\n" + prompt
         if self._opening_instruction:
             # Recorded greetings and node changes must not start another opener.
             prompt = "\n\n".join(filter(None, [prompt, self._opening_instruction]))
         else:
             prompt = _opening_prompt(prompt, self._requested_greeting)
         if "Model backchannel frequency:" not in prompt:
-            prompt += "\n\nModel backchannel frequency: HIGH."
+            prompt += (
+                "\n\nModel backchannel frequency: HIGH.\n"
+                "Keep replies concise. Acknowledge longer thoughts briefly while "
+                "listening and yield when the caller changes direction."
+            )
         body["system_instruction"] = prompt
         history = []
         calls = {}
@@ -270,6 +308,9 @@ class DograhGeminiDuplexLLMService(
         self._reset_workflow_playback_on_disconnect()
         self._spoken_greeting = None
         self._requested_greeting = None
+        if self._opening_vad is not None:
+            await self._opening_vad.cleanup()
+        self._start_caption_session()
         self._pending_user_starts.clear()
         self._transcript_sources.clear()
         self._transcript_text.clear()

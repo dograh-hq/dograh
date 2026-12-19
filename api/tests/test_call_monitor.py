@@ -1031,3 +1031,21 @@ async def test_skipped_speech_does_not_leave_a_response_watch(response):
     assert not response.monitor.pending_response
     await asyncio.wait_for(response.idle.wait(), 1)
     assert not response.engine.is_call_disposed()
+
+
+@pytest.mark.parametrize("response", [False], indirect=True)
+async def test_audio_only_idle_does_not_inject_text_or_expect_a_spoken_reminder(
+    response,
+):
+    response.handle_idle = True
+    response.llm.supports_idle_reminder = False
+    await response.request()
+    await asyncio.wait_for(asyncio.shield(response.task), 4)
+    assert response.monitor._retry_count == 2
+    assert response.engine._gathered_context["call_status"] == (
+        EndTaskReason.USER_IDLE_MAX_DURATION_EXCEEDED.value
+    )
+    assert not any(
+        "user has been quiet" in str(m.get("content"))
+        for m in response.context.messages
+    )

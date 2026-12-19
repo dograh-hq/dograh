@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import (
     InputAudioRawFrame,
     InterimTranscriptionFrame,
@@ -15,6 +16,7 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
     TTSTextFrame,
 )
+from pipecat.processors.aggregators import async_tool_messages
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.google.gemini_live_interactions import llm
@@ -184,8 +186,12 @@ async def test_duplex_interleaved_transcripts_keep_speaker_and_id(monkeypatch):
     monkeypatch.setattr(llm.GeminiLiveInteractionsLLMService, "push_frame", push)
     service.broadcast_frame = AsyncMock()
     service._restart_model_turn_timer = AsyncMock()
-    service.send_client_event = AsyncMock()
-    await service._send_audio(bytes(640))
+    # A startup click followed by mic noise is not a caller turn.
+    noise = InputAudioRawFrame(
+        audio=b"\xbd\x00" + b"\x06\x00" * 511, sample_rate=16000, num_channels=1
+    )
+    for _ in range(6):
+        assert (await service._prepare_user_audio(noise)).audio == noise.audio
     await service._handle_server_event(
         llm.events.TranscriptStartEvent(
             event_type="output.transcript.start", source="user", transcript_id="caller"
@@ -201,7 +207,9 @@ async def test_duplex_interleaved_transcripts_keep_speaker_and_id(monkeypatch):
     )
     service.broadcast_frame.assert_not_awaited()
     push.assert_not_awaited()
-    await service._send_audio(b"\x00\x10" * 320)
+    service._opening_vad.analyze_audio = AsyncMock(return_value=VADState.SPEAKING)
+    await service._prepare_user_audio(noise)
+    assert service._opening_vad is None
     for source, transcript_id, text in [
         ("user", "caller", " What is"),
         ("model", "agent", " Mm-hmm."),
@@ -241,4 +249,64 @@ async def test_duplex_interleaved_transcripts_keep_speaker_and_id(monkeypatch):
         (TTSTextFrame, "agent", " Mm-hmm."),
         (InterimTranscriptionFrame, "caller", " What is the capital?"),
         (TranscriptionFrame, "caller", " What is the capital?"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_duplex_reseeds_completed_tool_results_only(asynchronous):
+    service = create("gemini-live-duplex-1")
+    context = LLMContext()
+    service._context = context
+    for key in ["lookup", "pending", "cancelled"]:
+        context.add_message(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "type": "function",
+                        "id": key,
+                        "function": {
+                            "name": "check_appointment",
+                            "arguments": '{"day":"Monday"}',
+                        },
+                    }
+                ],
+            }
+        )
+        if asynchronous:
+            context.add_message(async_tool_messages.build_started_message(key))
+            if key != "pending":
+                context.add_message(
+                    async_tool_messages.build_final_result_message(
+                        key, "Tuesday" if key == "lookup" else "CANCELLED"
+                    )
+                )
+        else:
+            context.add_message(
+                {
+                    "role": "tool",
+                    "tool_call_id": key,
+                    "content": {
+                        "lookup": "Tuesday",
+                        "pending": "IN_PROGRESS",
+                        "cancelled": "CANCELLED",
+                    }[key],
+                }
+            )
+    body = await service._create_body()
+    assert body["input_mode"] == "silent"
+    assert body["input"] == [
+        {
+            "type": "function_call",
+            "id": "lookup",
+            "name": "check_appointment",
+            "arguments": {"day": "Monday"},
+        },
+        {
+            "type": "function_result",
+            "call_id": "lookup",
+            "name": "check_appointment",
+            "result": [{"type": "text", "text": "Tuesday"}],
+        },
     ]

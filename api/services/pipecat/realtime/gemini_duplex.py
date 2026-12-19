@@ -1,15 +1,19 @@
 """Dograh opening, playback and node changes for Gemini Live Duplex."""
 
+import json
 import time
 
 from api.services.pipecat.realtime.conversation import RealtimeConversationMixin
 from pipecat.audio.utils import is_silence
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams, VADState
 from pipecat.frames.frames import (
     InterimTranscriptionFrame,
     SpeechOutputAudioRawFrame,
     TranscriptionFrame,
     TTSTextFrame,
 )
+from pipecat.processors.aggregators import async_tool_messages
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.google.gemini_live_interactions.llm import (
     INPUT_SAMPLE_RATE,
@@ -28,7 +32,10 @@ class DograhGeminiDuplexLLMService(
         self._opening_instruction = ""
         self._spoken_greeting = None
         self._playback_until = 0.0
-        self._received_audio = False
+        self._opening_vad = SileroVADAnalyzer(
+            params=VADParams(start_secs=0.064, min_volume=0)
+        )
+        self._opening_vad.set_sample_rate(INPUT_SAMPLE_RATE)
         self._pending_user_starts = {}
         self._attached_socket = None
         self._session_tools = None
@@ -48,23 +55,17 @@ class DograhGeminiDuplexLLMService(
             self._attached_socket = self._websocket
         await super()._handle_server_event(evt)
 
-    async def _send_audio(self, pcm):
-        # Include only PCM actually sent to Google after mute and resampling.
-        if not self._received_audio and pcm and not is_silence(pcm):
-            self._received_audio = True
-        await super()._send_audio(pcm)
-
     async def _handle_transcript_start(self, evt):
         # Google can emit a caller transcript during opening silence. Delay
         # the turn boundary too, so a phantom turn cannot trigger the workflow.
-        if evt.source == "user" and not self._received_audio:
+        if evt.source == "user" and self._opening_vad is not None:
             self._pending_user_starts[evt.transcript_id] = evt
             return
         await super()._handle_transcript_start(evt)
 
     async def _handle_transcript_delta(self, evt):
         if evt.transcript_id in self._pending_user_starts:
-            if not self._received_audio:
+            if self._opening_vad is not None:
                 return
             # Genuine speech can continue under the same transcript id.
             await super()._handle_transcript_start(
@@ -77,9 +78,22 @@ class DograhGeminiDuplexLLMService(
             await super()._handle_transcript_stop(evt)
 
     async def _prepare_user_audio(self, frame):
-        return await self._prepare_audio_frame(
+        prepared = await self._prepare_audio_frame(
             frame, sample_rate=INPUT_SAMPLE_RATE, resampler=self._resampler
         )
+
+        # Use speech detection only to validate the first caller caption.
+        # Background noise crosses Pipecat's PCM silence threshold on WebRTC.
+        # Never gate the mic, cut playback or take over Google's turn detection.
+        vad = self._opening_vad
+        if (
+            vad is not None
+            and prepared.audio
+            and await vad.analyze_audio(prepared.audio) == VADState.SPEAKING
+        ):
+            self._opening_vad = None
+            await vad.cleanup()
+        return prepared
 
     async def _handle_initial_greeting(self, context, greeting_text):
         # Duplex can infer a caller turn from a literal script even with silent
@@ -141,11 +155,58 @@ class DograhGeminiDuplexLLMService(
                 "\n\nModel backchannel frequency: HIGH."
             )
         history = []
+        calls = {}
         for message in self._context.get_messages():
             if not isinstance(message, dict):
                 continue
             role = message.get("role")
             text = message.get("content")
+            if role == "assistant":
+                for call in message.get("tool_calls") or []:
+                    if call.get("id") and call.get("function"):
+                        calls[call["id"]] = call["function"]
+            elif role in ("tool", "developer"):
+                # Pipecat stores synchronous results as tool messages and
+                # asynchronous completions as developer messages.
+                payload = async_tool_messages.parse_message(message)
+                if payload and payload.kind != "final":
+                    continue
+                call_id = (
+                    payload.tool_call_id if payload else message.get("tool_call_id")
+                )
+                result = payload.result if payload else text
+                if role == "developer" and not payload:
+                    continue
+                if call_id not in calls or result in (None, "IN_PROGRESS", "CANCELLED"):
+                    continue
+                function = calls.pop(call_id)
+                arguments = function.get("arguments") or {}
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except ValueError:
+                        continue
+                if not function.get("name") or not isinstance(arguments, dict):
+                    continue
+                if not isinstance(result, str):
+                    result = json.dumps(result, ensure_ascii=False)
+                history.extend(
+                    [
+                        {
+                            "type": "function_call",
+                            "id": call_id,
+                            "name": function["name"],
+                            "arguments": arguments,
+                        },
+                        {
+                            "type": "function_result",
+                            "call_id": call_id,
+                            "name": function["name"],
+                            "result": [{"type": "text", "text": result}],
+                        },
+                    ]
+                )
+                continue
             if (
                 role not in ("user", "assistant")
                 or not isinstance(text, str)
@@ -203,6 +264,9 @@ class DograhGeminiDuplexLLMService(
         if self._session_task is not None:
             await self._complete_interaction(wait=False)
             await self._shutdown()
+        if self._opening_vad is not None:
+            await self._opening_vad.cleanup()
+            self._opening_vad = None
         await super().cleanup()
 
     async def run_function_calls(self, function_calls):

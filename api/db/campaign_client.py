@@ -1,4 +1,3 @@
-import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
@@ -7,7 +6,7 @@ from sqlalchemy import String, and_, case, cast, func, or_, text, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
-from api.db.base_client import BaseDBClient
+from api.db.base_client import BaseDBClient, json_serializer
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
     INITIALIZED_CAMPAIGN_RUNS,
@@ -118,29 +117,30 @@ class CampaignClient(BaseDBClient):
 
         Worker-only cross-campaign scan. Filtering on the literal predicate of
         ``idx_workflow_runs_campaign_initialized`` keeps it on that index: a few
-        live rows instead of every campaign run ever made.
+        live rows instead of every campaign run ever made. At most ``limit``
+        runs are failed per call.
         """
         async with self.async_session() as session:
-            runs = (
+            candidates = (
                 await session.scalars(
                     select(WorkflowRunModel)
                     .where(
                         text(INITIALIZED_CAMPAIGN_RUNS),
                         WorkflowRunModel.is_completed.is_not(True),
                         WorkflowRunModel.created_at <= stale_before,
-                        func.coalesce(
-                            func.json_array_length(
-                                WorkflowRunModel.logs["telephony_status_callbacks"]
-                            ),
-                            0,
-                        )
-                        == 0,
                     )
                     .order_by(WorkflowRunModel.id)
-                    .limit(limit)
                     .with_for_update(skip_locked=True)
                 )
             ).all()
+            # Callbacks are checked here, not in SQL: Postgres fails a JSON
+            # operator on a row whose logs hold a NUL, and one such row would
+            # stop this scan for every campaign.
+            runs = [
+                run
+                for run in candidates
+                if not (run.logs or {}).get("telephony_status_callbacks")
+            ][:limit]
             now = datetime.now(UTC)
             for run in runs:
                 context = run.gathered_context or {}
@@ -184,8 +184,10 @@ class CampaignClient(BaseDBClient):
                     )
                     .values(state="failed", processed_at=now)
                 )
+            # Read before the commit, which expires the loaded runs.
+            run_ids = [run.id for run in runs]
             await session.commit()
-            return [run.id for run in runs]
+            return run_ids
 
     async def has_dispatchable_campaign_runs(
         self, campaign_id: int, organization_id: int
@@ -1134,7 +1136,9 @@ class CampaignClient(BaseDBClient):
                     "WHERE id = :campaign_id"
                 ),
                 {
-                    "entry": json.dumps([entry]),
+                    # Hand-serialized, so the engine's serializer does not see
+                    # it; jsonb rejects a NUL in a message or its details.
+                    "entry": json_serializer([entry]),
                     "now": datetime.now(UTC),
                     "campaign_id": campaign_id,
                 },

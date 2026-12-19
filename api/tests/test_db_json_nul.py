@@ -7,8 +7,21 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from api.db import db_client
 from api.db.base_client import json_serializer
-from api.db.models import OrganizationModel, UserModel, WorkflowModel, WorkflowRunModel
+from api.db.models import (
+    CampaignModel,
+    OrganizationModel,
+    UserModel,
+    WorkflowModel,
+    WorkflowRunModel,
+)
+from api.tests.test_campaign_call_dispatcher import (
+    campaign_data as campaign_data,
+)
+from api.tests.test_campaign_call_dispatcher import (
+    sessions as sessions,
+)
 
 
 def test_serializer_strips_nul_everywhere_and_keeps_clean_values_identical():
@@ -25,16 +38,14 @@ def test_serializer_strips_nul_everywhere_and_keeps_clean_values_identical():
 @pytest.mark.asyncio
 async def test_run_logs_with_nul_stay_queryable(setup_test_database):
     engine = create_async_engine(setup_test_database, json_serializer=json_serializer)
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    new_session = async_sessionmaker(engine, expire_on_commit=False)
+    marker = f"nul-{uuid.uuid4().hex}"
     try:
-        async with sessions() as session:
-            org = OrganizationModel(provider_id=f"nul-{uuid.uuid4().hex}")
+        async with new_session() as session:
+            org = OrganizationModel(provider_id=marker)
             session.add(org)
             await session.flush()
-            user = UserModel(
-                provider_id=f"nul-{uuid.uuid4().hex}",
-                selected_organization_id=org.id,
-            )
+            user = UserModel(provider_id=marker, selected_organization_id=org.id)
             session.add(user)
             await session.flush()
             workflow = WorkflowModel(
@@ -65,9 +76,9 @@ async def test_run_logs_with_nul_stay_queryable(setup_test_database):
         assert (text_value, summary) == ("_hi", "ab")
     finally:
         # Committed rows outlive the test; superadmin listings count every run.
-        async with sessions() as session:
+        async with new_session() as session:
             org_ids = select(OrganizationModel.id).where(
-                OrganizationModel.provider_id.like("nul-%")
+                OrganizationModel.provider_id == marker
             )
             workflow_ids = select(WorkflowModel.id).where(
                 WorkflowModel.organization_id.in_(org_ids)
@@ -81,12 +92,22 @@ async def test_run_logs_with_nul_stay_queryable(setup_test_database):
                 delete(WorkflowModel).where(WorkflowModel.organization_id.in_(org_ids))
             )
             await session.execute(
-                delete(UserModel).where(UserModel.provider_id.like("nul-%"))
+                delete(UserModel).where(UserModel.provider_id == marker)
             )
             await session.execute(
-                delete(OrganizationModel).where(
-                    OrganizationModel.provider_id.like("nul-%")
-                )
+                delete(OrganizationModel).where(OrganizationModel.provider_id == marker)
             )
             await session.commit()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_campaign_log_entry_with_nul_is_saved(campaign_data, sessions):
+    """This write serializes its own JSON, so the engine never sees it."""
+    campaign = campaign_data.campaign
+    await db_client.append_campaign_log(
+        campaign.id, "error", "batch_failed", "bad\x00row", {"detail": "\x00"}
+    )
+    async with sessions() as session:
+        logs = (await session.get(CampaignModel, campaign.id)).logs
+    assert (logs[-1]["message"], logs[-1]["details"]) == ("badrow", {"detail": ""})

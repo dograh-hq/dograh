@@ -456,8 +456,9 @@ class CampaignOrchestrator:
         try:
             await campaign_call_dispatcher.recover_stale_dispatches()
         except Exception as e:
-            # Keep going: completion, retries and claim recovery below do not
-            # depend on it, and one bad row must not stall every campaign.
+            # Keep going so retries, claim recovery and the other campaigns
+            # still run. A campaign with a stale call cannot complete until
+            # this recovery succeeds.
             logger.error(f"Stale dispatch recovery failed: {e}")
         campaigns = await db_client.get_campaigns_by_status(statuses=["running"])
 

@@ -933,8 +933,9 @@ class WorkflowTemplates(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
-# Campaign runs whose call has not started. One definition for the partial
-# index and the scan that depends on it, so the two cannot drift apart.
+# Campaign runs whose call has not started. The stale-call scan and its partial
+# index share this predicate. Migration 5b1e7c2a9d44 holds its own copy, so a
+# change here needs a new migration that rebuilds the index.
 INITIALIZED_CAMPAIGN_RUNS = "campaign_id IS NOT NULL AND state = 'initialized'"
 
 

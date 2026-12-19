@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import delete, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db import db_client
 from api.db.models import QueuedRunModel, WorkflowRunModel
@@ -58,11 +59,14 @@ FAILURE_EVENT = {"type": "rtf-pipeline-error", "payload": {"error": STALE_ERROR}
 
 
 async def recover(cutoff=None):
-    return await db_client.recover_stale_campaign_dispatches(
-        stale_before=cutoff or datetime.now(UTC) - timedelta(minutes=20),
-        error_message=STALE_ERROR,
-        failure_event=FAILURE_EVENT,
-    )
+    # The application's sessions expire objects on commit. Fixture sessions
+    # keep them loaded, which hides reads made after the commit.
+    with patch.object(db_client, "async_session", async_sessionmaker(db_client.engine)):
+        return await db_client.recover_stale_campaign_dispatches(
+            stale_before=cutoff or datetime.now(UTC) - timedelta(minutes=20),
+            error_message=STALE_ERROR,
+            failure_event=FAILURE_EVENT,
+        )
 
 
 @pytest.mark.asyncio
@@ -339,17 +343,24 @@ async def test_interactive_uncertain_sweep_yields_to_webhook_binding(
 
 
 @pytest.mark.asyncio
-async def test_nul_in_a_non_campaign_run_does_not_break_recovery(
-    finished_campaign, sessions
+@pytest.mark.parametrize("stale_run_has_nul", [False, True])
+async def test_nul_in_run_logs_does_not_break_recovery(
+    finished_campaign, sessions, stale_run_has_nul
 ):
     """Prod 2026-12-17: one text-chat reply with a NUL stalled the US monitor.
 
     Postgres keeps ``\\u0000`` in a ``json`` column but every ``->`` on that
-    row then fails, and the scan used to read every run's logs.
+    row then fails, and the scan used to read every run's logs. It now reads
+    no JSON in SQL, so a stale run saved with a NUL before the serializer
+    existed is recovered like any other.
     """
     s = finished_campaign
-    await make_stale(sessions, s.run.id)
     # The fixture's engine serializes JSON like prod did: NUL becomes \u0000.
+    await make_stale(
+        sessions,
+        s.run.id,
+        **({"logs": {"note": "_\x00"}} if stale_run_has_nul else {}),
+    )
     chat = WorkflowRunModel(
         name="chat",
         workflow_id=s.campaign.workflow_id,
@@ -385,6 +396,7 @@ async def test_failed_dispatch_recovery_still_completes_campaigns(
             side_effect=RuntimeError("bad row")
         )
         await monitor._check_stale_campaigns()
+        dispatcher.recover_stale_dispatches.assert_awaited_once_with()
     completed = [
         c.kwargs["campaign_id"]
         for c in monitor.publisher.publish_campaign_completed.await_args_list

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from pipecat.frames.frames import (
     ErrorFrame,
+    InterimTranscriptionFrame,
     MetricsFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
@@ -647,3 +648,31 @@ async def test_ttfb_is_forwarded_and_persisted_for_every_stage_tagged_with_kind(
             for event in events
         ] == expected
         assert {event["type"] for event in events} == {"rtf-ttfb-metric"}
+
+
+@pytest.mark.asyncio
+async def test_duplex_caption_ids_reach_websocket_for_both_speakers():
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    observer = RealtimeFeedbackObserver(ws_sender=send)
+    for cls in (InterimTranscriptionFrame, TranscriptionFrame):
+        frame = cls("Hello", user_id="", timestamp="now")
+        frame.metadata["duplex_transcript_id"] = "session:user"
+        await observer.on_push_frame(_frame_pushed(frame, FrameDirection.UPSTREAM))
+    text = TTSTextFrame("Hi", text_type="word")
+    text.metadata["duplex_transcript_id"] = "session:bot"
+    await observer.on_push_frame(
+        _frame_pushed(
+            text,
+            FrameDirection.DOWNSTREAM,
+            source=BaseOutputTransport(TransportParams()),
+        )
+    )
+    assert [m["payload"]["duplex_transcript_id"] for m in messages] == [
+        "session:user",
+        "session:user",
+        "session:bot",
+    ]

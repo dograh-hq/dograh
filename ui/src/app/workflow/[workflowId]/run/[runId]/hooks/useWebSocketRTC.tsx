@@ -12,6 +12,7 @@ import { detailFromError } from '@/lib/apiError';
 import logger from '@/lib/logger';
 
 import { sdpFilterCodec } from "../utils";
+import { updateDuplexTranscript } from "./duplexTranscript";
 import { useDeviceInputs } from "./useDeviceInputs";
 
 interface UseWebSocketRTCProps {
@@ -442,6 +443,10 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
                                 }]);
                             }
 
+                            if (transcription.duplex_transcript_id) {
+                                setFeedbackMessages(prev => updateDuplexTranscript(prev, "user-transcription", transcription));
+                                break;
+                            }
                             setFeedbackMessages(prev => {
                                 // Step 1: Finalize the last bot message (user started speaking)
                                 const messagesWithBotFinalized = prev.map((msg, idx) => {
@@ -470,6 +475,10 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
                         }
 
                         case 'rtf-bot-text': {
+                            if (message.payload.duplex_transcript_id) {
+                                setFeedbackMessages(prev => updateDuplexTranscript(prev, "bot-text", message.payload));
+                                break;
+                            }
                             // TTS text comes as sentences/phrases, concatenate with space
                             setFeedbackMessages(prev => {
                                 const last = prev[prev.length - 1];
@@ -604,7 +613,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
                             }
                             // Finalize the last bot message so "speaking..." indicator is removed
                             setFeedbackMessages(prev => {
-                                const lastIdx = prev.length - 1;
+                                const lastIdx = prev.findLastIndex(msg => msg.type === 'bot-text' && !msg.final);
                                 const last = prev[lastIdx];
                                 if (last && last.type === 'bot-text' && !last.final) {
                                     const updated = [...prev];
@@ -784,11 +793,11 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
             };
 
             if (useAudio) {
-                const audioConstraints: MediaTrackConstraints = {};
+                const audioConstraints: MediaTrackConstraints = { echoCancellation: true };
                 if (selectedAudioInput) {
                     audioConstraints.deviceId = { exact: selectedAudioInput };
                 }
-                constraints.audio = Object.keys(audioConstraints).length ? audioConstraints : true;
+                constraints.audio = audioConstraints;
             }
 
             // Get user media and negotiate

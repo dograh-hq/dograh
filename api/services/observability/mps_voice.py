@@ -1,7 +1,6 @@
 """Report managed voice lifetimes independently of model connections and turns."""
 
 import asyncio
-from contextlib import contextmanager
 from uuid import uuid4
 
 import httpx
@@ -52,10 +51,18 @@ async def _report(
                 return
             response.raise_for_status()
             warned = False
-        except (httpx.HTTPError, TimeoutError):
+        except (httpx.HTTPError, TimeoutError) as exc:
             _failure()
             if not warned:
-                logger.warning("Could not report managed voice presence to MPS")
+                # Exception text and URLs can contain sensitive request data.
+                reason = (
+                    f"HTTP {exc.response.status_code}"
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else type(exc).__name__
+                )
+                logger.warning(
+                    "Could not report managed voice presence to MPS: {}", reason
+                )
                 warned = True
         if not active:
             return
@@ -65,24 +72,47 @@ async def _report(
             pass
 
 
-@contextmanager
-def track(config, correlation_id: str | None):
-    """Only the call worker owns the lease. Never wait for network I/O here."""
-    if _client is None or not correlation_id or not uses_managed_voice_services(config):
-        yield
-        return
-    key = get_dograh_service_api_key(config)
-    if not key:
-        yield
-        return
-    stopped = asyncio.Event()
-    task = asyncio.create_task(_report(_client, stopped, correlation_id, key))
-    _pending.add(task)
-    task.add_done_callback(_pending.discard)
-    try:
-        yield
-    finally:
-        stopped.set()
+class VoiceTracker:
+    """Own one lease across pipeline entry and the first agent's final configuration."""
+
+    def __init__(self, config, correlation_id: str | None):
+        self.initial_config = config
+        self.correlation_id = correlation_id
+        self.stopped: asyncio.Event | None = None
+        self.active = False
+
+    def __enter__(self):
+        self.active = True
+        self.update(self.initial_config)
+        return self
+
+    def update(self, config):
+        # A late hook must never reopen a lease after the runner has exited.
+        if not self.active or _client is None or not self.correlation_id:
+            return
+        if not uses_managed_voice_services(config):
+            self._stop()
+            return
+        if self.stopped is not None:
+            return
+        key = get_dograh_service_api_key(config)
+        if not key:
+            return
+        self.stopped = asyncio.Event()
+        task = asyncio.create_task(
+            _report(_client, self.stopped, self.correlation_id, key)
+        )
+        _pending.add(task)
+        task.add_done_callback(_pending.discard)
+
+    def _stop(self):
+        if self.stopped is not None:
+            self.stopped.set()
+            self.stopped = None
+
+    def __exit__(self, *exc):
+        self.active = False
+        self._stop()
 
 
 async def shutdown():

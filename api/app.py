@@ -96,10 +96,9 @@ async def lifespan(app: FastAPI):
         runtime = metrics.get_runtime()
         if runtime is not None:
             from api.db import db_client
-            from api.services.observability.database import DatabaseMetrics
 
-            database_metrics = DatabaseMetrics(
-                db_client.engine, runtime.provider.get_meter("dograh.database")
+            database_metrics = db_client.instrument_database(
+                runtime.provider.get_meter("dograh.database")
             )
         loop_lag.start()
         # Routes exceptions that escape tasks and timer callbacks; demotes one

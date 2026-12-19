@@ -80,6 +80,7 @@ class Call:
             event_handlers.db_client, "update_workflow_run", self.persist
         )
         self.workflow_run = SimpleNamespace(id=1)
+        self.on_agent_configured = Mock()
         register_event_handlers(
             task=self.task,
             transport=self.transport,
@@ -97,6 +98,7 @@ class Call:
             workflow_run=self.workflow_run,
             organization_id=7,
             run_model_configuration=RUN_CONFIG,
+            on_agent_configured=self.on_agent_configured,
         )
 
     async def ready(self) -> asyncio.Task:
@@ -143,6 +145,7 @@ async def test_rings_until_the_fetch_settles_then_builds_the_agent_from_it(
         "ring:stop",
         "finalize:patched-configuration",
     ]
+    call.on_agent_configured.assert_called_once_with("patched-configuration")
     assert call.engine._call_context_vars["customer"] == "after"
     call.apply_overrides.assert_awaited_once_with(
         organization_id=7,

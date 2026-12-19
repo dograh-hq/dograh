@@ -1,3 +1,6 @@
+{{- if and .Values.workers.metricsPort (not .Values.secrets.existingSecret) }}
+{{- fail "workers.metricsPort requires secrets.existingSecret with ENABLE_PROMETHEUS_METRICS=true and METRICS_SCRAPE_TOKEN" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -39,7 +39,7 @@ class DatabaseMetrics:
             "app_db_duration",
             unit="s",
             explicit_bucket_boundaries_advisory=SECONDS,
-            description="Pool acquisition (includes pre-ping), physical connect, query and transaction time",
+            description="Pool acquisition (includes pre-ping), physical connect, query and transaction time before commit or rollback",
         )
         # Expose zeroes before the first failure so increase() sees isolated errors.
         self.failures = meter.create_counter("app_db_failures")
@@ -47,6 +47,7 @@ class DatabaseMetrics:
             ("acquire", "timeout"),
             ("acquire", "error"),
             ("query", "error"),
+            ("transaction", "error"),
         ):
             self.failures.add(0, {"operation": op, "outcome": outcome})
         self.listeners = [
@@ -101,6 +102,14 @@ class DatabaseMetrics:
         self.record("query", getattr(context, "_metrics_started", None))
 
     def error(self, context):
+        # DBAPI commit/rollback failures have no cursor execution context.
+        conn = context.connection
+        if context.execution_context is None and getattr(
+            conn, "_metrics_finishing", False
+        ):
+            conn._metrics_finishing = False
+            self.failures.add(1, {"operation": "transaction", "outcome": "error"})
+            return
         self.record(
             "query",
             getattr(context.execution_context, "_metrics_started", None),
@@ -108,10 +117,14 @@ class DatabaseMetrics:
         )
 
     def begin(self, conn):
+        conn._metrics_finishing = False
         conn.info["metrics_transaction"] = perf_counter()
 
     def end(self, conn):
+        conn._metrics_finishing = True
         if not conn.invalidated and not conn.closed:
             self.record(
-                "transaction", conn.info.pop("metrics_transaction", None), "ended"
+                "transaction_before_finish",
+                conn.info.pop("metrics_transaction", None),
+                "ended",
             )

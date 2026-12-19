@@ -16,8 +16,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from api.db.metrics import DatabaseMetrics, MeasuredPool
 from api.services.observability import worker
-from api.services.observability.database import DatabaseMetrics, MeasuredPool
 
 
 @pytest.fixture
@@ -72,13 +72,28 @@ async def test_pool_wait_and_failed_query(telemetry, setup_test_database):
             ("connect", "ok"),
             ("query", "ok"),
             ("query", "error"),
-            ("transaction", "ended"),
+            ("transaction_before_finish", "ended"),
         ):
             assert (
                 f'app_db_duration_seconds_count{{operation="{op}",outcome="{outcome}"}} 1.0'
                 in body
             )
         assert 'app_db_pool_connections{state="checked_out"} 0.0' in body
+        async with engine.connect() as conn:
+            await conn.execute(
+                text(
+                    "CREATE TEMP TABLE deferred_metrics_test (v int UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP"
+                )
+            )
+            await conn.execute(
+                text("INSERT INTO deferred_metrics_test VALUES (1), (1)")
+            )
+            with pytest.raises(DBAPIError):
+                await conn.commit()
+        assert (
+            'app_db_failures_total{operation="transaction",outcome="error"} 1.0'
+            in scrape()
+        )
     finally:
         metrics.close()
         await engine.dispose()
@@ -130,7 +145,7 @@ async def test_queue_and_listener(monkeypatch, telemetry):
     monkeypatch.setenv("ENABLE_PROMETHEUS_METRICS", "true")
     monkeypatch.setenv("ARQ_METRICS_PORT", "0")
     monkeypatch.setenv("ARQ_METRICS_HOST", "127.0.0.1")
-    monkeypatch.setenv("METRICS_SCRAPE_TOKEN", "test")
+    monkeypatch.setenv("METRICS_SCRAPE_TOKEN", " test\n")
     ctx = {"redis": redis}
     try:
         now = int(time() * 1000)

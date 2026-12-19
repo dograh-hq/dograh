@@ -147,7 +147,10 @@ async def startup(ctx: dict) -> None:
 
 async def shutdown(ctx: dict) -> None:
     try:
-        await worker_metrics.stop(ctx)
+        try:
+            await worker_metrics.stop(ctx)
+        except Exception as exc:  # noqa: BLE001 - remaining shutdown hooks must run
+            logger.warning("ARQ metrics shutdown failed: {}", type(exc).__name__)
         sync_manager = ctx.get("worker_sync_manager")
         if sync_manager:
             await sync_manager.stop()

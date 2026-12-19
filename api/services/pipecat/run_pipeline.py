@@ -1315,6 +1315,7 @@ async def _run_pipeline_impl(
     if not user_provider_id:
         user_obj = await db_client.get_user_by_id(user_id)
         user_provider_id = str(user_obj.provider_id) if user_obj else None
+    voice_tracker = mps_voice.VoiceTracker(user_config, mps_correlation_id)
     in_memory_audio_buffer = register_event_handlers(
         task,
         transport,
@@ -1327,6 +1328,7 @@ async def _run_pipeline_impl(
         termination_funnel=termination_funnel,
         audio_config=audio_config,
         pre_call_fetch_task=pre_call_fetch_task,
+        on_agent_configured=voice_tracker.update,
         workflow_run=workflow_run,
         organization_id=workflow.organization_id,
         run_model_configuration=user_config,
@@ -1340,7 +1342,7 @@ async def _run_pipeline_impl(
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
     try:
-        with mps_voice.track(user_config, mps_correlation_id):
+        with voice_tracker:
             await run_worker_runner(worker_runner, task)
         logger.info(f"Task completed for run {workflow_run_id}")
     except asyncio.CancelledError:

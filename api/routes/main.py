@@ -196,7 +196,8 @@ def _verify_metrics_scrape_token(
     configured_token: str | None,
     authorization: str | None,
 ) -> None:
-    if not configured_token or not configured_token.strip():
+    configured_token = (configured_token or "").strip()
+    if not configured_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Metrics scrape token is not configured",

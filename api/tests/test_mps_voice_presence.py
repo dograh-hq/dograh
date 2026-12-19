@@ -39,7 +39,7 @@ async def test_heartbeat_and_cancellation(monkeypatch, role):
     monkeypatch.setattr(presence, "RENEW_SECONDS", 0.01)
 
     async def run():
-        with presence.track(config(role), correlation):
+        with presence.VoiceTracker(config(role), correlation):
             await asyncio.Future()
 
     task = asyncio.create_task(run())
@@ -72,7 +72,7 @@ async def test_outage_does_not_block_or_replace_pipeline_error(monkeypatch):
     monkeypatch.setattr(presence, "get_runtime", lambda: runtime)
     with (
         pytest.raises(ValueError, match="call error"),
-        presence.track(config(), str(uuid4())),
+        presence.VoiceTracker(config(), str(uuid4())),
     ):
         await asyncio.wait_for(attempted.wait(), 1)
         raise ValueError("call error")
@@ -91,9 +91,9 @@ def test_unmanaged_and_non_voice_do_not_start_tasks(monkeypatch):
         config("embeddings"),
         SimpleNamespace(managed_service_version=1),
     ]:
-        with presence.track(model, str(uuid4())):
+        with presence.VoiceTracker(model, str(uuid4())):
             assert not presence._pending
-    with presence.track(config(), None):
+    with presence.VoiceTracker(config(), None):
         assert not presence._pending
 
 
@@ -108,7 +108,35 @@ async def test_old_server_not_retried(monkeypatch):
     monkeypatch.setattr(
         presence, "_client", httpx.AsyncClient(transport=httpx.MockTransport(respond))
     )
-    with presence.track(config(), str(uuid4())):
+    with presence.VoiceTracker(config(), str(uuid4())):
         await asyncio.wait_for(asyncio.gather(*presence._pending), timeout=1)
     await presence.shutdown()
     assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["llm", "tts"])
+async def test_pre_call_switch_opens_one_lease_and_late_hook_cannot_reopen(
+    monkeypatch, role
+):
+    messages = []
+    started = asyncio.Event()
+
+    async def respond(request):
+        messages.append(json.loads(request.content))
+        started.set()
+        return httpx.Response(204)
+
+    monkeypatch.setattr(
+        presence, "_client", httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    )
+    with presence.VoiceTracker(config("embeddings"), str(uuid4())) as tracker:
+        assert not presence._pending
+        tracker.update(config(role))
+        tracker.update(config(role))
+        await asyncio.wait_for(started.wait(), 1)
+        assert len(presence._pending) == 1
+    tracker.update(config(role))
+    await presence.shutdown()
+    assert [msg["active"] for msg in messages] == [True, False]
+    assert messages[0]["worker_id"] == messages[1]["worker_id"]

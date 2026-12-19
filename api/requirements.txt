@@ -3,7 +3,7 @@ google-auth[requests]==2.62.0
 grpcio==1.83.1
 opentelemetry-exporter-prometheus==0.65b0
 prometheus-client==0.26.0
-aiohttp>=3.12,<4
+aiohttp==3.14.5
 fastapi==0.135.3
 asyncpg==0.30.0
 alembic==1.16.5

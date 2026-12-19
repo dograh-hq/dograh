@@ -3,7 +3,7 @@
 import asyncio
 import os
 import secrets
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import replace
 from functools import wraps
 from time import monotonic, time
@@ -15,7 +15,7 @@ from loguru import logger
 from opentelemetry.metrics import Observation
 from opentelemetry.sdk.metrics import MeterProvider
 
-from api.services.observability.database import SECONDS, DatabaseMetrics
+from api.db.metrics import SECONDS
 
 # More than the maximum simultaneous jobs in either production deployment.
 # Never scan an unbounded queue or deserialize job bodies.
@@ -218,7 +218,7 @@ async def start(ctx):
 
     from api.db import db_client
 
-    token = os.environ["METRICS_SCRAPE_TOKEN"].encode()
+    token = os.environ["METRICS_SCRAPE_TOKEN"].strip().encode()
     registry = CollectorRegistry()
     lock = asyncio.Lock()
 
@@ -260,7 +260,7 @@ async def start(ctx):
         )
         meter = provider.get_meter("worker")
         metrics = WorkerMetrics(meter)
-        database = DatabaseMetrics(db_client.engine, meter)
+        database = db_client.instrument_database(meter)
         task = asyncio.create_task(metrics.poll(ctx["redis"]))
     except Exception as exc:  # noqa: BLE001 - telemetry must not block job startup
         await runner.cleanup()
@@ -278,10 +278,11 @@ async def stop(ctx):
     state = ctx.pop("_monitoring", None)
     if state:
         task, runner, database, provider = state
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-        await runner.cleanup()
-        database.close()
-        provider.shutdown()
         ctx.pop("_worker_metrics", None)
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(provider.shutdown)
+            cleanup.callback(database.close)
+            cleanup.push_async_callback(runner.cleanup)
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task

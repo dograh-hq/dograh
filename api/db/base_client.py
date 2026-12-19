@@ -4,10 +4,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import DATABASE_URL
-from api.services.observability.database import MeasuredPool
+from api.db.metrics import DatabaseMetrics, MeasuredPool
 
 
 class BaseDBClient:
+    def instrument_database(self, meter) -> DatabaseMetrics:
+        """Attach process-local observers. Close the handle before shutting down the meter."""
+        return DatabaseMetrics(self.engine, meter)
+
     def __init__(self):
         self.engine = create_async_engine(
             DATABASE_URL, poolclass=MeasuredPool, pool_pre_ping=True

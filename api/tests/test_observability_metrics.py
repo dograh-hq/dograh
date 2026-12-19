@@ -328,6 +328,7 @@ def test_scrape_exports_only_expected_metric_families(runtime):
         (None, {"X-Dograh-Devops-Secret": "ops"}, 503),
         ("", {"Authorization": "Bearer ops"}, 503),
         ("   ", {}, 503),
+        (" reader\n", {"Authorization": "Bearer reader"}, 200),
         ("reader", {}, 403),
         ("reader", {"X-Dograh-Devops-Secret": "ops"}, 403),
         ("reader", {"Authorization": "Bearer ops"}, 403),

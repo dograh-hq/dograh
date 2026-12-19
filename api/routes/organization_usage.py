@@ -346,14 +346,32 @@ async def get_billing_credits(
             if (workflow_run_id := _optional_int(entry.get("workflow_run_id")))
             is not None
         }
-        for workflow_run_id in workflow_run_ids:
-            workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
+        # Older carrier debits only have the Plivo call UUID. Leave the
+        # append-only ledger untouched and link only unambiguous local calls.
+        legacy_calls = {}
+        for entry in ledger_entries:
             if (
-                workflow_run
-                and workflow_run.workflow
-                and workflow_run.workflow.organization_id == organization_id
+                entry.get("origin") != "carrier_call"
+                or entry.get("workflow_run_id") is not None
             ):
-                workflow_ids_by_run_id[workflow_run_id] = workflow_run.workflow_id
+                continue
+            metadata = entry.get("metadata") or {}
+            if metadata.get("provider") == "plivo" and metadata.get("call_id"):
+                legacy_calls[entry["id"]] = metadata["call_id"]
+        if workflow_run_ids or legacy_calls:
+            links = await db_client.get_billing_run_links(
+                organization_id, workflow_run_ids, set(legacy_calls.values())
+            )
+            runs_by_call: dict[str, int | None] = {}
+            for run_id, workflow_id, call_id in links:
+                workflow_ids_by_run_id[run_id] = workflow_id
+                if call_id:
+                    runs_by_call[call_id] = None if call_id in runs_by_call else run_id
+            for entry in ledger_entries:
+                if entry["id"] in legacy_calls:
+                    entry["workflow_run_id"] = runs_by_call.get(
+                        legacy_calls[entry["id"]]
+                    )
 
         balance = float(account.get("cached_balance_credits") or 0.0)
         total_debits = sum(

@@ -8,7 +8,7 @@ from api.constants import DEPLOYMENT_MODE
 from api.tasks.function_names import FunctionNames
 
 
-async def notify_managed_call(provider, organization_id, call_id):
+async def notify_managed_call(provider, organization_id, call_id, workflow_run_id: int):
     if DEPLOYMENT_MODE == "oss" or not provider.is_managed:
         return
     try:
@@ -26,6 +26,7 @@ async def notify_managed_call(provider, organization_id, call_id):
             "plivo",
             organization_id,
             call_id,
+            workflow_run_id,
             _job_id=f"managed-call:plivo:{organization_id}:{call_id}",
         )
     except Exception:

@@ -94,7 +94,10 @@ async def _handle_plivo_status_callback(
         in {"completed", "busy", "no-answer", "failed", "cancel", "canceled", "timeout"}
     ):
         await notify_managed_call(
-            provider, workflow.organization_id, callback_data.get("CallUUID")
+            provider,
+            workflow.organization_id,
+            callback_data.get("CallUUID"),
+            workflow_run_id,
         )
 
     parsed_data = provider.parse_status_callback(callback_data)
@@ -305,7 +308,7 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
         return {"status": "pending"}
 
     await notify_managed_call(
-        provider, workflow.organization_id, destination_call_uuid
+        provider, workflow.organization_id, destination_call_uuid, workflow_run_id
     )
 
     if hangup_cause == "USER_BUSY":
@@ -323,7 +326,7 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
     elif hangup_cause == "NORMAL_CLEARING":
         # An inbound stream can stop long before the conference ends.
         await notify_managed_call(
-            provider, workflow.organization_id, original_call_uuid
+            provider, workflow.organization_id, original_call_uuid, workflow_run_id
         )
         # Call answered and then the conference was exited (both legs done)
         # Pipeline already torn down — nothing to do

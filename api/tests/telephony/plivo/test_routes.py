@@ -755,6 +755,7 @@ async def test_managed_plivo_settlement(monkeypatch, event, managed, mode, expec
             "plivo",
             11,
             call_id,
+            123,
             _job_id=f"managed-call:plivo:11:{call_id}",
         )
     else:
@@ -769,6 +770,6 @@ async def test_transfer_completion_reports_both_legs():
     ) as notify:
         await _invoke_transfer_result("NORMAL_CLEARING")
     assert [call.args[1:] for call in notify.await_args_list] == [
-        (11, "destination-call-uuid"),
-        (11, "original-call-uuid"),
+        (11, "destination-call-uuid", 123),
+        (11, "original-call-uuid", 123),
     ]

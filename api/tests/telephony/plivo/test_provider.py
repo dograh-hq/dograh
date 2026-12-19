@@ -242,8 +242,8 @@ async def test_inbound_session_settles_without_stop_callback(monkeypatch, discon
     provider = PlivoProvider({"managed_by": MANAGED_BY})
     call_id = str(uuid4())
     run = SimpleNamespace(
-        initial_context={"direction": "inbound", "call_id": call_id},
-        gathered_context={},
+        initial_context={"direction": "inbound"},
+        gathered_context={"call_id": call_id},
     )
     socket = AsyncMock()
     socket.receive_text.return_value = json.dumps(
@@ -272,5 +272,6 @@ async def test_inbound_session_settles_without_stop_callback(monkeypatch, discon
         "plivo",
         11,
         call_id,
+        123,
         _job_id=f"managed-call:plivo:11:{call_id}",
     )

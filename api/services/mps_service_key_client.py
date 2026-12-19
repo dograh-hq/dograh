@@ -481,12 +481,19 @@ class MPSServiceKeyClient:
         return rental
 
     async def settle_managed_call(
-        self, provider: str, organization_id: int, call_id: str
+        self,
+        provider: str,
+        organization_id: int,
+        call_id: str,
+        workflow_run_id: int | None = None,
     ):
         result = await self._managed_telephony_request(
             "POST",
             f"/api/v1/telephony/{provider}/calls/{call_id}/settle",
             operation="settle_managed_call",
+            params={"workflow_run_id": workflow_run_id}
+            if workflow_run_id is not None
+            else None,
             organization_id=organization_id,
             created_by=None,
             timeout=httpx.Timeout(25.0),

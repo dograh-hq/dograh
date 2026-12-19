@@ -1372,7 +1372,7 @@ async def test_managed_call_reports_only_identity(monkeypatch):
     client, calls = _managed_numbers_client(
         monkeypatch, _Response(200, {"status": "settled"})
     )
-    await client.settle_managed_call("plivo", 42, "call-id")
+    await client.settle_managed_call("plivo", 42, "call-id", 123)
     [call] = calls
     assert call["method"] == "POST"
     assert (
@@ -1380,6 +1380,7 @@ async def test_managed_call_reports_only_identity(monkeypatch):
     )
     assert call["headers"]["X-Stack-Team-Id"] == TEAM_ID
     assert call["json"] is None
+    assert call["params"] == {"workflow_run_id": 123}
 
 
 @pytest.mark.asyncio

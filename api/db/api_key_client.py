@@ -4,7 +4,7 @@ from sqlalchemy import and_
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
-from api.db.models import APIKeyModel
+from api.db.models import APIKeyModel, OrganizationModel
 from api.utils.api_key import generate_api_key, hash_api_key
 
 
@@ -57,6 +57,7 @@ class APIKeyClient(BaseDBClient):
                 select(APIKeyModel).where(
                     and_(
                         APIKeyModel.key_hash == key_hash,
+                        APIKeyModel.organization_id.in_(OrganizationModel.active_ids()),
                         APIKeyModel.is_active == True,
                         APIKeyModel.archived_at.is_(None),
                     )

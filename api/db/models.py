@@ -19,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -149,16 +150,100 @@ class ToolMutationReceiptModel(Base):
     )
 
 
+class BuilderConversationModel(Base):
+    """One builder conversation: a task, not the whole history of an agent.
+
+    The id is the session id in the checkpoint thread. The display transcript
+    is stored here at the end of each turn, so an old conversation can be shown
+    after its checkpoints are gone.
+    """
+
+    __tablename__ = "workflow_builder_conversations"
+    id = Column(String(36), primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Empty until the agent built in this conversation is saved.
+    workflow_id = Column(
+        Integer, ForeignKey("workflows.id", ondelete="CASCADE"), nullable=True
+    )
+    title = Column(String(200), nullable=False, server_default="")
+    summary = Column(Text, nullable=True)
+    harness_version = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False, server_default="open")
+    continued_from = Column(String(36), nullable=True)
+    # Trace context of the message that started the current turn, so the
+    # answers and approvals that finish it join the same trace.
+    turn_trace = Column(String(64), nullable=True)
+    # The agent before this conversation changed it, for "restore".
+    start_revision = Column(String(64), nullable=True)
+    start_definition = Column(JSONB, nullable=True)
+    # The agent as this conversation last saved it.
+    end_revision = Column(String(64), nullable=True)
+    # The agent before this conversation's latest save, for "undo".
+    undo_definition = Column(JSONB, nullable=True)
+    changes = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    transcript = Column(JSONB, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_activity_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+    checkpoints_deleted_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        Index(
+            "builder_conversation_agent_idx",
+            "organization_id",
+            "user_id",
+            "workflow_id",
+            "last_activity_at",
+        ),
+        Index(
+            "builder_conversation_retention_idx",
+            "closed_at",
+            postgresql_where=text(
+                "status = 'closed' AND checkpoints_deleted_at IS NULL"
+            ),
+        ),
+    )
+
+
+class BuilderAgentMemoryModel(Base):
+    """What the builder keeps about an agent across conversations."""
+
+    __tablename__ = "workflow_builder_agent_memory"
+    workflow_id = Column(
+        Integer, ForeignKey("workflows.id", ondelete="CASCADE"), primary_key=True
+    )
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    notes = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    checklist = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 # TODO: remove workflow_defintion after migration, remove nullable workflow_defintion_id from Workflow and Workflowrun
 
 
 # Association table for many-to-many relationship between users and organizations
+# The membership row is also where a member's workspace role lives. Roles are
+# always stored here (never in the auth provider) so permissions behave the
+# same under Stack Auth and local auth. See ``api/services/authz``.
 organization_users_association = Table(
     "organization_users",
     Base.metadata,
     Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
     Column(
         "organization_id", Integer, ForeignKey("organizations.id"), primary_key=True
+    ),
+    Column("role", String, nullable=False, server_default=text("'owner'")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=True,
+        server_default=text("now()"),
     ),
 )
 
@@ -181,6 +266,7 @@ class UserModel(Base):
     is_superuser = Column(Boolean, default=False)
     email = Column(String, nullable=True)
     password_hash = Column(String, nullable=True)
+    password_version = Column(Integer, nullable=False, server_default="0")
 
     __table_args__ = (
         Index(
@@ -219,6 +305,16 @@ class OrganizationModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     provider_id = Column(String, unique=True, index=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Display name of the workspace. Null for organizations created before
+    # names existed; callers fall back to a generated label.
+    name = Column(String, nullable=True)
+    # Role given to a member who joins without an explicit one (e.g. through a
+    # Stack team invitation sent outside Dograh).
+    default_member_role = Column(
+        String, nullable=False, default="admin", server_default=text("'admin'")
+    )
 
     # Deprecated: MPS owns quota and credit ledger state.
     quota_type = Column(
@@ -276,6 +372,76 @@ class OrganizationModel(Base):
         "OrganizationConfigurationModel", back_populates="organization"
     )
     api_keys = relationship("APIKeyModel", back_populates="organization")
+
+    @classmethod
+    def active_ids(cls):
+        """Workspace IDs accessible to users and public entry points."""
+        return select(cls.id).where(cls.deleted_at.is_(None))
+
+
+class OrganizationInvitationModel(Base):
+    """A pending invitation to join a workspace with a given role.
+
+    Only the SHA-256 of the invite token is stored. Stack emails the link to
+    the recipient. With local auth the inviter shares it manually.
+    """
+
+    __tablename__ = "organization_invitations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    email = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    token_hash = Column(String, nullable=False, unique=True, index=True)
+    # Null for Local Auth and for links created before Stack email delivery.
+    stack_invitation_id = Column(String, nullable=True)
+    invited_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    accepted_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    organization = relationship("OrganizationModel")
+
+    __table_args__ = (
+        Index("ix_organization_invitations_organization_id", "organization_id"),
+        # One open invitation per (workspace, email).
+        Index(
+            "uq_organization_invitations_pending",
+            "organization_id",
+            text("lower(email)"),
+            unique=True,
+            postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+        ),
+    )
+
+
+class InstanceSettingModel(Base):
+    """Installation-wide settings (not scoped to an organization).
+
+    Used for values that belong to the deployment itself, such as the
+    self-hosted enterprise licence key.
+    """
+
+    __tablename__ = "instance_settings"
+
+    key = Column(String, primary_key=True)
+    value = Column(JSONB, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
 
 
 class APIKeyModel(Base):

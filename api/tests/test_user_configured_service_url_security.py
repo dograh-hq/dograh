@@ -533,6 +533,7 @@ async def test_transfer_resolver_reports_rejected_response_as_request_failure(
     monkeypatch,
 ):
     import httpx
+
     from api.services.workflow.tools import transfer_resolver
     from api.utils import url_security
 
@@ -559,6 +560,7 @@ async def test_http_tool_timeout_message_uses_deployment_deadline(
     monkeypatch, mode, seconds
 ):
     import httpx
+
     from api.services.workflow.tools.custom_tool import execute_http_tool
     from api.utils import url_security
 

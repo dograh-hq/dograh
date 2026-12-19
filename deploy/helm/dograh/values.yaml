@@ -625,11 +625,14 @@ autoscaling:
 # -----------------------------------------------------------------------------
 postgresql:
   # Official pgvector image = upstream Postgres + the `vector` extension the app
-  # migrations require. Keep the tag on a supported Postgres major.
+  # migrations require. Keep the tag on a supported Postgres major. The Debian
+  # release is pinned: a data volume must keep running on the OS it was
+  # created under (see "Postgres collation version mismatch" in
+  # https://docs.dograh.com/deployment/update).
   image:
     registry: docker.io
     repository: pgvector/pgvector
-    tag: pg17
+    tag: 1.0.0-pg17-bookworm
     pullPolicy: IfNotPresent
   auth:
     username: dograh    # also the initdb superuser (needed for CREATE EXTENSION)

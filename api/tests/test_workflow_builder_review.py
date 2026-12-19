@@ -108,15 +108,15 @@ async def test_tool_catalog_survives_resume_without_resending_specs(monkeypatch)
 
     from api.services.workflow.builder_runtime import service
     from api.services.workflow.builder_runtime.schemas import BuilderStep
-    from api.tests.test_workflow_builder_runtime import ScriptedModel, tool_call
+    from api.tests.support.builder_harness import ScriptedModel, spec, tool_call
 
     saver = InMemorySaver()
     model = ScriptedModel(
         organization_id=17,
         user_id="3",
         replies=[
-            tool_call("list_tools", {}, "catalog"),
-            AIMessage(content="Here are your tools."),
+            tool_call("list_node_types", {}, "catalog"),
+            AIMessage(content="Here are the available steps."),
         ],
     )
 
@@ -133,17 +133,14 @@ async def test_tool_catalog_survives_resume_without_resending_specs(monkeypatch)
         "3",
         BuilderStep(
             request_id=uuid4(),
-            message="Show my tools",
+            message="Which steps can I use?",
+            capability="builder",
             current_workflow={"id": 1, "revision": "old", "code": VALID_CODE},
-            tools=[
-                {
-                    "name": "list_tools",
-                    "inputSchema": {"type": "object", "properties": {}},
-                }
-            ],
+            tools=[spec("list_node_types")],
         ),
     )
-    assert first["pending"][0]["tool_name"] == "list_tools"
+    assert first["pending"][0]["tool_name"] == "list_node_types"
+    # The relay answers without the catalog; the graph rebuilds it from the checkpoint.
     finished = await service.builder_step(
         session,
         17,
@@ -151,47 +148,14 @@ async def test_tool_catalog_survives_resume_without_resending_specs(monkeypatch)
         BuilderStep(
             request_id=uuid4(),
             checkpoint=first["checkpoint"],
-            resume={first["pending"][0]["id"]: {"tools": []}},
+            resume={first["pending"][0]["id"]: {"node_types": []}},
         ),
     )
     assert not finished["pending"]
     assert not finished["can_continue"]
+    assert "list_node_types" in model.tool_names()
+    assert model.tool_names() == model.tool_names(0)
     assert any(
-        message.type == "tool" and '"tools": []' in message.content
+        message.type == "tool" and '"node_types": []' in message.content
         for message in model.seen[-1]
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["list_tools", "list_node_types"])
-async def test_legacy_first_draft_catalog_interrupt_remains_executable(name):
-    from langgraph.checkpoint.memory import InMemorySaver
-
-    from api.services.workflow.builder_runtime.agent import build_agent
-    from api.tests.test_workflow_builder_runtime import ScriptedModel, tool_call
-
-    model = ScriptedModel(organization_id=17, user_id="3", replies=[])
-    graph = build_agent(
-        model,
-        InMemorySaver(),
-        [{"name": name, "inputSchema": {"type": "object", "properties": {}}}],
-    )
-    config = {"configurable": {"thread_id": str(uuid4())}}
-    await graph.aupdate_state(
-        config,
-        {
-            "phase": "build",
-            "build_messages": [tool_call(name, {}, "old-read")],
-            "brief": BRIEF,
-            "brief_revision": 1,
-            "approved_brief_revision": 1,
-        },
-        as_node="build",
-    )
-    await graph.ainvoke(None, config)
-    snapshot = await graph.aget_state(config)
-    pending = [
-        interrupt.value for task in snapshot.tasks for interrupt in task.interrupts
-    ]
-    assert pending == [{"kind": "mcp", "tool_name": name, "arguments": {}}]
-    assert not model.seen

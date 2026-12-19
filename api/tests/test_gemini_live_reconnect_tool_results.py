@@ -255,8 +255,19 @@ async def test_tts_greeting_sends_exact_static_greeting_prompt_to_gemini():
 
 
 @pytest.mark.asyncio
-async def test_tts_greeting_waits_for_gemini_session_before_sending_prompt():
+@pytest.mark.parametrize(
+    "model,needs_realtime_input",
+    [
+        ("gemini-2.5-flash-native-audio", False),
+        ("gemini-3.8-live", True),
+        ("gemini-4-live", True),
+    ],
+)
+async def test_tts_greeting_waits_for_gemini_session_before_sending_prompt(
+    model, needs_realtime_input
+):
     service = _make_service()
+    service._settings.model = model
     service._context = LLMContext()
 
     await service.process_frame(
@@ -274,6 +285,10 @@ async def test_tts_greeting_waits_for_gemini_session_before_sending_prompt():
     session.send_client_content.assert_awaited_once()
     prompt = session.send_client_content.await_args.kwargs["turns"][0].parts[0].text
     assert prompt.endswith('"Hello from Dograh."')
+    if needs_realtime_input:
+        session.send_realtime_input.assert_awaited_once_with(text=" ")
+    else:
+        session.send_realtime_input.assert_not_awaited()
     assert service._run_llm_when_session_ready is False
     assert service._pending_initial_greeting_text is None
 

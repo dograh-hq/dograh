@@ -309,3 +309,29 @@ def _positive_seconds(name: str, default: float) -> float:
 END_NODE_SPEECH_START_TIMEOUT_SECONDS = _positive_seconds(
     "END_NODE_SPEECH_START_TIMEOUT_SECONDS", 6.0
 )
+
+# Agent builder (services/workflow/builder_runtime).
+# A conversation attached to an agent ends after this much idle time; the next
+# visit starts a new one and the old one stays readable in History.
+# Floored: zero or less would end every conversation the moment it is opened.
+BUILDER_CONVERSATION_IDLE_HOURS = max(
+    0.25, float(os.getenv("BUILDER_CONVERSATION_IDLE_HOURS", "4"))
+)
+# Checkpoints of closed conversations are deleted after this many days. The
+# display transcript is kept until the user deletes the conversation.
+# Floored: zero or less would delete the checkpoints of a conversation that
+# closed a moment ago.
+BUILDER_CHECKPOINT_RETENTION_DAYS = max(
+    1, int(os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30"))
+)
+# Mark the stable prompt prefix for provider-side caching. Verified through
+# the model service on 4 Dec 2026: a repeated call read 9,405 of 9,409 prompt
+# tokens from cache. Set to false if a provider route ever rejects the marker.
+# DOGRAH_PROMPT_CACHE_DISABLED, the global switch, turns this off as well.
+BUILDER_PROMPT_CACHE_ENABLED = (
+    os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
+)
+
+# Disposition and tag for a call that connected and ended without the agent
+# ever joining it (the media stream never started).
+AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"

@@ -8,12 +8,13 @@ selection and inbound call routing.
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
-from sqlalchemy import update
+from sqlalchemy import and_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
+    OrganizationModel,
     TelephonyConfigurationModel,
     TelephonyPhoneNumberModel,
     WorkflowModel,
@@ -64,6 +65,35 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                     == telephony_configuration_id
                 )
                 .order_by(TelephonyPhoneNumberModel.created_at)
+            )
+            return [(row, name) for row, name in result.all()]
+
+    async def list_phone_numbers_with_workflow_for_organization(
+        self, organization_id: int
+    ) -> List[Tuple[TelephonyPhoneNumberModel, Optional[str]]]:
+        """Every phone number the org owns, with its inbound workflow's name.
+
+        The workflow join is scoped to the same organization, so a number can
+        never surface the name of a workflow that belongs to another tenant.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(TelephonyPhoneNumberModel, WorkflowModel.name)
+                .join(
+                    WorkflowModel,
+                    and_(
+                        WorkflowModel.id
+                        == TelephonyPhoneNumberModel.inbound_workflow_id,
+                        WorkflowModel.organization_id == organization_id,
+                    ),
+                    isouter=True,
+                )
+                .where(TelephonyPhoneNumberModel.organization_id == organization_id)
+                .order_by(
+                    TelephonyPhoneNumberModel.telephony_configuration_id,
+                    TelephonyPhoneNumberModel.created_at,
+                    TelephonyPhoneNumberModel.id,
+                )
             )
             return [(row, name) for row, name in result.all()]
 
@@ -128,6 +158,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                     == normalized.canonical,
                     TelephonyPhoneNumberModel.is_active.is_(True),
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.inactive.is_(False),
                 )
             )
@@ -171,6 +204,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.credentials.op("->>")(account_id_field)
                     == account_id,
                     TelephonyPhoneNumberModel.address_normalized
@@ -256,6 +292,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyPhoneNumberModel.address_normalized
                     == normalized.canonical,
                     TelephonyPhoneNumberModel.is_active.is_(True),
@@ -303,6 +342,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.credentials.op("->>")(account_id_field)
                     == account_id,
                     TelephonyPhoneNumberModel.address_normalized.in_(

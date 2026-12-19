@@ -13,6 +13,7 @@ import {
 } from '@/client/sdk.gen';
 import type { AccountConnectRequest } from '@/client/types.gen';
 import { EmailSignInCode } from '@/components/auth/EmailSignInCode';
+import { VerifyEmail } from '@/components/auth/VerifyEmail';
 import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -313,10 +314,11 @@ function ConnectFlow() {
     if (!user) return <SignIn code={code} />;
     if (!verified) return <Outcome icon={Mail} tone="neutral" title="Verify your email to continue"
         action={<SwitchAccount code={code} />}>
-        <p>{user.primaryEmail ?? 'This account'} is not verified yet. Verify it in <Link href="/handler/account-settings" className="text-foreground underline underline-offset-4">account settings</Link>, then come back to this page.</p>
+        {user.primaryEmail && <p>{user.primaryEmail} is not verified yet.</p>}
+        <VerifyEmail user={user} />
     </Outcome>;
     if (!user.selectedTeam) return <Outcome icon={Users} tone="neutral" title="Choose a team to continue">
-        <p>The installation uses a team&apos;s credits. Select or create a team in <Link href="/handler/account-settings" className="text-foreground underline underline-offset-4">account settings</Link>, then come back to this page.</p>
+        <p>The installation uses a team&apos;s credits. Select or create a workspace in <Link href="/workspace" className="text-foreground underline underline-offset-4">Workspaces</Link>, then come back to this page.</p>
     </Outcome>;
     return <Approval code={code} />;
 }

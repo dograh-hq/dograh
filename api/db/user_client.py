@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.future import select
 
@@ -105,8 +105,6 @@ class UserClient(BaseDBClient):
     ) -> None:
         """Update the user's selected organization ID."""
         async with self.async_session() as session:
-            from sqlalchemy import update
-
             # Use a direct UPDATE statement to avoid race conditions
             # This is atomic at the database level
             stmt = (
@@ -125,8 +123,6 @@ class UserClient(BaseDBClient):
     async def update_user_email(self, user_id: int, email: str) -> None:
         """Update the user's email address."""
         async with self.async_session() as session:
-            from sqlalchemy import update
-
             stmt = (
                 update(UserModel)
                 .where(UserModel.id == user_id)
@@ -134,6 +130,26 @@ class UserClient(BaseDBClient):
             )
             await session.execute(stmt)
             await session.commit()
+
+    async def change_user_password(
+        self, user_id: int, expected_version: int, password_hash: str
+    ) -> int | None:
+        """Only replace the password that was just verified, even on concurrent changes."""
+        async with self.async_session() as session:
+            version = await session.scalar(
+                update(UserModel)
+                .where(
+                    UserModel.id == user_id,
+                    UserModel.password_version == expected_version,
+                )
+                .values(
+                    password_hash=password_hash,
+                    password_version=UserModel.password_version + 1,
+                )
+                .returning(UserModel.password_version)
+            )
+            await session.commit()
+            return version
 
     async def get_user_by_email(self, email: str) -> UserModel | None:
         """Fetch a user by their email address (case-insensitive).

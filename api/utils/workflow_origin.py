@@ -1,12 +1,11 @@
 """Resolve how a workflow was first created, for analytics attribution.
 
 ``created_via`` is stamped once at creation onto the ``workflows`` row and is
-never changed afterwards. It must NOT be derived from ``builder_sessions``:
-opening the builder on an *existing* agent also writes a ``builder_sessions``
-entry (see ``WorkflowClient.get_workflow_builder_session_id``), so a
-blank/template agent would be misattributed to the builder the moment someone
-edits it there. Origin therefore reflects creation only; "the builder touched
-it later" is the separate ``builder_edited`` signal.
+never changed afterwards. It must NOT be derived from builder activity: a
+builder conversation about an *existing* agent would misattribute a
+blank/template agent to the builder the moment someone edits it there. Origin
+therefore reflects creation only; "the builder touched it later" is the
+separate ``builder_edited`` signal (see ``WorkflowClient.get_workflow_origin``).
 
 See the agent-builder PostHog plan for the full rationale.
 """

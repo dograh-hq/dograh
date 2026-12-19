@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/⚡_60_秒自托管-一行命令-111827?style=for-the-badge" alt="60 秒自托管">
   </a>
   &nbsp;
-  <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g">
+  <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ">
     <img src="https://img.shields.io/badge/💬_加入_Slack-社区-4A154B?style=for-the-badge&logo=slack" alt="加入 Slack">
   </a>
 </p>
@@ -129,7 +129,7 @@ Dograh 内置 MCP 服务器,因此编码智能体可以直接在你的 Dograh �
 
 ### 语音与电信
 
-- 内置 Twilio、Vonage、Telnyx、Plivo、Vobiz、Cloudonix 和 Asterisk ARI 等电信集成
+- 内置 Twilio、Vonage、Telnyx、Plivo、Vobiz、Cloudonix、Asterisk ARI 和 Dial 等电信集成
 - 在支持的电信服务商上,可通过通话转接实现人工接管
 - 可接入自己的 LLM、TTS、STT 和电信服务商;通话产物可存储在内置 MinIO 或 AWS / S3 兼容存储中
 
@@ -165,7 +165,7 @@ Dograh 内置 MCP 服务器,因此编码智能体可以直接在你的 Dograh �
 - **GitHub Discussions** —— 分享使用场景、提问、交流工作流配方。
 - **GitHub Issues** —— 报告 bug 或提交功能请求。
 
-👉 加入我们 → [Dograh 社区 Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g)
+👉 加入我们 → [Dograh 社区 Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ)
 
 ## 🙌 参与贡献
 
@@ -197,5 +197,5 @@ Dograh AI 基于 [BSD 2-Clause 协议](LICENSE)开源 —— 与构建 Dograh AI
   <p align="center">
     <a href="https://github.com/dograh-hq/dograh">⭐ 给我们一个 Star</a> |
     <a href="https://app.dograh.com">☁️ 试用云端版本</a> |
-    <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g">💬 加入 Slack</a>
+    <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ">💬 加入 Slack</a>
   </p>

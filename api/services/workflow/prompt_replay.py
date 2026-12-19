@@ -31,13 +31,14 @@ from pipecat.services.settings import LLMSettings
 
 from api.db import db_client
 from api.services.configuration.model_connections import resolve_model_configuration
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.usage_metrics import gross_prompt_tokens
 from api.services.pipecat.worker_runner import run_pipeline_worker
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.final_extraction import _close_llm
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.pipecat_engine_context_composer import (
     compose_system_prompt_for_node,
 )
@@ -70,6 +71,7 @@ def reconstruct_replay_turns(run, graph):
     sequential execution within one reply from separate model requests. Older
     logs without either use completed tool batches as approximate boundaries.
     """
+    initial = run_template_context(run)
     history, items = [], []
     node_id = graph.start_node_id
     clock = (
@@ -140,7 +142,7 @@ def reconstruct_replay_turns(run, graph):
                         "run_id": run.id,
                         "node_id": selected,
                         "clock": clock,
-                        "initial": run.initial_context or {},
+                        "initial": initial,
                         "history": deepcopy(history),
                         "expected": {"text": "", "tool_calls": []},
                     }
@@ -501,7 +503,7 @@ async def compare_recent_prompts(
                         max_tokens=256,
                         response_schema=judge_schema,
                     )
-                parsed = parse_llm_json(response) if response else None
+                parsed = parse_llm_response(response, expected="json")
                 return (
                     parsed
                     if isinstance(parsed, dict)

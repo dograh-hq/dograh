@@ -34,7 +34,11 @@ phone_number,customer_name,account_id,plan,greeting_override_type,greeting_overr
 +14155550101,Bob Jones,acc_002,basic,text,Welcome back {{customer_name}}
 ```
 
-Columns beyond `phone_number` are automatically passed as `initial_context` to each call, making them available as template variables in your agent's prompt — so each call can feel personalised at scale.
+Dograh stores each custom column once in `initial_context` and preserves its capitalization. In an agent prompt, `{{firstname}}` uses an exact match first, including a value supplied by a pre-call fetch or extracted during the call. If there’s no exact match, Dograh looks for a flat campaign column such as `firstName`, ignoring case.
+
+Nested fields and non-campaign variables remain case-sensitive. In a webhook payload, use `{{initial_context.firstName}}` to reference the column. If you read the raw JSON directly, use the spelling from the CSV.
+
+Give each column a unique name. Dograh rejects files that contain both `firstName` and `firstname` because they would match the same template variable.
 
 To override the Start node greeting for a row, set `greeting_override_type` to `text` and provide `greeting_override_text`. The text can use other columns as template variables. For a recorded greeting, set the type to `audio` and provide its public ID in `greeting_override_recording_id`. Leave the override columns empty to use the greeting configured in the Start node.
 

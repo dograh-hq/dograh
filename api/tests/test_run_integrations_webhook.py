@@ -691,8 +691,9 @@ async def test_hosted_webhook_classifies_status_with_unusable_body(monkeypatch, 
         )
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
-    with patch("api.tasks.webhook_delivery.db_client", db), patch(
-        "api.tasks.webhook_delivery._enqueue_delivery", AsyncMock()
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery._enqueue_delivery", AsyncMock()),
     ):
         await deliver_webhook(None, delivery.id)
     if status == 202:

@@ -1,12 +1,13 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
 import { WorkflowRunResponseSchema } from "@/client/types.gen";
 import { CallTypeCell } from "@/components/CallTypeCell";
 import { FilterBuilder } from "@/components/filters/FilterBuilder";
 import { MediaPreviewButton, MediaPreviewDialog } from "@/components/MediaPreviewDialog";
+import { SortableTableHead, TablePagination } from "@/components/TableControls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -161,19 +162,13 @@ export function WorkflowRunsTable({
                                         <TableHead className="font-semibold">Status</TableHead>
                                         <TableHead className="font-semibold">Created At</TableHead>
                                         <TableHead className="font-semibold">Call Type</TableHead>
-                                        <TableHead
-                                            className="font-semibold cursor-pointer hover:bg-muted/50 select-none"
-                                            onClick={() => onSort?.('duration')}
+                                        <SortableTableHead
+                                            className="font-semibold"
+                                            order={sortBy === 'duration' ? sortOrder : undefined}
+                                            onSort={onSort && (() => onSort('duration'))}
                                         >
-                                            <div className="flex items-center gap-1">
-                                                Duration
-                                                {sortBy === 'duration' ? (
-                                                    sortOrder === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />
-                                                ) : (
-                                                    <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
-                                                )}
-                                            </div>
-                                        </TableHead>
+                                            Duration
+                                        </SortableTableHead>
                                         <TableHead className="font-semibold">Disposition</TableHead>
                                         <TableHead className="font-semibold">Actions</TableHead>
                                     </TableRow>
@@ -236,34 +231,11 @@ export function WorkflowRunsTable({
                             </Table>
                         </div>
 
-                        {/* Pagination */}
-                        {totalPages > 1 && (
-                            <div className="flex items-center justify-between mt-6">
-                                <p className="text-sm text-muted-foreground">
-                                    Page {currentPage} of {totalPages}
-                                </p>
-                                <div className="flex gap-2">
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={() => onPageChange(currentPage - 1)}
-                                        disabled={currentPage === 1}
-                                    >
-                                        <ChevronLeft className="h-4 w-4" />
-                                        Previous
-                                    </Button>
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={() => onPageChange(currentPage + 1)}
-                                        disabled={currentPage === totalPages}
-                                    >
-                                        Next
-                                        <ChevronRight className="h-4 w-4" />
-                                    </Button>
-                                </div>
-                            </div>
-                        )}
+                        <TablePagination
+                            currentPage={currentPage}
+                            totalPages={totalPages}
+                            onPageChange={onPageChange}
+                        />
                     </CardContent>
                 </Card>
             )}

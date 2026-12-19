@@ -4,11 +4,13 @@ import { cancelBuilderRunApiV1WorkflowBuilderSessionIdRunsRunIdCancelPost, getBu
 import type { BuilderSession, BuilderTurnRequest } from '@/client/types.gen';
 import { detailFromError } from '@/lib/apiError';
 
+export type BuilderError = { message: string; code?: string };
+
 type Callbacks = {
     getAccessToken: () => Promise<string | null>;
     onSession: (session: BuilderSession) => void;
     onStatus: (status: string) => void;
-    onError: (error: string | null) => void;
+    onError: (error: BuilderError | null) => void;
     onSaved?: () => Promise<void>;
 };
 type Run = { id: string; sessionId: string; after: number; request?: BuilderTurnRequest };
@@ -53,7 +55,7 @@ export function useBuilderExecution(callbacks: Callbacks) {
             for await (const raw of result.stream) {
                 if (controller.signal.aborted) return;
                 if (!raw || typeof raw !== 'object') continue;
-                const event = raw as { type: string; seq?: number; run_id?: string; message?: string; session?: BuilderSession };
+                const event = raw as { type: string; seq?: number; run_id?: string; message?: string; error_code?: string; session?: BuilderSession };
                 if (event.seq != null && event.seq <= run.after) continue;
                 if (event.type === 'run') run.request = undefined; // Admission is confirmed; reconnect using GET.
                 if (event.type === 'session' && event.session) latest.current.onSession(event.session);
@@ -61,7 +63,11 @@ export function useBuilderExecution(callbacks: Callbacks) {
                 if (event.type === 'saved') await latest.current.onSaved?.();
                 // Advance after callbacks, so a failed canvas refresh is replayable.
                 if (event.seq != null) run.after = event.seq;
-                if (event.type === 'error') { terminal = true; throw new Error(event.message ?? 'Builder failed.'); }
+                if (event.type === 'error') {
+                    terminal = true;
+                    latest.current.onError({ message: event.message ?? 'Builder failed.', code: event.error_code });
+                    return;
+                }
                 if (event.type === 'done' || event.type === 'cancelled') { terminal = true; break; }
             }
             if (httpFailure) {
@@ -71,7 +77,7 @@ export function useBuilderExecution(callbacks: Callbacks) {
             if (!terminal) throw new Error('Connection interrupted. Your agent is still being built. Reconnect to see progress.');
         } catch (err) {
             if (!controller.signal.aborted) {
-                latest.current.onError(err instanceof Error ? err.message : 'Could not connect to the builder.');
+                latest.current.onError({ message: err instanceof Error ? err.message : 'Could not connect to the builder.' });
                 if (!terminal) setDisconnected(true);
             }
         } finally {
@@ -93,7 +99,7 @@ export function useBuilderExecution(callbacks: Callbacks) {
             if (result.error) throw new Error(detailFromError(result.error, 'Could not stop the builder.'));
             latest.current.onStatus('Stopping…');
             if (disconnected) reconnect();
-        } catch (err) { setStopping(false); latest.current.onError(err instanceof Error ? err.message : 'Could not stop the builder.'); }
+        } catch (err) { setStopping(false); latest.current.onError({ message: err instanceof Error ? err.message : 'Could not stop the builder.' }); }
     };
     return { busy, disconnected, stopping, start, restore, reconnect, stop, detach };
 }

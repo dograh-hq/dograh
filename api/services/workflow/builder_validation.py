@@ -9,6 +9,7 @@ from api.db import db_client
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.layout import reconcile_positions
+from api.services.workflow.lint import lint_workflow, render_spoken
 from api.services.workflow.tool_name_validation import (
     validate_workflow_tool_name_collisions,
 )
@@ -50,6 +51,10 @@ async def preview_workflow_code(
     issues = validate_trigger_paths(payload)
     if issues:
         return {"valid": False, "error": "\n".join(issue.message for issue in issues)}
+    # Templates the renderer would speak aloud as written, with how to fix each.
+    lint_errors, lint_warnings = lint_workflow(payload)
+    if lint_errors:
+        return {"valid": False, "errors": lint_errors, "warnings": lint_warnings}
     errors = await validate_workflow_tool_name_collisions(payload, organization_id)
     if errors:
         return {"valid": False, "errors": errors}
@@ -118,4 +123,12 @@ async def preview_workflow_code(
                     "valid": False,
                     "error": f"Unknown or unavailable {kind} reference. Use the organization's catalog.",
                 }
-    return {"valid": True, "name": name, "code": code, "workflow": payload}
+    return {
+        "valid": True,
+        "name": name,
+        "code": code,
+        "workflow": payload,
+        "warnings": lint_warnings,
+        # Greetings and transition speech as a caller would hear them.
+        "rendered": render_spoken(payload),
+    }

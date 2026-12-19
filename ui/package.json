@@ -1,6 +1,6 @@
 {
   "name": "ui",
-  "version": "1.53.0",
+  "version": "1.55.0",
   "private": true,
   "scripts": {
     "dev": "cross-env NODE_OPTIONS=--enable-source-maps node scripts/dev-server.mjs",
@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "fix-lint": "npx eslint --fix . --ignore-pattern '.next/*' --ignore-pattern 'node_modules/*' --ignore-pattern 'next-env.d.ts'",
-    "generate-client": "openapi-ts",
+    "generate-client": "python ../scripts/generate_ui_client.py",
     "test": "vitest run",
     "test:display-options": "node scripts/test-display-options.mts",
     "lint:lead-flow": "bash ../../user_onboarding/scripts/check_lead_flow.sh"

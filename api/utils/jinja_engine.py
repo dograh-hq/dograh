@@ -1,6 +1,8 @@
 """Bounded, in-memory Jinja conditionals over scalar fields from a single call."""
 
 import json
+import math
+import operator
 import re
 from functools import lru_cache
 from typing import Any
@@ -11,6 +13,8 @@ from jinja2.exceptions import SecurityError, TemplateSyntaxError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from jinja2.visitor import NodeTransformer
 from loguru import logger
+
+from api.utils.campaign_context import CampaignContext, template_value
 
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
@@ -85,13 +89,21 @@ def preprocess_legacy_template_with_symbols(
         var_expr = match.group(1).strip()
         filter_expr = match.group(2).strip()
 
+        # Keep existing legacy paths, including hyphens and timezone slashes.
+        # Python identifiers also cover combining marks (नाम, ชื่อ) missed by
+        # \w. Leave other expressions to Jinja's parser and sandbox.
+        if not re.fullmatch(r"[\w./-]+", var_expr) and not all(
+            part.isidentifier() for part in var_expr.split(".")
+        ):
+            return match.group(0)
+
         filter_name = filter_expr.split("(")[0].strip()
         if filter_name in _STANDARD_JINJA_FILTERS or "(" in filter_expr:
             return match.group(0)
 
         return f"{{{{ {var_expr} | default({json.dumps(filter_expr)}) }}}}"
 
-    pattern_legacy_filter = r"^\{\{\s*([\w./-]+)\s*\|\s*([^{}|()]+?)\s*\}\}$"
+    pattern_legacy_filter = r"^\{\{\s*([^\s{}|()]+)\s*\|\s*([^{}|()]+?)\s*\}\}$"
 
     # Preserve legacy field names containing hyphens or timezone slashes.
     alias_to_original: dict[str, str] = {}
@@ -269,6 +281,41 @@ class _Missing(jinja2.Undefined):
     __le__ = __gt__ = __ge__ = __lt__
 
 
+class _Text(str):
+    """Text compared with a number uses its numeric value, as campaign CSV values are text.
+
+    Text that is not a number selects the false branch, like a missing field.
+    """
+
+    def _compare(self, other, op):
+        if type(other) not in (int, float):
+            return op(str(self), other)
+        try:
+            # Whole numbers stay exact; a float cannot tell apart values past 2**53.
+            number = int(self)
+        except ValueError:
+            # Decimals, exponents, and whole numbers past Python's int digit limit.
+            try:
+                number = float(self)
+            except ValueError:
+                return False
+            if not math.isfinite(number):
+                return False
+        return op(number, other)
+
+    def __lt__(self, other):
+        return self._compare(other, operator.lt)
+
+    def __le__(self, other):
+        return self._compare(other, operator.le)
+
+    def __gt__(self, other):
+        return self._compare(other, operator.gt)
+
+    def __ge__(self, other):
+        return self._compare(other, operator.ge)
+
+
 def _read_field(path, context, initial, timezone):
     from api.utils.template_renderer import (
         _resolve_builtin_variable,
@@ -280,10 +327,16 @@ def _read_field(path, context, initial, timezone):
         value = _resolve_builtin_variable(root, timezone)
     elif root == "initial_context":
         value = initial
+    elif root in context:
+        value = context[root]
+    elif type(initial) is CampaignContext:
+        value = template_value(initial, root)
     else:
-        value = context.get(root, initial.get(root))
+        value = initial.get(root)
     for key in keys:
-        if type(value) is dict and type(key) is str:
+        if type(value) is CampaignContext and type(key) is str:
+            value = template_value(value, key)
+        elif type(value) is dict and type(key) is str:
             value = value.get(key)
         elif type(value) is list and type(key) is int and 0 <= key < len(value):
             value = value[key]
@@ -296,7 +349,7 @@ def _read_field(path, context, initial, timezone):
     if type(value) is int and value.bit_length() <= 4096:
         return value
     if type(value) is str and len(value) <= MAX_RENDERED_PROMPT_CHARS:
-        return value
+        return _Text(value)
     return _Missing()
 
 
@@ -310,9 +363,9 @@ def render_jinja_string(
 
     try:
         template, fields = _compile(template_str)
-        context = context if type(context) is dict else {}
+        context = context if type(context) in (dict, CampaignContext) else {}
         initial = context.get("initial_context")
-        if type(initial) is not dict:
+        if type(initial) not in (dict, CampaignContext):
             initial = context
         timezone = _extract_timezone_from_template(template_str)
         values = {

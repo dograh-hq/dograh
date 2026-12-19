@@ -1281,6 +1281,10 @@ def _sanitize_node(node):
     raw_data = node.get("data")
     if not data_cls or not isinstance(raw_data, dict):
         return node
+    if data_cls is StartCallNodeData:
+        # The deprecated toggle isn't a model field; translate it before the
+        # filter below drops it, or an enabled fetch is saved as disabled.
+        raw_data = StartCallNodeData._accept_legacy_pre_call_fetch_toggle(raw_data)
     allowed = data_cls.model_fields.keys()
     return {**node, "data": {k: v for k, v in raw_data.items() if k in allowed}}
 

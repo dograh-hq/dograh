@@ -59,7 +59,7 @@ Every command is `uv run scripts/dev.py <command>`.
 | Logs | `up` shows every process's output with a name prefix, INFO and above. `logs api -f` follows one process. `logs --run <run id>` shows one call. All levels are kept in `logs/dev/<name>.log` |
 | Code reload | Saving a file under `api/` or `pipecat/src` restarts the API, ARQ worker, campaign orchestrator, and ARI manager. The UI hot-reloads |
 | After a `git pull` | Run `up` again. It installs changed dependencies and runs new migrations first |
-| Pipecat submodule bump | `git submodule update --init --recursive` |
+| Pipecat submodule bump | `git submodule update --init --recursive -- pipecat` |
 | Something's wrong | `doctor` checks tools, containers, and the running stack |
 | Debugger | `down`, then launch from VS Code's **Run and Debug** panel. See [Debugging](/contribution/reference#debugging) |
 
@@ -93,6 +93,14 @@ The commands never prompt, so agents can run them as-is. The repo's `AGENTS.md` 
 2. Push to your fork (`origin`) and open a pull request against `dograh-hq/dograh:main`.
 3. A maintainer reviews and merges.
 
-Bug reports and feature ideas go through [GitHub Issues](https://github.com/dograh-hq/dograh/issues) and [Ideas](https://github.com/orgs/dograh-hq/discussions/categories/ideas). Issues tagged `good first issue` are a good place to start. For questions while you're working, use the [Dograh Community Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g).
+Bug reports and feature ideas go through [GitHub Issues](https://github.com/dograh-hq/dograh/issues) and [Ideas](https://github.com/orgs/dograh-hq/discussions/categories/ideas). Issues tagged `good first issue` are a good place to start. For questions while you're working, use the [Dograh Community Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ).
 
 Deploying your own build instead of contributing upstream? See [Deployments](/deployment/introduction) instead.
+
+### Community and Enterprise builds
+
+Public checkouts need only the Pipecat submodule. The optional `ee/` gitlink pins the private Enterprise sources used in the matching Enterprise release. Both public Dockerfiles build Community by default, even if a developer has checked out EE.
+
+To upgrade a self-hosted deployment, [request an Enterprise licence from the Dograh team](/deployment/enterprise).
+
+`uv run scripts/dev.py setup` adds the Enterprise edition automatically for developers who can read the private `ee` repository. For everyone else it removes any Enterprise files staged earlier. Pass `--edition community` to opt out. After changing editions, run `uv run scripts/dev.py down` and then `up` again. The private repository's README covers building a release and testing the upgrade against a local stand-in for the release server.

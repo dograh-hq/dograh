@@ -877,6 +877,38 @@ class WorkflowRunClient(BaseDBClient):
             await session.commit()
             return True
 
+    async def get_billing_run_links(
+        self, organization_id: int, run_ids: set[int], plivo_call_ids: set[str]
+    ) -> list[tuple[int, int, str | None]]:
+        """Resolve one ledger page within the organization, including older Plivo charges."""
+        if not run_ids and not plivo_call_ids:
+            return []
+        call_id = WorkflowRunModel.gathered_context.op("->>", return_type=String)(
+            "call_id"
+        )
+        match = WorkflowRunModel.id.in_(run_ids)
+        if plivo_call_ids:
+            match = or_(
+                match,
+                (WorkflowRunModel.mode == WorkflowRunMode.PLIVO.value)
+                & call_id.in_(plivo_call_ids),
+            )
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(
+                    WorkflowRunModel.id,
+                    WorkflowRunModel.workflow_id,
+                    call_id,
+                    WorkflowRunModel.mode,
+                )
+                .join(WorkflowRunModel.workflow)
+                .where(WorkflowModel.organization_id == organization_id, match)
+            )
+            return [
+                (rid, wid, cid if mode == WorkflowRunMode.PLIVO.value else None)
+                for rid, wid, cid, mode in result
+            ]
+
     async def get_workflow_run_by_call_id(
         self, call_id: str
     ) -> Optional[WorkflowRunModel]:

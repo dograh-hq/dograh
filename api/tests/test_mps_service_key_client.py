@@ -1365,3 +1365,53 @@ async def test_service_key_pricing_reports_mps_outages(monkeypatch, response):
 
     with pytest.raises(MPSUnavailableError):
         await MPSServiceKeyClient().get_service_key_pricing("mps_sk_connected")
+
+
+@pytest.mark.asyncio
+async def test_managed_call_reports_only_identity(monkeypatch):
+    client, calls = _managed_numbers_client(
+        monkeypatch, _Response(200, {"status": "settled"})
+    )
+    await client.settle_managed_call("plivo", 42, "call-id", 123)
+    [call] = calls
+    assert call["method"] == "POST"
+    assert (
+        call["url"] == f"{client.base_url}/api/v1/telephony/plivo/calls/call-id/settle"
+    )
+    assert call["headers"]["X-Stack-Team-Id"] == TEAM_ID
+    assert call["json"] is None
+    assert call["params"] == {"workflow_run_id": 123}
+
+
+@pytest.mark.asyncio
+async def test_managed_call_retries_are_bounded(monkeypatch):
+    from arq import Retry
+
+    from api.tasks import managed_calls
+
+    async def unavailable(*args):
+        raise RuntimeError("unrated")
+
+    monkeypatch.setattr(
+        managed_calls.mps_service_key_client, "settle_managed_call", unavailable
+    )
+    for attempt, delay in enumerate((5, 15, 30, 60), 1):
+        with pytest.raises(Retry) as retry:
+            await managed_calls.settle_managed_call(
+                {"job_try": attempt}, "plivo", 42, "call-id"
+            )
+        assert retry.value.defer_score == delay * 1000
+    with pytest.raises(RuntimeError):
+        await managed_calls.settle_managed_call({"job_try": 5}, "plivo", 42, "call-id")
+
+
+@pytest.mark.asyncio
+async def test_managed_call_job_forwards_run_id(monkeypatch):
+    from api.tasks import managed_calls
+
+    settle = AsyncMock()
+    monkeypatch.setattr(
+        managed_calls.mps_service_key_client, "settle_managed_call", settle
+    )
+    await managed_calls.settle_managed_call({"job_try": 1}, "plivo", 42, "call-id", 123)
+    settle.assert_awaited_once_with("plivo", 42, "call-id", 123)

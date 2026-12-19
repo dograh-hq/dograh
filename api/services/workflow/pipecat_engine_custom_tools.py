@@ -940,16 +940,22 @@ class CustomToolManager:
                         f"resolution_id={resolved_transfer.resolution_id or ''} "
                         f"destination={masked_destination} timeout={timeout_seconds}"
                     )
+                    transfer_options: dict[str, Any] = {}
+                    if introduction_audio_url:
+                        transfer_options["introduction_audio_url"] = (
+                            introduction_audio_url
+                        )
+                    # Other providers may forward arbitrary kwargs to their carrier.
+                    if getattr(provider, "is_managed", False) is True:
+                        transfer_options["workflow_run_id"] = (
+                            self._engine._workflow_run_id
+                        )
                     transfer_result = await provider.transfer_call(
                         destination=destination,
                         transfer_id=transfer_id,
                         conference_name=conference_name,
                         timeout=timeout_seconds,
-                        **(
-                            {"introduction_audio_url": introduction_audio_url}
-                            if introduction_audio_url
-                            else {}
-                        ),
+                        **transfer_options,
                     )
                 except Exception as e:
                     logger.error(f"Transfer provider failed: {e}")

@@ -361,12 +361,12 @@ class MPSServiceKeyClient:
             created_by=created_by,
         )
 
-    # Statuses on which MPS's managed-number routes refuse for a reason the
+    # Statuses on which MPS's managed telephony routes refuse for a reason the
     # customer can act on, with a customer-facing message. Anything else (auth,
     # outages) is Dograh's problem and surfaces as ``MPSUnavailableError``.
     _CUSTOMER_REFUSAL_STATUSES = frozenset({400, 402, 404, 409})
 
-    async def _managed_numbers_request(
+    async def _managed_telephony_request(
         self,
         method: str,
         path: str,
@@ -378,7 +378,7 @@ class MPSServiceKeyClient:
         json: dict | None = None,
         timeout: httpx.Timeout | None = None,
     ) -> dict:
-        """Call one of MPS's managed-number routes for an organization."""
+        """Call one of MPS's managed telephony routes for an organization."""
         try:
             async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
                 response = await client.request(
@@ -435,7 +435,7 @@ class MPSServiceKeyClient:
         }
         if pattern:
             params["pattern"] = pattern
-        data = await self._managed_numbers_request(
+        data = await self._managed_telephony_request(
             "GET",
             f"/api/v1/telephony/{provider}/numbers/available",
             operation="search_managed_numbers",
@@ -459,7 +459,7 @@ class MPSServiceKeyClient:
         params: dict,
     ) -> dict:
         """Rent a number; replaying ``idempotency_key`` returns the same rental."""
-        rental = await self._managed_numbers_request(
+        rental = await self._managed_telephony_request(
             "POST",
             f"/api/v1/telephony/{provider}/numbers",
             operation="buy_managed_number",
@@ -480,8 +480,29 @@ class MPSServiceKeyClient:
             raise MPSUnavailableError("buy_managed_number")
         return rental
 
+    async def settle_managed_call(
+        self,
+        provider: str,
+        organization_id: int,
+        call_id: str,
+        workflow_run_id: int | None = None,
+    ):
+        result = await self._managed_telephony_request(
+            "POST",
+            f"/api/v1/telephony/{provider}/calls/{call_id}/settle",
+            operation="settle_managed_call",
+            params={"workflow_run_id": workflow_run_id}
+            if workflow_run_id is not None
+            else None,
+            organization_id=organization_id,
+            created_by=None,
+            timeout=httpx.Timeout(25.0),
+        )
+        if result.get("status") != "settled":
+            raise MPSUnavailableError("settle_managed_call")
+
     async def managed_rental_page(self, provider, organization_id, after_id=0):
-        return await self._managed_numbers_request(
+        return await self._managed_telephony_request(
             "GET",
             f"/api/v1/telephony/{provider}/numbers",
             operation="sync_managed_numbers",
@@ -499,7 +520,7 @@ class MPSServiceKeyClient:
         rental_id: str,
     ) -> dict:
         """Give a rented number back. Irreversible; MPS makes it idempotent."""
-        return await self._managed_numbers_request(
+        return await self._managed_telephony_request(
             "DELETE",
             f"/api/v1/telephony/{provider}/numbers/{rental_id}",
             operation="release_managed_number",

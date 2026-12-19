@@ -607,3 +607,95 @@ def test_oss_rates_are_empty_without_a_priced_account(
 
     assert response.status_code == 200
     assert response.json() == {"platform_fee": None, "dograh_models": None}
+
+
+@pytest.mark.asyncio
+async def test_billing_links_managed_calls_and_legacy_charges(monkeypatch):
+    monkeypatch.setattr(organization_usage, "DEPLOYMENT_MODE", "saas")
+    common = dict(
+        entry_type="debit",
+        credits_delta=-1,
+        balance_after=10,
+        created_at="2026-06-12T00:00:00Z",
+        origin="carrier_call",
+    )
+    entries = [
+        dict(common, id=1, workflow_run_id=123),
+        dict(common, id=2, metadata={"provider": "plivo", "call_id": "legacy"}),
+        dict(common, id=3, metadata={"provider": "plivo", "call_id": "ambiguous"}),
+        dict(common, id=4, workflow_run_id=456, origin="platform_usage"),
+        dict(common, id=5, workflow_run_id=789),
+    ]
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "get_credit_ledger",
+        AsyncMock(
+            return_value={
+                "account": {"id": 1, "billing_mode": "credits"},
+                "ledger_entries": entries,
+            }
+        ),
+    )
+    lookup = AsyncMock(
+        return_value=[
+            (123, 7, None),
+            (321, 8, "legacy"),
+            (111, 9, "ambiguous"),
+            (222, 9, "ambiguous"),
+            (456, 10, None),
+        ]
+    )
+    monkeypatch.setattr(organization_usage.db_client, "get_billing_run_links", lookup)
+    result = await organization_usage.get_billing_credits(
+        page=1,
+        limit=50,
+        user=SimpleNamespace(provider_id="user", selected_organization_id=42),
+    )
+    lookup.assert_awaited_once_with(42, {123, 456, 789}, {"legacy", "ambiguous"})
+    assert [
+        (entry.workflow_run_id, entry.workflow_id) for entry in result.ledger_entries
+    ] == [(123, 7), (321, 8), (None, None), (456, 10), (789, None)]
+
+
+@pytest.mark.asyncio
+async def test_billing_links_query_scopes_run_and_carrier_matches(
+    db_session, async_session
+):
+    from uuid import uuid4
+
+    from api.db.models import OrganizationModel, WorkflowModel, WorkflowRunModel
+
+    orgs = [OrganizationModel(provider_id=str(uuid4())) for _ in range(2)]
+    async_session.add_all(orgs)
+    await async_session.flush()
+    local, other = [WorkflowModel(organization_id=o.id, name="Billing") for o in orgs]
+    async_session.add_all([local, other])
+    await async_session.flush()
+
+    def make_run(workflow, mode):
+        return WorkflowRunModel(
+            name="Billing",
+            workflow_id=workflow.id,
+            mode=mode,
+            gathered_context={"call_id": "same-call"},
+        )
+
+    first, second, unrelated, explicit, foreign = [
+        make_run(local, "plivo"),
+        make_run(local, "plivo"),
+        make_run(local, "twilio"),
+        make_run(local, "telnyx"),
+        make_run(other, "plivo"),
+    ]
+    async_session.add_all([first, second, unrelated, explicit, foreign])
+    await async_session.flush()
+    links = await db_session.get_billing_run_links(
+        orgs[0].id, {first.id, explicit.id, foreign.id}, {"same-call"}
+    )
+    assert sorted(links) == sorted(
+        [
+            (first.id, local.id, "same-call"),
+            (second.id, local.id, "same-call"),
+            (explicit.id, local.id, None),
+        ]
+    )

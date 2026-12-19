@@ -1893,7 +1893,10 @@ class TestCustomToolManagerUnit:
         )
 
     @pytest.mark.asyncio
-    async def test_transfer_call_renders_destination_from_initial_context(self):
+    @pytest.mark.parametrize("managed", [False, True])
+    async def test_transfer_call_renders_destination_from_initial_context(
+        self, managed
+    ):
         """Transfer call tools resolve destination templates before provider calls."""
         from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 
@@ -1931,10 +1934,12 @@ class TestCustomToolManagerUnit:
         handler, _timeout_secs = manager._create_handler(tool, "transfer_call")
 
         workflow_run = SimpleNamespace(
-            mode=WorkflowRunMode.TWILIO.value,
+            mode=WorkflowRunMode.PLIVO.value
+            if managed
+            else WorkflowRunMode.TWILIO.value,
             gathered_context={"call_id": "caller-call-sid"},
         )
-        provider = Mock()
+        provider = Mock(is_managed=managed)
         provider.supports_transfers.return_value = True
         provider.validate_config.return_value = True
         provider.transfer_call = AsyncMock(return_value={"call_sid": "dest-call-sid"})
@@ -1983,6 +1988,13 @@ class TestCustomToolManagerUnit:
 
         provider.transfer_call.assert_awaited_once()
         assert provider.transfer_call.await_args.kwargs["destination"] == "+14155550123"
+        if managed:
+            assert (
+                provider.transfer_call.await_args.kwargs["workflow_run_id"]
+                == mock_engine._workflow_run_id
+            )
+        else:
+            assert "workflow_run_id" not in provider.transfer_call.await_args.kwargs
         first_context = transfer_manager.store_transfer_context.await_args_list[0].args[
             0
         ]

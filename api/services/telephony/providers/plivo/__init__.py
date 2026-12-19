@@ -94,6 +94,7 @@ def _config_loader(value: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "provider": "plivo",
         "auth_id": value.get("auth_id"),
+        "managed_by": value.get("managed_by"),
         "auth_token": value.get("auth_token"),
         "application_id": value.get("application_id"),
         "from_numbers": value.get("from_numbers", []),

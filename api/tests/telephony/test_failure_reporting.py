@@ -130,8 +130,12 @@ def test_inbound_validation_mapping_separates_config_and_quota():
 @pytest.mark.parametrize(
     "error",
     [
+        TelephonyError.PROVIDER_MISMATCH,
+        TelephonyError.WORKFLOW_NOT_FOUND,
+        TelephonyError.ACCOUNT_VALIDATION_FAILED,
         TelephonyError.SIGNATURE_VALIDATION_FAILED,
         TelephonyError.PHONE_NUMBER_NOT_CONFIGURED,
+        TelephonyError.GENERAL_AUTH_FAILED,
     ],
 )
 def test_unverified_webhook_is_not_customer_notification_eligible(error):
@@ -142,6 +146,17 @@ def test_unverified_webhook_is_not_customer_notification_eligible(error):
     assert failure.context["tenant_attribution_trusted"] is False
 
 
+@pytest.mark.parametrize(
+    "error", [TelephonyError.CONCURRENT_CALL_LIMIT, TelephonyError.QUOTA_EXCEEDED]
+)
+def test_post_verification_limits_are_customer_notification_eligible(error):
+    failure = failure_from_telephony_error(error, provider="plivo")
+
+    assert failure is not None
+    assert failure.context["notification_eligible"] is True
+    assert failure.context["tenant_attribution_trusted"] is True
+
+
 def test_unknown_inbound_validation_defaults_to_system_error():
     failure = failure_from_telephony_error("NOT_A_REAL_ERROR", provider="twilio")
 
@@ -149,6 +164,7 @@ def test_unknown_inbound_validation_defaults_to_system_error():
     assert failure.type == ErrorType.SYSTEM_ERROR
     assert failure.code == "twilio-unknown-validation-error"
     assert failure.context["notification_eligible"] is False
+    assert failure.context["tenant_attribution_trusted"] is False
 
 
 @pytest.mark.asyncio

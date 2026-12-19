@@ -76,12 +76,9 @@ def failure_from_telephony_error(
     external_message = TELEPHONY_ERROR_MESSAGES.get(
         error, TELEPHONY_ERROR_MESSAGES[TelephonyError.GENERAL_AUTH_FAILED]
     )
-    # A missing route and an invalid signature both leave the webhook
-    # unauthenticated. Neither can be attributed to a tenant for notification.
-    trusted = error not in (
-        TelephonyError.SIGNATURE_VALIDATION_FAILED,
-        TelephonyError.PHONE_NUMBER_NOT_CONFIGURED,
-    )
+    # Both inbound routes check quota only after verifying the webhook.
+    # A workflow or account lookup alone cannot establish tenant identity.
+    trusted = error in _QUOTA_ERRORS
     return DograhFailure(
         source=ErrorSource.TELEPHONY,
         type=error_type,

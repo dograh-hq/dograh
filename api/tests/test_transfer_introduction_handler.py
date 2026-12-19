@@ -71,6 +71,7 @@ async def test_introduction_preparation_and_dial_order(
 
     provider = SimpleNamespace(
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
         supports_transfer_introduction=lambda: supported,
         transfer_call=dial,

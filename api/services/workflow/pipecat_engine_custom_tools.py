@@ -989,20 +989,20 @@ class CustomToolManager:
                 # already terminal, cancel this freshly-dialed leg now so it does
                 # not answer into an empty conference. The wait below then
                 # returns that outcome immediately.
-                early_result = await call_transfer_manager.get_transfer_result(
-                    transfer_id
-                )
-                if (
-                    call_sid
-                    and early_result is not None
-                    and early_result.type == TransferEventType.TRANSFER_FAILED
-                ):
-                    try:
-                        await provider.end_transfer_leg(call_sid)
-                    except Exception as cancel_error:
-                        logger.warning(
-                            f"Failed to cancel late-dialed transfer leg: {cancel_error}"
-                        )
+                if call_sid and provider.supports_transfer_cleanup():
+                    early_result = await call_transfer_manager.get_transfer_result(
+                        transfer_id
+                    )
+                    if (
+                        early_result is not None
+                        and early_result.type == TransferEventType.TRANSFER_FAILED
+                    ):
+                        try:
+                            await provider.end_transfer_leg(call_sid)
+                        except Exception as cancel_error:
+                            logger.warning(
+                                f"Failed to cancel late-dialed transfer leg: {cancel_error}"
+                            )
 
                 # Wait for status callback completion using Redis pub/sub
                 logger.info(

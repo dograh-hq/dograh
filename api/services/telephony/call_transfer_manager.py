@@ -330,8 +330,11 @@ class CallTransferManager:
         record a terminal failure so a late answer callback cannot revive the
         transfer and send the caller into a dead conference.
         """
-        if not context.call_sid or destination_call_sid != context.call_sid:
-            # Not the destination leg we dialed; ignore stray callbacks.
+        # Act only on the destination leg we dialed. When its SID is not yet
+        # stored -- the destination raced transfer_call's return, or the context
+        # write failed -- trust the transfer_id-routed, signature-verified
+        # callback instead of discarding it (which would leave a stranded caller).
+        if context.call_sid and destination_call_sid != context.call_sid:
             return
 
         previous = await self.get_transfer_result(context.transfer_id)

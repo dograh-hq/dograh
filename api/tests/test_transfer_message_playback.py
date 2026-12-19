@@ -182,6 +182,7 @@ async def test_external_pbx_transfer_waits_for_message_playback():
     provider = SimpleNamespace(
         transfer_external_pbx_call=fake_transfer_external_pbx_call,
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
     )
 
@@ -250,6 +251,7 @@ async def test_external_pbx_success_records_transfer_result():
             return_value={"status": "success", "action": "external_pbx_transfer"}
         ),
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
     )
     update_run = AsyncMock()
@@ -320,6 +322,7 @@ async def test_external_pbx_transfer_without_message_does_not_wait():
     provider = SimpleNamespace(
         transfer_external_pbx_call=fake_transfer_external_pbx_call,
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
     )
 
@@ -484,6 +487,7 @@ class TestTransferDispositionRace:
         provider = SimpleNamespace(
             transfer_external_pbx_call=fake_transfer_external_pbx_call,
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
@@ -553,6 +557,7 @@ class TestTransferDispositionRace:
                 return_value={"status": "success", "action": "external_pbx_transfer"}
             ),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         params = SimpleNamespace(
@@ -617,6 +622,7 @@ class TestTransferDispositionRace:
             PROVIDER_NAME="twilio",
             transfer_call=AsyncMock(return_value={"call_sid": "transfer-call-sid"}),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         transfer_event = SimpleNamespace(
@@ -700,6 +706,7 @@ class TestTransferDispositionRace:
             PROVIDER_NAME="twilio",
             transfer_call=AsyncMock(return_value={"call_sid": "transfer-call-sid"}),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         # No completion event arrives -> the waiter returns None (timeout).
@@ -772,6 +779,7 @@ class TestTransferDispositionRace:
             PROVIDER_NAME="twilio",
             transfer_call=AsyncMock(return_value={"call_sid": "transfer-call-sid"}),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
             end_transfer_leg=AsyncMock(),
         )
@@ -853,6 +861,7 @@ async def test_transfer_wait_is_extended_for_an_introduction():
         supports_transfer_introduction=lambda: True,
         transfer_call=AsyncMock(return_value={"call_sid": "dest-token"}),
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
         end_transfer_leg=AsyncMock(),
     )

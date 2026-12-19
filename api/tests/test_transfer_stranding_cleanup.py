@@ -195,6 +195,27 @@ async def test_destination_completed_before_answer_blocks_revival():
     assert late.type == TransferEventType.TRANSFER_FAILED
 
 
+async def test_destination_completed_acts_when_call_sid_not_yet_stored():
+    # Destination raced transfer_call's return (or the context write failed), so
+    # the dialed SID is not stored yet. The signature-verified, transfer_id-routed
+    # callback must still be acted on, not discarded.
+    manager = CallTransferManager(redis_client=FakeRedis())
+    await manager.publish_transfer_event(
+        TransferEvent(
+            type=TransferEventType.DESTINATION_ANSWERED,
+            transfer_id="t-123",
+            original_call_sid="caller-sid",
+        )
+    )
+    provider = _provider()
+
+    await manager.handle_destination_completed(
+        _context(call_sid=None), provider, "dest-token"
+    )
+
+    provider.end_transfer_leg.assert_awaited_once_with("caller-sid")
+
+
 async def test_destination_completed_ignores_wrong_call_sid():
     manager = CallTransferManager(redis_client=FakeRedis())
     await manager.publish_transfer_event(

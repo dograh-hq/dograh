@@ -185,3 +185,11 @@ def test_namespace_function_name_distinguishes_unusable_remote_names():
     assert FUNCTION_NAME_RE.match(first)
     assert FUNCTION_NAME_RE.match(second)
     assert first != second
+
+
+def test_namespace_function_name_distinguishes_non_ascii_remote_names_by_case():
+    first = namespace_function_name("Acme MCP", "客户A")
+    second = namespace_function_name("Acme MCP", "客户a")
+    assert FUNCTION_NAME_RE.match(first)
+    assert FUNCTION_NAME_RE.match(second)
+    assert first != second

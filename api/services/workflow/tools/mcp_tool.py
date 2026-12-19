@@ -76,10 +76,11 @@ def _remote_name(value: str) -> str:
     """Namespace the MCP server's own tool name, keeping usable names as they are."""
     if PROVIDER_NAME_RE.fullmatch(value):
         return value
-    if hashed_name := non_ascii_function_name(value):
-        return hashed_name
     digest = hashlib.sha256(value.encode()).hexdigest()[:8]
-    slug = _slugify(value)
+    if hashed_name := non_ascii_function_name(value):
+        slug = hashed_name.rsplit("_", 1)[0]
+    else:
+        slug = _slugify(value)
     return f"{slug}_{digest}" if slug else f"tool_{digest}"
 
 

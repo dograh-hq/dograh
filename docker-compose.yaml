@@ -222,6 +222,7 @@ services:
 
       # Scrape /api/v1/metrics on each worker's own port. See deploy/observability.
       ENABLE_PROMETHEUS_METRICS: "${ENABLE_PROMETHEUS_METRICS:-false}"
+      METRICS_SCRAPE_TOKEN: "${METRICS_SCRAPE_TOKEN:-}"
       DOGRAH_DEVOPS_SECRET: "${DOGRAH_DEVOPS_SECRET:-}"
 
       # Trust X-Forwarded-* headers from any peer so uvicorn honors nginx's

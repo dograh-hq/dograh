@@ -265,6 +265,9 @@ web:
 # ARQ background workers
 # -----------------------------------------------------------------------------
 workers:
+  # Requires secrets.existingSecret with ENABLE_PROMETHEUS_METRICS="true"
+  # and a non-empty METRICS_SCRAPE_TOKEN shared with the API.
+  metricsPort: 0  # Authenticated ARQ metrics, 0 disables the listener
   replicaCount: 1
 
   resources:

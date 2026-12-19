@@ -25,6 +25,8 @@ from redis.connection import parse_url
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from api.services.observability import worker as worker_metrics
+
 parsed_url = urlparse(REDIS_URL)
 
 # Check if we're using TLS (rediss://)
@@ -138,6 +140,7 @@ async def startup(ctx: dict) -> None:
         await load_all_org_langfuse_credentials()
     except Exception:
         logger.exception("Failed to load org Langfuse credentials")
+    await worker_metrics.start(ctx)
     ctx["heartbeat"] = asyncio.create_task(
         _beat(HEARTBEAT_PATH, HEARTBEAT_INTERVAL_SECONDS)
     )
@@ -145,6 +148,10 @@ async def startup(ctx: dict) -> None:
 
 async def shutdown(ctx: dict) -> None:
     try:
+        try:
+            await worker_metrics.stop(ctx)
+        except Exception as exc:  # noqa: BLE001 - remaining shutdown hooks must run
+            logger.warning("ARQ metrics shutdown failed: {}", type(exc).__name__)
         sync_manager = ctx.get("worker_sync_manager")
         if sync_manager:
             await sync_manager.stop()
@@ -204,6 +211,8 @@ class WorkerSettings:
     redis_settings = REDIS_SETTINGS
     max_jobs = 10
 
+
+worker_metrics.instrument(WorkerSettings)
 
 LOG_CONFIG = {
     "version": 1,

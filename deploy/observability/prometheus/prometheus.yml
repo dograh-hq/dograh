@@ -1,13 +1,14 @@
+# Use with METRICS_SCRAPE_TOKEN mounted at the path below. Target each worker directly.
 global:
   scrape_interval: 5s
 
 scrape_configs:
   - job_name: dograh
     metrics_path: /api/v1/metrics
-    http_headers:
-      X-Dograh-Devops-Secret:
-        files:
-          - /run/secrets/dograh_devops_secret
+    follow_redirects: false
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/metrics_scrape_token
     file_sd_configs:
       - files:
           - /etc/prometheus/targets.json

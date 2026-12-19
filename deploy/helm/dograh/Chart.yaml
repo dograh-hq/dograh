@@ -9,7 +9,7 @@ type: application
 
 # version: chart version. Bump for any chart change.
 # appVersion: Dograh application version. Tracks the image tag.
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 
 kubeVersion: ">=1.28.0-0"

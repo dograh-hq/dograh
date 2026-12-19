@@ -192,6 +192,25 @@ def _verify_devops_secret(
         )
 
 
+def _verify_metrics_scrape_token(
+    configured_token: str | None,
+    authorization: str | None,
+) -> None:
+    configured_token = (configured_token or "").strip()
+    if not configured_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Metrics scrape token is not configured",
+        )
+    parts = (authorization or "").split()
+    if (
+        len(parts) != 2
+        or parts[0].lower() != "bearer"
+        or not secrets.compare_digest(parts[1].encode(), configured_token.encode())
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+
 @router.get("/health/active-calls", response_model=ActiveCallsResponse)
 async def active_calls(
     x_dograh_devops_secret: Annotated[
@@ -258,19 +277,20 @@ async def autoscale_metric(
 
 @router.get("/metrics", include_in_schema=False)
 def prometheus_metrics(
-    x_dograh_devops_secret: Annotated[
-        str | None,
-        Header(alias=DOGRAH_DEVOPS_SECRET_HEADER),
-    ] = None,
+    authorization: Annotated[str | None, Header()] = None,
+    x_forwarded_for: Annotated[str | None, Header()] = None,
 ) -> Response:
     """Prometheus exposition for this worker; scrape each worker directly."""
-    from api.constants import DOGRAH_DEVOPS_SECRET
+    from api.constants import METRICS_SCRAPE_TOKEN
     from api.services.observability.metrics import get_runtime
 
     runtime = get_runtime()
     if runtime is None:
         raise HTTPException(status_code=404, detail="Metrics are disabled")
-    _verify_devops_secret(DOGRAH_DEVOPS_SECRET, x_dograh_devops_secret)
+    # Production ingress appends X-Forwarded-For. Scrapers connect directly.
+    if x_forwarded_for is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    _verify_metrics_scrape_token(METRICS_SCRAPE_TOKEN, authorization)
     from prometheus_client import CONTENT_TYPE_LATEST
 
     # A synchronous handler runs collection/serialization in FastAPI's thread

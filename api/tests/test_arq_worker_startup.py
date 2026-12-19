@@ -100,3 +100,17 @@ async def test_heartbeat_refreshes_until_shutdown(monkeypatch):
     await asyncio.sleep(0.2)
     # Nothing refreshes it once the worker's loop is gone: the probe goes stale.
     assert heartbeat.stat().st_mtime == 0
+
+
+@pytest.mark.asyncio
+async def test_metrics_shutdown_error_does_not_skip_worker_shutdown(monkeypatch):
+    async def fail(ctx):
+        raise RuntimeError("metrics teardown")
+
+    _, manager = install(monkeypatch)
+    monkeypatch.setattr(arq_worker.worker_metrics, "stop", fail)
+    ctx = {}
+    await arq_worker.startup(ctx)
+    await arq_worker.shutdown(ctx)
+    assert manager.stopped
+    assert ctx["heartbeat"].done()

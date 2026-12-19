@@ -249,3 +249,58 @@ async def test_preview_checks_repeated_jinja_reference_once(monkeypatch):
     assert result.nodes[1].system_prompt == "Bye Ada Ada"
     assert result.nodes[1].unresolved_variables == []
     assert seen == ["{{ items[0] }}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["inline", "call_context"])
+@pytest.mark.parametrize("campaign_id", [9, None])
+async def test_saved_run_preview_matches_campaign_column_lookup(
+    monkeypatch, mode, campaign_id
+):
+    from copy import deepcopy
+
+    from api.schemas.workflow_configurations import PromptVariablesConfiguration
+    from api.services.workflow import prompt_preview
+    from api.tests.conftest import DEFAULT_WORKFLOW_DEFINITION
+
+    graph = deepcopy(DEFAULT_WORKFLOW_DEFINITION)
+    graph["nodes"][0]["data"]["prompt"] = "Hello {{firstname}}"
+    definition = SimpleNamespace(workflow_json=graph, workflow_configurations={})
+    run = SimpleNamespace(
+        workflow_id=12,
+        campaign_id=campaign_id,
+        initial_context={"firstName": "Jane"},
+        gathered_context={},
+    )
+    monkeypatch.setattr(
+        routes.db_client, "get_workflow", AsyncMock(return_value=SimpleNamespace())
+    )
+    monkeypatch.setattr(
+        routes.db_client, "get_draft_version", AsyncMock(return_value=definition)
+    )
+    monkeypatch.setattr(
+        routes.db_client, "get_workflow_run", AsyncMock(return_value=run)
+    )
+    monkeypatch.setattr(
+        routes.db_client, "has_active_recordings", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        prompt_preview, "resolve_model_configuration", AsyncMock(side_effect=ValueError)
+    )
+
+    result = await routes.preview_workflow_prompts(
+        12,
+        PromptPreviewRequest(
+            sample_run_id=3, prompt_variables=PromptVariablesConfiguration(mode=mode)
+        ),
+        SimpleNamespace(selected_organization_id=7),
+        SimpleNamespace(permissions=frozenset({Perm.CALLS_CONTENT_READ})),
+    )
+    node = result.nodes[0]
+    content = node.system_prompt if mode == "inline" else result.call_context
+    if campaign_id is not None:
+        assert "Jane" in content
+        assert node.unresolved_variables == []
+    else:
+        assert "Jane" not in content
+        assert node.unresolved_variables == ["firstname"]

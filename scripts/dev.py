@@ -569,11 +569,25 @@ def infra_up() -> dict[str, int]:
 
 
 def psql(sql: str, db: str = "postgres") -> str:
+    """Run one statement and return its output rows.
+
+    Only stdout is returned. The server can write a warning to stderr on every
+    connection (a collation version mismatch once the postgres image moves to
+    a newer glibc), and callers that parse rows would read it as one.
+    """
     rt = runtime()
     pg = rt.container("postgres")
-    return run(
-        [rt.cli, "exec", pg, "psql", "-U", PG_USER, "-d", db, "-tAc", sql], capture=True
-    ).stdout.strip()
+    if pg is None:
+        die(
+            f"no postgres container in the shared infra '{INFRA_PROJECT}'",
+            "`uv run scripts/dev.py setup` creates it",
+        )
+    cmd = [rt.cli, "exec", pg, "psql", "-U", PG_USER, "-d", db, "-tAc", sql]
+    p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    if p.returncode != 0:
+        tail = "\n".join((p.stderr + p.stdout).strip().splitlines()[-25:])
+        die(f"command failed ({p.returncode}): {' '.join(cmd)}\n{tail}")
+    return p.stdout.strip()
 
 
 def sql_str(s: str) -> str:
@@ -1074,6 +1088,12 @@ def _tag(db: str) -> None:
     psql(f'COMMENT ON DATABASE "{db}" IS {sql_str("dograh-dev root=" + str(ROOT))}')
 
 
+def _create_database(db: str) -> None:
+    # Postgres refuses to clone template1 after a glibc change on a retained
+    # volume. The pristine template0 has no collation-dependent user objects.
+    psql(f'CREATE DATABASE "{db}" TEMPLATE template0')
+
+
 def _db_comments() -> dict[str, str]:
     rows = psql(
         "SELECT datname || '|' || coalesce(shobj_description(oid, 'pg_database'), '') "
@@ -1096,7 +1116,7 @@ def _registry(sql: str) -> str:
 def _ensure_registry() -> None:
     if not psql(f"SELECT 1 FROM pg_database WHERE datname='{REGISTRY_DB}'"):
         try:
-            psql(f'CREATE DATABASE "{REGISTRY_DB}"')
+            _create_database(REGISTRY_DB)
         except DevError:  # another checkout created it at the same moment
             if not psql(f"SELECT 1 FROM pg_database WHERE datname='{REGISTRY_DB}'"):
                 raise
@@ -1153,7 +1173,7 @@ def _claim(db: str, adopt: bool) -> str:
         f"FROM pg_database WHERE datname='{db}'"
     )
     if not row:
-        psql(f'CREATE DATABASE "{db}"')
+        _create_database(db)
         _tag(db)
         return "created"
     owner = _owner(row[1:])

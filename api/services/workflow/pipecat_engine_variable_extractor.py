@@ -25,6 +25,10 @@ ENGINE_OWNED_CONTEXT_KEYS = frozenset(
         "mapped_call_disposition",
         "call_status",
         "call_tags",
+        # Provider callbacks and the stale-call sweeps find runs by these.
+        "call_id",
+        "call_initiation_uncertain",
+        "call_recovery_token",
         "answer_supervisor",
         "tool_results",
         "llm_fallback_metrics",

@@ -25,7 +25,8 @@ from api.services.workflow.tools import custom_tool
 
 @pytest_asyncio.fixture
 async def running_engine(simple_workflow):
-    with patch.object(OpenAILLMService, "create_client"):
+    with patch.object(OpenAILLMService, "create_client") as create_client:
+        create_client.return_value.close = AsyncMock()
         llm = OpenAILLMService(api_key="test-key")
     worker = SimpleNamespace(app_resources=None, worker_runner=None)
     await llm.setup(

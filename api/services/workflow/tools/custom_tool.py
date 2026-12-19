@@ -247,7 +247,7 @@ def _resolve_preset_parameters(
     if not preset_parameters:
         return {}
 
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     gathered_context = dict(gathered_context_vars or {})
     render_context: dict[str, Any] = {
         **initial_context,
@@ -416,7 +416,7 @@ async def execute_http_tool(
     llm_arguments = dict(arguments or {})
     resolved_arguments = {**preset_arguments, **llm_arguments}
 
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     gathered_context = dict(gathered_context_vars or {})
     # Unprefixed URL variables follow LLM > gathered > initial precedence.
     # Preset aliases are context-derived fallbacks; explicit namespaces keep

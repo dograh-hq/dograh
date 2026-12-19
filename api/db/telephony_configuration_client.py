@@ -15,10 +15,11 @@ from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import CampaignModel, OrganizationModel, TelephonyConfigurationModel
+from api.db.telephony_phone_number_client import has_open_rentals
 
 
 class TelephonyConfigurationInUseError(Exception):
-    """Raised when deleting a config that is still referenced by a campaign."""
+    """Raised when deleting a config that is still in use by a campaign or rental."""
 
 
 class TelephonyConfigurationConflictError(Exception):
@@ -364,9 +365,18 @@ class TelephonyConfigurationClient(BaseDBClient):
         self, config_id: int, organization_id: int
     ) -> bool:
         async with self.async_session() as session:
-            row = await session.get(TelephonyConfigurationModel, config_id)
+            row = await session.get(
+                TelephonyConfigurationModel, config_id, with_for_update=True
+            )
             if not row or row.organization_id != organization_id:
                 return False
+
+            if await session.scalar(
+                select(has_open_rentals(organization_id, config_id))
+            ):
+                raise TelephonyConfigurationInUseError(
+                    "Finish pending purchases and release rented numbers before deleting this configuration."
+                )
 
             campaign_ref = await session.execute(
                 select(CampaignModel.id)

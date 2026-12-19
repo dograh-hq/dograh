@@ -1,8 +1,8 @@
-"""Shared uniqueness guard for the inbound routing key.
+"""Inbound account resolution and uniqueness checks.
 
-Inbound dispatch resolves an incoming call by matching
-``(provider, credentials[account_id_field], address_normalized)`` — see
-``TelephonyPhoneNumberClient.find_inbound_route_by_account``. No database
+Inbound dispatch matches a provider, account and normalized address. A provider
+can identify the account by signature when its webhook omits the account ID.
+The write guard still uses the account ID stored in credentials. No database
 constraint spans those three values (the account id lives in a JSON column on
 ``telephony_configurations``, the address on ``telephony_phone_numbers``), so
 the tuple stays unique only because every write path that can produce one calls
@@ -25,9 +25,83 @@ must call this module first — the invariant is enforced here and nowhere else.
 
 from typing import Any, Mapping, Optional, Sequence
 
+from loguru import logger
+
 from api.db import db_client as default_db_client
+from api.db.models import TelephonyConfigurationModel, TelephonyPhoneNumberModel
 from api.services.telephony import registry
+from api.services.telephony.base import NormalizedInboundData
 from api.utils.telephony_address import normalize_telephony_address
+
+
+class NoInboundRouteError(LookupError):
+    """No active route has the called number, so there is nobody to verify.
+
+    Distinct from a failed signature so operators see the real cause.
+    """
+
+
+async def find_signed_inbound_route(
+    spec: registry.ProviderSpec,
+    data: NormalizedInboundData,
+    url: str,
+    webhook_data: dict,
+    headers: dict,
+    raw_body: str,
+    *,
+    organization_id: int | None = None,
+    db: Any = default_db_client,
+) -> tuple[TelephonyConfigurationModel, TelephonyPhoneNumberModel] | None:
+    """Identify exactly one signing account before looking up any workflow.
+
+    Raises ``NoInboundRouteError`` when no active route has the called number;
+    returns None when routes exist but none (or more than one) verifies.
+    """
+    verify = spec.inbound_account_verifier
+    if verify is None:
+        raise ValueError(f"{spec.name} does not support signed account resolution")
+
+    candidates = await db.list_inbound_routes_by_called_number(
+        provider=spec.name,
+        to_number=data.to_number,
+        country_hint=data.to_country,
+        organization_id=organization_id,
+    )
+    if not candidates:
+        raise NoInboundRouteError(data.to_number)
+    # All credentials came from the same query. Don't load a full provider
+    # (including outbound numbers and trunks) per candidate.
+    match = None
+    for config, phone in candidates:
+        credentials = spec.config_loader(dict(config.credentials or {}))
+        if not await verify(credentials, url, webhook_data, headers, raw_body):
+            continue
+        if match is not None:
+            logger.warning(
+                f"Multiple {spec.name} accounts verified call {data.call_id}"
+            )
+            return None
+        match = config, phone
+
+    if match is None:
+        logger.warning(
+            f"No {spec.name} account verified call {data.call_id} "
+            f"among {len(candidates)} active routes"
+        )
+        return None
+    # An explicit account ID must agree with the unique signer. It cannot
+    # resolve a tie between accounts sharing a signing key.
+    if data.account_id and not spec.provider_cls.validate_account_id(
+        match[0].credentials, data.account_id
+    ):
+        logger.warning(f"Conflicting {spec.name} account ID on call {data.call_id}")
+        return None
+    if len(candidates) > 1:
+        logger.info(
+            f"Verified one {spec.name} account among {len(candidates)} active "
+            f"routes for call {data.call_id}"
+        )
+    return match
 
 
 class InboundRoutingConflictError(ValueError):

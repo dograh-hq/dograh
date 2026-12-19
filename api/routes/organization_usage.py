@@ -515,6 +515,64 @@ async def get_billing_payments(user: UserModel = Depends(require(Perm.BILLING_RE
         raise HTTPException(status_code=502, detail="Could not load payments")
 
 
+class BillingRateResponse(BaseModel):
+    """One per-minute rate, as MPS charges it to this workspace."""
+
+    display_name: str
+    price_per_minute: float
+    currency: str
+    rounding_policy: str
+
+
+class BillingRatesResponse(BaseModel):
+    # Charged on every voice call, whichever models it uses.
+    platform_fee: BillingRateResponse | None = None
+    # Charged on top for calls that use Dograh-hosted models.
+    dograh_models: BillingRateResponse | None = None
+
+
+def _billing_rate(price: dict | None) -> BillingRateResponse | None:
+    if not price:
+        return None
+    return BillingRateResponse(
+        display_name=str(price.get("display_name") or ""),
+        price_per_minute=float(price["price_per_minute"]),
+        currency=str(price.get("currency") or "USD"),
+        rounding_policy=str(price.get("rounding_policy") or ""),
+    )
+
+
+@router.get("/billing/rates", response_model=BillingRatesResponse)
+async def get_billing_rates(user: UserModel = Depends(require(Perm.BILLING_READ))):
+    """The per-minute rates this workspace pays, including any negotiated rate.
+
+    MPS owns pricing; this only passes on what it reports. Self-hosted
+    workspaces get the rate of the Dograh account they connected.
+    """
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+    if DEPLOYMENT_MODE == "oss":
+        account = await mps_service_key_client.find_connected_account(organization_id)
+        if not account:
+            return BillingRatesResponse()
+        pricing = await mps_service_key_client.get_service_key_pricing(
+            account["service_key"], organization_id=organization_id
+        )
+        if not pricing:
+            return BillingRatesResponse()
+        # Self-hosted calls pay no platform fee: only hosted Dograh reports it.
+        return BillingRatesResponse(
+            dograh_models=_billing_rate(pricing.get("dograh_model"))
+        )
+    # MPSUnavailableError is logged at the client and becomes a 503.
+    pricing = await mps_service_key_client.get_billing_pricing(organization_id)
+    return BillingRatesResponse(
+        platform_fee=_billing_rate(pricing.get("platform_usage")),
+        dograh_models=_billing_rate(pricing.get("dograh_model")),
+    )
+
+
 @router.get(
     "/billing/invoices/{payment_order_id}/pdf",
     response_class=Response,

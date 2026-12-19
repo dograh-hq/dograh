@@ -355,10 +355,13 @@ async def test_non_primary_retry_and_stale_recovery(data):
     assert retry == await db_client.record_campaign_retry_decision(
         run.id, data.campaign.id, data.org.id, "no_answer", datetime.now(UTC)
     )
-    recoveries = await db_client.recover_stale_campaign_dispatches(
-        stale_before=datetime.now(UTC) - timedelta(minutes=1), limit=1000
+    recovered = await db_client.recover_stale_campaign_dispatches(
+        stale_before=datetime.now(UTC),
+        error_message="no provider status",
+        failure_event={"type": "rtf-pipeline-error"},
+        limit=1000,
     )
-    assert run.id in {row["workflow_run_id"] for row in recoveries}
+    assert run.id in recovered
 
 
 @pytest.mark.asyncio

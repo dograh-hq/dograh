@@ -6,7 +6,8 @@ import type { DograhAccountState } from "@/context/DograhAccountContext";
 import BillingPage from "./page";
 
 const mocks = vi.hoisted(() => ({
-    getCredits: vi.fn(), push: vi.fn(), error: vi.fn(),
+    getCredits: vi.fn(), getRates: vi.fn(), push: vi.fn(), error: vi.fn(),
+    orgContext: { organization_id: 42 } as null | { organization_id: number },
     params: new URLSearchParams(),
     auth: { isAuthenticated: true, loading: false },
     config: { deploymentMode: "saas", backendStatus: "reachable" },
@@ -19,6 +20,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/client/sdk.gen", () => ({
     getBillingCreditsApiV1OrganizationsBillingCreditsGet: mocks.getCredits,
+    getBillingRatesApiV1OrganizationsBillingRatesGet: mocks.getRates,
     createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => mocks.auth }));
@@ -26,7 +28,7 @@ vi.mock("@/context/AppConfigContext", () => ({
     useAppConfig: () => ({ config: mocks.config, loading: false }),
 }));
 vi.mock("@/context/OrgConfigContext", () => ({
-    useOrgConfig: () => ({ orgContext: { organization_id: 42 }, loading: false }),
+    useOrgConfig: () => ({ orgContext: mocks.orgContext, loading: false }),
 }));
 vi.mock("@/context/AccessContext", () => ({ useAccess: () => ({ access: mocks.access }) }));
 vi.mock("@/context/DograhAccountContext", () => ({
@@ -54,6 +56,8 @@ beforeEach(() => {
     mocks.dograh.refresh.mockResolvedValue(undefined);
     mocks.useDograhAccount.mockReturnValue(mocks.dograh);
     mocks.getCredits.mockResolvedValue(response);
+    mocks.getRates.mockResolvedValue({ data: { platform_fee: null, dograh_models: null } });
+    mocks.orgContext = { organization_id: 42 };
     mocks.access = null;
 });
 
@@ -359,5 +363,55 @@ describe("workspace credits", () => {
         expect(await screen.findByText("Balance of your connected Dograh account (Acme)")).toBeDefined();
         expect(screen.getByText(/charged to the Dograh key in their model configuration/)).toBeDefined();
         expect(screen.getByText("Usage on your connected Dograh account")).toBeDefined();
+    });
+});
+
+describe("your rates", () => {
+    const usd = (price_per_minute: number) => ({
+        display_name: "", price_per_minute, currency: "USD", rounding_policy: "ceil_1_second",
+    });
+
+    it("shows hosted workspaces the platform fee and the Dograh model rate", async () => {
+        mocks.getRates.mockResolvedValue({ data: { platform_fee: usd(0.01), dograh_models: usd(0.04) } });
+        render(<BillingPage />);
+        expect(await screen.findByText("4¢/min")).toBeTruthy();
+        expect(screen.getByText("Platform fee")).toBeTruthy();
+    });
+
+    it("shows a self-hosted workspace the rate of the account it connected", async () => {
+        mocks.config.deploymentMode = "oss";
+        mocks.getCredits.mockResolvedValue({ data: { ...response.data, connected_account: true, connected_account_name: "Acme" } });
+        mocks.getRates.mockResolvedValue({ data: { platform_fee: null, dograh_models: usd(0.04) } });
+        render(<BillingPage />);
+        expect(await screen.findByText("4¢/min")).toBeTruthy();
+        expect(screen.getByText("Calls that use Dograh models")).toBeTruthy();
+        expect(screen.queryByText("Platform fee")).toBeNull();
+    });
+
+    it("leaves rates out for a self-hosted workspace with no connected account", async () => {
+        mocks.config.deploymentMode = "oss";
+        render(<BillingPage />);
+        await screen.findByText("Credits remaining");
+        expect(screen.queryByText("Your rates")).toBeNull();
+        expect(mocks.getRates).not.toHaveBeenCalled();
+    });
+
+    it("reloads rates with the balance on Refresh", async () => {
+        mocks.getRates.mockResolvedValue({ data: { platform_fee: usd(0.01), dograh_models: usd(0.04) } });
+        render(<BillingPage />);
+        await screen.findByText("4¢/min");
+        expect(mocks.getRates).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+        await waitFor(() => expect(mocks.getRates).toHaveBeenCalledTimes(2));
+    });
+
+    it("waits for the workspace before showing rates", async () => {
+        mocks.orgContext = null;
+        render(<BillingPage />);
+        await screen.findByText("Credit balance");
+        expect(screen.queryByText("Your rates")).toBeNull();
+        expect(mocks.getRates).not.toHaveBeenCalled();
     });
 });

@@ -333,6 +333,9 @@ async def test_node_extraction_never_asks_for_engine_owned_fields():
                 type="string",
                 prompt="mechanical outcome",
             ),
+            # Provider callbacks find the run by this; an extracted value
+            # would replace the provider's call id.
+            ExtractionVariableDTO(name="call_id", type="string", prompt="call id"),
         ],
     )
     engine._variable_extraction_manager = MagicMock()

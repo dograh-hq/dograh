@@ -27,6 +27,7 @@ from api.services.campaign.traffic_split import campaign_split, pick_variant
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
+from api.services.workflow_run_failure import build_run_failure_event
 from api.utils.common import get_backend_endpoints
 
 if TYPE_CHECKING:
@@ -473,9 +474,10 @@ class CampaignCallDispatcher:
         message = str(error) or "Call setup cancelled"
         if uncertain:
             # A request may have reached the provider. Never requeue it or free
-            # a possibly live slot; terminal callbacks/stale recovery own release.
-            # Save recovery first in case updating the queue fails. The slot
-            # identity must survive expiration of its Redis mapping.
+            # a possibly live slot: a terminal callback releases it, and failing
+            # that it stops counting after the stale-call timeout, when stale
+            # recovery also fails the run. Save the run first in case updating
+            # the queue fails.
             from api.services.telephony.base import CallInitiationUncertainError
 
             context = {"error": message, "call_initiation_uncertain": True}
@@ -489,8 +491,6 @@ class CampaignCallDispatcher:
                     "campaign_dispatch": {
                         "outcome": "uncertain",
                         "uncertain_at": uncertain_at.isoformat(),
-                        "slot_id": slot.slot_id,
-                        "scope_key": slot.scope_key,
                     }
                 },
             )
@@ -553,29 +553,22 @@ class CampaignCallDispatcher:
                 await call_concurrency.release_slot(slot)
 
     async def recover_stale_dispatches(self) -> None:
-        """Settle uncertain calls without callbacks and retry durable slot cleanup."""
-        pending = await db_client.recover_stale_campaign_dispatches(
-            stale_before=datetime.now(UTC)
-            - timedelta(seconds=rate_limiter.stale_call_timeout)
+        """Fail campaign calls the provider never reported on."""
+        timeout = rate_limiter.stale_call_timeout
+        message = (
+            f"The telephony provider reported no status for this call within "
+            f"{timeout // 60} minutes, so it was marked as failed."
         )
-        for recovery in pending:
-            try:
-                await rate_limiter.reconcile_workflow_slot_mapping(
-                    recovery["workflow_run_id"],
-                    organization_id=recovery["organization_id"],
-                    slot_id=recovery["slot_id"],
-                    scope_key=recovery["scope_key"],
-                )
-                await db_client.mark_campaign_dispatch_slot_reconciled(
-                    recovery["workflow_run_id"], recovery["organization_id"]
-                )
-            except Exception:
-                # This persisted cleanup record is scanned even after its
-                # campaign completes, pauses or stops.
-                logger.exception(
-                    f"Stale dispatch slot cleanup failed for run "
-                    f"{recovery['workflow_run_id']}; will retry"
-                )
+        run_ids = await db_client.recover_stale_campaign_dispatches(
+            stale_before=datetime.now(UTC) - timedelta(seconds=timeout),
+            error_message=message,
+            failure_event=build_run_failure_event(message),
+        )
+        if run_ids:
+            logger.warning(
+                f"Marked {len(run_ids)} campaign calls failed after "
+                f"{timeout // 60} minutes without provider status: runs {run_ids}"
+            )
 
     @staticmethod
     async def _ensure_campaign_running(campaign_id: int, organization_id: int) -> None:

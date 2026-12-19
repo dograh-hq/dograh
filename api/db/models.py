@@ -933,6 +933,12 @@ class WorkflowTemplates(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
+# Campaign runs whose call has not started. The stale-call scan and its partial
+# index share this predicate. Migration 5b1e7c2a9d44 holds its own copy, so a
+# change here needs a new migration that rebuilds the index.
+INITIALIZED_CAMPAIGN_RUNS = "campaign_id IS NOT NULL AND state = 'initialized'"
+
+
 class WorkflowRunModel(Base):
     __tablename__ = "workflow_runs"
     id = Column(Integer, primary_key=True, index=True)
@@ -1021,6 +1027,14 @@ class WorkflowRunModel(Base):
             postgresql_where=text(
                 "is_completed IS TRUE AND (extra -> 'workflow_completion' ->> 'status') IN ('pending', 'running')"
             ),
+        ),
+        # The campaign monitor's stale-call scan reads only these few live
+        # rows (see recover_stale_campaign_dispatches). Migration 5b1e7c2a9d44
+        # builds it concurrently.
+        Index(
+            "idx_workflow_runs_campaign_initialized",
+            "id",
+            postgresql_where=text(INITIALIZED_CAMPAIGN_RUNS),
         ),
     )
 

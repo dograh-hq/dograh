@@ -387,6 +387,52 @@ export type AutoscaleMetricResponse = {
 };
 
 /**
+ * AvailablePhoneNumber
+ *
+ * A number the organization could rent on a managed configuration.
+ */
+export type AvailablePhoneNumber = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Country Iso
+     */
+    country_iso: string;
+    /**
+     * Number Type
+     */
+    number_type: string;
+    /**
+     * Region
+     */
+    region?: string | null;
+    /**
+     * City
+     */
+    city?: string | null;
+    /**
+     * Rate Center
+     */
+    rate_center?: string | null;
+    /**
+     * Monthly Price Credits
+     */
+    monthly_price_credits: string;
+};
+
+/**
+ * AvailablePhoneNumbersResponse
+ */
+export type AvailablePhoneNumbersResponse = {
+    /**
+     * Numbers
+     */
+    numbers: Array<AvailablePhoneNumber>;
+};
+
+/**
  * BatchRecordingCreateRequestSchema
  *
  * Request schema for creating one or more recording records after upload.
@@ -484,6 +530,38 @@ export type BillingPaymentsResponse = {
      * Payments
      */
     payments: Array<BillingPaymentResponse>;
+};
+
+/**
+ * BillingRateResponse
+ *
+ * One per-minute rate, as MPS charges it to this workspace.
+ */
+export type BillingRateResponse = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Price Per Minute
+     */
+    price_per_minute: number;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * Rounding Policy
+     */
+    rounding_policy: string;
+};
+
+/**
+ * BillingRatesResponse
+ */
+export type BillingRatesResponse = {
+    platform_fee?: BillingRateResponse | null;
+    dograh_models?: BillingRateResponse | null;
 };
 
 /**
@@ -4365,6 +4443,26 @@ export type PhoneNumberListResponse = {
 };
 
 /**
+ * PhoneNumberPurchaseRequest
+ *
+ * Rent a number found through ``available-phone-numbers``.
+ */
+export type PhoneNumberPurchaseRequest = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Idempotency Key
+     */
+    idempotency_key: string;
+    /**
+     * Label
+     */
+    label?: string | null;
+};
+
+/**
  * PhoneNumberResponse
  */
 export type PhoneNumberResponse = {
@@ -6058,6 +6156,10 @@ export type TelephonyConfigurationDetail = {
      * Supports Phone Number Sync
      */
     supports_phone_number_sync?: boolean;
+    /**
+     * Can Buy Phone Numbers
+     */
+    can_buy_phone_numbers?: boolean;
     /**
      * Created At
      */
@@ -14370,6 +14472,109 @@ export type SyncPhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbe
 
 export type SyncPhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersSyncPostResponse = SyncPhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersSyncPostResponses[keyof SyncPhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersSyncPostResponses];
 
+export type SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Config Id
+         */
+        config_id: number;
+    };
+    query?: {
+        /**
+         * Country Iso
+         */
+        country_iso?: string;
+        /**
+         * Number Type
+         */
+        number_type?: string;
+        /**
+         * Pattern
+         *
+         * Leading digits to match, e.g. an area code such as 415.
+         */
+        pattern?: string | null;
+    };
+    url: '/api/v1/organizations/telephony-configs/{config_id}/available-phone-numbers';
+};
+
+export type SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetError = SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetErrors[keyof SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetErrors];
+
+export type SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: AvailablePhoneNumbersResponse;
+};
+
+export type SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetResponse = SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetResponses[keyof SearchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGetResponses];
+
+export type PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostData = {
+    body: PhoneNumberPurchaseRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Config Id
+         */
+        config_id: number;
+    };
+    query?: never;
+    url: '/api/v1/organizations/telephony-configs/{config_id}/phone-numbers/purchase';
+};
+
+export type PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostError = PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostErrors[keyof PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostErrors];
+
+export type PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: PhoneNumberResponse;
+};
+
+export type PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostResponse = PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostResponses[keyof PurchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePostResponses];
+
 export type DeletePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPhoneNumberIdDeleteData = {
     body?: never;
     headers?: {
@@ -16265,6 +16470,45 @@ export type GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses = {
 };
 
 export type GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponse = GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses[keyof GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses];
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/billing/rates';
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetError = GetBillingRatesApiV1OrganizationsBillingRatesGetErrors[keyof GetBillingRatesApiV1OrganizationsBillingRatesGetErrors];
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingRatesResponse;
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetResponse = GetBillingRatesApiV1OrganizationsBillingRatesGetResponses[keyof GetBillingRatesApiV1OrganizationsBillingRatesGetResponses];
 
 export type DownloadBillingInvoiceApiV1OrganizationsBillingInvoicesPaymentOrderIdPdfGetData = {
     body?: never;

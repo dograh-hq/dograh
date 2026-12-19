@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from api.services.workflow.dto import (
     RFNodeDTO,
     StartCallNodeData,
 )
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.workflow_graph import WorkflowGraph
 
@@ -50,10 +52,11 @@ def _workflow() -> WorkflowGraph:
     )
 
 
-def test_campaign_csv_text_override_is_rendered_with_row_context():
+@pytest.mark.parametrize("header", ["first_name", "First_Name"])
+def test_campaign_csv_text_override_is_rendered_with_row_context(header):
     headers = [
         "phone_number",
-        "first_name",
+        header,
         "greeting_override_type",
         "greeting_override_text",
     ]
@@ -62,7 +65,10 @@ def test_campaign_csv_text_override_is_rendered_with_row_context():
         ["+14155550100", "Jane", "text", "Hello {{first_name}}"],
     )
 
-    engine = PipecatEngine(workflow=_workflow(), call_context_vars=context)
+    run = SimpleNamespace(campaign_id=1, initial_context=context)
+    engine = PipecatEngine(
+        workflow=_workflow(), call_context_vars=run_template_context(run)
+    )
 
     assert context["greeting_override"] == {
         "type": "text",

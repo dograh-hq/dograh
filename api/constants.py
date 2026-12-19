@@ -75,6 +75,10 @@ def is_prompt_cache_disabled() -> bool:
 
 
 DEPLOYMENT_MODE = os.getenv("DEPLOYMENT_MODE", "oss")
+# Give every hosted organization a Plivo subaccount at signup. Off until this
+# deployment's MPS core holds a Plivo main account; turning it on also reaches
+# existing organizations, on their next authenticated request.
+MANAGED_PLIVO_ENABLED = os.getenv("MANAGED_PLIVO_ENABLED", "false").lower() == "true"
 CORS_ALLOWED_ORIGINS = [
     o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()
 ]
@@ -312,3 +316,7 @@ BUILDER_CHECKPOINT_RETENTION_DAYS = max(
 BUILDER_PROMPT_CACHE_ENABLED = (
     os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
 )
+
+# Disposition and tag for a call that connected and ended without the agent
+# ever joining it (the media stream never started).
+AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"

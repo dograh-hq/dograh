@@ -1,15 +1,15 @@
-import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import DateTime, String, and_, case, cast, func, or_, text, update
+from sqlalchemy import String, and_, case, cast, func, or_, text, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
-from api.db.base_client import BaseDBClient
+from api.db.base_client import BaseDBClient, json_serializer
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
+    INITIALIZED_CAMPAIGN_RUNS,
     CampaignModel,
     OrganizationModel,
     QueuedRunModel,
@@ -99,129 +99,118 @@ class CampaignClient(BaseDBClient):
             return len(states)
 
     async def recover_stale_campaign_dispatches(
-        self, *, stale_before: datetime, limit: int = 100
-    ) -> list[dict]:
-        """Terminalize callback-less uncertain dispatches under a run lock.
+        self,
+        *,
+        stale_before: datetime,
+        error_message: str,
+        failure_event: dict[str, Any],
+        limit: int = 100,
+    ) -> list[int]:
+        """Fail campaign calls the provider never reported on, under a run lock.
 
-        Worker-only cross-campaign scan: ownership comes from the campaign and
-        its workflow. A durable cleanup marker survives process/Redis failures
-        and campaign state changes. Older uncertain runs use their queue's
-        processed_at (or creation time) when no explicit uncertainty time exists.
+        A campaign run still ``initialized`` with no provider callback this long
+        after it was created will never start: the request to the provider was
+        lost, or the provider accepted it and went silent. Nothing else ends
+        such a run, and an unfinished run keeps its campaign from completing.
+        Its capacity slot needs no cleanup here: slots stop counting after the
+        same timeout (``RateLimiter.stale_call_timeout``).
+
+        Worker-only cross-campaign scan. Filtering on the literal predicate of
+        ``idx_workflow_runs_campaign_initialized`` keeps it on that index: a few
+        live rows instead of every campaign run ever made. At most ``limit``
+        runs are failed per call, and only those are locked.
         """
-        dispatch = WorkflowRunModel.logs["campaign_dispatch"]
-        uncertain_at = func.coalesce(
-            cast(dispatch["uncertain_at"].as_string(), DateTime(timezone=True)),
-            QueuedRunModel.processed_at,
-            WorkflowRunModel.created_at,
-        )
-        stale = and_(
-            WorkflowRunModel.gathered_context["call_initiation_uncertain"]
-            .as_boolean()
-            .is_(True),
-            WorkflowRunModel.state == WorkflowRunState.INITIALIZED.value,
+        stale = (
+            text(INITIALIZED_CAMPAIGN_RUNS),
             WorkflowRunModel.is_completed.is_not(True),
-            uncertain_at <= stale_before,
-            func.coalesce(
-                func.json_array_length(
-                    WorkflowRunModel.logs["telephony_status_callbacks"]
-                ),
-                0,
-            )
-            == 0,
+            WorkflowRunModel.created_at <= stale_before,
         )
-        async with self.async_session() as session:
-            result = await session.execute(
-                select(WorkflowRunModel, CampaignModel.organization_id)
-                .join(
-                    CampaignModel,
-                    and_(
-                        CampaignModel.id == WorkflowRunModel.campaign_id,
-                    ),
-                )
-                .join(
-                    WorkflowModel,
-                    and_(
-                        WorkflowModel.id == WorkflowRunModel.workflow_id,
-                        WorkflowModel.organization_id == CampaignModel.organization_id,
-                    ),
-                )
-                .outerjoin(
-                    QueuedRunModel,
-                    and_(
-                        QueuedRunModel.id == WorkflowRunModel.queued_run_id,
-                        QueuedRunModel.campaign_id == CampaignModel.id,
-                    ),
-                )
-                .where(
-                    or_(stale, dispatch["slot_cleanup_pending"].as_boolean().is_(True))
-                )
-                .order_by(WorkflowRunModel.id)
-                .limit(limit)
-                .with_for_update(of=WorkflowRunModel, skip_locked=True)
-            )
-            pending = []
-            for run, organization_id in result.all():
-                recovery = dict((run.logs or {}).get("campaign_dispatch") or {})
-                if not recovery.get("slot_cleanup_pending"):
-                    run.state = WorkflowRunState.COMPLETED.value
-                    run.is_completed = True
-                    run.gathered_context = {
-                        **(run.gathered_context or {}),
-                        "call_status": "failed",
-                        "call_disposition": "failed",
-                    }
-                    recovery.update(
-                        outcome="stale",
-                        recovered_at=datetime.now(UTC).isoformat(),
-                        reason="call_initiation_uncertainty_expired",
-                        slot_cleanup_pending=True,
-                    )
-                    run.logs = {**(run.logs or {}), "campaign_dispatch": recovery}
-                    # Also finish a claim if dispatch cleanup stopped between
-                    # saving uncertainty and marking the queue row failed.
-                    await session.execute(
-                        update(QueuedRunModel)
-                        .where(
-                            QueuedRunModel.id == run.queued_run_id,
-                            QueuedRunModel.campaign_id == run.campaign_id,
-                            QueuedRunModel.state.in_(["queued", "processing"]),
-                        )
-                        .values(state="failed", processed_at=datetime.now(UTC))
-                    )
-                pending.append(
-                    {
-                        "workflow_run_id": run.id,
-                        "organization_id": organization_id,
-                        "slot_id": recovery.get("slot_id"),
-                        "scope_key": recovery.get("scope_key"),
-                    }
-                )
-            await session.commit()
-            return pending
 
-    async def mark_campaign_dispatch_slot_reconciled(
-        self, workflow_run_id: int, organization_id: int
-    ) -> None:
+        def unreported(logs: dict | None) -> bool:
+            # Checked here, not in SQL: Postgres fails a JSON operator on a row
+            # whose logs hold a NUL, and one such row would stop this scan for
+            # every campaign.
+            return not (logs or {}).get("telephony_status_callbacks")
+
         async with self.async_session() as session:
-            run = await session.scalar(
-                select(WorkflowRunModel)
-                .join(WorkflowModel)
-                .where(
-                    WorkflowRunModel.id == workflow_run_id,
-                    WorkflowRunModel.campaign_id.is_not(None),
-                    WorkflowModel.organization_id == organization_id,
+            # Pick without locking, a page at a time. A call the provider did
+            # report on can stay initialized for good, and must not hold up
+            # the stale calls behind it.
+            picked: list[int] = []
+            after_id = 0
+            while len(picked) < limit:
+                page = (
+                    await session.execute(
+                        select(WorkflowRunModel.id, WorkflowRunModel.logs)
+                        .where(*stale, WorkflowRunModel.id > after_id)
+                        .order_by(WorkflowRunModel.id)
+                        .limit(limit)
+                    )
+                ).all()
+                picked += [run_id for run_id, logs in page if unreported(logs)]
+                if len(page) < limit:
+                    break
+                after_id = page[-1].id
+            if not picked:
+                return []
+            # Lock only what will change, and look again under the lock: a
+            # callback may have landed since the read.
+            locked = (
+                await session.scalars(
+                    select(WorkflowRunModel)
+                    .where(*stale, WorkflowRunModel.id.in_(picked[:limit]))
+                    .order_by(WorkflowRunModel.id)
+                    .with_for_update(skip_locked=True)
                 )
-                .with_for_update(of=WorkflowRunModel)
-            )
-            if run is None:
-                return
-            recovery = (run.logs or {}).get("campaign_dispatch") or {}
-            if recovery.get("slot_cleanup_pending"):
-                run.logs = {
-                    **run.logs,
-                    "campaign_dispatch": {**recovery, "slot_cleanup_pending": False},
+            ).all()
+            runs = [run for run in locked if unreported(run.logs)]
+            now = datetime.now(UTC)
+            for run in runs:
+                context = run.gathered_context or {}
+                logs = run.logs or {}
+                run.state = WorkflowRunState.COMPLETED.value
+                run.is_completed = True
+                run.gathered_context = {
+                    **context,
+                    # An uncertain dispatch already recorded why it was unsure.
+                    "error": context.get("error") or error_message,
+                    "call_status": "failed",
+                    "call_disposition": "failed",
                 }
-                await session.commit()
+                run.logs = {
+                    **logs,
+                    "campaign_dispatch": {
+                        **(logs.get("campaign_dispatch") or {}),
+                        "outcome": "stale",
+                        "recovered_at": now.isoformat(),
+                        "reason": (
+                            "call_initiation_uncertainty_expired"
+                            if context.get("call_initiation_uncertain")
+                            else "no_provider_status"
+                        ),
+                    },
+                    # Shown in the run transcript, like any call that failed
+                    # before its pipeline started.
+                    "realtime_feedback_events": [
+                        *(logs.get("realtime_feedback_events") or []),
+                        failure_event,
+                    ],
+                }
+                # Also finish a claim if dispatch cleanup stopped between
+                # saving uncertainty and marking the queue row failed.
+                await session.execute(
+                    update(QueuedRunModel)
+                    .where(
+                        QueuedRunModel.id == run.queued_run_id,
+                        QueuedRunModel.campaign_id == run.campaign_id,
+                        QueuedRunModel.state.in_(["queued", "processing"]),
+                    )
+                    .values(state="failed", processed_at=now)
+                )
+            # Read before the commit, which expires the loaded runs.
+            run_ids = [run.id for run in runs]
+            await session.commit()
+            return run_ids
 
     async def has_dispatchable_campaign_runs(
         self, campaign_id: int, organization_id: int
@@ -1170,7 +1159,9 @@ class CampaignClient(BaseDBClient):
                     "WHERE id = :campaign_id"
                 ),
                 {
-                    "entry": json.dumps([entry]),
+                    # Hand-serialized, so the engine's serializer does not see
+                    # it; jsonb rejects a NUL in a message or its details.
+                    "entry": json_serializer([entry]),
                     "now": datetime.now(UTC),
                     "campaign_id": campaign_id,
                 },

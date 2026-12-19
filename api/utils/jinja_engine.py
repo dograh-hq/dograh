@@ -14,6 +14,8 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from jinja2.visitor import NodeTransformer
 from loguru import logger
 
+from api.utils.campaign_context import CampaignContext, template_value
+
 # A plain path with an optional bare fallback has always been a Dograh placeholder.
 _LEGACY_PLACEHOLDER = re.compile(
     r"\{\{\s*[\w./-]+\s*+(?:\|(?:\s*+fallback:[^{}]*+|[^{}|()]++))?\}\}"
@@ -325,10 +327,16 @@ def _read_field(path, context, initial, timezone):
         value = _resolve_builtin_variable(root, timezone)
     elif root == "initial_context":
         value = initial
+    elif root in context:
+        value = context[root]
+    elif type(initial) is CampaignContext:
+        value = template_value(initial, root)
     else:
-        value = context.get(root, initial.get(root))
+        value = initial.get(root)
     for key in keys:
-        if type(value) is dict and type(key) is str:
+        if type(value) is CampaignContext and type(key) is str:
+            value = template_value(value, key)
+        elif type(value) is dict and type(key) is str:
             value = value.get(key)
         elif type(value) is list and type(key) is int and 0 <= key < len(value):
             value = value[key]
@@ -355,9 +363,9 @@ def render_jinja_string(
 
     try:
         template, fields = _compile(template_str)
-        context = context if type(context) is dict else {}
+        context = context if type(context) in (dict, CampaignContext) else {}
         initial = context.get("initial_context")
-        if type(initial) is not dict:
+        if type(initial) not in (dict, CampaignContext):
             initial = context
         timezone = _extract_timezone_from_template(template_str)
         values = {

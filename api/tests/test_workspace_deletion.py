@@ -255,3 +255,42 @@ async def test_stack_team_survives_and_cannot_reopen_deleted_workspace(
     assert access.json()["deleted_stack_team_ids"] == [org.provider_id]
     auth.ensure_organization_bootstrapped.assert_not_awaited()
     assert await db_session.get_membership_role(owner.id, org.id) is None
+
+
+@pytest.mark.parametrize(
+    ("rental", "expected_status"),
+    [
+        ({"idempotency_key": "retry-this", "status": "purchasing"}, 409),
+        ({"rental_id": "live", "status": "active"}, 409),
+        ({"rental_id": "pending-release", "status": "releasing"}, 409),
+        ({"rental_id": "ended", "status": "released"}, 204),
+        ({"rental_id": "refused", "status": "failed"}, 204),
+    ],
+)
+async def test_workspace_must_remain_accessible_until_rentals_end(
+    client, db_session, rental, expected_status
+):
+    owner, _ = await db_session.get_or_create_user_by_provider_id("rental-owner")
+    org = await workspace(db_session, owner, "Support")
+    config = await db_session.create_telephony_configuration(
+        org.id, "Managed", "plivo", {"managed_by": "dograh-mps"}
+    )
+    await db_session.create_phone_number(
+        org.id,
+        config.id,
+        "+15551234567",
+        is_active=False,
+        extra_metadata={"provider": {"rental": rental}},
+    )
+    response = await delete(client, owner, org)
+    assert response.status_code == expected_status
+    if expected_status == 409:
+        assert "rented phone numbers" in response.json()["detail"]
+        assert await db_session.is_user_member_of_organization(owner.id, org.id)
+    else:
+        assert (
+            await db_session.reserve_number_purchase(
+                org.id, config.id, "+15551111111", "new-purchase", None, allow_new=True
+            )
+            is None
+        )

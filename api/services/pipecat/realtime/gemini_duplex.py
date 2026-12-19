@@ -1,6 +1,7 @@
 """Dograh opening, playback and node changes for Gemini Live Duplex."""
 
 import json
+import re
 import time
 
 from api.services.pipecat.realtime.conversation import RealtimeConversationMixin
@@ -21,6 +22,37 @@ from pipecat.services.google.gemini_live_interactions.llm import (
 )
 from pipecat.services.llm_service import LLMService
 
+# Match a direct opening directive only. Examples and quoted text elsewhere
+# in the workflow must not be interpreted as the caller's opening line.
+_OPENING_LINE = re.compile(
+    r"(?im)^(?P<lead>[ \t]*(?:[-*] )?(?:(?:start|begin|open) (?:the (?:call|conversation) )?by saying|(?:first message|opening line|greeting):)\s*)"
+    r'(?:"(?P<plain>[^"\n]+)"|“(?P<curly>[^”\n]+)”)'
+)
+
+
+def _opening_prompt(prompt: str, greeting: str | None) -> str:
+    """Keep the workflow's wording and give Duplex one opening instruction."""
+    match = _OPENING_LINE.search(prompt)
+    if not greeting and match:
+        greeting = match["plain"] or match["curly"]
+    if not greeting:
+        return "Speak first. Follow the workflow's opening instructions.\n\n" + prompt
+
+    # A whole dialogue-like quote can be interpreted as speech from the
+    # silent caller. Short consecutive phrases steer the model more reliably.
+    phrases = re.split(r"(?<=[!?。！？])\s+|(?<=\.)\s+(?=[A-Z])", greeting.strip())
+    line = " followed immediately by ".join(
+        json.dumps(phrase, ensure_ascii=False) for phrase in phrases
+    )
+    if match:
+        prompt = prompt[: match.start()] + match["lead"] + line + prompt[match.end() :]
+    else:
+        prompt = f"{prompt}\n\nStart by saying {line}."
+    return (
+        "Speak first. Deliver the opening line specified in your instructions "
+        "exactly once, then wait for a reply.\n\n" + prompt
+    )
+
 
 class DograhGeminiDuplexLLMService(
     RealtimeConversationMixin, GeminiLiveInteractionsLLMService
@@ -30,6 +62,7 @@ class DograhGeminiDuplexLLMService(
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._opening_instruction = ""
+        self._requested_greeting = None
         self._spoken_greeting = None
         self._playback_until = 0.0
         self._opening_vad = SileroVADAnalyzer(
@@ -96,8 +129,7 @@ class DograhGeminiDuplexLLMService(
         return prepared
 
     async def _handle_initial_greeting(self, context, greeting_text):
-        # Duplex can infer a caller turn from a literal script even with silent
-        # input. Let the live voice open using the workflow's persona instead.
+        self._requested_greeting = greeting_text
         await self._handle_context(context)
 
     async def _open_after_prerecorded_greeting(self, transcript):
@@ -128,11 +160,6 @@ class DograhGeminiDuplexLLMService(
     async def _handle_context(self, context):
         if context is None:
             return
-        if not self._handled_initial_context and not self._opening_instruction:
-            self._opening_instruction = (
-                "You are the first speaker. Begin the call immediately with a "
-                "friendly greeting and a short offer to help. The caller is listening silently."
-            )
         self._handled_initial_context = True
         await super()._handle_context(context)
 
@@ -141,19 +168,15 @@ class DograhGeminiDuplexLLMService(
         # spoken turns separate from instructions and omit stale tool calls.
         body = await super()._create_body()
         self._session_tools = body.get("tools", [])
-        if self._opening_instruction:
-            body["system_instruction"] = "\n\n".join(
-                filter(
-                    None, [body.get("system_instruction"), self._opening_instruction]
-                )
-            )
         prompt = body.get("system_instruction", "")
+        if self._opening_instruction:
+            # Recorded greetings and node changes must not start another opener.
+            prompt = "\n\n".join(filter(None, [prompt, self._opening_instruction]))
+        else:
+            prompt = _opening_prompt(prompt, self._requested_greeting)
         if "Model backchannel frequency:" not in prompt:
-            body["system_instruction"] = prompt + (
-                "\n\nKeep replies short. Listen while speaking, acknowledge the caller "
-                "briefly as they think aloud, and yield when they change direction."
-                "\n\nModel backchannel frequency: HIGH."
-            )
+            prompt += "\n\nModel backchannel frequency: HIGH."
+        body["system_instruction"] = prompt
         history = []
         calls = {}
         for message in self._context.get_messages():
@@ -246,6 +269,7 @@ class DograhGeminiDuplexLLMService(
             return changed
         self._reset_workflow_playback_on_disconnect()
         self._spoken_greeting = None
+        self._requested_greeting = None
         self._pending_user_starts.clear()
         self._transcript_sources.clear()
         self._transcript_text.clear()

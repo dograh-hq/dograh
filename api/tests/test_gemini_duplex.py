@@ -98,8 +98,8 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
         sockets[0].connected.set()
         await asyncio.wait_for(service.wait_for_input_ready(), 2)
         service.push_frame.assert_not_awaited()
-        assert "Welcome!" not in bodies[0]["system_instruction"]
-        assert "first speaker" in bodies[0]["system_instruction"]
+        assert bodies[0]["system_instruction"].count("Welcome!") == 1
+        assert bodies[0]["system_instruction"].startswith("Speak first.")
         assert "input" not in bodies[0]
         assert "input_mode" not in bodies[0]
         assert (
@@ -310,3 +310,41 @@ async def test_duplex_reseeds_completed_tool_results_only(asynchronous):
             "result": [{"type": "text", "text": "Tuesday"}],
         },
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("static_text", [None, "Welcome back! What can I do for you?"])
+async def test_duplex_preserves_one_scripted_opening_and_other_instructions(
+    static_text,
+):
+    service = create("gemini-live-duplex-1")
+    service._run_session = AsyncMock()
+    service.create_task = lambda coro, name: asyncio.create_task(coro, name=name)
+    persona = (
+        'If the caller says "Sorry? What?", repeat the last answer.\n'
+        '### Flow\nStart by saying "Hey There! How can I help you today?". Be polite.'
+    )
+    await service._update_settings(LLMSettings(system_instruction=persona))
+    context = LLMContext()
+    if static_text:
+        await service._handle_initial_greeting(context, static_text)
+    else:
+        await service._handle_context(context)
+    await service._session_task
+    body = await service._create_body()
+    prompt = body["system_instruction"]
+    assert 'If the caller says "Sorry? What?", repeat the last answer.' in prompt
+    assert "Be polite." in prompt
+    assert "friendly greeting" not in prompt
+    assert prompt.count("Start by saying") == 1
+    if static_text:
+        assert (
+            '"Welcome back!" followed immediately by "What can I do for you?"' in prompt
+        )
+        assert "Hey There!" not in prompt
+    else:
+        assert (
+            '"Hey There!" followed immediately by "How can I help you today?"' in prompt
+        )
+    assert "input" not in body
+    assert service._settings.system_instruction == persona

@@ -329,6 +329,49 @@ def register_event_handlers(
             else EndTaskReason.USER_HANGUP.value
         )
 
+        # Caller leg dropped. If a conference transfer is in flight and the
+        # destination has not yet answered, cancel the orphaned destination leg
+        # so it does not answer into an empty conference. `not call_disposed`
+        # skips the normal post-answer redirect (the handler disposes the run by
+        # then); the `only_if_pending` claim settles the answer-vs-drop race.
+        # No-op for providers without transfer cleanup.
+        if (
+            reason == EndTaskReason.USER_HANGUP.value
+            and not call_disposed
+            and workflow_run is not None
+            and organization_id is not None
+        ):
+            try:
+                from api.services.telephony.call_transfer_manager import (
+                    get_call_transfer_manager,
+                )
+                from api.services.telephony.factory import (
+                    get_telephony_provider_for_run,
+                )
+                from api.services.workflow.transfer_dispositions import (
+                    CALLER_ABANDONED_DURING_TRANSFER,
+                )
+
+                original_call_sid = gathered_context.get("call_id")
+                if original_call_sid:
+                    manager = await get_call_transfer_manager()
+                    context = await manager.find_transfer_context_for_call(
+                        original_call_sid
+                    )
+                    if context:
+                        provider = await get_telephony_provider_for_run(
+                            workflow_run, organization_id
+                        )
+                        if provider.supports_transfer_cleanup():
+                            if await manager.abort_transfer_if_caller_gone(
+                                context, provider
+                            ):
+                                reason = CALLER_ABANDONED_DURING_TRANSFER
+            except Exception as error:
+                logger.warning(
+                    f"Transfer caller-gone cleanup failed: {error}"
+                )
+
         await engine.end_call_with_reason(reason, abort_immediately=True)
 
     @task.event_handler("on_pipeline_started")

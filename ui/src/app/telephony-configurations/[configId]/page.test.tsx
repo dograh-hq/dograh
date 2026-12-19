@@ -1,0 +1,61 @@
+import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { expect, it, vi } from "vitest";
+
+import TelephonyConfigurationDetailPage from "./page";
+
+const mocks = vi.hoisted(() => ({
+  auth: { user: { id: 1 }, loading: false, getAccessToken: vi.fn() },
+  can: vi.fn(),
+  config: vi.fn(),
+  numbers: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ configId: "70" }),
+  useRouter: () => ({}),
+}));
+vi.mock("@/lib/auth", () => ({ useAuth: () => mocks.auth }));
+vi.mock("@/context/AccessContext", () => ({ useAccess: () => ({ can: mocks.can }) }));
+vi.mock("@/context/AppConfigContext", () => ({ useAppConfig: () => ({}) }));
+vi.mock("@/context/OrgConfigContext", () => ({ useOrgConfig: () => ({}) }));
+vi.mock("@/hooks/useOrganizationTimezone", () => ({ useOrganizationTimezone: () => "UTC" }));
+vi.mock("@/components/layout/PageShell", () => ({
+  PageShell: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("@/components/telephony/ConfigFormDialog", () => ({ ConfigFormDialog: () => null }));
+vi.mock("@/components/telephony/PhoneNumberDialog", () => ({ PhoneNumberDialog: () => null }));
+vi.mock("@/client/sdk.gen", () => ({
+  getTelephonyConfigurationByIdApiV1OrganizationsTelephonyConfigsConfigIdGet: mocks.config,
+  listPhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersGet: mocks.numbers,
+}));
+
+it.each([
+  { manage: false, pending: false },
+  { manage: false, pending: true },
+  { manage: true, pending: false },
+  { manage: true, pending: true },
+])("gates purchases and recovery by telephony permission ($manage, pending=$pending)", async ({
+  manage, pending,
+}) => {
+  mocks.can.mockImplementation((permission: string) => manage && permission === "telephony.manage");
+  mocks.config.mockResolvedValue({ data: {
+    id: 70, name: "Managed account", provider: "plivo",
+    updated_at: "2026-01-01T00:00:00Z", can_buy_phone_numbers: !pending,
+  } });
+  mocks.numbers.mockResolvedValue({ data: {
+    phone_numbers: pending ? [{
+      id: 1, address: "+14155550100", address_type: "pstn",
+      extra_metadata: { provider: { rental: { status: "purchasing", idempotency_key: "attempt-1" } } },
+    }] : [],
+  } });
+
+  render(<TelephonyConfigurationDetailPage />);
+  await screen.findByText("Managed account");
+  const control = screen.queryByRole("button", { name: pending ? "Retry purchase" : "Buy number" });
+  expect(Boolean(control)).toBe(manage);
+  if (!manage) {
+    expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add phone number" })).toBeNull();
+  }
+});

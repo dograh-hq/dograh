@@ -5,10 +5,11 @@ owned by a telephony configuration. They power both outbound caller-ID
 selection and inbound call routing.
 """
 
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
-from sqlalchemy import and_, func, or_, update
+from sqlalchemy import and_, delete, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
@@ -637,6 +638,8 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         number: str,
         idempotency_key: str,
         label: str | None,
+        *,
+        allow_new: bool,
     ) -> TelephonyPhoneNumberModel | None:
         """Reserve the address before paying, serializing with both parent deletes.
 
@@ -645,7 +648,7 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         """
         async with self.async_session() as session:
             parent = await session.scalar(
-                select(TelephonyConfigurationModel.id)
+                select(TelephonyConfigurationModel)
                 .join(
                     OrganizationModel,
                     OrganizationModel.id == TelephonyConfigurationModel.organization_id,
@@ -654,7 +657,6 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                     OrganizationModel.id == organization_id,
                     OrganizationModel.deleted_at.is_(None),
                     TelephonyConfigurationModel.id == config_id,
-                    TelephonyConfigurationModel.inactive.is_(False),
                     TelephonyConfigurationModel.credentials["managed_by"].as_string()
                     == "dograh-mps",
                 )
@@ -663,13 +665,30 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             if parent is None:
                 return None
             existing = await session.scalar(
-                select(TelephonyPhoneNumberModel).where(
+                select(TelephonyPhoneNumberModel)
+                .where(
                     TelephonyPhoneNumberModel.organization_id == organization_id,
                     TelephonyPhoneNumberModel.address_normalized == number,
                 )
+                .with_for_update()
             )
             if existing is not None:
+                pending = (
+                    existing.extra_metadata.get(PROVIDER_METADATA_KEY) or {}
+                ).get("rental") or {}
+                if (
+                    existing.telephony_configuration_id == config_id
+                    and pending.get("idempotency_key") == idempotency_key
+                    and not pending.get("rental_id")
+                ):
+                    # Refresh the window under the same lock used by cleanup.
+                    # A sweep already in flight cannot discard a fresh retry.
+                    existing.updated_at = datetime.now(UTC)
+                    await session.commit()
+                    await session.refresh(existing)
                 return existing
+            if not allow_new or parent.inactive:
+                return None
 
             row = TelephonyPhoneNumberModel(
                 organization_id=organization_id,
@@ -718,6 +737,31 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             ):
                 await session.delete(row)
                 await session.commit()
+
+    async def clear_stale_number_reservations(
+        self,
+        config_id: int,
+        organization_id: int,
+        *,
+        before: datetime,
+        live_numbers: set[str],
+    ) -> None:
+        """Only after a complete MPS listing, discard old, unmatched attempts."""
+        phone = TelephonyPhoneNumberModel
+        rental = phone.extra_metadata[PROVIDER_METADATA_KEY]["rental"]
+        async with self.async_session() as session:
+            await session.execute(
+                delete(phone).where(
+                    phone.organization_id == organization_id,
+                    phone.telephony_configuration_id == config_id,
+                    phone.updated_at < before,
+                    phone.address_normalized.not_in(live_numbers),
+                    rental["idempotency_key"].as_string().is_not(None),
+                    rental["rental_id"].as_string().is_(None),
+                    rental["status"].as_string() == "purchasing",
+                )
+            )
+            await session.commit()
 
     async def managed_rental_configurations(self, after_id=0):
         """Only poll live organizations with local rentals to reconcile."""

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BuyPhoneNumberDialog } from "./BuyPhoneNumberDialog";
+import { BuyPhoneNumberDialog, reconcilePendingPurchase } from "./BuyPhoneNumberDialog";
 import { formatCredits, rentalLabel } from "./rentedPhoneNumber";
 
 const mocks = vi.hoisted(() => ({
@@ -162,17 +162,29 @@ describe("BuyPhoneNumberDialog", () => {
 
   it("retries a server reservation even if local storage was lost", async () => {
     mocks.purchase.mockResolvedValue({ data: { id: 1 } });
-    const props = renderDialog({ reservation: {
+    const props = renderDialog({ retryOnly: true, reservation: {
       address: AVAILABLE.number, label: "Sales",
       extra_metadata: { provider: { rental: {
         status: "purchasing", idempotency_key: "server-purchase-key",
       } } },
     } });
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry purchase" }));
     await waitFor(() => expect(props.onRefresh).toHaveBeenCalled());
     expect(mocks.purchase.mock.calls[0][0].body).toEqual({
       number: AVAILABLE.number, idempotency_key: "server-purchase-key", label: "Sales",
     });
+  });
+
+  it("only retires an expired browser attempt after the server clears it", () => {
+    const key = "managed-number-purchase:70";
+    const attemptedAt = Date.now();
+    const saved = JSON.stringify({ number: AVAILABLE, key: "attempt-1", attemptedAt });
+    localStorage.setItem(key, saved);
+    reconcilePendingPurchase(70, [], attemptedAt + 30_000);
+    expect(localStorage.getItem(key)).toBe(saved);
+    reconcilePendingPurchase(70, [], attemptedAt + 16 * 60_000);
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it("shows why a purchase was refused", async () => {

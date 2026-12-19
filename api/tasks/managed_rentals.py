@@ -1,6 +1,6 @@
 """Pull rental state from MPS. MPS never calls Dograh."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 from loguru import logger
@@ -9,25 +9,47 @@ from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.errors.mps import MPSUnavailableError
 from api.services.mps_service_key_client import mps_service_key_client
+from api.utils.telephony_address import normalize_telephony_address
 
 _CURSOR_KEY = "managed-rentals:last-config"
 # Leave room for an in-flight page before ARQ's 240 second deadline.
 _SYNC_SECONDS = 210
+# Far beyond the 30s MPS purchase timeout. Age alone never clears a reservation.
+_RESERVATION_WINDOW = timedelta(minutes=15)
 
 
 async def _sync_configuration(config):
     cursor = 0
+    observed_at = datetime.now(UTC)
+    live_numbers = set()
     while True:
-        observed_at = datetime.now(UTC)
         page = await mps_service_key_client.managed_rental_page(
             config.provider, config.organization_id, cursor
         )
+        if not isinstance(page.get("rentals"), list):
+            raise ValueError("Invalid MPS rental list")
         for rental in page["rentals"]:
+            if not rental.get("rental_id") or not rental.get("status"):
+                raise ValueError("Incomplete MPS rental")
+            address = normalize_telephony_address(rental["number"])
+            if address.address_type != "pstn":
+                raise ValueError("Invalid MPS rental address")
+            number = address.canonical
+            if rental["status"] not in ("failed", "released"):
+                live_numbers.add(number)
+            rental = {**rental, "number": number}
             await db_client.apply_rental_snapshot(
                 config.id, config.organization_id, rental, observed_at=observed_at
             )
         next_cursor = page.get("next_cursor")
         if next_cursor is None:
+            # An error on any page leaves every unconfirmed reservation intact.
+            await db_client.clear_stale_number_reservations(
+                config.id,
+                config.organization_id,
+                before=observed_at - _RESERVATION_WINDOW,
+                live_numbers=live_numbers,
+            )
             return
         if next_cursor <= cursor:
             raise ValueError("Invalid MPS rental cursor")

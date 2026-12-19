@@ -290,7 +290,7 @@ async def test_workspace_must_remain_accessible_until_rentals_end(
     else:
         assert (
             await db_session.reserve_number_purchase(
-                org.id, config.id, "+15551111111", "new-purchase", None
+                org.id, config.id, "+15551111111", "new-purchase", None, allow_new=True
             )
             is None
         )

@@ -54,32 +54,52 @@ async def ensure_managed_configuration(
     save hook stays responsible for deployment-specific resources, such as the
     application whose callback URL names this deployment's API.
 
-    OSS allocations are owned by ``created_by``; hosted allocations by the
-    organization. Model configuration and service-key rotation do not affect
-    that identity.
+    The workspace owner holds an OSS allocation. The organization owns a
+    hosted allocation. Rotating model-service keys leaves both unchanged.
     """
     managed = spec.managed_provisioning
+    rows = await db_client.list_telephony_configurations(organization_id)
+    existing = find_managed_configuration(rows, spec)
+    existing_credentials = (existing.credentials or {}) if existing else None
+    if DEPLOYMENT_MODE == "oss":
+        # MPS scopes OSS allocations to a person. The request claiming the
+        # lease may be from any member, including after an ownership transfer.
+        if existing:
+            owner = existing_credentials.get("managed_owner_id")
+            if not owner:
+                # Legacy rows have no trustworthy allocation owner. Looking up
+                # the current caller can create an unrelated billable domain.
+                return existing
+        else:
+            members = await db_client.list_organization_members(organization_id)
+            owner = next((m.provider_id for m in members if m.role == "owner"), None)
+            if not owner:
+                raise ValueError("Workspace has no managed telephony owner")
+        created_by = owner
+
     fetched = await managed.fetch_credentials(
         None if DEPLOYMENT_MODE == "oss" else organization_id,
         created_by,
     )
-    rows = await db_client.list_telephony_configurations(organization_id)
-    existing = find_managed_configuration(rows, spec)
-    existing_credentials = (existing.credentials or {}) if existing else None
     if (
         DEPLOYMENT_MODE == "oss"
         and existing_credentials
         and existing_credentials.get("provisioning_id")
         != fetched.get("provisioning_id")
     ):
-        # On OSS, another member can trigger bootstrap but MPS scopes the
-        # allocation to the person. Never switch a workspace to their account.
-        raise ValueError("Managed telephony allocation does not match the stored owner")
+        logger.warning(
+            "Keeping existing managed {} allocation for organization {} after an ownership mismatch",
+            spec.name,
+            organization_id,
+        )
+        return existing
     credentials = {
         **(existing_credentials or {}),
         **fetched,
         "managed_by": MANAGED_BY,
     }
+    if DEPLOYMENT_MODE == "oss":
+        credentials["managed_owner_id"] = created_by
     if spec.preprocess_credentials_on_save is not None:
         credentials = await spec.preprocess_credentials_on_save(
             credentials, existing_credentials

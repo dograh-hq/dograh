@@ -86,7 +86,7 @@ async def test_application_rejection_logs_only_redacted_provider_diagnostics(
     response.status = 400
     response.json = AsyncMock(
         return_value={
-            "error": "Invalid answer URL for SA-test with private-token",
+            "error": "Invalid answer URL for SA-test with private-token Authorization: Bearer other-token",
             "api_id": "request-123",
             "unrelated": "untrusted-body",
         }
@@ -107,5 +107,5 @@ async def test_application_rejection_logs_only_redacted_provider_diagnostics(
     assert "Invalid answer URL" not in exc.value.detail
     logged = str(log.call_args)
     assert "Invalid answer URL" in logged and "request-123" in logged
-    for secret in ("SA-test", "private-token", "untrusted-body"):
+    for secret in ("SA-test", "private-token", "untrusted-body", "other-token"):
         assert secret not in logged

@@ -1,7 +1,7 @@
 "use client";
 
 import { Loader2, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -30,6 +30,7 @@ interface BuyPhoneNumberDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   configId: number;
+  retryOnly?: boolean;
   reservation?: Pick<PhoneNumberResponse, "address" | "label" | "extra_metadata">;
   onRefresh: () => void;
 }
@@ -40,6 +41,7 @@ interface PendingPurchase {
   number: SelectedNumber;
   key: string;
   label?: string;
+  attemptedAt?: number;
 }
 
 function readPending(storageKey: string): PendingPurchase | null {
@@ -60,6 +62,22 @@ function clearPending(storageKey: string, key: string) {
   try { localStorage.removeItem(storageKey); } catch { /* optional persistence */ }
 }
 
+// Only a fresh, successful server listing can retire the browser copy.
+// The server keeps a reservation until MPS confirms the outcome or a full
+// sweep finds no matching rental after the purchase window.
+export function reconcilePendingPurchase(
+  configId: number,
+  numbers: PhoneNumberResponse[],
+  requestedAt: number,
+) {
+  const storageKey = `managed-number-purchase:${configId}`;
+  const saved = readPending(storageKey);
+  if (!saved?.attemptedAt || requestedAt - saved.attemptedAt < 15 * 60_000) return;
+  if (!numbers.some((n) => rentalOf(n)?.idempotency_key === saved.key)) {
+    clearPending(storageKey, saved.key);
+  }
+}
+
 /**
  * Search the numbers Dograh can rent on a managed configuration and buy one.
  * Dograh-managed numbers are US local numbers for now, so the only filter is
@@ -70,6 +88,7 @@ export function BuyPhoneNumberDialog({
   onOpenChange,
   configId,
   reservation,
+  retryOnly = false,
   onRefresh,
 }: BuyPhoneNumberDialogProps) {
   const { user, loading: authLoading } = useAuth();
@@ -86,12 +105,12 @@ export function BuyPhoneNumberDialog({
   const [purchaseKey, setPurchaseKey] = useState("");
   const pendingKey = `managed-number-purchase:${configId}`;
 
-  const restorePurchase = (attempt: PendingPurchase) => {
+  const restorePurchase = useCallback((attempt: PendingPurchase) => {
     setPending(true);
     setSelected(attempt.number);
     setPurchaseKey(attempt.key);
     setLabel(attempt.label ?? "");
-  };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -114,10 +133,10 @@ export function BuyPhoneNumberDialog({
         key,
       });
     }
-  }, [open, pendingKey, reservation]);
+  }, [open, pendingKey, reservation, restorePurchase]);
 
   const search = async () => {
-    if (authLoading || !user || pending || buying) return;
+    if (authLoading || !user || pending || buying || retryOnly) return;
     setSearching(true);
     setError(null);
     setSelected(null);
@@ -147,14 +166,14 @@ export function BuyPhoneNumberDialog({
   };
 
   const choose = (number: AvailablePhoneNumber) => {
-    if (pending || buying) return;
+    if (pending || buying || retryOnly) return;
     if (selected?.number !== number.number) setPurchaseKey(createUuid());
     setSelected(number);
     setError(null);
   };
 
   const buy = async () => {
-    if (!selected || authLoading || !user || buying) return;
+    if (!selected || authLoading || !user || buying || (retryOnly && !pending)) return;
     const saved = readPending(pendingKey);
     if (saved && saved.key !== purchaseKey) {
       restorePurchase(saved);
@@ -167,7 +186,7 @@ export function BuyPhoneNumberDialog({
     try {
       localStorage.setItem(
         pendingKey,
-        JSON.stringify({ number: selected, key: purchaseKey, label }),
+        JSON.stringify({ number: selected, key: purchaseKey, label, attemptedAt: Date.now() }),
       );
     } catch { /* Keep the in-memory retry identity. */ }
     try {
@@ -200,7 +219,7 @@ export function BuyPhoneNumberDialog({
           clearPending(pendingKey, purchaseKey);
           setPending(false);
           setPurchaseKey(createUuid());
-          if (!selected.monthly_price_credits) setSelected(null);
+          if (retryOnly || !selected.monthly_price_credits) setSelected(null);
         }
         return;
       }
@@ -233,41 +252,45 @@ export function BuyPhoneNumberDialog({
     <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Buy a phone number</DialogTitle>
+          <DialogTitle>{retryOnly ? "Retry purchase" : "Buy a phone number"}</DialogTitle>
           <DialogDescription>
-            US local numbers, paid from your Dograh credits.
+            {retryOnly
+              ? "New purchases are disabled. You can still finish the original purchase."
+              : "US local numbers, paid from your Dograh credits."}
           </DialogDescription>
         </DialogHeader>
 
-        <form
-          className="flex items-end gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            search();
-          }}
-        >
-          <div className="flex-1 space-y-2">
-            <Label htmlFor="buy-number-area-code">Area code (optional)</Label>
-            <Input
-              id="buy-number-area-code"
-              inputMode="numeric"
-              placeholder="415"
-              value={areaCode}
-              onChange={(event) =>
-                setAreaCode(event.target.value.replace(/\D/g, "").slice(0, 10))
-              }
-              disabled={searching || buying || pending}
-            />
-          </div>
-          <Button type="submit" variant="outline" disabled={searching || buying || pending}>
-            {searching ? (
-              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-            ) : (
-              <Search className="h-4 w-4 mr-2" />
-            )}
-            Search
-          </Button>
-        </form>
+        {!retryOnly && (
+          <form
+            className="flex items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              search();
+            }}
+          >
+            <div className="flex-1 space-y-2">
+              <Label htmlFor="buy-number-area-code">Area code (optional)</Label>
+              <Input
+                id="buy-number-area-code"
+                inputMode="numeric"
+                placeholder="415"
+                value={areaCode}
+                onChange={(event) =>
+                  setAreaCode(event.target.value.replace(/\D/g, "").slice(0, 10))
+                }
+                disabled={searching || buying || pending}
+              />
+            </div>
+            <Button type="submit" variant="outline" disabled={searching || buying || pending}>
+              {searching ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Search className="h-4 w-4 mr-2" />
+              )}
+              Search
+            </Button>
+          </form>
+        )}
 
         {results !== null &&
           (results.length === 0 ? (
@@ -325,7 +348,8 @@ export function BuyPhoneNumberDialog({
             />
             {pending ? (
               <p className="text-sm">
-                Purchase pending for {selected.number}. Retry to confirm it without paying twice.
+                Purchase pending for {selected.number}. Retrying can complete the purchase
+                and charge the first month if it hasn’t gone through yet. You won’t pay twice.
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">
@@ -352,10 +376,12 @@ export function BuyPhoneNumberDialog({
           >
             Cancel
           </Button>
-          <Button onClick={buy} disabled={!selected || buying}>
-            {buying && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-            {pending ? "Retry purchase" : selected ? `Buy for ${price} credits` : "Buy number"}
-          </Button>
+          {(!retryOnly || pending) && (
+            <Button onClick={buy} disabled={!selected || buying}>
+              {buying && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              {pending ? "Retry purchase" : selected ? `Buy for ${price} credits` : "Buy number"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

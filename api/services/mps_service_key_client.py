@@ -389,6 +389,9 @@ class MPSServiceKeyClient:
                     json=json,
                 )
         except httpx.RequestError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
+            )
             raise MPSUnavailableError(operation) from exc
 
         try:
@@ -407,7 +410,11 @@ class MPSServiceKeyClient:
                     code=str(detail.get("error") or "rejected"),
                     message=detail["message"],
                 )
-        raise MPSUnavailableError(operation, status_code=response.status_code)
+        failure = MPSUnavailableError(operation, status_code=response.status_code)
+        _log_mps_dependency_failure(
+            failure, operation=operation, organization_id=organization_id
+        )
+        raise failure
 
     async def search_managed_numbers(
         self,

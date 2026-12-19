@@ -771,6 +771,7 @@ SPEC = ProviderSpec(
         "application_id",
         "application_uuid",
         "managed_by",
+        "managed_owner_id",
         "provisioning_id",
     ),
     account_scoped_server_managed_credential_fields=(

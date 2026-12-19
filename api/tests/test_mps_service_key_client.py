@@ -1,7 +1,7 @@
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -1278,6 +1278,8 @@ async def test_customer_refusals_carry_mps_message(monkeypatch, status_code):
 async def test_everything_else_is_an_mps_outage(monkeypatch, response, why):
     client, _ = _managed_numbers_client(monkeypatch, response)
 
+    log = Mock()
+    monkeypatch.setattr(mps_client_module, "_log_mps_dependency_failure", log)
     with pytest.raises(MPSUnavailableError):
         await client.buy_managed_number(
             "plivo",
@@ -1287,6 +1289,12 @@ async def test_everything_else_is_an_mps_outage(monkeypatch, response, why):
             idempotency_key="key-123456",
             params={},
         )
+    if isinstance(response, Exception) or response.status_code >= 400:
+        log.assert_called_once()
+        assert log.call_args.kwargs == {
+            "operation": "buy_managed_number",
+            "organization_id": 42,
+        }
 
 
 def _fake_pricing_client(monkeypatch, response):

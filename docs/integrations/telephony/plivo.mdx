@@ -21,7 +21,8 @@ You don't need your own Plivo credentials.
    Inventory can change between search and purchase. If the request times out,
    reopen the dialog and select **Retry purchase**. Dograh reuses the original
    request so you won't pay twice. Confirm the pending purchase before
-   choosing another number.
+   choosing another number. A retry can complete the original purchase even
+   if new sales have since been disabled.
 3. Edit the number and assign an **Inbound workflow**. Call the number to test
    the agent. To use it for outbound calls, select it as your caller ID.
 
@@ -34,6 +35,9 @@ separately after calls end, in addition to the usual agent usage charges.
 Keep enough credits for monthly renewal. If your balance is insufficient at
 renewal, the number is released without a grace period. **Release number**
 returns it permanently to the carrier without refunding the current month.
+Release your rentals before deleting their configuration or workspace.
+If an attempt never reached the carrier, Dograh clears the reservation
+after 15 minutes once a complete rental check confirms no live rental exists.
 
 ## Prerequisites for your own Plivo account
 

@@ -7,6 +7,7 @@ import aiohttp
 from fastapi import HTTPException
 from loguru import logger
 
+from api.errors.failure import redact_failure_message
 from api.services.telephony.registry import (
     ManagedProvisioning,
     ProviderSpec,
@@ -89,7 +90,9 @@ async def _ensure_application_id(
                             text = str(value)
                             for secret in (auth.encode(), auth_id, auth_token):
                                 text = text.replace(secret, "[redacted]")
-                            diagnostic[field] = " ".join(text.split())[:500]
+                            diagnostic[field] = " ".join(
+                                redact_failure_message(text).split()
+                            )[:500]
                     logger.error(
                         "[Plivo] applicationCreate failed (HTTP {}): {}",
                         response.status,
@@ -164,7 +167,11 @@ SPEC = ProviderSpec(
     preprocess_credentials_on_save=_ensure_application_id,
     # Hosted organizations get a subaccount of Dograh's Plivo account. These
     # mark the row as ours; a customer's edit must not drop them.
-    server_managed_credential_fields=("managed_by", "provisioning_id"),
+    server_managed_credential_fields=(
+        "managed_by",
+        "managed_owner_id",
+        "provisioning_id",
+    ),
     managed_provisioning=ManagedProvisioning(
         configuration_name=MANAGED_CONFIGURATION_NAME,
         fetch_credentials=fetch_managed_plivo_credentials,

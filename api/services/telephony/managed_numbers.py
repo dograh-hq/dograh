@@ -136,7 +136,14 @@ async def buy_number(
     rental without buying or charging again, and the row it already produced
     is returned as-is.
     """
-    spec = _require_purchase_spec(configuration)
+    # Disabling sales must not trap an already-authorized attempt. Only
+    # allow a new reservation if this provider is still selling numbers.
+    spec = managed_rental_spec(configuration)
+    if spec is None:
+        raise ManagedNumberError(
+            "Numbers can only be bought on a Dograh-managed configuration."
+        )
+    allow_new = number_purchase_spec(configuration) is not None
     try:
         purchase_params = spec.managed_provisioning.number_purchase_params(
             configuration.credentials or {}
@@ -147,13 +154,22 @@ async def buy_number(
     canonical = normalize_telephony_address(number).canonical
     try:
         row = await db_client.reserve_number_purchase(
-            organization_id, configuration.id, canonical, idempotency_key, label
+            organization_id,
+            configuration.id,
+            canonical,
+            idempotency_key,
+            label,
+            allow_new=allow_new,
         )
     except TelephonyPhoneNumberConflictError as exc:
         raise ManagedNumberError(
             f"{canonical} is already configured in this organization.", status_code=409
         ) from exc
     if row is None:
+        if not allow_new:
+            raise ManagedNumberError(
+                "New number purchases are disabled.", status_code=409
+            )
         raise ManagedNumberError(
             "Configuration is no longer available.", status_code=409
         )
@@ -193,7 +209,7 @@ async def buy_number(
             )
         raise _rejected(e) from e
 
-    if rental["number"] != canonical:
+    if normalize_telephony_address(rental["number"]).canonical != canonical:
         raise MPSUnavailableError("buy_managed_number")
     saved = await db_client.apply_rental_snapshot(
         configuration.id, organization_id, rental, reservation_id=row.id

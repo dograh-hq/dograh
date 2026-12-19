@@ -32,7 +32,7 @@ import type {
   TelephonyConfigurationDetail,
 } from "@/client/types.gen";
 import { PageShell } from "@/components/layout/PageShell";
-import { BuyPhoneNumberDialog } from "@/components/telephony/BuyPhoneNumberDialog";
+import { BuyPhoneNumberDialog, reconcilePendingPurchase } from "@/components/telephony/BuyPhoneNumberDialog";
 import { ConfigFormDialog } from "@/components/telephony/ConfigFormDialog";
 import { PhoneNumberDialog } from "@/components/telephony/PhoneNumberDialog";
 import { rentalLabel, rentalOf } from "@/components/telephony/rentedPhoneNumber";
@@ -67,9 +67,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -84,6 +86,8 @@ export default function TelephonyConfigurationDetailPage() {
   const configId = Number(params.configId);
 
   const { user, getAccessToken, loading: authLoading } = useAuth();
+  const { can } = useAccess();
+  const canManage = can(Perm.TELEPHONY_MANAGE);
   const { config: appConfig } = useAppConfig();
   const { externalPbxIntegrationsEnabled } = useOrgConfig();
   const organizationTimezone = useOrganizationTimezone();
@@ -108,6 +112,7 @@ export default function TelephonyConfigurationDetailPage() {
   const [phoneNumbers, setPhoneNumbers] = useState<PhoneNumberResponse[]>([]);
   const phoneRows = phoneNumbers.map((number) => ({ number, rental: rentalOf(number) }));
   const reservation = phoneRows.find(({ rental }) => rental?.idempotency_key)?.number;
+  const canBuyOrRetry = canManage && Boolean(config?.can_buy_phone_numbers || reservation);
   const [loading, setLoading] = useState(true);
   const [syncingNumbers, setSyncingNumbers] = useState(false);
   const [editConfigOpen, setEditConfigOpen] = useState(false);
@@ -137,6 +142,7 @@ export default function TelephonyConfigurationDetailPage() {
     setLoading(true);
     try {
       const token = await getAccessToken();
+      const requestedAt = Date.now();
       const [cfgRes, numbersRes] = await Promise.all([
         getTelephonyConfigurationByIdApiV1OrganizationsTelephonyConfigsConfigIdGet({
           headers: { Authorization: `Bearer ${token}` },
@@ -151,6 +157,9 @@ export default function TelephonyConfigurationDetailPage() {
       if (cfgRes.error) throw new Error(detailFromError(cfgRes.error));
       if (numbersRes.error) throw new Error(detailFromError(numbersRes.error));
 
+      if (Array.isArray(numbersRes.data?.phone_numbers)) {
+        reconcilePendingPurchase(configId, numbersRes.data.phone_numbers, requestedAt);
+      }
       setConfig(cfgRes.data ?? null);
       setPhoneNumbers(numbersRes.data?.phone_numbers ?? []);
     } catch (err) {
@@ -349,23 +358,25 @@ export default function TelephonyConfigurationDetailPage() {
               <Copy className="h-3 w-3 shrink-0" />
             </button>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {config.inactive && (
-              <Button variant="outline" size="sm" onClick={onReactivate}>
-                <RotateCcw className="h-4 w-4 mr-2" /> Reactivate
-              </Button>
-            )}
-            {!config.is_default_outbound && config.supports_outbound !== false && (
-              <Button variant="outline" size="sm" onClick={onSetDefaultOutbound}>
-                <Star className="h-4 w-4 mr-2" /> Set as default
-              </Button>
-            )}
-            {!config.can_buy_phone_numbers && (
-              <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
-                <Pencil className="h-4 w-4 mr-2" /> Edit credentials
-              </Button>
-            )}
-          </div>
+          {canManage && (
+            <div className="flex items-center gap-2 shrink-0">
+              {config.inactive && (
+                <Button variant="outline" size="sm" onClick={onReactivate}>
+                  <RotateCcw className="h-4 w-4 mr-2" /> Reactivate
+                </Button>
+              )}
+              {!config.is_default_outbound && config.supports_outbound !== false && (
+                <Button variant="outline" size="sm" onClick={onSetDefaultOutbound}>
+                  <Star className="h-4 w-4 mr-2" /> Set as default
+                </Button>
+              )}
+              {!config.can_buy_phone_numbers && (
+                <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
+                  <Pencil className="h-4 w-4 mr-2" /> Edit credentials
+                </Button>
+              )}
+            </div>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           {config.inactive && (
@@ -550,36 +561,40 @@ export default function TelephonyConfigurationDetailPage() {
               </a>
             </CardDescription>
           </div>
-          <div className="flex shrink-0 gap-2">
-            {config.supports_phone_number_sync && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={onSyncPhoneNumbers}
-                disabled={syncingNumbers}
-              >
-                <RefreshCw
-                  className={`h-4 w-4 mr-2 ${syncingNumbers ? "animate-spin" : ""}`}
-                />
-                Refresh numbers
-              </Button>
-            )}
-            {config.can_buy_phone_numbers ? (
-              <Button size="sm" onClick={() => setBuyDialogOpen(true)}>
-                <ShoppingCart className="h-4 w-4 mr-2" /> {reservation ? "Retry purchase" : "Buy number"}
-              </Button>
-            ) : (
-              <Button size="sm" onClick={() => openPhoneDialog(null)}>
-                <Plus className="h-4 w-4 mr-2" /> Add phone number
-              </Button>
-            )}
-          </div>
+          {canManage && (
+            <div className="flex shrink-0 gap-2">
+              {config.supports_phone_number_sync && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={onSyncPhoneNumbers}
+                  disabled={syncingNumbers}
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 mr-2 ${syncingNumbers ? "animate-spin" : ""}`}
+                  />
+                  Refresh numbers
+                </Button>
+              )}
+              {canBuyOrRetry ? (
+                <Button size="sm" onClick={() => setBuyDialogOpen(true)}>
+                  <ShoppingCart className="h-4 w-4 mr-2" /> {reservation ? "Retry purchase" : "Buy number"}
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => openPhoneDialog(null)}>
+                  <Plus className="h-4 w-4 mr-2" /> Add phone number
+                </Button>
+              )}
+            </div>
+          )}
         </CardHeader>
         <CardContent>
           {phoneNumbers.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No phone numbers yet.{" "}
-              {config.can_buy_phone_numbers
+              {!canManage
+                ? "Ask a workspace admin to add one"
+                : config.can_buy_phone_numbers
                 ? "Buy one"
                 : config.supports_phone_number_sync
                   ? "Click Refresh numbers to import the numbers on your account, or add one"
@@ -603,7 +618,7 @@ export default function TelephonyConfigurationDetailPage() {
                   {(config.trunks?.length ?? 0) > 0 && (
                     <TableHead>Outbound trunk</TableHead>
                   )}
-                  <TableHead className="text-right">Actions</TableHead>
+                  {canManage && <TableHead className="text-right">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -691,40 +706,42 @@ export default function TelephonyConfigurationDetailPage() {
                         )}
                       </TableCell>
                     )}
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-1">
-                        {!n.is_default_caller_id &&
-                          n.is_active &&
-                          config.supports_outbound !== false && (
+                    {canManage && (
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-1">
+                          {!n.is_default_caller_id &&
+                            n.is_active &&
+                            config.supports_outbound !== false && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onSetDefaultCaller(n)}
+                              title="Set as default caller ID"
+                            >
+                              <Star className="h-4 w-4" />
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => onSetDefaultCaller(n)}
-                            title="Set as default caller ID"
+                            onClick={() => openPhoneDialog(n)}
+                            title="Edit"
                           >
-                            <Star className="h-4 w-4" />
+                            <Pencil className="h-4 w-4" />
                           </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openPhoneDialog(n)}
-                          title="Edit"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setPhoneDeleteTarget(n)}
-                          title={rental ? "Release" : "Delete"}
-                          aria-label={rental ? "Release" : "Delete"}
-                          disabled={Boolean(rental?.idempotency_key)}
-                        >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    </TableCell>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setPhoneDeleteTarget(n)}
+                            title={rental ? "Release" : "Delete"}
+                            aria-label={rental ? "Release" : "Delete"}
+                            disabled={Boolean(rental?.idempotency_key)}
+                          >
+                            <Trash2 className="h-4 w-4 text-destructive" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -751,11 +768,12 @@ export default function TelephonyConfigurationDetailPage() {
         onSaved={fetchAll}
       />
 
-      {config.can_buy_phone_numbers && (
+      {canBuyOrRetry && (
         <BuyPhoneNumberDialog
           open={buyDialogOpen}
           onOpenChange={setBuyDialogOpen}
           reservation={reservation}
+          retryOnly={!config.can_buy_phone_numbers}
           configId={configId}
           onRefresh={fetchAll}
         />

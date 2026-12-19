@@ -576,6 +576,7 @@ async def test_poll_resumes_after_slow_tenant_and_wraps(monkeypatch):
         ]
     )
     monkeypatch.setattr(sync.mps_service_key_client, "managed_rental_page", pages)
+    monkeypatch.setattr(sync.db_client, "clear_stale_number_reservations", AsyncMock())
     warning = Mock()
     monkeypatch.setattr(sync.logger, "warning", warning)
     redis = AsyncMock(get=AsyncMock(return_value=None))
@@ -589,3 +590,105 @@ async def test_poll_resumes_after_slow_tenant_and_wraps(monkeypatch):
     await sync.sync_managed_rentals({"redis": redis})
     assert [c.args[1] for c in pages.await_args_list] == [1, 2, 3, 1]
     redis.delete.assert_awaited_once_with(sync._CURSOR_KEY)
+
+
+@pytest.mark.parametrize("refused", [True, False])
+async def test_disabled_sales_only_allow_finishing_a_reserved_attempt(
+    org, mps, monkeypatch, refused
+):
+    # The original request may have stopped before it reached MPS.
+    pending = await org.db.reserve_number_purchase(
+        org.id, org.config.id, NUMBER, KEY, "Sales", allow_new=True
+    )
+    monkeypatch.setattr(constants, "MANAGED_PLIVO_ENABLED", False)
+    with pytest.raises(HTTPException) as wrong_key:
+        await _buy(org, key="fresh-purchase-key")
+    assert wrong_key.value.status_code == 409
+    with pytest.raises(HTTPException) as new_number:
+        await routes.purchase_phone_number(
+            org.config.id,
+            PhoneNumberPurchaseRequest(number="+14155550199", idempotency_key=KEY),
+            org.user,
+        )
+    assert new_number.value.status_code == 409
+    mps.buy.assert_not_awaited()
+    if refused:
+        mps.buy.side_effect = MPSRequestRejectedError(
+            "buy_managed_number",
+            status_code=409,
+            code="purchase_failed",
+            message="Refunded",
+        )
+        with pytest.raises(HTTPException) as error:
+            await _buy(org)
+        assert error.value.detail["error"] == "purchase_failed"
+    else:
+        result = await _buy(org)
+        assert result.id == pending.id and result.is_active
+        await routes.delete_phone_number(org.config.id, result.id, org.user)
+        mps.release.assert_awaited_once()
+    mps.buy.assert_awaited_once()
+    assert mps.buy.await_args.kwargs["idempotency_key"] == KEY
+    assert await org.db.list_phone_numbers_for_config(org.config.id) == []
+    await routes.delete_telephony_configuration(org.config.id, org.user)
+
+
+async def test_purchase_matches_equivalent_provider_number_format(org, mps):
+    mps.buy.return_value = {**RENTAL, "number": "1 (415) 555-0100"}
+    result = await _buy(org)
+    assert result.address_normalized == NUMBER
+    assert result.extra_metadata["provider"]["rental"]["rental_id"] == "rental-1"
+
+
+async def test_only_complete_poll_can_clear_old_unmatched_reservations(
+    org, mps, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+
+    from api.tasks import managed_rentals as sync
+
+    pending = await org.db.reserve_number_purchase(
+        org.id, org.config.id, NUMBER, KEY, "Sales", allow_new=True
+    )
+    pages = AsyncMock(
+        side_effect=[
+            {"rentals": []},  # Still inside the purchase window.
+            {"rentals": [], "next_cursor": 100},
+            MPSUnavailableError("sync_managed_numbers"),
+            {"rentals": [{**RENTAL, "status": "purchasing", "number": NUMBER[1:]}]},
+            {"rentals": [{**RENTAL, "status": "failed"}]},
+        ]
+    )
+    monkeypatch.setattr(sync.mps_service_key_client, "managed_rental_page", pages)
+    await sync._sync_configuration(org.config)
+    assert await org.db.get_phone_number_for_config(pending.id, org.config.id)
+    monkeypatch.setattr(
+        sync,
+        "datetime",
+        Mock(now=Mock(return_value=datetime.now(UTC) + timedelta(hours=1))),
+    )
+    with pytest.raises(MPSUnavailableError):
+        await sync._sync_configuration(org.config)
+    assert await org.db.get_phone_number_for_config(pending.id, org.config.id)
+    await sync._sync_configuration(org.config)
+    assert await org.db.get_phone_number_for_config(pending.id, org.config.id)
+    await sync._sync_configuration(org.config)
+    assert await org.db.get_phone_number_for_config(pending.id, org.config.id) is None
+    await routes.delete_telephony_configuration(org.config.id, org.user)
+    mps.buy.assert_not_awaited()
+
+
+async def test_retry_prevents_earlier_sweep_discarding_the_reservation(org):
+    from datetime import UTC, datetime
+
+    pending = await org.db.reserve_number_purchase(
+        org.id, org.config.id, NUMBER, KEY, None, allow_new=True
+    )
+    cutoff = datetime.now(UTC)
+    await org.db.reserve_number_purchase(
+        org.id, org.config.id, NUMBER, KEY, None, allow_new=False
+    )
+    await org.db.clear_stale_number_reservations(
+        org.config.id, org.id, before=cutoff, live_numbers=set()
+    )
+    assert await org.db.get_phone_number_for_config(pending.id, org.config.id)

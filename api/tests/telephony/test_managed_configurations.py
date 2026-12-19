@@ -40,6 +40,12 @@ def _row(credentials, *, name="Dograh Test", provider="plivo", id=9):
 
 @pytest.fixture
 def db(monkeypatch):
+    monkeypatch.setattr(managed, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        managed.db_client,
+        "list_organization_members",
+        AsyncMock(return_value=[SimpleNamespace(role="owner", provider_id="user-1")]),
+    )
     calls = SimpleNamespace(
         rows=[],
         create=AsyncMock(side_effect=lambda **kw: _row(kw["credentials"])),
@@ -72,19 +78,22 @@ async def test_creates_one_configuration_owned_by_the_right_scope(
     monkeypatch.setattr(managed, "DEPLOYMENT_MODE", mode)
     spec = _spec()
 
-    await managed.ensure_managed_configuration(42, spec, created_by="user-1")
+    await managed.ensure_managed_configuration(
+        42, spec, created_by="member" if mode == "oss" else "user-1"
+    )
+    expected = {**FETCHED, "managed_by": MANAGED_BY}
+    if mode == "oss":
+        expected["managed_owner_id"] = "user-1"
 
     spec.managed_provisioning.fetch_credentials.assert_awaited_once_with(
         owner, "user-1"
     )
-    spec.preprocess_credentials_on_save.assert_awaited_once_with(
-        {**FETCHED, "managed_by": MANAGED_BY}, None
-    )
+    spec.preprocess_credentials_on_save.assert_awaited_once_with(expected, None)
     db.create.assert_awaited_once_with(
         organization_id=42,
         name="Dograh Test",
         provider="plivo",
-        credentials={**FETCHED, "managed_by": MANAGED_BY, "app": "a-1"},
+        credentials={**expected, "app": "a-1"},
         # Never the org default: it cannot dial until the customer adds a
         # number or a carrier.
         is_default_outbound=False,
@@ -204,9 +213,37 @@ async def test_oss_refresh_cannot_switch_to_another_members_domain(monkeypatch, 
         )
     ]
     spec = _spec(name="cloudonix")
-    with pytest.raises(ValueError, match="stored owner"):
+    assert (
         await managed.ensure_managed_configuration(
             42, spec, created_by="another-member"
         )
+        is db.rows[0]
+    )
+    spec.managed_provisioning.fetch_credentials.assert_not_awaited()
     spec.preprocess_credentials_on_save.assert_not_awaited()
+    db.update.assert_not_awaited()
+
+
+async def test_oss_refresh_uses_stored_owner_and_preserves_mismatched_allocation(
+    monkeypatch, db
+):
+    monkeypatch.setattr(managed, "DEPLOYMENT_MODE", "oss")
+    db.rows = [
+        _row(
+            {
+                "managed_by": MANAGED_BY,
+                "managed_owner_id": "original-owner",
+                "provisioning_id": "original",
+            },
+            provider="cloudonix",
+        )
+    ]
+    spec = _spec(name="cloudonix")
+    assert (
+        await managed.ensure_managed_configuration(42, spec, created_by="other")
+        is db.rows[0]
+    )
+    spec.managed_provisioning.fetch_credentials.assert_awaited_once_with(
+        None, "original-owner"
+    )
     db.update.assert_not_awaited()

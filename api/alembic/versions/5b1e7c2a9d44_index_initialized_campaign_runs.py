@@ -1,14 +1,14 @@
 """Index campaign runs that have not started, for the stale-call scan.
 
 Revision ID: 5b1e7c2a9d44
-Revises: 7382d3120bcd
+Revises: 5d2f8b1c7e43
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "5b1e7c2a9d44"
-down_revision = "7382d3120bcd"
+down_revision = "5d2f8b1c7e43"
 branch_labels = None
 depends_on = None
 

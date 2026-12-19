@@ -270,8 +270,9 @@ async def test_inbound_candidates_exclude_inactive_numbers_configs_and_deleted_o
         "plivo", "12025550123"
     )
     response = await handle_inbound_run(_inbound_request("SA-second"))
+    # No active route has the number: report that, not a bad signature.
     assert (
-        TELEPHONY_ERROR_MESSAGES[TelephonyError.SIGNATURE_VALIDATION_FAILED].encode()
+        TELEPHONY_ERROR_MESSAGES[TelephonyError.PHONE_NUMBER_NOT_CONFIGURED].encode()
         in response.body
     )
 

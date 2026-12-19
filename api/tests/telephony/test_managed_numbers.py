@@ -322,6 +322,26 @@ async def test_a_refused_release_keeps_the_number(org, mps):
     assert len(await org.db.list_phone_numbers_for_config(org.config.id)) == 1
 
 
+async def test_a_released_number_stops_routing_even_if_the_detach_fails(
+    org, mps, monkeypatch
+):
+    """Once MPS gave the number back, it must not stay the active default
+    caller ID while the provider detach is retried."""
+    bought = await _buy(org)
+    monkeypatch.setattr(
+        routes,
+        "_sync_inbound_for_phone_number",
+        AsyncMock(return_value=ProviderSyncStatus(ok=False, message="Plivo down")),
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await routes.delete_phone_number(org.config.id, bought.id, org.user)
+
+    assert raised.value.status_code == 502
+    [row] = await org.db.list_phone_numbers_for_config(org.config.id)
+    assert row.is_active is False and row.is_default_caller_id is False
+
+
 async def test_a_rental_mps_does_not_know_is_still_removed(org, mps):
     bought = await _buy(org)
     mps.release.side_effect = MPSRequestRejectedError(

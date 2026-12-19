@@ -34,6 +34,13 @@ from api.services.telephony.base import NormalizedInboundData
 from api.utils.telephony_address import normalize_telephony_address
 
 
+class NoInboundRouteError(LookupError):
+    """No active route has the called number, so there is nobody to verify.
+
+    Distinct from a failed signature so operators see the real cause.
+    """
+
+
 async def find_signed_inbound_route(
     spec: registry.ProviderSpec,
     data: NormalizedInboundData,
@@ -45,7 +52,11 @@ async def find_signed_inbound_route(
     organization_id: int | None = None,
     db: Any = default_db_client,
 ) -> tuple[TelephonyConfigurationModel, TelephonyPhoneNumberModel] | None:
-    """Identify exactly one signing account before looking up any workflow."""
+    """Identify exactly one signing account before looking up any workflow.
+
+    Raises ``NoInboundRouteError`` when no active route has the called number;
+    returns None when routes exist but none (or more than one) verifies.
+    """
     verify = spec.inbound_account_verifier
     if verify is None:
         raise ValueError(f"{spec.name} does not support signed account resolution")
@@ -56,6 +67,8 @@ async def find_signed_inbound_route(
         country_hint=data.to_country,
         organization_id=organization_id,
     )
+    if not candidates:
+        raise NoInboundRouteError(data.to_number)
     # All credentials came from the same query. Don't load a full provider
     # (including outbound numbers and trunks) per candidate.
     match = None

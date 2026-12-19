@@ -240,12 +240,13 @@ async def release_number(
             "This rental cannot be released yet. Confirm the purchase first.",
             status_code=409,
         )
+    rental_id = str(rental["rental_id"])
     try:
-        await mps_service_key_client.release_managed_number(
+        snapshot = await mps_service_key_client.release_managed_number(
             configuration.provider,
             organization_id=organization_id,
             created_by=created_by,
-            rental_id=str(rental["rental_id"]),
+            rental_id=rental_id,
         )
     except MPSRequestRejectedError as e:
         if e.status_code != 404 or e.code != "not_found":
@@ -253,7 +254,17 @@ async def release_number(
         # MPS has no such rental for this organization, so nothing is billed.
         logger.warning(
             "MPS has no rental {} for organization {}, removing the local row",
-            rental["rental_id"],
+            rental_id,
             organization_id,
         )
+        snapshot = {"rental_id": rental_id, "status": "released"}
+    # The number is gone at the carrier. Disable the row (and its default
+    # caller ID) now, so a failure in the caller's later detach or delete
+    # cannot leave it routing calls for a number the organization lost.
+    if snapshot.get("rental_id") != rental_id or snapshot.get("status") not in (
+        "releasing",
+        "released",
+    ):
+        snapshot = {**snapshot, "rental_id": rental_id, "status": "releasing"}
+    await db_client.apply_rental_snapshot(configuration.id, organization_id, snapshot)
     return True

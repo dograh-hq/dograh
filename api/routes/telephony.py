@@ -41,7 +41,10 @@ from api.services.telephony.factory import (
     get_telephony_provider_by_id,
     get_telephony_provider_for_run,
 )
-from api.services.telephony.inbound_routing import find_signed_inbound_route
+from api.services.telephony.inbound_routing import (
+    NoInboundRouteError,
+    find_signed_inbound_route,
+)
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -421,16 +424,19 @@ async def _validate_inbound_request(
     phone_number_id: Optional[int] = None
 
     if spec and spec.inbound_account_verifier:
-        match = await find_signed_inbound_route(
-            spec,
-            normalized_data,
-            webhook_url,
-            webhook_data,
-            headers,
-            raw_body,
-            organization_id=organization_id,
-            db=db_client,
-        )
+        try:
+            match = await find_signed_inbound_route(
+                spec,
+                normalized_data,
+                webhook_url,
+                webhook_data,
+                headers,
+                raw_body,
+                organization_id=organization_id,
+                db=db_client,
+            )
+        except NoInboundRouteError:
+            return False, TelephonyError.PHONE_NUMBER_NOT_CONFIGURED, {}, None
         if not match:
             return False, TelephonyError.SIGNATURE_VALIDATION_FAILED, {}, None
         cfg_row, phone_row = match
@@ -877,15 +883,20 @@ async def handle_inbound_run(request: Request):
         account_field = spec.account_id_credential_field if spec else ""
 
         if spec and spec.inbound_account_verifier:
-            match = await find_signed_inbound_route(
-                spec,
-                normalized_data,
-                str(request.url),
-                webhook_data,
-                headers,
-                raw_body,
-                db=db_client,
-            )
+            try:
+                match = await find_signed_inbound_route(
+                    spec,
+                    normalized_data,
+                    str(request.url),
+                    webhook_data,
+                    headers,
+                    raw_body,
+                    db=db_client,
+                )
+            except NoInboundRouteError:
+                return provider_class.generate_validation_error_response(
+                    TelephonyError.PHONE_NUMBER_NOT_CONFIGURED
+                )
             if not match:
                 return provider_class.generate_validation_error_response(
                     TelephonyError.SIGNATURE_VALIDATION_FAILED

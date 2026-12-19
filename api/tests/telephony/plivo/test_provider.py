@@ -109,3 +109,73 @@ async def test_application_rejection_logs_only_redacted_provider_diagnostics(
     assert "Invalid answer URL" in logged and "request-123" in logged
     for secret in ("SA-test", "private-token", "untrusted-body", "other-token"):
         assert secret not in logged
+
+
+class _JsonResponse:
+    def __init__(self, status, payload):
+        self.status, self._payload = status, payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def json(self, content_type=None):
+        return self._payload
+
+
+class _AppSession(_Session):
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = list(pages)
+        self.get_calls = []
+
+    def get(self, endpoint, *, params, auth):
+        self.get_calls.append(params)
+        return _JsonResponse(200, self.pages.pop(0))
+
+    def post(self, endpoint, *, json, auth):
+        self.post_calls.append((endpoint, json, auth))
+        return _JsonResponse(201, {"app_id": "NEW"})
+
+
+@pytest.mark.asyncio
+async def test_a_managed_retry_reuses_its_application_instead_of_creating_one(
+    monkeypatch,
+):
+    """Managed setup can fail after the Application exists; a retry must not
+    pile another one up on the subaccount."""
+    session = _AppSession(
+        [
+            {"meta": {"next": "/2"}, "objects": [{"app_name": "x", "app_id": "1"}]},
+            {
+                "meta": {"next": None},
+                "objects": [{"app_name": "dograh-p1", "app_id": "7"}],
+            },
+        ]
+    )
+    monkeypatch.setattr(plivo.aiohttp, "ClientSession", lambda: session)
+    monkeypatch.setattr(
+        plivo, "get_backend_endpoints", AsyncMock(return_value=("https://test", ""))
+    )
+    result = await plivo._ensure_application_id(
+        {"auth_id": "SA", "auth_token": "t", "provisioning_id": "p1"}
+    )
+    assert result["application_id"] == "7"
+    assert session.post_calls == []
+    assert [c["offset"] for c in session.get_calls] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_managed_setup_creates_its_named_application_once(monkeypatch):
+    session = _AppSession([{"meta": {"next": None}, "objects": []}])
+    monkeypatch.setattr(plivo.aiohttp, "ClientSession", lambda: session)
+    monkeypatch.setattr(
+        plivo, "get_backend_endpoints", AsyncMock(return_value=("https://test", ""))
+    )
+    result = await plivo._ensure_application_id(
+        {"auth_id": "SA", "auth_token": "t", "provisioning_id": "p1"}
+    )
+    assert result["application_id"] == "NEW"
+    assert session.post_calls[0][1]["app_name"] == "dograh-p1"

@@ -28,6 +28,42 @@ from .provisioning import (
 from .transport import create_transport
 
 PLIVO_API_BASE_URL = "https://api.plivo.com/v1"
+# Plivo's list endpoints cap a page at 20 objects.
+_PLIVO_PAGE_SIZE = 20
+
+
+async def _find_application(
+    session: aiohttp.ClientSession,
+    auth: aiohttp.BasicAuth,
+    auth_id: str,
+    app_name: str,
+) -> str | None:
+    """The id of the account's Application named ``app_name``, if any.
+
+    Best effort: a failed lookup returns None and the caller creates one.
+    """
+    endpoint = f"{PLIVO_API_BASE_URL}/Account/{auth_id}/Application/"
+    offset = 0
+    while True:
+        async with session.get(
+            endpoint,
+            params={"limit": _PLIVO_PAGE_SIZE, "offset": offset},
+            auth=auth,
+        ) as response:
+            if response.status != 200:
+                return None
+            data = await response.json(content_type=None)
+        objects = data.get("objects") if isinstance(data, dict) else None
+        if not isinstance(objects, list) or not objects:
+            return None
+        for app in objects:
+            if isinstance(app, dict) and app.get("app_name") == app_name:
+                app_id = app.get("app_id")
+                return str(app_id) if app_id else None
+        meta = data.get("meta")
+        if not (isinstance(meta, dict) and meta.get("next")):
+            return None
+        offset += len(objects)
 
 
 def _config_loader(value: Dict[str, Any]) -> Dict[str, Any]:
@@ -61,7 +97,15 @@ async def _ensure_application_id(
     backend_endpoint, _ = await get_backend_endpoints()
     inbound_url = f"{backend_endpoint}/api/v1/telephony/inbound/run"
 
-    app_name = f"dograh-{uuid.uuid4().hex[:12]}"
+    # A managed subaccount's Application is named after its provisioning id,
+    # so a retry after a failed save (the row is written after this runs)
+    # reuses it instead of piling up Applications on the subaccount.
+    provisioning_id = credentials.get("provisioning_id")
+    app_name = (
+        f"dograh-{provisioning_id}"
+        if provisioning_id
+        else f"dograh-{uuid.uuid4().hex[:12]}"
+    )
     endpoint = f"{PLIVO_API_BASE_URL}/Account/{auth_id}/Application/"
     body = {
         "app_name": app_name,
@@ -73,6 +117,11 @@ async def _ensure_application_id(
 
     try:
         async with aiohttp.ClientSession() as session:
+            if provisioning_id:
+                existing_id = await _find_application(session, auth, auth_id, app_name)
+                if existing_id:
+                    logger.info("[Plivo] reusing the managed inbound Application")
+                    return {**credentials, "application_id": existing_id}
             async with session.post(endpoint, json=body, auth=auth) as response:
                 if response.status not in (200, 201, 202):
                     # Keep the provider's diagnostic and support request ID,

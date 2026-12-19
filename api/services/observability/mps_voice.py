@@ -73,7 +73,7 @@ async def _report(
 
 
 class VoiceTracker:
-    """Own one lease across pipeline entry and the first agent's final configuration."""
+    """Track managed voice across the initial agent and committed transfers."""
 
     def __init__(self, config, correlation_id: str | None):
         self.initial_config = config
@@ -90,7 +90,7 @@ class VoiceTracker:
         # A late hook must never reopen a lease after the runner has exited.
         if not self.active or _client is None or not self.correlation_id:
             return
-        if not uses_managed_voice_services(config):
+        if not uses_managed_voice_services(config, call_config=self.initial_config):
             self._stop()
             return
         if self.stopped is not None:

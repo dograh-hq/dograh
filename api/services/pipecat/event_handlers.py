@@ -112,7 +112,6 @@ def register_event_handlers(
     call_events_session=None,
     include_transcript_end_timestamps: bool = False,
     answer_supervisor=None,
-    on_agent_configured=None,
 ):
     """Register all event handlers for transport and task events.
 
@@ -234,8 +233,6 @@ def register_event_handlers(
             # fetch is the last thing that can change them, so this is the
             # first moment they are known.
             engine.finalize_initial_agent(visit_configuration)
-            if on_agent_configured is not None:
-                on_agent_configured(visit_configuration)
             engine.active_agent.model_configuration_snapshot = dict(
                 getattr(workflow_run, "model_configuration_snapshot", None) or {}
             )

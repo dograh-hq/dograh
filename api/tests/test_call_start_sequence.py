@@ -41,8 +41,11 @@ class Call:
             return_value=SimpleNamespace(queue_frame=AsyncMock())
         )
         self.ring_started = asyncio.Event()
+        self.on_agent_configured = Mock()
         self.engine = PipecatEngine(
-            workflow=None, call_context_vars={"customer": "before"}
+            on_agent_configured=self.on_agent_configured,
+            workflow=None,
+            call_context_vars={"customer": "before"},
         )
         self.engine.active_agent.workflow = SimpleNamespace(
             start_node_id="start", nodes={}
@@ -52,9 +55,14 @@ class Call:
         self.engine.queue_node_opening = AsyncMock()
         self.engine.call_monitor = Mock()
         self.engine.start_initial_agent = AsyncMock(return_value=True)
-        self.engine.finalize_initial_agent = Mock(
-            side_effect=lambda config: self.events.append(f"finalize:{config}")
-        )
+        self.engine.set_agent_factory(Mock())
+        finalize = self.engine.finalize_initial_agent
+
+        def finalize_and_record(config):
+            finalize(config)
+            self.events.append(f"finalize:{config}")
+
+        self.engine.finalize_initial_agent = Mock(side_effect=finalize_and_record)
         self.engine.record_context = Mock()
         self.engine.is_call_disposed = Mock(return_value=False)
         self.engine.end_call_with_reason = AsyncMock()
@@ -80,7 +88,6 @@ class Call:
             event_handlers.db_client, "update_workflow_run", self.persist
         )
         self.workflow_run = SimpleNamespace(id=1)
-        self.on_agent_configured = Mock()
         register_event_handlers(
             task=self.task,
             transport=self.transport,
@@ -98,7 +105,6 @@ class Call:
             workflow_run=self.workflow_run,
             organization_id=7,
             run_model_configuration=RUN_CONFIG,
-            on_agent_configured=self.on_agent_configured,
         )
 
     async def ready(self) -> asyncio.Task:

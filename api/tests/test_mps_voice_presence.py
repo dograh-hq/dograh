@@ -140,3 +140,39 @@ async def test_pre_call_switch_opens_one_lease_and_late_hook_cannot_reopen(
     await presence.shutdown()
     assert [msg["active"] for msg in messages] == [True, False]
     assert messages[0]["worker_id"] == messages[1]["worker_id"]
+
+
+@pytest.mark.asyncio
+async def test_transfers_follow_live_voice_providers(monkeypatch):
+    reports = []
+
+    async def report(client, stopped, correlation_id, key):
+        reports.append(stopped)
+        await stopped.wait()
+
+    monkeypatch.setattr(presence, "_client", Mock())
+    monkeypatch.setattr(presence, "_report", report)
+    with presence.VoiceTracker(config("embeddings"), str(uuid4())) as tracker:
+        # Destination STT settings do not replace the original transcriber.
+        tracker.update(config("stt"))
+        assert not presence._pending
+        tracker.update(config("llm"))
+        tracker.update(config("tts"))
+        await asyncio.sleep(0)
+        assert len(reports) == 1
+        assert not reports[0].is_set()
+        tracker.update(config("embeddings"))
+        assert reports[0].is_set()
+        tracker.update(config("tts"))
+        await asyncio.sleep(0)
+        assert len(reports) == 2
+        assert not reports[1].is_set()
+    assert reports[1].is_set()
+    await asyncio.wait_for(asyncio.gather(*presence._pending), 1)
+
+    with presence.VoiceTracker(config("stt"), str(uuid4())) as tracker:
+        tracker.update(config("embeddings"))
+        await asyncio.sleep(0)
+        assert len(reports) == 3
+        assert not reports[2].is_set()
+    await asyncio.wait_for(asyncio.gather(*presence._pending), 1)

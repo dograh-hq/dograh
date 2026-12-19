@@ -265,3 +265,32 @@ def test_sanitize_translates_legacy_pre_call_fetch_toggle(data, expected_mode):
     assert "pre_call_fetch_enabled" not in stored
     parsed = StartCallNodeData.model_validate(stored)
     assert parsed.pre_call_fetch_mode.value == expected_mode
+
+
+def test_edge_to_missing_node_is_a_validation_error():
+    """A dangling edge must surface as a ValidationError, not a KeyError."""
+    definition = json.loads((_FIXTURES_DIR / "clean.json").read_text())
+    definition["edges"][1]["target"] = "ghost"
+
+    with pytest.raises(ValidationError) as exc_info:
+        ReactFlowDTO.model_validate(definition)
+
+    (error,) = exc_info.value.errors()
+    assert error["loc"] == ("edges", 1)
+    assert error["type"] == "missing_node"
+    assert error["msg"] == "Edge references missing node ghost"
+
+
+def test_edge_to_missing_node_is_reported_on_that_edge():
+    """/validate and /publish turn the error into an edge-level WorkflowError."""
+    from api.routes.workflow import _transform_schema_errors
+
+    definition = json.loads((_FIXTURES_DIR / "clean.json").read_text())
+    definition["edges"][1]["target"] = "ghost"
+    with pytest.raises(ValidationError) as exc_info:
+        ReactFlowDTO.model_validate(definition)
+
+    (error,) = _transform_schema_errors(exc_info.value, definition)
+    assert error["kind"] == "edge"
+    assert error["id"] == "a-e"
+    assert error["message"] == "Edge references missing node ghost"

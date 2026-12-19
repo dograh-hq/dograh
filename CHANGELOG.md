@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.56.0 (2026-12-19)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix(api): retry campaign calls dropped on voicemail by @a6kme in https://github.com/dograh-hq/dograh/pull/1145
+* feat: paginate and sort campaigns and voice agents by @a6kme in https://github.com/dograh-hq/dograh/pull/1144
+* ci: tag dograh-ee on release so its Enterprise release publishes by @a6kme in https://github.com/dograh-hq/dograh/pull/1146
+* fix(api): match campaign CSV headers case-insensitively without duplicating values by @a6kme in https://github.com/dograh-hq/dograh/pull/1148
+* chore: update Slack community invite link by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1149
+* fix(ui): choose the landing page from the Dograh role, not Stack's admin permission by @a6kme in https://github.com/dograh-hq/dograh/pull/1152
+* docs: Dial API key location and Dial in READMEs by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1163
+* feat: show the per-minute rates a workspace pays on the Billing page by @a6kme in https://github.com/dograh-hq/dograh/pull/1165
+* fix(dev): read only psql stdout so a Postgres warning can't break setup by @a6kme in https://github.com/dograh-hq/dograh/pull/1164
+* fix(llm): use Responses for tools on new OpenAI models by @a6kme in https://github.com/dograh-hq/dograh/pull/1183
+* docs: explain numeric comparisons on text fields in prompt conditions by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1184
+* fix: pin the Postgres image to pgvector 1.0.0 on Debian bookworm by @a6kme in https://github.com/dograh-hq/dograh/pull/1182
+* fix(telephony): end and report calls whose agent never started by @a6kme in https://github.com/dograh-hq/dograh/pull/1185
+* Add Gemini Live 1 and Duplex to Google Realtime with Pipecat v1.19.0 by @a6kme in https://github.com/dograh-hq/dograh/pull/1189
+* feat(telephony): rent managed Plivo numbers and route calls by subaccount signature by @a6kme in https://github.com/dograh-hq/dograh/pull/1191
+* fix(campaigns): keep the monitor running and fail calls the provider never reports on by @a6kme in https://github.com/dograh-hq/dograh/pull/1193
+* feat: expose voice pipeline lifecycle and event loop lag metrics by @a6kme in https://github.com/dograh-hq/dograh/pull/1190
+
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.55.0...dograh-v1.56.0
+
 ## 1.55.0 (2026-12-15)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

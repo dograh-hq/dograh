@@ -65,6 +65,39 @@ _SECRET_ASSIGNMENT_RE = re.compile(
 )
 _AUTH_HEADER_RE = re.compile(r"(?i)(\b(?:basic|bearer)\s+)[A-Za-z0-9._~+/=-]+")
 _URL_USERINFO_RE = re.compile(r"(?i)(\b(?:https?|wss?)://)([^/@\s]+)@")
+# Protect IPv4 addresses first: a dotted quad could otherwise match a grouped
+# phone pattern, and masking only part of it would hide the host operators
+# need to debug a connection failure. A sentence-final period after the quad
+# is not part of the address, so allow (and keep) that terminal dot rather
+# than refusing to recognise the address at all.
+_IPV4_ADDRESS_RE = re.compile(
+    r"((?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?:(?![\w.])|(?=\.(?!\d))))"
+)
+_PHONE_NUMBER_RE = re.compile(
+    r"(?<![\w+.-])"
+    r"("
+    # International: consume the whole separator-connected run, then let the
+    # digit count decide whether it is dialable or overlong (left alone) --
+    # a capped match would otherwise mask only a prefix of an overlong
+    # number and leak its tail.
+    r"\+\d(?:[\s().-]*\d)*"
+    r"|1[\s.-]+\(\d{3}\)[\s.-]*\d{3}[\s.-]*\d{4}"
+    r"|\(\d{2,4}\)[\s.-]*\d{3,4}[\s.-]*\d{3,4}"
+    r"|1[\s.-]\d{3}[\s.-]\d{3}[\s.-]\d{4}"
+    # Grouped national forms: exactly three groups. A wider repetition
+    # would greedily merge adjacent numbers written in the same message
+    # ("415-555-2671 212-555-2671") into one overlong candidate that the
+    # digit-count check then leaves unmasked.
+    r"|\d{3,4}(?:[\s.-]\d{3,4}){2}"
+    r"|\d{3}-\d{4}"
+    r"|\d{10,15}"
+    r")"
+    # A letter directly after the number is an extension marker (x123) or
+    # similar suffix; mask the number and leave the suffix. Word characters
+    # still break bare identifiers, and decimals were excluded above by
+    # using '-' for the short form rather than '.'.
+    r"(?![\d_])"
+)
 _HTTP_STATUS_IN_MESSAGE_RE = re.compile(
     r"(?i)\b(?:http(?:\s+status)?|status(?:_code)?)\s*[:=]?\s*(\d{3})\b"
 )
@@ -77,6 +110,16 @@ def _redact_quoted_secret_assignment(match: re.Match[str]) -> str:
     quoted_value = match.group("quoted")
     quote = quoted_value[0]
     return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
+
+
+def _mask_phone_number(match: re.Match[str]) -> str:
+    """Mask dialable phone numbers while leaving dates/IPs/short IDs alone."""
+
+    text = match.group(0)
+    digits = sum(character.isdigit() for character in text)
+    if 7 <= digits <= 15:
+        return "[REDACTED]"
+    return text
 
 
 def redact_failure_message(message: object) -> str:
@@ -92,6 +135,14 @@ def redact_failure_message(message: object) -> str:
     value = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", value)
     value = _QUOTED_SECRET_ASSIGNMENT_RE.sub(_redact_quoted_secret_assignment, value)
     value = _SECRET_ASSIGNMENT_RE.sub(r"\1[REDACTED]", value)
+    # Split around IPv4 addresses so a dotted quad can neither match a phone
+    # pattern nor be partially masked; phone numbers are masked in the other
+    # segments only.
+    parts = _IPV4_ADDRESS_RE.split(value)
+    value = "".join(
+        _PHONE_NUMBER_RE.sub(_mask_phone_number, part) if index % 2 == 0 else part
+        for index, part in enumerate(parts)
+    )
     if len(value) > _MAX_MESSAGE_LENGTH:
         value = f"{value[:_MAX_MESSAGE_LENGTH]}…"
     return value

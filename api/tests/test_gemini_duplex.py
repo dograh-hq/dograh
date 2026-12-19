@@ -71,7 +71,10 @@ class Socket:
 
 
 @pytest.mark.asyncio
-async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypatch):
+@pytest.mark.parametrize("spoke_before_transition", [True, False])
+async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(
+    monkeypatch, spoke_before_transition
+):
     service = create("gemini-live-duplex-1")
     sockets = [Socket(), Socket()]
     bodies = []
@@ -152,28 +155,38 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
                 )
             )
 
+        opening_vad = service._opening_vad
+        opening_vad.analyze_audio = AsyncMock(return_value=VADState.SPEAKING)
+
         async def speak(text):
-            service._opening_vad.analyze_audio = AsyncMock(
-                return_value=VADState.SPEAKING
-            )
             await service._send_user_audio(frame)
             await send_caption(text)
             caption = push.await_args.args[0]
             assert isinstance(caption, TranscriptionFrame)
             assert caption.text == text
-            return caption.metadata["duplex_transcript_id"]
+            assert (
+                caption.metadata["duplex_transcript_id"]
+                == f"{service._caption_session}:1"
+            )
 
-        first_id = await speak("I need support.")
-        assert service._opening_vad is None
+        first_session = service._caption_session
+        if spoke_before_transition:
+            await speak("I need support.")
+            assert service._opening_vad is None
         sockets[1].connected.set()
         await service._update_settings(LLMSettings(system_instruction="Second node"))
         await asyncio.wait_for(service.wait_for_input_ready(), 2)
         push.reset_mock()
         service.broadcast_frame.reset_mock()
-        await send_caption("Phantom caller")
-        push.assert_not_awaited()
-        service.broadcast_frame.assert_not_awaited()
-        assert await speak("Thank you.") != first_id
+        assert service._caption_session > first_session
+        if spoke_before_transition:
+            assert service._opening_vad is None
+        else:
+            assert service._opening_vad is opening_vad
+            await send_caption("Phantom caller")
+            push.assert_not_awaited()
+            service.broadcast_frame.assert_not_awaited()
+        await speak("Thank you.")
         assert sockets[0].sent[-1]["event_type"] == "interaction.complete"
         assert "Second node" in bodies[1]["system_instruction"]
         assert "Welcome!" not in bodies[1]["system_instruction"]

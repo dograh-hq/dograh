@@ -56,7 +56,8 @@ class CallMonitorProcessor(FrameProcessor):
     Conversation monitoring starts on activation; the hard duration limit runs
     from pipeline startup. Timers run outside frame processing so a stalled
     agent cannot stall them. After the greeting, idle waits are capped at three
-    seconds until the caller speaks, then use the workflow's configured timeout.
+    seconds until the caller speaks or an audio-only reminder is skipped.
+    Subsequent waits use the workflow's configured timeout.
     """
 
     def __init__(
@@ -89,6 +90,7 @@ class CallMonitorProcessor(FrameProcessor):
         self._revision = 0
         self._idle_task: asyncio.Task | None = None
         self._retry_count = 0
+        self._skipped_idle_reminder = False
         self._total_idle_events = 0
         self.on_idle_diagnostic: Callable[..., None] | None = None
         self._waiting_for_user = False
@@ -138,6 +140,7 @@ class CallMonitorProcessor(FrameProcessor):
         self._user_turn_active = True
         self._waiting_for_user = False
         self._retry_count = 0
+        self._skipped_idle_reminder = False
         # Only an accepted interruption cancels an outstanding bot response.
         if self._deadline_kind == "idle":
             self._cancel_deadline()
@@ -230,14 +233,14 @@ class CallMonitorProcessor(FrameProcessor):
         if self._idle_task and self._idle_task is not asyncio.current_task():
             self._idle_task.cancel()
 
-    def _arm_idle(self, *, after_skipped_reminder: bool = False) -> None:
+    def _arm_idle(self) -> None:
         if not self._idle_eligible() or self._deadline_kind == "idle":
             return
         self._cancel_deadline()
         self._deadline_kind = "idle"
         timeout = self.user_idle_timeout
         if (
-            not after_skipped_reminder
+            not self._skipped_idle_reminder
             and not self._user_spoke_after_greeting
             and self._greeting_finished()
         ):
@@ -254,14 +257,6 @@ class CallMonitorProcessor(FrameProcessor):
             return
         self._waiting_for_user = False
         self._retry_count += 1
-        self._total_idle_events += 1
-        if self.on_idle_diagnostic is not None:
-            try:
-                self.on_idle_diagnostic(
-                    retry=self._retry_count, total=self._total_idle_events
-                )
-            except Exception:
-                logger.warning("Call idle diagnostics failed")
         # Audio-only providers cannot respond to an injected text reminder.
         # Give the caller a full idle window instead of timing out the model.
         if (
@@ -270,8 +265,17 @@ class CallMonitorProcessor(FrameProcessor):
             is False
         ):
             self._waiting_for_user = True
-            self._arm_idle(after_skipped_reminder=True)
+            self._skipped_idle_reminder = True
+            self._arm_idle()
             return
+        self._total_idle_events += 1
+        if self.on_idle_diagnostic is not None:
+            try:
+                self.on_idle_diagnostic(
+                    retry=self._retry_count, total=self._total_idle_events
+                )
+            except Exception:
+                logger.warning("Call idle diagnostics failed")
         # Arm before queuing the reminder, including if the agent queue is stuck.
         self.expect_response()
         revision = self._revision

@@ -50,6 +50,19 @@ async def record_uncertain_outbound_call(
     )
 
 
+def build_run_failure_event(error_message: str) -> dict:
+    """The transcript event that shows why a run ended before its call began."""
+    return stamp_realtime_feedback_event(
+        build_pipeline_error_event(
+            error=error_message,
+            fatal=True,
+            processor="call_start",
+        ),
+        timestamp=datetime.now(UTC).isoformat(timespec="milliseconds"),
+        turn=0,
+    )
+
+
 async def mark_workflow_run_failed(
     workflow_run_id: int,
     error_message: str,
@@ -63,15 +76,7 @@ async def mark_workflow_run_failed(
     failure must never mask the original rejection path.
     """
     error_disposition = TelephonyCallStatus.ERROR.value
-    failure_event = stamp_realtime_feedback_event(
-        build_pipeline_error_event(
-            error=error_message,
-            fatal=True,
-            processor="call_start",
-        ),
-        timestamp=datetime.now(UTC).isoformat(timespec="milliseconds"),
-        turn=0,
-    )
+    failure_event = build_run_failure_event(error_message)
 
     try:
         # Inside the try because this reads the organization's disposition

@@ -1,14 +1,13 @@
-"""Durable recovery of uncertain calls that never receive a provider callback."""
+"""Campaign calls the provider never reports on are failed, with a reason."""
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from api.db import db_client
 from api.db.models import QueuedRunModel, WorkflowRunModel
-from api.services.call_concurrency.rate_limiter import FLEET_CONCURRENT_KEY, RateLimiter
 from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
 from api.services.campaign.campaign_orchestrator import CampaignOrchestrator
 from api.tests.test_campaign_call_dispatcher import (
@@ -22,8 +21,21 @@ from api.tests.test_campaign_call_dispatcher import (
 )
 
 
-async def make_uncertain(sessions, run_id, *, logs=None, **values):
+async def make_stale(sessions, run_id, *, uncertain=True, **values):
+    """Leave the run as a call placed 21 minutes ago that never started.
+
+    ``uncertain``: the dispatcher lost the provider's answer and recorded that.
+    Otherwise the provider accepted the call and was never heard from again.
+    """
     old = datetime.now(UTC) - timedelta(minutes=21)
+    recorded = {
+        "gathered_context": {
+            "call_initiation_uncertain": True,
+            "error": "provider request timed out",
+            "call_tags": ["retry"],
+        },
+        "logs": {"campaign_dispatch": {"uncertain_at": old.isoformat()}},
+    }
     async with sessions() as session:
         await session.execute(
             update(WorkflowRunModel)
@@ -33,14 +45,7 @@ async def make_uncertain(sessions, run_id, *, logs=None, **values):
                     "state": "initialized",
                     "is_completed": False,
                     "created_at": old,
-                    "gathered_context": {
-                        "call_initiation_uncertain": True,
-                        "error": "provider request timed out",
-                        "call_tags": ["retry"],
-                    },
-                    "logs": logs
-                    if logs is not None
-                    else {"campaign_dispatch": {"uncertain_at": old.isoformat()}},
+                    **(recorded if uncertain else {"gathered_context": {}, "logs": {}}),
                     **values,
                 }
             )
@@ -48,85 +53,73 @@ async def make_uncertain(sessions, run_id, *, logs=None, **values):
         await session.commit()
 
 
+STALE_ERROR = "The provider reported no status for this call."
+FAILURE_EVENT = {"type": "rtf-pipeline-error", "payload": {"error": STALE_ERROR}}
+
+
+async def recover(cutoff=None):
+    return await db_client.recover_stale_campaign_dispatches(
+        stale_before=cutoff or datetime.now(UTC) - timedelta(minutes=20),
+        error_message=STALE_ERROR,
+        failure_event=FAILURE_EVENT,
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_stale_dispatch_becomes_terminal_and_cleanup_is_durable(
-    finished_campaign, sessions, legacy
+@pytest.mark.parametrize("uncertain", [True, False])
+async def test_stale_call_is_failed_with_a_reason_and_frees_its_campaign(
+    finished_campaign, sessions, uncertain
 ):
     s = finished_campaign
-    await make_uncertain(sessions, s.run.id, logs={} if legacy else None)
+    await make_stale(sessions, s.run.id, uncertain=uncertain)
     await db_client.update_queued_run(s.rows[0].id, state="processing")
     assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id) is None
 
-    cutoff = datetime.now(UTC) - timedelta(minutes=20)
-    pending = await db_client.recover_stale_campaign_dispatches(stale_before=cutoff)
-    assert [row["workflow_run_id"] for row in pending] == [s.run.id]
+    assert s.run.id in await recover()
     async with sessions() as session:
         run = await session.get(WorkflowRunModel, s.run.id)
         row = await session.get(QueuedRunModel, s.rows[0].id)
     assert (run.state, run.is_completed, row.state) == ("completed", True, "failed")
-    assert run.gathered_context["error"] == "provider request timed out"
-    assert run.gathered_context["call_tags"] == ["retry"]
     assert run.gathered_context["call_status"] == "failed"
     assert run.logs["campaign_dispatch"]["outcome"] == "stale"
+    assert run.logs["realtime_feedback_events"] == [FAILURE_EVENT]
+    if uncertain:
+        # The dispatcher's own account of what went wrong is kept.
+        assert run.gathered_context["error"] == "provider request timed out"
+        assert run.gathered_context["call_tags"] == ["retry"]
+        assert (
+            run.logs["campaign_dispatch"]["reason"]
+            == "call_initiation_uncertainty_expired"
+        )
+    else:
+        assert run.gathered_context["error"] == STALE_ERROR
+        assert run.logs["campaign_dispatch"]["reason"] == "no_provider_status"
     assert await db_client.complete_campaign_if_idle(s.campaign.id, s.org.id)
-
-    # Cleanup is discoverable even after campaign completion and a new process.
-    assert (
-        await db_client.recover_stale_campaign_dispatches(stale_before=cutoff)
-        == pending
-    )
-    await db_client.mark_campaign_dispatch_slot_reconciled(s.run.id, s.org.id + 1000000)
-    assert (
-        await db_client.recover_stale_campaign_dispatches(stale_before=cutoff)
-        == pending
-    )
-    await db_client.mark_campaign_dispatch_slot_reconciled(s.run.id, s.org.id)
-    assert await db_client.recover_stale_campaign_dispatches(stale_before=cutoff) == []
+    assert s.run.id not in await recover()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case",
-    [
-        "fresh",
-        "boundary",
-        "legacy_fresh",
-        "running",
-        "terminal",
-        "callback",
-        "ordinary",
-    ],
+    "case", ["fresh", "boundary", "running", "terminal", "callback"]
 )
-async def test_recovery_preserves_recent_and_provider_observed_calls(
+async def test_recovery_preserves_recent_started_and_provider_observed_calls(
     finished_campaign, sessions, case
 ):
     s = finished_campaign
     cutoff = datetime.now(UTC) - timedelta(minutes=20)
     values = {}
-    if case in ("fresh", "boundary"):
-        values["logs"] = {
-            "campaign_dispatch": {
-                "uncertain_at": (
-                    datetime.now(UTC)
-                    if case == "fresh"
-                    else cutoff + timedelta(microseconds=1)
-                ).isoformat()
-            }
-        }
-    elif case == "legacy_fresh":
-        values["logs"] = {}
-        await db_client.update_queued_run(s.rows[0].id, processed_at=datetime.now(UTC))
+    if case == "fresh":
+        values["created_at"] = datetime.now(UTC)
+    elif case == "boundary":
+        values["created_at"] = cutoff + timedelta(microseconds=1)
     elif case == "running":
         values["state"] = "running"
     elif case == "terminal":
         values.update(state="completed", is_completed=True)
-    elif case == "callback":
-        values["logs"] = {"telephony_status_callbacks": [{"status": "ringing"}]}
     else:
-        values["gathered_context"] = {}
-    await make_uncertain(sessions, s.run.id, **values)
-    assert await db_client.recover_stale_campaign_dispatches(stale_before=cutoff) == []
+        values["logs"] = {"telephony_status_callbacks": [{"status": "ringing"}]}
+    await make_stale(sessions, s.run.id, **values)
+    assert s.run.id not in await recover(cutoff)
 
 
 @pytest.mark.asyncio
@@ -134,7 +127,7 @@ async def test_recovery_skips_callback_writer_and_rechecks_committed_state(
     finished_campaign, sessions
 ):
     s = finished_campaign
-    await make_uncertain(sessions, s.run.id)
+    await make_stale(sessions, s.run.id)
     cutoff = datetime.now(UTC) - timedelta(minutes=20)
     async with sessions() as callback_session:
         await callback_session.execute(
@@ -142,86 +135,35 @@ async def test_recovery_skips_callback_writer_and_rechecks_committed_state(
             .where(WorkflowRunModel.id == s.run.id)
             .values(logs={"telephony_status_callbacks": [{"status": "answered"}]})
         )
-        assert (
-            await db_client.recover_stale_campaign_dispatches(stale_before=cutoff) == []
-        )
+        assert s.run.id not in await recover(cutoff)
         await callback_session.commit()
-    assert await db_client.recover_stale_campaign_dispatches(stale_before=cutoff) == []
+    assert s.run.id not in await recover(cutoff)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mapping_expired", [False, True])
-async def test_monitor_recovers_without_callback_and_retries_redis_cleanup(
-    finished_campaign, sessions, mapping_expired
+async def test_monitor_fails_a_silent_call_and_completes_its_campaign(
+    finished_campaign, sessions
 ):
+    """The capacity slot is not touched: it stops counting after the same timeout
+    (see test_org_count_spans_workers_excludes_other_orgs_and_stale_slots)."""
     s = finished_campaign
-    limiter = RateLimiter()
-    redis = await limiter._get_redis()
-    scope = f"campaign:{s.campaign.id}"
-    slot = await limiter.try_acquire_concurrent_slot_details(
-        s.org.id, 10, scope_key=scope, scope_max_concurrent=10
-    )
-    other_slot = await limiter.try_acquire_concurrent_slot_details(s.org.id, 10)
-    mapping_key = f"workflow_slot_mapping:{s.run.id}"
-    try:
-        await limiter.store_workflow_slot_mapping_if_absent(
-            s.run.id, s.org.id, slot.slot_id, scope_key=scope
-        )
-        if mapping_expired:
-            await redis.expire(mapping_key, -1)
-        await make_uncertain(
-            sessions,
-            s.run.id,
-            logs={
-                "campaign_dispatch": {
-                    "uncertain_at": (
-                        datetime.now(UTC) - timedelta(minutes=21)
-                    ).isoformat(),
-                    "slot_id": slot.slot_id,
-                    "scope_key": scope,
-                }
-            },
-        )
-        with patch(
-            "api.services.campaign.campaign_call_dispatcher.rate_limiter", limiter
-        ):
-            monitor = CampaignOrchestrator(AsyncMock())
-            monitor.publisher.publish_campaign_completed = AsyncMock()
-            with patch.object(
-                limiter, "release_concurrent_slot", AsyncMock(return_value=None)
-            ):
-                await monitor._check_stale_campaigns()
-            monitor.publisher.publish_campaign_completed.assert_awaited_once()
-            assert (
-                await redis.zscore(f"concurrent_calls:{scope}", slot.slot_id)
-                is not None
-            )
-            async with sessions() as session:
-                run = await session.get(WorkflowRunModel, s.run.id)
-                assert run.logs["campaign_dispatch"]["slot_cleanup_pending"]
+    await make_stale(sessions, s.run.id, uncertain=False)
+    monitor = CampaignOrchestrator(AsyncMock())
+    monitor.publisher.publish_campaign_completed = AsyncMock()
 
-            # Fresh instances find cleanup for the now-completed campaign.
-            await CampaignOrchestrator(AsyncMock())._check_stale_campaigns()
-            await CampaignCallDispatcher().recover_stale_dispatches()
-        assert not await redis.exists(mapping_key)
-        assert await redis.zscore(f"concurrent_calls:{s.org.id}", slot.slot_id) is None
-        assert await redis.zscore(f"concurrent_calls:{scope}", slot.slot_id) is None
-        assert (
-            await redis.zscore(FLEET_CONCURRENT_KEY, f"{s.org.id}:{slot.slot_id}")
-            is None
-        )
-        assert (
-            await redis.zscore(f"concurrent_calls:{s.org.id}", other_slot.slot_id)
-            is not None
-        )
-        async with sessions() as session:
-            run = await session.get(WorkflowRunModel, s.run.id)
-            assert run.logs["campaign_dispatch"]["slot_cleanup_pending"] is False
-    finally:
-        await limiter.release_concurrent_slot(s.org.id, slot.slot_id, scope_key=scope)
-        await limiter.release_concurrent_slot(s.org.id, other_slot.slot_id)
-        await redis.delete(mapping_key)
-        await limiter.close()
+    await monitor._check_stale_campaigns()
+
+    completed = [
+        call.kwargs["campaign_id"]
+        for call in monitor.publisher.publish_campaign_completed.await_args_list
+    ]
+    assert s.campaign.id in completed
+    run = await db_client.get_workflow_run_by_id(s.run.id)
+    assert run.is_completed
+    assert "no status for this call within 20 minutes" in run.gathered_context["error"]
+    event = run.logs["realtime_feedback_events"][-1]
+    assert event["type"] == "rtf-pipeline-error"
+    assert event["payload"]["error"] == run.gathered_context["error"]
 
 
 @pytest.mark.asyncio
@@ -249,7 +191,7 @@ async def test_dial_end_event_recovers_lost_placement_responses(
     config = SimpleNamespace(
         id=55, organization_id=s.org.id, credentials=_credentials()
     )
-    await make_uncertain(
+    await make_stale(
         sessions,
         s.run.id,
         mode="dial",
@@ -394,3 +336,57 @@ async def test_interactive_uncertain_sweep_yields_to_webhook_binding(
                 delete(WorkflowRunModel).where(WorkflowRunModel.id.in_(run_ids))
             )
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_nul_in_a_non_campaign_run_does_not_break_recovery(
+    finished_campaign, sessions
+):
+    """Prod 2026-12-17: one text-chat reply with a NUL stalled the US monitor.
+
+    Postgres keeps ``\\u0000`` in a ``json`` column but every ``->`` on that
+    row then fails, and the scan used to read every run's logs.
+    """
+    s = finished_campaign
+    await make_stale(sessions, s.run.id)
+    # The fixture's engine serializes JSON like prod did: NUL becomes \u0000.
+    chat = WorkflowRunModel(
+        name="chat",
+        workflow_id=s.campaign.workflow_id,
+        mode="textchat",
+        state="completed",
+        is_completed=True,
+        logs={"realtime_feedback_events": [{"payload": {"text": "_\x00"}}]},
+    )
+    async with sessions() as session:
+        session.add(chat)
+        await session.commit()
+    try:
+        assert s.run.id in await recover()
+    finally:
+        async with sessions() as session:
+            await session.execute(
+                delete(WorkflowRunModel).where(WorkflowRunModel.id == chat.id)
+            )
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_failed_dispatch_recovery_still_completes_campaigns(
+    finished_campaign, sessions
+):
+    s = finished_campaign
+    monitor = CampaignOrchestrator(AsyncMock())
+    monitor.publisher.publish_campaign_completed = AsyncMock()
+    with patch(
+        "api.services.campaign.campaign_orchestrator.campaign_call_dispatcher"
+    ) as dispatcher:
+        dispatcher.recover_stale_dispatches = AsyncMock(
+            side_effect=RuntimeError("bad row")
+        )
+        await monitor._check_stale_campaigns()
+    completed = [
+        c.kwargs["campaign_id"]
+        for c in monitor.publisher.publish_campaign_completed.await_args_list
+    ]
+    assert s.campaign.id in completed

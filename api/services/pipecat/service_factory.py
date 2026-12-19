@@ -45,6 +45,7 @@ from api.services.pipecat.gemini_json_schema_adapter import (
 )
 from api.services.pipecat.gemini_prompt_cache import GeminiPromptCacheMixin
 from api.services.pipecat.gemini_spoken_tool_calls import GeminiSpokenToolCallMixin
+from api.services.pipecat.gnani_stt import GnaniSTTService, GnaniSTTSettings
 from api.services.pipecat.google_credentials import (
     get_google_credentials,
     prepare_google_credentials,
@@ -554,6 +555,8 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
             return {"language": Language(language)}
         except ValueError:
             return {"language": language}
+    if provider == ServiceProviders.GNANI:
+        return {"language": language}
     if provider == ServiceProviders.SPEACHES:
         return {"language": language}
     if provider == ServiceProviders.HUGGINGFACE:
@@ -799,6 +802,15 @@ def create_stt_service(
         return SarvamSTTService(
             api_key=user_config.stt.api_key,
             settings=SarvamSTTSettings(
+                model=user_config.stt.model,
+                **configurable_settings,
+            ),
+            sample_rate=audio_config.transport_in_sample_rate,
+        )
+    elif user_config.stt.provider == ServiceProviders.GNANI.value:
+        return GnaniSTTService(
+            api_key=user_config.stt.api_key,
+            settings=GnaniSTTSettings(
                 model=user_config.stt.model,
                 **configurable_settings,
             ),

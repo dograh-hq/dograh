@@ -210,9 +210,9 @@ class DograhGeminiDuplexLLMService(
             prompt = _opening_prompt(prompt, self._requested_greeting)
         if "Model backchannel frequency:" not in prompt:
             prompt += (
-                "\n\nModel backchannel frequency: HIGH.\n"
-                "Keep replies concise. Acknowledge longer thoughts briefly while "
-                "listening and yield when the caller changes direction."
+                "\n\nKeep replies concise. Listen while speaking, acknowledge longer "
+                "thoughts briefly, and yield when the caller changes direction."
+                "\n\nModel backchannel frequency: HIGH."
             )
         body["system_instruction"] = prompt
         history = []

@@ -88,7 +88,9 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
     service._create_interaction = create_interaction
     service.create_task = lambda coro, name: asyncio.create_task(coro, name=name)
     service.cancel_task = cancel
-    service.push_frame = AsyncMock()
+    push = AsyncMock()
+    monkeypatch.setattr(llm.GeminiLiveInteractionsLLMService, "push_frame", push)
+    service.broadcast_frame = AsyncMock()
     service._context = LLMContext()
     await service._update_settings(LLMSettings(system_instruction="First node"))
     try:
@@ -99,7 +101,7 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
         assert not service.opening_input_ready
         sockets[0].connected.set()
         await asyncio.wait_for(service.wait_for_input_ready(), 2)
-        service.push_frame.assert_not_awaited()
+        push.assert_not_awaited()
         assert bodies[0]["system_instruction"].count("Welcome!") == 1
         assert bodies[0]["system_instruction"].startswith("Speak first.")
         assert "input" not in bodies[0]
@@ -126,15 +128,52 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
         assert base64.b64decode(sockets[0].sent[-1]["data"]) == bytes(320)
         assert frame.audio != bytes(320)
         service._context.add_message({"role": "user", "content": "I need support."})
-        first_session = service._caption_session
-        first_vad = service._opening_vad
+        service._user_is_muted = False
+
+        async def send_caption(text):
+            await service._handle_server_event(
+                llm.events.TranscriptStartEvent(
+                    event_type="output.transcript.start",
+                    source="user",
+                    transcript_id="1",
+                )
+            )
+            await service._handle_server_event(
+                llm.events.TranscriptDeltaEvent(
+                    event_type="output.transcript.delta",
+                    transcript_id="1",
+                    text=text,
+                    transcription_type="final",
+                )
+            )
+            await service._handle_server_event(
+                llm.events.TranscriptStopEvent(
+                    event_type="output.transcript.stop", transcript_id="1"
+                )
+            )
+
+        async def speak(text):
+            service._opening_vad.analyze_audio = AsyncMock(
+                return_value=VADState.SPEAKING
+            )
+            await service._send_user_audio(frame)
+            await send_caption(text)
+            caption = push.await_args.args[0]
+            assert isinstance(caption, TranscriptionFrame)
+            assert caption.text == text
+            return caption.metadata["duplex_transcript_id"]
+
+        first_id = await speak("I need support.")
+        assert service._opening_vad is None
         sockets[1].connected.set()
         await service._update_settings(LLMSettings(system_instruction="Second node"))
         await asyncio.wait_for(service.wait_for_input_ready(), 2)
-        assert service._caption_session != first_session
-        assert (
-            service._opening_vad is not None and service._opening_vad is not first_vad
-        )
+        push.reset_mock()
+        service.broadcast_frame.reset_mock()
+        await send_caption("Phantom caller")
+        push.assert_not_awaited()
+        service.broadcast_frame.assert_not_awaited()
+        assert await speak("Thank you.") != first_id
         assert sockets[0].sent[-1]["event_type"] == "interaction.complete"
         assert "Second node" in bodies[1]["system_instruction"]
         assert "Welcome!" not in bodies[1]["system_instruction"]
@@ -245,24 +284,20 @@ async def test_duplex_interleaved_transcripts_keep_speaker_and_id(monkeypatch):
                 event_type="output.transcript.stop", transcript_id=transcript_id
             )
         )
+    caller = f"{service._caption_session}:caller"
+    agent = f"{service._caption_session}:agent"
     assert [
-        (
-            type(frame),
-            frame.metadata["duplex_transcript_id"].removeprefix(
-                service._caption_session + ":"
-            ),
-            frame.text,
-        )
+        (type(frame), frame.metadata["duplex_transcript_id"], frame.text)
         for call in push.await_args_list
         if isinstance(
             frame := call.args[0],
             (InterimTranscriptionFrame, TTSTextFrame, TranscriptionFrame),
         )
     ] == [
-        (InterimTranscriptionFrame, "caller", " What is"),
-        (TTSTextFrame, "agent", " Mm-hmm."),
-        (InterimTranscriptionFrame, "caller", " What is the capital?"),
-        (TranscriptionFrame, "caller", " What is the capital?"),
+        (InterimTranscriptionFrame, caller, " What is"),
+        (TTSTextFrame, agent, " Mm-hmm."),
+        (InterimTranscriptionFrame, caller, " What is the capital?"),
+        (TranscriptionFrame, caller, " What is the capital?"),
     ]
 
 
@@ -383,3 +418,19 @@ async def test_duplex_routes_only_declared_transitions():
     assert "- lookup:" not in prompt
     service._context.set_tools(ToolsSchema(standard_tools=[]))
     assert "main agenda" not in (await service._create_body())["system_instruction"]
+
+
+@pytest.mark.asyncio
+async def test_duplex_guidance_precedes_default_marker_and_respects_custom_frequency():
+    service = create("gemini-live-duplex-1")
+    service._context = LLMContext()
+    prompt = (await service._create_body())["system_instruction"]
+    assert "Keep replies concise. Listen while speaking" in prompt
+    assert "yield when the caller changes direction." in prompt
+    assert prompt.endswith("\n\nModel backchannel frequency: HIGH.")
+
+    custom = "Keep pauses quiet.\n\nModel backchannel frequency: LOW."
+    await service._update_settings(LLMSettings(system_instruction=custom))
+    prompt = (await service._create_body())["system_instruction"]
+    assert prompt.endswith(custom)
+    assert prompt.count("Model backchannel frequency:") == 1

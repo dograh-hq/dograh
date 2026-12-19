@@ -118,29 +118,52 @@ class CampaignClient(BaseDBClient):
         Worker-only cross-campaign scan. Filtering on the literal predicate of
         ``idx_workflow_runs_campaign_initialized`` keeps it on that index: a few
         live rows instead of every campaign run ever made. At most ``limit``
-        runs are failed per call.
+        runs are failed per call, and only those are locked.
         """
+        stale = (
+            text(INITIALIZED_CAMPAIGN_RUNS),
+            WorkflowRunModel.is_completed.is_not(True),
+            WorkflowRunModel.created_at <= stale_before,
+        )
+
+        def unreported(logs: dict | None) -> bool:
+            # Checked here, not in SQL: Postgres fails a JSON operator on a row
+            # whose logs hold a NUL, and one such row would stop this scan for
+            # every campaign.
+            return not (logs or {}).get("telephony_status_callbacks")
+
         async with self.async_session() as session:
-            candidates = (
+            # Pick without locking, a page at a time. A call the provider did
+            # report on can stay initialized for good, and must not hold up
+            # the stale calls behind it.
+            picked: list[int] = []
+            after_id = 0
+            while len(picked) < limit:
+                page = (
+                    await session.execute(
+                        select(WorkflowRunModel.id, WorkflowRunModel.logs)
+                        .where(*stale, WorkflowRunModel.id > after_id)
+                        .order_by(WorkflowRunModel.id)
+                        .limit(limit)
+                    )
+                ).all()
+                picked += [run_id for run_id, logs in page if unreported(logs)]
+                if len(page) < limit:
+                    break
+                after_id = page[-1].id
+            if not picked:
+                return []
+            # Lock only what will change, and look again under the lock: a
+            # callback may have landed since the read.
+            locked = (
                 await session.scalars(
                     select(WorkflowRunModel)
-                    .where(
-                        text(INITIALIZED_CAMPAIGN_RUNS),
-                        WorkflowRunModel.is_completed.is_not(True),
-                        WorkflowRunModel.created_at <= stale_before,
-                    )
+                    .where(*stale, WorkflowRunModel.id.in_(picked[:limit]))
                     .order_by(WorkflowRunModel.id)
                     .with_for_update(skip_locked=True)
                 )
             ).all()
-            # Callbacks are checked here, not in SQL: Postgres fails a JSON
-            # operator on a row whose logs hold a NUL, and one such row would
-            # stop this scan for every campaign.
-            runs = [
-                run
-                for run in candidates
-                if not (run.logs or {}).get("telephony_status_callbacks")
-            ][:limit]
+            runs = [run for run in locked if unreported(run.logs)]
             now = datetime.now(UTC)
             for run in runs:
                 context = run.gathered_context or {}

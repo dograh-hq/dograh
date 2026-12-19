@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import delete, update
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.db import db_client
 from api.db.models import QueuedRunModel, WorkflowRunModel
@@ -58,7 +58,7 @@ STALE_ERROR = "The provider reported no status for this call."
 FAILURE_EVENT = {"type": "rtf-pipeline-error", "payload": {"error": STALE_ERROR}}
 
 
-async def recover(cutoff=None):
+async def recover(cutoff=None, **kwargs):
     # The application's sessions expire objects on commit. Fixture sessions
     # keep them loaded, which hides reads made after the commit.
     with patch.object(db_client, "async_session", async_sessionmaker(db_client.engine)):
@@ -66,6 +66,7 @@ async def recover(cutoff=None):
             stale_before=cutoff or datetime.now(UTC) - timedelta(minutes=20),
             error_message=STALE_ERROR,
             failure_event=FAILURE_EVENT,
+            **kwargs,
         )
 
 
@@ -124,6 +125,49 @@ async def test_recovery_preserves_recent_started_and_provider_observed_calls(
         values["logs"] = {"telephony_status_callbacks": [{"status": "ringing"}]}
     await make_stale(sessions, s.run.id, **values)
     assert s.run.id not in await recover(cutoff)
+
+
+@pytest.mark.asyncio
+async def test_reported_calls_neither_hold_up_nor_get_locked_by_recovery(
+    finished_campaign, sessions
+):
+    """A call with a callback can stay initialized for good. The scan is
+    bounded, so it has to step past such calls, and it has no reason to lock
+    them: a late callback for one must not wait on the monitor."""
+    s = finished_campaign
+    async with sessions() as session:
+        reported_a, reported_b, silent = (
+            await session.scalars(
+                select(WorkflowRunModel.id)
+                .where(WorkflowRunModel.campaign_id == s.campaign.id)
+                .order_by(WorkflowRunModel.id)
+                .limit(3)
+            )
+        ).all()
+    # Older than anything else in the database, so only these three are scanned.
+    long_ago = datetime(2000, 1, 1, tzinfo=UTC)
+    callbacks = {"telephony_status_callbacks": [{"status": "ringing"}]}
+    for run_id in (reported_a, reported_b):
+        await make_stale(sessions, run_id, created_at=long_ago, logs=callbacks)
+    await make_stale(sessions, silent, created_at=long_ago)
+
+    seen = []
+    real_execute = AsyncSession.execute
+
+    async def execute(self, statement, *args, **kwargs):
+        seen.append(statement)
+        return await real_execute(self, statement, *args, **kwargs)
+
+    with patch.object(AsyncSession, "execute", execute):
+        recovered = await recover(long_ago + timedelta(days=1), limit=1)
+
+    assert recovered == [silent]
+    locking = [
+        str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        for stmt in seen
+        if getattr(stmt, "_for_update_arg", None) is not None
+    ]
+    assert len(locking) == 1 and f"IN ({silent})" in locking[0]
 
 
 @pytest.mark.asyncio

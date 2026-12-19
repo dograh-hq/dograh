@@ -5,6 +5,7 @@ provider registry — see ProviderSpec.router.
 """
 
 import json
+from uuid import UUID
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Request
@@ -12,6 +13,7 @@ from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse
 
+from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import get_telephony_provider_for_run
@@ -23,6 +25,8 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.tasks.arq import enqueue_job
+from api.tasks.function_names import FunctionNames
 
 router = APIRouter()
 
@@ -47,9 +51,38 @@ def _conference_xml_response(conference_name: str) -> HTMLResponse:
     return HTMLResponse(content=xml, media_type="application/xml")
 
 
+async def _notify_managed_call(provider, organization_id, call_id):
+    if DEPLOYMENT_MODE == "oss" or not provider.is_managed:
+        return
+    try:
+        call_id = str(UUID(call_id))
+    except (ValueError, TypeError, AttributeError):
+        logger.error(
+            "Missing or invalid managed Plivo CallUUID for org {}", organization_id
+        )
+        return
+    try:
+        await enqueue_job(
+            FunctionNames.SETTLE_MANAGED_CALL,
+            "plivo",
+            organization_id,
+            call_id,
+            _job_id=f"managed-call:plivo:{organization_id}:{call_id}",
+        )
+    except Exception:
+        # A queue outage must not prevent call finalization or transfer cleanup.
+        logger.exception(
+            "Could not queue managed Plivo settlement org={} call={}",
+            organization_id,
+            call_id,
+        )
+
+
 async def _handle_plivo_status_callback(
     workflow_run_id: int,
     request: Request,
+    *,
+    hangup: bool = False,
 ):
     set_current_run_id(workflow_run_id)
 
@@ -81,6 +114,18 @@ async def _handle_plivo_status_callback(
     if not is_valid:
         logger.warning(f"[run {workflow_run_id}] Invalid Plivo webhook signature")
         return {"status": "error", "reason": "invalid_signature"}
+
+    # Inbound streams also post start events to the hangup URL.
+    event = str(callback_data.get("Event", "")).lower()
+    if hangup and (
+        event in {"stopstream", "stopped", "failed", "hangup"}
+        or callback_data.get("HangupCause")
+        or str(callback_data.get("CallStatus", "")).lower()
+        in {"completed", "busy", "no-answer", "failed", "cancel", "canceled", "timeout"}
+    ):
+        await _notify_managed_call(
+            provider, workflow.organization_id, callback_data.get("CallUUID")
+        )
 
     parsed_data = provider.parse_status_callback(callback_data)
     status_update = StatusCallbackRequest(
@@ -144,7 +189,7 @@ async def handle_plivo_hangup_callback(
     request: Request,
 ):
     """Handle Plivo hangup callbacks."""
-    return await _handle_plivo_status_callback(workflow_run_id, request)
+    return await _handle_plivo_status_callback(workflow_run_id, request, hangup=True)
 
 
 @router.post("/plivo/ring-callback/{workflow_run_id}")
@@ -289,6 +334,10 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
     if not hangup_cause:
         return {"status": "pending"}
 
+    await _notify_managed_call(
+        provider, workflow.organization_id, destination_call_uuid
+    )
+
     if hangup_cause == "USER_BUSY":
         transfer_event = TransferEvent(
             type=TransferEventType.TRANSFER_FAILED,
@@ -302,6 +351,10 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
             message="The transfer call encountered a busy signal.",
         )
     elif hangup_cause == "NORMAL_CLEARING":
+        # An inbound stream can stop long before the conference ends.
+        await _notify_managed_call(
+            provider, workflow.organization_id, original_call_uuid
+        )
         # Call answered and then the conference was exited (both legs done)
         # Pipeline already torn down — nothing to do
         await call_transfer_manager.remove_transfer_context(transfer_id)

@@ -23,6 +23,7 @@ from api.services.telephony.base import (
     ProviderSyncResult,
     TelephonyProvider,
 )
+from api.services.telephony.registry import MANAGED_BY
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -39,6 +40,7 @@ class PlivoProvider(TelephonyProvider):
     WEBHOOK_ENDPOINT = "plivo-xml"
 
     def __init__(self, config: Dict[str, Any]):
+        self.is_managed = config.get("managed_by") == MANAGED_BY
         self.auth_id = config.get("auth_id")
         self.auth_token = config.get("auth_token")
         self.application_id = config.get("application_id")

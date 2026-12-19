@@ -35,6 +35,8 @@ from api.routes.workflow_builder import router as workflow_builder_router
 from api.routes.workflow_embed import router as workflow_embed_router
 from api.routes.workflow_recording import router as workflow_recording_router
 from api.routes.workflow_text_chat import router as workflow_text_chat_router
+from api.routes.workspace import router as workspace_router
+from api.services.enterprise import enterprise
 from api.services.integrations import all_routers
 
 router = APIRouter(
@@ -73,8 +75,15 @@ router.include_router(auth_router)
 router.include_router(node_types_router)
 router.include_router(agent_stream_router)
 
+router.include_router(workspace_router)
+
 for _integration_router in all_routers():
     router.include_router(_integration_router)
+
+# Enterprise routes (licence, invitations, role changes). Absent in an
+# open-source-only build.
+for _enterprise_router in enterprise().routers:
+    router.include_router(_enterprise_router)
 
 
 class HealthResponse(BaseModel):
@@ -86,6 +95,10 @@ class HealthResponse(BaseModel):
     # The UI shows this so operators know the URL telephony providers should call.
     tunnel_url: str | None = None
     deployment_mode: str
+    # "enterprise" when the Enterprise package is loaded, otherwise "community".
+    # Says nothing about the licence: an Enterprise install without a valid one
+    # still reports "enterprise" and simply has its paid features off.
+    edition: str
     auth_provider: str
     turn_enabled: bool
     force_turn_relay: bool
@@ -131,6 +144,7 @@ async def health() -> HealthResponse:
         backend_api_endpoint=BACKEND_API_ENDPOINT,
         tunnel_url=tunnel_url,
         deployment_mode=DEPLOYMENT_MODE,
+        edition="enterprise" if enterprise().installed else "community",
         auth_provider=AUTH_PROVIDER,
         turn_enabled=ENABLE_COTURN,
         force_turn_relay=FORCE_TURN_RELAY,
@@ -176,6 +190,25 @@ def _verify_devops_secret(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden",
         )
+
+
+def _verify_metrics_scrape_token(
+    configured_token: str | None,
+    authorization: str | None,
+) -> None:
+    configured_token = (configured_token or "").strip()
+    if not configured_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Metrics scrape token is not configured",
+        )
+    parts = (authorization or "").split()
+    if (
+        len(parts) != 2
+        or parts[0].lower() != "bearer"
+        or not secrets.compare_digest(parts[1].encode(), configured_token.encode())
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
 
 @router.get("/health/active-calls", response_model=ActiveCallsResponse)
@@ -244,19 +277,20 @@ async def autoscale_metric(
 
 @router.get("/metrics", include_in_schema=False)
 def prometheus_metrics(
-    x_dograh_devops_secret: Annotated[
-        str | None,
-        Header(alias=DOGRAH_DEVOPS_SECRET_HEADER),
-    ] = None,
+    authorization: Annotated[str | None, Header()] = None,
+    x_forwarded_for: Annotated[str | None, Header()] = None,
 ) -> Response:
     """Prometheus exposition for this worker; scrape each worker directly."""
-    from api.constants import DOGRAH_DEVOPS_SECRET
+    from api.constants import METRICS_SCRAPE_TOKEN
     from api.services.observability.metrics import get_runtime
 
     runtime = get_runtime()
     if runtime is None:
         raise HTTPException(status_code=404, detail="Metrics are disabled")
-    _verify_devops_secret(DOGRAH_DEVOPS_SECRET, x_dograh_devops_secret)
+    # Production ingress appends X-Forwarded-For. Scrapers connect directly.
+    if x_forwarded_for is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    _verify_metrics_scrape_token(METRICS_SCRAPE_TOKEN, authorization)
     from prometheus_client import CONTENT_TYPE_LATEST
 
     # A synchronous handler runs collection/serialization in FastAPI's thread

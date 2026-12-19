@@ -9,6 +9,7 @@ from pydantic import ValidationError as PydanticValidationError
 from api.mcp_server.auth import authenticate_mcp_request, builder_mcp_operation
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import CreateToolRequest
+from api.services.authz.permissions import Perm
 from api.services.tool_management import ToolManagementError, create_tool_for_user
 
 
@@ -47,10 +48,12 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
     - `destination_not_found` — a `transfer_agent` tool's `workflow_id` is
       not an agent in this organization; confirm the id with `list_workflows`.
     - `organization_required` — the API key user has no selected organization.
+    - `tool_rate_limit` — the shared hosted tool budget is exhausted. Retry after a minute.
+    - `tool_limiter_unavailable` — the budget service is unavailable. Retry shortly.
     - `create_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     try:
         parsed_request = CreateToolRequest.model_validate(request)

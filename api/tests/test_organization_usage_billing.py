@@ -8,6 +8,17 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from api.routes import organization_usage
+from api.services.auth.depends import get_user
+
+
+@pytest.fixture(autouse=True)
+def no_connected_account(monkeypatch):
+    """Workspaces here never ran the connect flow unless a test says so."""
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "find_connected_account",
+        AsyncMock(return_value=None),
+    )
 
 
 @pytest.mark.asyncio
@@ -50,6 +61,34 @@ async def test_get_billing_credits_oss_uses_configured_account_key(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_oss_balance_is_the_connected_account_not_the_configured_key(monkeypatch):
+    client = organization_usage.mps_service_key_client
+    monkeypatch.setattr(
+        client,
+        "find_connected_account",
+        AsyncMock(
+            return_value={"service_key": "mps_sk_connected", "team_name": "Acme"}
+        ),
+    )
+    runtime = AsyncMock(return_value="mps_sk_pasted")
+    monkeypatch.setattr(client, "find_runtime_service_key", runtime)
+    get_usage = AsyncMock(
+        return_value={"total_credits_used": 1.0, "remaining_credits": 9.0}
+    )
+    monkeypatch.setattr(client, "check_service_key_usage", get_usage)
+
+    response = await organization_usage._oss_mps_credits_response(
+        SimpleNamespace(selected_organization_id=42)
+    )
+
+    get_usage.assert_awaited_once_with("mps_sk_connected")
+    runtime.assert_not_awaited()
+    assert response.remaining_credits == 9.0
+    assert response.connected_account is True
+    assert response.connected_account_name == "Acme"
+
+
+@pytest.mark.asyncio
 async def test_unconnected_oss_has_no_invented_trial_credits(monkeypatch):
     monkeypatch.setattr(
         organization_usage.mps_service_key_client,
@@ -60,6 +99,56 @@ async def test_unconnected_oss_has_no_invented_trial_credits(monkeypatch):
         SimpleNamespace(selected_organization_id=42)
     )
     assert response.total_quota == 0 and response.remaining_credits == 0
+
+
+def _usage_refused(status_code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://services.example/usage")
+    return httpx.HTTPStatusError(
+        "refused",
+        request=request,
+        response=httpx.Response(status_code, request=request),
+    )
+
+
+@pytest.mark.asyncio
+async def test_oss_rejected_pasted_key_reads_as_not_connected(monkeypatch):
+    client = organization_usage.mps_service_key_client
+    monkeypatch.setattr(
+        client, "find_runtime_service_key", AsyncMock(return_value="mps_sk_old")
+    )
+    monkeypatch.setattr(
+        client, "check_service_key_usage", AsyncMock(side_effect=_usage_refused(401))
+    )
+    response = await organization_usage._oss_mps_credits_response(
+        SimpleNamespace(selected_organization_id=42)
+    )
+    assert response.connected_account is False and response.total_quota == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "account, status_code",
+    [(None, 503), ({"service_key": "mps_sk_account", "team_name": "Acme"}, 401)],
+)
+async def test_oss_other_balance_failures_stay_errors(
+    monkeypatch, account, status_code
+):
+    client = organization_usage.mps_service_key_client
+    monkeypatch.setattr(
+        client, "find_connected_account", AsyncMock(return_value=account)
+    )
+    monkeypatch.setattr(
+        client, "find_runtime_service_key", AsyncMock(return_value="mps_sk_old")
+    )
+    monkeypatch.setattr(
+        client,
+        "check_service_key_usage",
+        AsyncMock(side_effect=_usage_refused(status_code)),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await organization_usage._oss_mps_credits_response(
+            SimpleNamespace(selected_organization_id=42)
+        )
 
 
 @pytest.mark.asyncio
@@ -190,7 +279,7 @@ def test_invalid_billing_filters_return_422(monkeypatch, query):
     )
     app = FastAPI()
     app.include_router(organization_usage.router)
-    app.dependency_overrides[organization_usage.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         provider_id="provider-123",
         selected_organization_id=42,
     )
@@ -222,7 +311,7 @@ def test_unresolvable_billing_timezone_falls_back_to_utc(monkeypatch, timezone):
     )
     app = FastAPI()
     app.include_router(organization_usage.router)
-    app.dependency_overrides[organization_usage.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         provider_id="provider-123", selected_organization_id=42
     )
 
@@ -255,7 +344,7 @@ def _billing_client(monkeypatch, mode="saas", organization_id=42, **mps_methods)
         monkeypatch.setattr(organization_usage.mps_service_key_client, name, method)
     app = FastAPI()
     app.include_router(organization_usage.router)
-    app.dependency_overrides[organization_usage.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         provider_id="provider-123", selected_organization_id=organization_id
     )
     return TestClient(app)
@@ -391,3 +480,222 @@ def test_billing_payments_reports_a_malformed_mps_payload_as_502(monkeypatch):
         response = client.get("/organizations/billing/payments")
 
     assert response.status_code == 502
+
+
+def test_billing_rates_pass_on_what_mps_charges(monkeypatch):
+    pricing = AsyncMock(
+        return_value={
+            "account_id": "acct_1",
+            "stack_team_id": "team",
+            "platform_usage": {
+                "metric_code": "platform_usage",
+                "display_name": "Platform usage",
+                "unit": "minute",
+                "price_per_minute": "0.01",
+                "currency": "USD",
+                "rounding_policy": "ceil_minute",
+            },
+            # A negotiated rate arrives the same way as the standard one.
+            "dograh_model": {
+                "metric_code": "voice_minutes",
+                "display_name": "Dograh model usage",
+                "unit": "minute",
+                "price_per_minute": "0.045",
+                "currency": "USD",
+                "rounding_policy": "ceil_1_second",
+            },
+        }
+    )
+    with _billing_client(monkeypatch, get_billing_pricing=pricing) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "platform_fee": {
+            "display_name": "Platform usage",
+            "price_per_minute": 0.01,
+            "currency": "USD",
+            "rounding_policy": "ceil_minute",
+        },
+        "dograh_models": {
+            "display_name": "Dograh model usage",
+            "price_per_minute": 0.045,
+            "currency": "USD",
+            "rounding_policy": "ceil_1_second",
+        },
+    }
+    pricing.assert_awaited_once_with(42)
+
+
+def test_billing_rates_leave_out_a_metric_mps_cannot_price(monkeypatch):
+    pricing = AsyncMock(return_value={"platform_usage": None, "dograh_model": None})
+    with _billing_client(monkeypatch, get_billing_pricing=pricing) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {"platform_fee": None, "dograh_models": None}
+
+
+def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatch):
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "find_connected_account",
+        AsyncMock(
+            return_value={"service_key": "mps_sk_connected", "team_name": "Acme"}
+        ),
+    )
+    key_pricing = AsyncMock(
+        return_value={
+            "platform_usage": {
+                "display_name": "Platform usage",
+                "price_per_minute": "0.01",
+                "currency": "USD",
+                "rounding_policy": "ceil_minute",
+            },
+            "dograh_model": {
+                "display_name": "Dograh model usage",
+                "price_per_minute": "0.04",
+                "currency": "USD",
+                "rounding_policy": "ceil_1_second",
+            },
+        }
+    )
+    hosted_pricing = AsyncMock()
+    with _billing_client(
+        monkeypatch,
+        mode="oss",
+        get_service_key_pricing=key_pricing,
+        get_billing_pricing=hosted_pricing,
+    ) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "platform_fee": None,
+        "dograh_models": {
+            "display_name": "Dograh model usage",
+            "price_per_minute": 0.04,
+            "currency": "USD",
+            "rounding_policy": "ceil_1_second",
+        },
+    }
+    key_pricing.assert_awaited_once_with("mps_sk_connected", organization_id=42)
+    hosted_pricing.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("connected", "key_pricing"),
+    [
+        # Never connected: there is no account to price.
+        (None, AsyncMock()),
+        # MPS will not price the key, e.g. one with no account behind it.
+        ({"service_key": "mps_sk_old"}, AsyncMock(return_value=None)),
+    ],
+)
+def test_oss_rates_are_empty_without_a_priced_account(
+    monkeypatch, connected, key_pricing
+):
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "find_connected_account",
+        AsyncMock(return_value=connected),
+    )
+    with _billing_client(
+        monkeypatch, mode="oss", get_service_key_pricing=key_pricing
+    ) as client:
+        response = client.get("/organizations/billing/rates")
+
+    assert response.status_code == 200
+    assert response.json() == {"platform_fee": None, "dograh_models": None}
+
+
+@pytest.mark.asyncio
+async def test_billing_links_managed_calls_and_legacy_charges(monkeypatch):
+    monkeypatch.setattr(organization_usage, "DEPLOYMENT_MODE", "saas")
+    common = dict(
+        entry_type="debit",
+        credits_delta=-1,
+        balance_after=10,
+        created_at="2026-06-12T00:00:00Z",
+        origin="carrier_call",
+    )
+    entries = [
+        dict(common, id=1, workflow_run_id=123),
+        dict(common, id=2, metadata={"provider": "plivo", "call_id": "legacy"}),
+        dict(common, id=3, metadata={"provider": "plivo", "call_id": "ambiguous"}),
+        dict(common, id=4, workflow_run_id=456, origin="platform_usage"),
+        dict(common, id=5, workflow_run_id=789),
+    ]
+    monkeypatch.setattr(
+        organization_usage.mps_service_key_client,
+        "get_credit_ledger",
+        AsyncMock(
+            return_value={
+                "account": {"id": 1, "billing_mode": "credits"},
+                "ledger_entries": entries,
+            }
+        ),
+    )
+    lookup = AsyncMock(
+        return_value=[
+            (123, 7, None),
+            (321, 8, "legacy"),
+            (111, 9, "ambiguous"),
+            (222, 9, "ambiguous"),
+            (456, 10, None),
+        ]
+    )
+    monkeypatch.setattr(organization_usage.db_client, "get_billing_run_links", lookup)
+    result = await organization_usage.get_billing_credits(
+        page=1,
+        limit=50,
+        user=SimpleNamespace(provider_id="user", selected_organization_id=42),
+    )
+    lookup.assert_awaited_once_with(42, {123, 456, 789}, {"legacy", "ambiguous"})
+    assert [
+        (entry.workflow_run_id, entry.workflow_id) for entry in result.ledger_entries
+    ] == [(123, 7), (321, 8), (None, None), (456, 10), (789, None)]
+
+
+@pytest.mark.asyncio
+async def test_billing_links_query_scopes_run_and_carrier_matches(
+    db_session, async_session
+):
+    from uuid import uuid4
+
+    from api.db.models import OrganizationModel, WorkflowModel, WorkflowRunModel
+
+    orgs = [OrganizationModel(provider_id=str(uuid4())) for _ in range(2)]
+    async_session.add_all(orgs)
+    await async_session.flush()
+    local, other = [WorkflowModel(organization_id=o.id, name="Billing") for o in orgs]
+    async_session.add_all([local, other])
+    await async_session.flush()
+
+    def make_run(workflow, mode):
+        return WorkflowRunModel(
+            name="Billing",
+            workflow_id=workflow.id,
+            mode=mode,
+            gathered_context={"call_id": "same-call"},
+        )
+
+    first, second, unrelated, explicit, foreign = [
+        make_run(local, "plivo"),
+        make_run(local, "plivo"),
+        make_run(local, "twilio"),
+        make_run(local, "telnyx"),
+        make_run(other, "plivo"),
+    ]
+    async_session.add_all([first, second, unrelated, explicit, foreign])
+    await async_session.flush()
+    links = await db_session.get_billing_run_links(
+        orgs[0].id, {first.id, explicit.id, foreign.id}, {"same-call"}
+    )
+    assert sorted(links) == sorted(
+        [
+            (first.id, local.id, "same-call"),
+            (second.id, local.id, "same-call"),
+            (explicit.id, local.id, None),
+        ]
+    )

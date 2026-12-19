@@ -19,6 +19,9 @@ from api.services.telephony.providers.ari.config import (
 from api.services.telephony.providers.cloudonix.config import (
     CloudonixConfigurationRequest,
 )
+from api.services.telephony.providers.dial.config import (
+    DialConfigurationRequest,
+)
 from api.services.telephony.providers.exotel.config import (
     ExotelConfigurationRequest,
 )
@@ -52,6 +55,7 @@ TelephonyConfigRequest = Annotated[
     Union[
         ARIConfigurationRequest,
         CloudonixConfigurationRequest,
+        DialConfigurationRequest,
         ExotelConfigurationRequest,
         PlivoConfigurationRequest,
         TelnyxConfigurationRequest,
@@ -183,6 +187,9 @@ class TelephonyConfigurationDetail(BaseModel):
     # Whether the provider can list the numbers its account holds, so the UI
     # can offer "refresh numbers" next to (not instead of) manual entry.
     supports_phone_number_sync: bool = False
+    # Whether numbers can be rented on this configuration (a Dograh-managed
+    # one whose provider offers them), so the UI can offer "Buy number".
+    can_buy_phone_numbers: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -194,6 +201,7 @@ class TelephonyConfigurationListResponse(BaseModel):
 __all__ = [
     "ARIConfigurationRequest",
     "CloudonixConfigurationRequest",
+    "DialConfigurationRequest",
     "ExotelConfigurationRequest",
     "PlivoConfigurationRequest",
     "TelephonyConfigRequest",

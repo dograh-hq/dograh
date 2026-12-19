@@ -492,7 +492,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
     // Immutable creation origin, for manual edit/delete attribution.
     const createdVia = useWorkflowStore((state) => state.createdVia);
     const nodeWorkflowId = useWorkflowStore((state) => state.workflowId);
-    const { saveWorkflow, tools, documents, recordings } = useWorkflow();
+    const { saveWorkflow, tools, documents, recordings, readOnly } = useWorkflow();
     const { bySpecName } = useNodeSpecs();
     const { config: appConfig } = useAppConfig();
     const spec = bySpecName.get(type);
@@ -666,6 +666,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
                             }}
                             variant="outline"
                             size="icon"
+                            disabled={readOnly}
                         >
                             <Trash2Icon />
                         </Button>

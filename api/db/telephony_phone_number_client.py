@@ -5,15 +5,17 @@ owned by a telephony configuration. They power both outbound caller-ID
 selection and inbound call routing.
 """
 
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
-from sqlalchemy import update
+from sqlalchemy import and_, delete, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
+    OrganizationModel,
     TelephonyConfigurationModel,
     TelephonyPhoneNumberModel,
     WorkflowModel,
@@ -24,6 +26,23 @@ from api.utils.telephony_address import normalize_telephony_address
 # ``telephony_phone_numbers.extra_metadata``. Everything else in that column is
 # the operator's, and a provider refresh only ever replaces this one key.
 PROVIDER_METADATA_KEY = "provider"
+
+
+def has_open_rentals(organization_id, config_id=None):
+    """A reservation blocks deletion even before MPS assigns a rental ID."""
+    phone = TelephonyPhoneNumberModel
+    rental = phone.extra_metadata[PROVIDER_METADATA_KEY]["rental"]
+    query = select(phone.id).where(
+        phone.organization_id == organization_id,
+        or_(
+            rental["rental_id"].as_string().is_not(None),
+            rental["idempotency_key"].as_string().is_not(None),
+        ),
+        func.coalesce(rental["status"].as_string(), "").notin_(("released", "failed")),
+    )
+    if config_id is not None:
+        query = query.where(phone.telephony_configuration_id == config_id)
+    return query.exists()
 
 
 class TelephonyPhoneNumberConflictError(Exception):
@@ -67,6 +86,35 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             )
             return [(row, name) for row, name in result.all()]
 
+    async def list_phone_numbers_with_workflow_for_organization(
+        self, organization_id: int
+    ) -> List[Tuple[TelephonyPhoneNumberModel, Optional[str]]]:
+        """Every phone number the org owns, with its inbound workflow's name.
+
+        The workflow join is scoped to the same organization, so a number can
+        never surface the name of a workflow that belongs to another tenant.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(TelephonyPhoneNumberModel, WorkflowModel.name)
+                .join(
+                    WorkflowModel,
+                    and_(
+                        WorkflowModel.id
+                        == TelephonyPhoneNumberModel.inbound_workflow_id,
+                        WorkflowModel.organization_id == organization_id,
+                    ),
+                    isouter=True,
+                )
+                .where(TelephonyPhoneNumberModel.organization_id == organization_id)
+                .order_by(
+                    TelephonyPhoneNumberModel.telephony_configuration_id,
+                    TelephonyPhoneNumberModel.created_at,
+                    TelephonyPhoneNumberModel.id,
+                )
+            )
+            return [(row, name) for row, name in result.all()]
+
     async def list_active_normalized_addresses_for_config(
         self, telephony_configuration_id: int
     ) -> List[str]:
@@ -90,6 +138,22 @@ class TelephonyPhoneNumberClient(BaseDBClient):
     ) -> Optional[TelephonyPhoneNumberModel]:
         async with self.async_session() as session:
             return await session.get(TelephonyPhoneNumberModel, phone_number_id)
+
+    async def get_phone_number_by_address(
+        self, organization_id: int, address_normalized: str
+    ) -> Optional[TelephonyPhoneNumberModel]:
+        """The org's row for an address, on whichever configuration holds it.
+
+        Addresses are unique per organization, so this is at most one row.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(TelephonyPhoneNumberModel).where(
+                    TelephonyPhoneNumberModel.organization_id == organization_id,
+                    TelephonyPhoneNumberModel.address_normalized == address_normalized,
+                )
+            )
+            return result.scalars().first()
 
     async def get_phone_number_for_config(
         self, phone_number_id: int, telephony_configuration_id: int
@@ -128,6 +192,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                     == normalized.canonical,
                     TelephonyPhoneNumberModel.is_active.is_(True),
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.inactive.is_(False),
                 )
             )
@@ -171,6 +238,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.credentials.op("->>")(account_id_field)
                     == account_id,
                     TelephonyPhoneNumberModel.address_normalized
@@ -241,8 +311,27 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         number; returns None on zero matches or when multiple configs would
         race for the same call.
         """
+        candidates = await self.list_inbound_routes_by_called_number(
+            provider, to_number, country_hint, limit=2
+        )
+        return candidates[0] if len(candidates) == 1 else None
+
+    async def list_inbound_routes_by_called_number(
+        self,
+        provider: str,
+        to_number: str,
+        country_hint: str | None = None,
+        *,
+        organization_id: int | None = None,
+        limit: int | None = None,
+    ) -> list[tuple[TelephonyConfigurationModel, TelephonyPhoneNumberModel]]:
+        """Active routing candidates. Authenticate before using any tenant's route.
+
+        Include numbers without a workflow. A missing workflow on the signing
+        account must never divert the call to another account.
+        """
         if not (provider and to_number):
-            return None
+            return []
 
         normalized = normalize_telephony_address(to_number, country_hint=country_hint)
 
@@ -256,18 +345,25 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyPhoneNumberModel.organization_id
+                    == TelephonyConfigurationModel.organization_id,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyPhoneNumberModel.address_normalized
                     == normalized.canonical,
                     TelephonyPhoneNumberModel.is_active.is_(True),
                     TelephonyConfigurationModel.inactive.is_(False),
                 )
-                .limit(2)
             )
+            if organization_id is not None:
+                stmt = stmt.where(
+                    TelephonyConfigurationModel.organization_id == organization_id
+                )
+            if limit is not None:
+                stmt = stmt.limit(limit)
             result = await session.execute(stmt)
-            rows = result.all()
-            if len(rows) == 1:
-                return rows[0][0], rows[0][1]
-            return None
+            return [(config, phone) for config, phone in result]
 
     async def find_inbound_routing_conflicts(
         self,
@@ -303,6 +399,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 )
                 .where(
                     TelephonyConfigurationModel.provider == provider,
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     TelephonyConfigurationModel.credentials.op("->>")(account_id_field)
                     == account_id,
                     TelephonyPhoneNumberModel.address_normalized.in_(
@@ -405,8 +504,13 @@ class TelephonyPhoneNumberClient(BaseDBClient):
                 row.telephony_trunk_id = telephony_trunk_id
             elif clear_trunk:
                 row.telephony_trunk_id = None
+            rental = ((row.extra_metadata or {}).get(PROVIDER_METADATA_KEY) or {}).get(
+                "rental"
+            ) or {}
             if is_active is not None:
-                row.is_active = is_active
+                row.is_active = is_active and (
+                    not rental or rental.get("status") == "active"
+                )
             if country_code is not None:
                 row.country_code = country_code
             if extra_metadata is not None:
@@ -453,6 +557,9 @@ class TelephonyPhoneNumberClient(BaseDBClient):
 
             changed = False
             current = dict(row.extra_metadata or {})
+            rental = (current.get(PROVIDER_METADATA_KEY) or {}).get("rental")
+            if rental:
+                provider_metadata = {**provider_metadata, "rental": rental}
             if current.get(PROVIDER_METADATA_KEY) != provider_metadata:
                 current[PROVIDER_METADATA_KEY] = dict(provider_metadata)
                 row.extra_metadata = current
@@ -471,8 +578,14 @@ class TelephonyPhoneNumberClient(BaseDBClient):
         self, phone_number_id: int, telephony_configuration_id: int
     ) -> Optional[TelephonyPhoneNumberModel]:
         async with self.async_session() as session:
-            row = await session.get(TelephonyPhoneNumberModel, phone_number_id)
-            if not row or row.telephony_configuration_id != telephony_configuration_id:
+            row = await session.get(
+                TelephonyPhoneNumberModel, phone_number_id, with_for_update=True
+            )
+            if (
+                not row
+                or row.telephony_configuration_id != telephony_configuration_id
+                or not row.is_active
+            ):
                 return None
             await self._clear_default_caller_id(session, telephony_configuration_id)
             row.is_default_caller_id = True
@@ -517,3 +630,243 @@ class TelephonyPhoneNumberClient(BaseDBClient):
             )
             .values(is_default_caller_id=False)
         )
+
+    async def reserve_number_purchase(
+        self,
+        organization_id: int,
+        config_id: int,
+        number: str,
+        idempotency_key: str,
+        label: str | None,
+        *,
+        allow_new: bool,
+    ) -> TelephonyPhoneNumberModel | None:
+        """Reserve the address before paying, serializing with both parent deletes.
+
+        Commit before making any network request. The inactive row survives a
+        lost response and the org/address constraint also blocks manual imports.
+        """
+        async with self.async_session() as session:
+            parent = await session.scalar(
+                select(TelephonyConfigurationModel)
+                .join(
+                    OrganizationModel,
+                    OrganizationModel.id == TelephonyConfigurationModel.organization_id,
+                )
+                .where(
+                    OrganizationModel.id == organization_id,
+                    OrganizationModel.deleted_at.is_(None),
+                    TelephonyConfigurationModel.id == config_id,
+                    TelephonyConfigurationModel.credentials["managed_by"].as_string()
+                    == "dograh-mps",
+                )
+                .with_for_update()
+            )
+            if parent is None:
+                return None
+            existing = await session.scalar(
+                select(TelephonyPhoneNumberModel)
+                .where(
+                    TelephonyPhoneNumberModel.organization_id == organization_id,
+                    TelephonyPhoneNumberModel.address_normalized == number,
+                )
+                .with_for_update()
+            )
+            if existing is not None:
+                pending = (
+                    existing.extra_metadata.get(PROVIDER_METADATA_KEY) or {}
+                ).get("rental") or {}
+                if (
+                    existing.telephony_configuration_id == config_id
+                    and pending.get("idempotency_key") == idempotency_key
+                    and not pending.get("rental_id")
+                ):
+                    # Refresh the window under the same lock used by cleanup.
+                    # A sweep already in flight cannot discard a fresh retry.
+                    existing.updated_at = datetime.now(UTC)
+                    await session.commit()
+                    await session.refresh(existing)
+                return existing
+            if not allow_new or parent.inactive:
+                return None
+
+            row = TelephonyPhoneNumberModel(
+                organization_id=organization_id,
+                telephony_configuration_id=config_id,
+                address=number,
+                address_normalized=number,
+                address_type="pstn",
+                label=label,
+                is_active=False,
+                extra_metadata={
+                    PROVIDER_METADATA_KEY: {
+                        "rental": {
+                            "status": "purchasing",
+                            "idempotency_key": idempotency_key,
+                        }
+                    }
+                },
+            )
+            session.add(row)
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise TelephonyPhoneNumberConflictError(str(exc)) from exc
+            await session.refresh(row)
+            return row
+
+    async def discard_number_reservation(
+        self,
+        organization_id: int,
+        row_id: int,
+        idempotency_key: str,
+    ) -> None:
+        """A definite refusal can only remove the same, still unconfirmed attempt."""
+        async with self.async_session() as session:
+            row = await session.get(
+                TelephonyPhoneNumberModel, row_id, with_for_update=True
+            )
+            if row is None or row.organization_id != organization_id:
+                return
+            rental = (row.extra_metadata.get(PROVIDER_METADATA_KEY) or {}).get(
+                "rental"
+            ) or {}
+            if rental.get("idempotency_key") == idempotency_key and not rental.get(
+                "rental_id"
+            ):
+                await session.delete(row)
+                await session.commit()
+
+    async def clear_stale_number_reservations(
+        self,
+        config_id: int,
+        organization_id: int,
+        *,
+        before: datetime,
+        live_numbers: set[str],
+    ) -> None:
+        """Only after a complete MPS listing, discard old, unmatched attempts."""
+        phone = TelephonyPhoneNumberModel
+        rental = phone.extra_metadata[PROVIDER_METADATA_KEY]["rental"]
+        async with self.async_session() as session:
+            await session.execute(
+                delete(phone).where(
+                    phone.organization_id == organization_id,
+                    phone.telephony_configuration_id == config_id,
+                    phone.updated_at < before,
+                    phone.address_normalized.not_in(live_numbers),
+                    rental["idempotency_key"].as_string().is_not(None),
+                    rental["rental_id"].as_string().is_(None),
+                    rental["status"].as_string() == "purchasing",
+                )
+            )
+            await session.commit()
+
+    async def managed_rental_configurations(self, after_id=0):
+        """Only poll live organizations with local rentals to reconcile."""
+        has_rental = has_open_rentals(
+            TelephonyConfigurationModel.organization_id, TelephonyConfigurationModel.id
+        )
+        async with self.async_session() as session:
+            return list(
+                (
+                    await session.scalars(
+                        select(TelephonyConfigurationModel)
+                        .where(
+                            TelephonyConfigurationModel.id > after_id,
+                            TelephonyConfigurationModel.organization_id.in_(
+                                OrganizationModel.active_ids()
+                            ),
+                            has_rental,
+                            TelephonyConfigurationModel.credentials[
+                                "managed_by"
+                            ].as_string()
+                            == "dograh-mps",
+                        )
+                        .order_by(TelephonyConfigurationModel.id)
+                        .limit(100)
+                    )
+                ).all()
+            )
+
+    async def apply_rental_snapshot(
+        self,
+        config_id,
+        organization_id,
+        rental,
+        *,
+        reservation_id=None,
+        observed_at=None,
+    ) -> TelephonyPhoneNumberModel | None:
+        """Bind a purchase response or reconcile the matching rental under lock.
+
+        MPS lists historical rentals too. A poll may recover a lost response by
+        address only for a currently active rental and a reservation that was
+        already present when the poll began. Once bound, only the ID matches.
+        """
+        phone = TelephonyPhoneNumberModel
+        stored = phone.extra_metadata[PROVIDER_METADATA_KEY]["rental"]
+        match = stored["rental_id"].as_string() == rental["rental_id"]
+        if reservation_id is not None:
+            match = and_(
+                phone.id == reservation_id,
+                or_(match, stored["rental_id"].as_string().is_(None)),
+            )
+        elif observed_at is not None and rental["status"] == "active":
+            match = or_(
+                match,
+                and_(
+                    phone.created_at <= observed_at,
+                    phone.address_normalized == rental["number"],
+                    stored["rental_id"].as_string().is_(None),
+                    stored["idempotency_key"].as_string().is_not(None),
+                ),
+            )
+        async with self.async_session() as session:
+            row = await session.scalar(
+                select(phone)
+                .where(
+                    phone.telephony_configuration_id == config_id,
+                    phone.organization_id == organization_id,
+                    match,
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return None
+            metadata = dict(row.extra_metadata or {})
+            provider = dict(metadata.get(PROVIDER_METADATA_KEY) or {})
+            previous = provider.get("rental") or {}
+            status = rental["status"]
+            if (
+                previous.get("status") in ("released", "failed")
+                or previous.get("status") == "releasing"
+                and status in ("active", "purchasing")
+                or previous.get("status") == "active"
+                and status == "purchasing"
+            ):
+                return row
+            provider["rental"] = {
+                key: rental.get(key)
+                for key in (
+                    "rental_id",
+                    "status",
+                    "monthly_price_credits",
+                    "current_period_start",
+                    "current_period_end",
+                )
+            }
+            metadata[PROVIDER_METADATA_KEY] = provider
+            row.extra_metadata = metadata
+            if status != "active":
+                row.is_active = False
+                row.is_default_caller_id = False
+            elif previous.get("status") == "purchasing":
+                # Preserve operator-disabled numbers on subsequent renewals.
+                row.is_active = True
+            if not previous.get("rental_id"):
+                row.country_code = rental.get("country_iso")
+            await session.commit()
+            await session.refresh(row)
+            return row

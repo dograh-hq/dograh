@@ -19,13 +19,14 @@ from api.errors.failure import (
     redact_failure_message,
 )
 from api.services.configuration.masking import mask_key
+from api.services.workflow.workflow_graph import non_ascii_function_name
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import (
     render_body_template,
     render_template,
     render_url_template,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import effective_http_timeout, user_http_client
 
 # Map tool parameter types to JSON schema types
 TYPE_MAP = {
@@ -39,6 +40,8 @@ TYPE_MAP = {
 
 def custom_tool_function_name(name: str) -> str:
     """Return the LLM function name generated for a custom tool."""
+    if hashed_name := non_ascii_function_name(name):
+        return hashed_name
     function_name = re.sub(r"[^a-z0-9_]", "_", name.lower())
     return re.sub(r"_+", "_", function_name).strip("_")
 
@@ -244,7 +247,7 @@ def _resolve_preset_parameters(
     if not preset_parameters:
         return {}
 
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     gathered_context = dict(gathered_context_vars or {})
     render_context: dict[str, Any] = {
         **initial_context,
@@ -381,7 +384,7 @@ async def execute_http_tool(
 
     # Get timeout
     timeout_ms = config.get("timeout_ms", 5000)
-    timeout_seconds = timeout_ms / 1000
+    timeout_seconds = effective_http_timeout(timeout_ms / 1000)
 
     if preset_params is None:
         try:
@@ -413,7 +416,7 @@ async def execute_http_tool(
     llm_arguments = dict(arguments or {})
     resolved_arguments = {**preset_arguments, **llm_arguments}
 
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     gathered_context = dict(gathered_context_vars or {})
     # Unprefixed URL variables follow LLM > gathered > initial precedence.
     # Preset aliases are context-derived fallbacks; explicit namespaces keep
@@ -438,14 +441,6 @@ async def execute_http_tool(
         logger.error(f"Custom tool '{tool.name}' URL template render failed: {e}")
         return build_result(
             {"status": "error", "error": f"URL template rendering failed: {e!s}"}
-        )
-
-    try:
-        validate_user_configured_service_url(url, field_name="config.url")
-    except ValueError as e:
-        logger.error(f"Custom tool '{tool.name}' URL validation failed: {e}")
-        return build_result(
-            {"status": "error", "error": f"URL validation failed: {e!s}"}
         )
 
     # Build request: body for POST/PUT/PATCH, query params for GET/DELETE
@@ -478,7 +473,7 @@ async def execute_http_tool(
             f"Resolved preset parameters for '{tool.name}': {list(preset_arguments.keys())}"
         )
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,
                 url=url,

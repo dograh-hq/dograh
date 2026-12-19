@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import GetServiceKeyPage from './page';
 
 const state = vi.hoisted(() => ({
-    user: null as null | { primaryEmail: string; primaryEmailVerified: boolean; selectedTeam: { displayName: string } | null },
+    user: null as null | {
+        primaryEmail: string;
+        primaryEmailVerified: boolean;
+        selectedTeam: { displayName: string } | null;
+        listContactChannels?: ReturnType<typeof vi.fn>;
+    },
     provider: 'stack',
     loading: false,
     config: { deploymentMode: 'saas', backendStatus: 'reachable' } as { deploymentMode: string; backendStatus: string } | null,
@@ -136,12 +141,18 @@ describe('verified email service key onboarding', () => {
         expect(state.signInWithCode).not.toHaveBeenCalled();
     });
 
-    it('requires verified email before offering key issuance', () => {
+    it('lets an unverified user retry verification in place before offering key issuance', async () => {
         verifiedUser();
         state.user!.primaryEmailVerified = false;
+        const sendVerificationEmail = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+        state.user!.listContactChannels = vi.fn().mockResolvedValue([{ type: 'email', isPrimary: true, sendVerificationEmail }]);
         render(<GetServiceKeyPage />);
         expect(screen.queryByRole('button', { name: 'Create service key' })).toBeNull();
-        expect(screen.getByRole('link', { name: 'Verify email in account settings' }).getAttribute('href')).toBe('/handler/account-settings');
+        fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }));
+        expect((await screen.findByRole('alert')).textContent).toContain('Please try again');
+        fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }));
+        expect((await screen.findByRole('status')).textContent).toContain(state.user!.primaryEmail);
+        expect(sendVerificationEmail).toHaveBeenCalledTimes(2);
         expect(state.createKey).not.toHaveBeenCalled();
     });
 

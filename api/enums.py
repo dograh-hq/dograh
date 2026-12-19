@@ -70,6 +70,7 @@ class WorkflowRunMode(Enum):
     EXOTEL = "exotel"
     TELNYX = "telnyx"
     WHATSAPP = "whatsapp"
+    DIAL = "dial"
     WEBRTC = "webrtc"
     SMALLWEBRTC = "smallwebrtc"
     TEXTCHAT = "textchat"
@@ -107,6 +108,7 @@ WORKFLOW_RUN_MODES_BY_CHANNEL: dict[str, tuple[str, ...]] = {
         WorkflowRunMode.EXOTEL.value,
         WorkflowRunMode.TELNYX.value,
         WorkflowRunMode.WHATSAPP.value,
+        WorkflowRunMode.DIAL.value,
         WorkflowRunMode.STASIS.value,
         WorkflowRunMode.VOICE.value,
     ),
@@ -178,9 +180,14 @@ class OrganizationConfigurationKey(Enum):
     ORGANIZATION_PREFERENCES = "ORGANIZATION_PREFERENCES"  # Org-level defaults such as timezone/test call number
     MODEL_CONFIGURATION_PREFERENCES = "MODEL_CONFIGURATION_PREFERENCES"  # Deprecated; read fallback for old org preferences
     ORGANIZATION_BOOTSTRAP = (
-        "ORGANIZATION_BOOTSTRAP"  # Single-winner lease for post-signup provisioning
+        "ORGANIZATION_BOOTSTRAP"  # Single-winner lease for model-service bootstrap
     )
+    # Prefix of the per-provider lease for managed telephony, stored as
+    # "MANAGED_TELEPHONY_BOOTSTRAP:<provider>" so each provider is claimed,
+    # retried and backfilled on its own.
+    MANAGED_TELEPHONY_BOOTSTRAP = "MANAGED_TELEPHONY_BOOTSTRAP"
     MPS_SIGNUP_GRANT = "MPS_SIGNUP_GRANT"  # Team grant / per-actor claim results
+    DOGRAH_CONNECTED_ACCOUNT = "DOGRAH_CONNECTED_ACCOUNT"  # Self-hosted: the Dograh account this workspace connected, and its key
 
 
 class UserConfigurationKey(Enum):
@@ -257,6 +264,12 @@ class PostHogEvent(str, Enum):
     BUILDER_AGENT_BUILT = "builder_agent_built"
     BUILDER_SAVED = "builder_saved"
     BUILDER_ERROR = "builder_error"
+    BUILDER_CONVERSATION_STARTED = "builder_conversation_started"
+    BUILDER_UNSUPPORTED_REQUEST = "builder_unsupported_request"
+    BUILDER_APPROVAL_REJECTED = "builder_approval_rejected"
+    BUILDER_PACK_LOADED = "builder_pack_loaded"
+    BUILDER_UNDO = "builder_undo"
+    BUILDER_RESTORED = "builder_restored"
     CALL_STARTED = "call_started"
     CALL_COMPLETED = "call_completed"
     CALL_FAILED = "call_failed"

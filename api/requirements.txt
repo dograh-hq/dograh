@@ -3,6 +3,7 @@ google-auth[requests]==2.62.0
 grpcio==1.83.1
 opentelemetry-exporter-prometheus==0.65b0
 prometheus-client==0.26.0
+aiohttp==3.14.5
 fastapi==0.135.3
 asyncpg==0.30.0
 alembic==1.16.5
@@ -39,6 +40,8 @@ jinja2==3.1.6
 # Drop this pin once aiortc releases https://github.com/aiortc/aiortc/pull/1524
 # (issue #1525); tests/test_webrtc_dtls_handshake.py shows when it is safe.
 cryptography<51
+# Used directly by the API key validator since Pipecat dropped the SDK.
+deepgram-sdk==7.24.0
 
 # Conversational workflow builder (runtime and checkpoints live in Dograh)
 langchain-core==1.6.6

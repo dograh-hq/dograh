@@ -9,6 +9,7 @@ from pydantic import ValidationError as PydanticValidationError
 from api.mcp_server.auth import authenticate_mcp_request, builder_mcp_operation
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import UpdateToolRequest
+from api.services.authz.permissions import Perm
 from api.services.tool_management import (
     ToolManagementError,
     get_tool_for_user,
@@ -33,7 +34,7 @@ async def get_tool(tool_uuid: str) -> dict[str, Any]:
     - `tool_not_found` — no such tool in this organization.
     - `organization_required` — the API key user has no selected organization.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
 
     try:
         tool = await get_tool_for_user(tool_uuid, user)
@@ -62,6 +63,8 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
     human-readable `error`. Possible `error_code` values:
     - `validation_error` — the request failed schema validation.
     - `tool_not_found` — no such tool in this organization.
+    - `tool_rate_limit` — the shared hosted tool budget is exhausted. Retry after a minute.
+    - `tool_limiter_unavailable` — the budget service is unavailable. Retry shortly.
     - `category_mismatch` — the definition's `type` differs from the tool's
       category; create a new tool instead.
     - `credential_not_found` / `recording_not_found` / `destination_not_found`
@@ -71,7 +74,7 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
     - `update_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     try:
         parsed_request = UpdateToolRequest.model_validate(request)

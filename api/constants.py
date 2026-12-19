@@ -75,6 +75,10 @@ def is_prompt_cache_disabled() -> bool:
 
 
 DEPLOYMENT_MODE = os.getenv("DEPLOYMENT_MODE", "oss")
+# Give every hosted organization a Plivo subaccount at signup. Off until this
+# deployment's MPS core holds a Plivo main account; turning it on also reaches
+# existing organizations, on their next authenticated request.
+MANAGED_PLIVO_ENABLED = os.getenv("MANAGED_PLIVO_ENABLED", "false").lower() == "true"
 CORS_ALLOWED_ORIGINS = [
     o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()
 ]
@@ -92,6 +96,7 @@ DOGRAH_DEPLOYMENT_ID = os.getenv(
     "DOGRAH_DEPLOYMENT_ID", "oss" if DEPLOYMENT_MODE == "oss" else "us"
 )
 DOGRAH_DEVOPS_SECRET = os.getenv("DOGRAH_DEVOPS_SECRET") or None
+METRICS_SCRAPE_TOKEN = os.getenv("METRICS_SCRAPE_TOKEN")
 ENABLE_PROMETHEUS_METRICS = (
     os.getenv("ENABLE_PROMETHEUS_METRICS", "false").lower() == "true"
 )
@@ -289,3 +294,29 @@ OSS_JWT_SECRET = os.getenv("OSS_JWT_SECRET", "change-me-in-production")
 OSS_JWT_EXPIRY_HOURS = int(os.getenv("OSS_JWT_EXPIRY_HOURS", "720"))  # 30 days
 
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
+
+# Agent builder (services/workflow/builder_runtime).
+# A conversation attached to an agent ends after this much idle time; the next
+# visit starts a new one and the old one stays readable in History.
+# Floored: zero or less would end every conversation the moment it is opened.
+BUILDER_CONVERSATION_IDLE_HOURS = max(
+    0.25, float(os.getenv("BUILDER_CONVERSATION_IDLE_HOURS", "4"))
+)
+# Checkpoints of closed conversations are deleted after this many days. The
+# display transcript is kept until the user deletes the conversation.
+# Floored: zero or less would delete the checkpoints of a conversation that
+# closed a moment ago.
+BUILDER_CHECKPOINT_RETENTION_DAYS = max(
+    1, int(os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30"))
+)
+# Mark the stable prompt prefix for provider-side caching. Verified through
+# the model service on 4 Dec 2026: a repeated call read 9,405 of 9,409 prompt
+# tokens from cache. Set to false if a provider route ever rejects the marker.
+# DOGRAH_PROMPT_CACHE_DISABLED, the global switch, turns this off as well.
+BUILDER_PROMPT_CACHE_ENABLED = (
+    os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
+)
+
+# Disposition and tag for a call that connected and ended without the agent
+# ever joining it (the media stream never started).
+AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"

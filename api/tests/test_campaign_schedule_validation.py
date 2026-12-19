@@ -7,6 +7,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from api.routes import campaign
+from api.services.auth.depends import get_user
 
 
 @pytest.mark.asyncio
@@ -34,7 +35,7 @@ async def test_campaign_rejects_invalid_clock_times(
 ):
     app = FastAPI()
     app.include_router(campaign.router)
-    app.dependency_overrides[campaign.get_user] = lambda: SimpleNamespace(
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
         selected_organization_id=1
     )
     get_workflow = AsyncMock(return_value=None)

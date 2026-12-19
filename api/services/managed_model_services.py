@@ -23,6 +23,22 @@ def uses_managed_model_services_v2(
     )
 
 
+def uses_managed_voice_services(
+    config: EffectiveAIModelConfiguration, *, call_config: EffectiveAIModelConfiguration
+) -> bool:
+    """Recognition stays on the call. Only the LLM and TTS change on transfer."""
+    if not uses_managed_model_services_v2(call_config) or (
+        call_config.is_realtime and call_config.realtime is not None
+    ):
+        return False
+    return _is_dograh_service(getattr(call_config, "stt", None)) or (
+        uses_managed_model_services_v2(config)
+        and any(
+            _is_dograh_service(getattr(config, role, None)) for role in ("llm", "tts")
+        )
+    )
+
+
 def get_mps_correlation_id(initial_context: dict[str, Any] | None) -> str | None:
     if not initial_context:
         return None

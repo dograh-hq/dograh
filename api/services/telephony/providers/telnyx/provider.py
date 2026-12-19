@@ -4,10 +4,12 @@ Uses the Telnyx Call Control API v2 for outbound calling with
 inline WebSocket media streaming.
 """
 
+import asyncio
 import base64
 import binascii
 import json
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import aiohttp
@@ -24,7 +26,17 @@ TELNYX_TIMESTAMP_TOLERANCE_SECONDS = 300
 TELNYX_PUBLIC_KEY_BYTES = 32
 TELNYX_SIGNATURE_BYTES = 64
 
+# Telnyx sends the ``start`` frame within about half a second of answer. Past
+# this many seconds after the answer callback the stream is treated as lost.
+STREAM_START_TIMEOUT_SECONDS = 5.0
+# How often a socket still waiting for ``start`` checks whether the call has
+# been answered. The socket can open while the callee is still ringing, so the
+# timeout has to run from the answer, which arrives on a different request.
+STREAM_START_POLL_SECONDS = 1.0
+
+from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunMode
+from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
@@ -36,6 +48,10 @@ from api.services.telephony.base import (
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
+_ANSWERED_STATUSES = frozenset(
+    {TelephonyCallStatus.IN_PROGRESS.value, TelephonyCallStatus.ANSWERED.value}
+)
+
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
@@ -46,6 +62,15 @@ def normalize_event_type(event_type: str) -> str:
     dotted form so all downstream matching can use a single canonical shape.
     """
     return (event_type or "").replace("_", ".")
+
+
+class _StreamStartTimeout(Exception):
+    """The call was answered but Telnyx never sent the ``start`` frame."""
+
+    def __init__(self, seconds_since_answer: float, call_control_id: str | None):
+        super().__init__(f"no start frame {seconds_since_answer:.1f}s after answer")
+        self.seconds_since_answer = seconds_since_answer
+        self.call_control_id = call_control_id
 
 
 def _get_header(headers: Dict[str, str], name: str) -> str:
@@ -366,27 +391,47 @@ class TelnyxProvider(TelephonyProvider):
         """
         from api.services.pipecat.run_pipeline import run_pipeline_telephony
 
+        opened_at = time.monotonic()
+        # Which frame the socket is waiting for, so a close or timeout before
+        # the stream starts says how far the handshake got.
+        awaiting = "connected"
+
         try:
-            # Wait for "connected" event
-            first_msg = await websocket.receive_text()
+            logger.info(
+                f"[run {workflow_run_id}] Telnyx media WebSocket open, "
+                f"waiting for 'connected' frame"
+            )
+            first_msg = await self._receive_before_stream_start(
+                websocket, workflow_run_id, opened_at
+            )
             msg = json.loads(first_msg)
 
             if msg.get("event") != "connected":
-                logger.error(f"Expected 'connected' event, got: {msg.get('event')}")
+                logger.error(
+                    f"[run {workflow_run_id}] Expected Telnyx 'connected' frame, "
+                    f"got: {msg.get('event')}"
+                )
                 await websocket.close(code=4400, reason="Expected connected event")
                 return
 
-            logger.debug(
-                f"Telnyx WebSocket connected for workflow_run {workflow_run_id}"
+            awaiting = "start"
+            logger.info(
+                f"[run {workflow_run_id}] Telnyx 'connected' frame received after "
+                f"{time.monotonic() - opened_at:.2f}s, waiting for 'start' frame"
             )
 
             # Wait for "start" event with stream details
-            start_msg = await websocket.receive_text()
+            start_msg = await self._receive_before_stream_start(
+                websocket, workflow_run_id, opened_at
+            )
             logger.debug(f"Received start message: {start_msg}")
 
             start_data = json.loads(start_msg)
             if start_data.get("event") != "start":
-                logger.error("Expected 'start' event second")
+                logger.error(
+                    f"[run {workflow_run_id}] Expected Telnyx 'start' frame, "
+                    f"got: {start_data.get('event')}"
+                )
                 await websocket.close(code=4400, reason="Expected start event")
                 return
 
@@ -400,21 +445,25 @@ class TelnyxProvider(TelephonyProvider):
                 media_format = start_info.get("media_format") or {}
                 encoding = media_format.get("encoding") or "PCMU"
             except (KeyError, AttributeError):
-                logger.error("Missing stream_id or call_control_id in start message")
+                logger.error(
+                    f"[run {workflow_run_id}] Missing stream_id or call_control_id "
+                    f"in Telnyx start frame"
+                )
                 await websocket.close(code=4400, reason="Missing stream identifiers")
                 return
 
             if not stream_id or not call_control_id:
                 logger.error(
-                    f"Empty stream identifiers: stream_id={stream_id}, "
-                    f"call_control_id={call_control_id}"
+                    f"[run {workflow_run_id}] Empty Telnyx stream identifiers: "
+                    f"stream_id={stream_id}, call_control_id={call_control_id}"
                 )
                 await websocket.close(code=4400, reason="Missing stream identifiers")
                 return
 
             logger.info(
                 f"Telnyx stream started: stream_id={stream_id}, "
-                f"call_control_id={call_control_id}, encoding={encoding}"
+                f"call_control_id={call_control_id}, encoding={encoding}, "
+                f"socket_open_for={time.monotonic() - opened_at:.2f}s"
             )
 
             await run_pipeline_telephony(
@@ -431,18 +480,162 @@ class TelnyxProvider(TelephonyProvider):
                 },
             )
 
+        except _StreamStartTimeout as e:
+            await self._fail_stream_start(
+                websocket,
+                workflow_run_id,
+                awaiting=awaiting,
+                timeout=e,
+            )
         except WebSocketDisconnect as e:
             # Telnyx opens the WebSocket during `bridging` (pre-answer) but only
-            # sends the `start` event on `call.answered`. If the call ends before
-            # answer (no-answer timeout, busy, declined), Telnyx closes the
-            # socket abruptly — surface this as an expected end-of-call.
+            # sends the `start` event on `call.answered`. If the call ends
+            # before the stream starts (no-answer timeout, busy, declined, or a
+            # hangup right after answer), Telnyx closes the socket abruptly.
+            # Expected for an unanswered call; `awaiting` and the open time
+            # tell that apart from an answered call whose stream never began.
             logger.info(
-                f"[run {workflow_run_id}] Telnyx WebSocket closed before stream start "
-                f"(call ended pre-answer): code={e.code}, reason={e.reason!r}"
+                f"[run {workflow_run_id}] Telnyx WebSocket closed before stream start: "
+                f"awaiting={awaiting!r} frame, "
+                f"open_for={time.monotonic() - opened_at:.1f}s, "
+                f"code={e.code}, reason={e.reason!r}"
             )
         except Exception as e:
-            logger.error(f"Error in Telnyx WebSocket handler: {e}")
+            logger.error(
+                f"[run {workflow_run_id}] Error in Telnyx WebSocket handler "
+                f"(awaiting={awaiting!r} frame): {e}"
+            )
             raise
+
+    async def _receive_before_stream_start(
+        self, websocket: "WebSocket", workflow_run_id: int, opened_at: float
+    ) -> str:
+        """Receive one handshake frame, giving up once an answered call has
+        gone ``STREAM_START_TIMEOUT_SECONDS`` without it.
+
+        The clock starts at the answer or at socket open, whichever is later,
+        so a socket that opens late still gets the full window. The frame is read by a single task that is never cancelled mid-wait, so
+        a poll tick cannot drop a frame that arrives at the same moment.
+        """
+        receive = asyncio.ensure_future(websocket.receive_text())
+        try:
+            while True:
+                done, _ = await asyncio.wait(
+                    {receive}, timeout=STREAM_START_POLL_SECONDS
+                )
+                if done:
+                    return receive.result()
+
+                seconds_since_answer, call_control_id = await self._answer_age(
+                    workflow_run_id
+                )
+                if seconds_since_answer is None:
+                    continue
+                waited = min(seconds_since_answer, time.monotonic() - opened_at)
+                if waited >= STREAM_START_TIMEOUT_SECONDS:
+                    # The frame may have landed while the lookup above was in
+                    # flight; a frame in hand always beats the deadline.
+                    if receive.done():
+                        return receive.result()
+                    raise _StreamStartTimeout(seconds_since_answer, call_control_id)
+        finally:
+            if not receive.done():
+                receive.cancel()
+
+    @staticmethod
+    async def _answer_age(workflow_run_id: int) -> tuple[float | None, str | None]:
+        """Seconds since the run's answer callback, and its call_control_id.
+
+        ``None`` while the call is unanswered or already over; a lookup error
+        also reads as ``None`` so it can never end a healthy call.
+        """
+        try:
+            state = await db_client.get_workflow_run_answer_state(workflow_run_id)
+            if not state:
+                return None, None
+            is_completed, gathered_context, logs = state
+            if is_completed:
+                return None, None
+            call_control_id = (gathered_context or {}).get("call_id")
+            callbacks = (logs or {}).get("telephony_status_callbacks") or []
+            for callback in callbacks:
+                if callback.get("status") in _ANSWERED_STATUSES:
+                    answered_at = datetime.fromisoformat(callback["timestamp"])
+                    age = (datetime.now(UTC) - answered_at).total_seconds()
+                    return age, call_control_id
+        except Exception as e:
+            logger.warning(
+                f"[run {workflow_run_id}] Could not read answer time while "
+                f"waiting for Telnyx stream start: {e}"
+            )
+        return None, None
+
+    async def _fail_stream_start(
+        self,
+        websocket: "WebSocket",
+        workflow_run_id: int,
+        *,
+        awaiting: str,
+        timeout: _StreamStartTimeout,
+    ) -> None:
+        """End an answered call whose media stream never started.
+
+        Without a stream there is no agent, and the caller would sit in silence
+        until they gave up. Hanging up ends that, and the resulting hangup
+        callback is what marks the run and fires its post-call integrations.
+        """
+        from api.services.telephony.providers.telnyx.strategies import (
+            TelnyxHangupStrategy,
+        )
+
+        message = (
+            f"Telnyx sent no '{awaiting}' frame "
+            f"{timeout.seconds_since_answer:.1f}s after the call was answered"
+        )
+        logger.warning(
+            f"[run {workflow_run_id}] {message}; hanging up "
+            f"call_control_id={timeout.call_control_id}"
+        )
+        log_failure(
+            DograhFailure(
+                source=ErrorSource.TELEPHONY,
+                type=ErrorType.PROVIDER_ERROR,
+                code="stream-start-timeout",
+                internal_message=message,
+                external_message=(
+                    "The carrier answered the call but did not start the media "
+                    "stream, so the agent could not join."
+                ),
+                provider=self.PROVIDER_NAME,
+                retryable=True,
+            ),
+            workflow_run_id=workflow_run_id,
+            awaiting_frame=awaiting,
+        )
+
+        try:
+            hung_up = await TelnyxHangupStrategy().execute_hangup(
+                {
+                    "call_control_id": timeout.call_control_id,
+                    "api_key": self.api_key,
+                }
+            )
+            if not hung_up:
+                logger.warning(
+                    f"[run {workflow_run_id}] Could not hang up Telnyx call after "
+                    f"stream start timeout"
+                )
+        except Exception as e:
+            logger.warning(
+                f"[run {workflow_run_id}] Hangup after Telnyx stream start "
+                f"timeout failed: {e}"
+            )
+
+        try:
+            await websocket.close(code=4408, reason="Stream start timeout")
+        except Exception:
+            # The hangup above usually makes Telnyx close the socket first.
+            pass
 
     async def answer_and_stream(
         self, call_control_id: str, stream_url: str, webhook_url: str

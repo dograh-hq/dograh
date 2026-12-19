@@ -13,7 +13,7 @@ To hand the caller to **another Dograh agent** rather than to a phone number, us
 
 ## Supported providers
 
-Call transfer is available for telephony calls using Twilio, Telnyx, or Asterisk ARI providers.
+Call transfer is available for telephony calls using Twilio, Telnyx, Cloudonix, or Asterisk ARI providers.
 
 <Warning>
 Web calls do not support call transfer.
@@ -32,11 +32,11 @@ For a successful transfer:
 5. The caller hears hold music while the destination leg is connecting.
 6. When the destination answers, Dograh connects the caller and ends the AI agent's involvement.
 
-By default, the receiving person joins without a conversation summary. For Twilio calls, you can enable a spoken introduction before the two parties are connected.
+By default, the receiving person joins without a conversation summary. For Twilio and Cloudonix calls, you can enable a spoken introduction before the two parties are connected.
 
 ## Transfer introduction
 
-In your Call Transfer tool, enable **Play a transfer introduction to both parties**. This setting is off by default and supports Twilio calls using your configured TTS provider. Other telephony providers, external PBX transfers, and realtime speech-to-speech agents skip the introduction and use their usual transfer behavior.
+In your Call Transfer tool, enable **Play a transfer introduction to both parties**. This setting is off by default and supports Twilio and Cloudonix calls using your configured TTS provider. Other telephony providers, external PBX transfers, and realtime speech-to-speech agents skip the introduction and use their usual transfer behavior.
 
 The default instructions ask for a short summary of the caller's request, essential details, and language preference. Edit **Introduction instructions** to change what is included or request a language, such as Brazilian Portuguese. Your configured TTS voice must support that language.
 
@@ -44,7 +44,9 @@ Dograh uses the current conversation, including history from earlier agents, and
 
 Preparation has an eight-second budget while the caller hears hold music. Introductions are limited to 25 words and 15 seconds of audio. If preparation fails or exceeds its budget, the transfer proceeds without the introduction. If Twilio cannot fetch or play the audio, a fallback connects the parties without it.
 
-Twilio fetches the recording from your publicly reachable Dograh backend using a temporary URL. The recording expires after five minutes; no public storage bucket is required.
+Twilio and Cloudonix fetch the recording from your publicly reachable Dograh backend using a temporary URL. The recording expires after five minutes; no public storage bucket is required.
+
+On Cloudonix, each party hears the introduction before joining the transfer conference. Because Cloudonix reports a successful transfer only after the destination has heard the introduction, Dograh waits up to 20 seconds longer for the transfer to complete. The ring timeout for the destination does not change.
 
 <Note>
 Both the caller and whoever answers the destination hear the introduction. For a ring group, that can be any member who picks up. Include only details you intend to share with both parties.
@@ -192,6 +194,36 @@ Transfer timeout is the maximum time Dograh waits for the destination to answer 
 This timeout applies to static, context-mapped, and dynamic transfers.
 
 The resolver timeout is separate. It controls only how long Dograh waits for your HTTP resolver before dialing starts.
+
+## Transfer outcome
+
+After each transfer attempt, Dograh records the outcome in `gathered_context.transfer_result`. Dograh writes it on success and on every failure path, including timeouts, provider errors, and validation failures. If the agent retries and a later attempt succeeds, the record reflects the latest attempt.
+
+| Field | Description |
+|---|---|
+| `status` | `success` when the destination answered, otherwise `failed` |
+| `reason` | Why the transfer failed, such as `timeout` or `no_destination`. `null` on success |
+| `provider` | Telephony provider that handled the transfer |
+| `destination` | Resolved destination that Dograh dialed |
+| `transfer_call_sid` | Provider call ID of the destination leg, when known |
+| `original_call_sid` | Provider call ID of the caller's leg |
+| `transfer_id` | Dograh's ID for this transfer attempt |
+| `telephony_error_code` | Provider error code, when the provider reports one (for example, Twilio `ErrorCode`) |
+| `telephony_sip_code` | SIP response code, when the provider reports one (for example, Twilio `SipResponseCode`) |
+| `initiated_at` | When the transfer started (ISO 8601) |
+| `resolved_at` | When Dograh concluded the attempt (ISO 8601). This is not when the transferred call ended |
+
+Fields Dograh cannot determine are `null`. An extraction variable named `transfer_result` cannot overwrite this object.
+
+Use the record in [webhook](/developer/webhooks) payload templates to forward the outcome to your CRM, for example:
+
+```json
+{
+  "transfer_status": "{{gathered_context.transfer_result.status}}",
+  "transfer_reason": "{{gathered_context.transfer_result.reason}}",
+  "transfer_call_sid": "{{gathered_context.transfer_result.transfer_call_sid}}"
+}
+```
 
 ## Destination formats
 

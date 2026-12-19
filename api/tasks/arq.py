@@ -1,6 +1,9 @@
 """ARQ worker configuration - setup logging before importing tasks"""
 
+import asyncio
+import contextlib
 import ssl
+from pathlib import Path
 from urllib.parse import urlparse
 
 from api.constants import REDIS_URL, TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES
@@ -21,6 +24,8 @@ from redis.backoff import ExponentialBackoff
 from redis.connection import parse_url
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+
+from api.services.observability import worker as worker_metrics
 
 parsed_url = urlparse(REDIS_URL)
 
@@ -74,6 +79,8 @@ from api.tasks.campaign_tasks import (
     sync_campaign_source,
 )
 from api.tasks.knowledge_base_processing import process_knowledge_base_document
+from api.tasks.managed_calls import RETRY_DELAYS, settle_managed_call
+from api.tasks.managed_rentals import sync_managed_rentals
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 from api.tasks.text_chat_completion import finalize_completed_text_chat
 from api.tasks.text_chat_inactivity import (
@@ -81,21 +88,43 @@ from api.tasks.text_chat_inactivity import (
     sweep_inactive_text_chat_sessions,
 )
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
-from api.tasks.workflow_builder import process_builder_run, sweep_builder_runs
+from api.tasks.workflow_builder import (
+    process_builder_run,
+    sweep_builder_checkpoints,
+    sweep_builder_runs,
+)
 from api.tasks.workflow_completion import (
     process_workflow_completion,
     sweep_workflow_completions,
 )
 
+# Touched from the worker's event loop; the liveness probe fails when it goes
+# stale. A process that only exists is not alive: on 2026-12-05 every worker's
+# loop had exited while the process sat in interpreter shutdown for hours,
+# and a check of PID 1's command line kept reporting the pods healthy.
+HEARTBEAT_PATH = Path("/tmp/dograh-arq-worker.heartbeat")
+HEARTBEAT_INTERVAL_SECONDS = 10
+
+
+async def _beat(path: Path, interval: float) -> None:
+    while True:
+        try:
+            path.touch()
+        except OSError:
+            logger.exception("Could not write the worker heartbeat")
+        await asyncio.sleep(interval)
+
 
 async def startup(ctx: dict) -> None:
-    """Route post-call spans to each org's own Langfuse project, as the API does.
+    """Route post-call spans to each org's own Langfuse project, as the API
+    does, then start the heartbeat.
 
     Without the org exporters, spans from an org that connected its own
     Langfuse export to Dograh's project under that org's trace ids. It
     subscribes to credential changes before loading them, so a change made
     during startup is not missed. Failures are logged rather than raised:
-    tracing must never stop the worker.
+    tracing must never stop the worker. The heartbeat starts last, so a worker
+    that hangs here never reports itself alive.
     """
     sync_manager = WorkerSyncManager(REDIS_URL)
     sync_manager.register(
@@ -112,18 +141,41 @@ async def startup(ctx: dict) -> None:
         await load_all_org_langfuse_credentials()
     except Exception:
         logger.exception("Failed to load org Langfuse credentials")
+    await worker_metrics.start(ctx)
+    ctx["heartbeat"] = asyncio.create_task(
+        _beat(HEARTBEAT_PATH, HEARTBEAT_INTERVAL_SECONDS)
+    )
 
 
 async def shutdown(ctx: dict) -> None:
-    sync_manager = ctx.get("worker_sync_manager")
-    if sync_manager:
-        await sync_manager.stop()
+    try:
+        try:
+            await worker_metrics.stop(ctx)
+        except Exception as exc:  # noqa: BLE001 - remaining shutdown hooks must run
+            logger.warning("ARQ metrics shutdown failed: {}", type(exc).__name__)
+        sync_manager = ctx.get("worker_sync_manager")
+        if sync_manager:
+            await sync_manager.stop()
+    finally:
+        heartbeat = ctx.get("heartbeat")
+        if heartbeat:
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
 
 
 class WorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
     functions = [
+        func(
+            settle_managed_call,
+            max_tries=len(RETRY_DELAYS) + 1,
+            timeout=60,
+            # Deduplicate in-flight jobs only. A later callback may recover
+            # a failed attempt. MPS deduplicates debits by carrier call ID.
+            keep_result=0,
+        ),
         func(process_builder_run, timeout=900),
         run_integrations_post_workflow_run,
         func(process_workflow_completion, timeout=300),
@@ -139,7 +191,9 @@ class WorkerSettings:
         finalize_completed_text_chat,
     ]
     cron_jobs = [
+        cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
+        cron(sweep_builder_checkpoints, hour=3, minute=20),
         cron(
             sweep_workflow_completions,
             minute=set(range(0, 60, 15)),
@@ -166,6 +220,8 @@ class WorkerSettings:
     redis_settings = REDIS_SETTINGS
     max_jobs = 10
 
+
+worker_metrics.instrument(WorkerSettings)
 
 LOG_CONFIG = {
     "version": 1,

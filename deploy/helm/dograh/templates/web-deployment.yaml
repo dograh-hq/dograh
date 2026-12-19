@@ -1,7 +1,8 @@
 {{- /* The preStop drain runs preStopSleepSeconds THEN loops up to
        drainMaxWaitSeconds; if their sum reaches terminationGracePeriodSeconds the
        kubelet SIGKILLs mid-drain and cuts live calls. Fail the render instead of
-       shipping that. 60s headroom covers text-chat finalization (20s), event delivery (15s),
+       shipping that. 60s headroom covers text-chat finalization (20s) in parallel
+       with managed call enqueues (10s plus 1s for cancellation), followed by event delivery (15s)
        and SIGTERM handling / resource shutdown. */}}
 {{- $drainBudget := add (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) 60 }}
 {{- if gt $drainBudget (int .Values.web.terminationGracePeriodSeconds) }}

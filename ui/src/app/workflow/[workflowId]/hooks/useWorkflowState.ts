@@ -25,6 +25,7 @@ import {
     TextChatInactivityTimeoutConstraints,
     WidgetTexts,
     WorkflowError,
+    WorkflowResponse,
 } from "@/client/types.gen";
 import { useNodeSpecs } from "@/components/flow/renderer";
 import { FlowEdge, FlowNode, FlowNodeData, NodeType } from "@/components/flow/types";
@@ -698,6 +699,20 @@ export const useWorkflowState = ({
         }
     }, [workflowId, workflowName, user, setDictionary, setWorkflowConfigurations, workflowConfigurationDefaults, reportVersion]);
 
+    // Take the name and settings saved from outside this page (by the
+    // assistant) into the store, so the next save here does not send the old
+    // ones back.
+    const loadSaved = useCallback((saved: Pick<WorkflowResponse, 'name' | 'workflow_configurations'>) => {
+        const configurations = resolveWorkflowConfigurations(
+            saved.workflow_configurations as Partial<WorkflowConfigurations> | null,
+            workflowConfigurationDefaults,
+        );
+        setWorkflowConfigurations(configurations);
+        setDictionary(configurations.dictionary ?? '');
+        // Set directly, as setWorkflowName would mark the canvas unsaved.
+        useWorkflowStore.setState({ workflowName: saved.name });
+    }, [workflowConfigurationDefaults, setWorkflowConfigurations, setDictionary]);
+
     // Update rfInstance when it changes
     useEffect(() => {
         if (rfInstance.current) {
@@ -740,6 +755,7 @@ export const useWorkflowState = ({
         saveTemplateContextVariables,
         saveWorkflowConfigurations,
         saveDictionary,
+        loadSaved,
         // Export undo/redo state
         undo,
         redo,

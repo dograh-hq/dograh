@@ -8,7 +8,7 @@ from typing import Any
 
 
 def parse_llm_json(
-    raw_content: str, *, raise_on_error: bool = False
+    raw_content: str | None, *, raise_on_error: bool = False
 ) -> dict[str, Any] | list:
     """Parse JSON from LLM output, handling common formatting issues.
 
@@ -51,17 +51,16 @@ def parse_llm_json(
         if parsed is not None:
             return parsed
 
-    # An object inside a valid array is an element of the response.
-    object_start = content.find("{")
-    array_start = content.find("[")
-    if 0 <= array_start < object_start:
-        parsed = _extract_json_array(content, encloses=object_start)
-        if parsed is not None:
-            return parsed
-
-    parsed = _extract_json_object(content)
-    if parsed is not None:
-        return parsed
+    found_object = _find_json_object(content)
+    if found_object is not None:
+        object_start, parsed_object = found_object
+        # An object inside a valid array is an element of the response.
+        array_start = content.find("[")
+        if 0 <= array_start < object_start:
+            parsed = _extract_json_array(content, encloses=object_start)
+            if parsed is not None:
+                return parsed
+        return parsed_object
 
     parsed = _extract_json_array(content)
     if parsed is not None:
@@ -85,19 +84,51 @@ def _try_parse_json(content: str) -> dict[str, Any] | list | None:
 
 
 def _extract_json_object(content: str) -> dict[str, Any] | None:
-    """Extract a JSON object from text by finding matching braces."""
-    # Find the first opening brace
-    start = content.find("{")
-    if start == -1:
-        return None
+    """Extract the first valid JSON object from text by finding matching braces."""
+    found = _find_json_object(content)
+    return found[1] if found is not None else None
 
-    # Find matching closing brace by counting braces
+
+# A brace that can open a JSON object: an empty object or a quoted key follows.
+_OBJECT_OPENING = re.compile(r'\{\s*["}]')
+
+
+def _find_json_object(content: str) -> tuple[int, dict[str, Any]] | None:
+    """Return the start index and value of the first valid JSON object.
+
+    A brace that cannot open an object (``{name}``, ``{{customer_name}}`` or a
+    stray ``{`` in prose) is skipped, even when the real object sits inside its
+    span. A brace that opens a malformed object is skipped past its matching
+    ``}``; one that is never closed (a truncated response) ends the search, so
+    a fragment of it is not returned as the whole object.
+    """
+    start = content.find("{")
+    while start != -1:
+        if not _OBJECT_OPENING.match(content, start):
+            start = content.find("{", start + 1)
+            continue
+
+        end = _matching_brace(content, start)
+        if end == -1:
+            return None
+
+        # Parse only this span, so a failure costs no more than the span.
+        parsed = _try_parse_json(content[start : end + 1])
+        if isinstance(parsed, dict):
+            return start, parsed
+        start = content.find("{", end + 1)
+
+    return None
+
+
+def _matching_brace(content: str, start: int) -> int:
+    """Return the index of the ``}`` closing the ``{`` at start, or -1."""
     depth = 0
     in_string = False
     escape_next = False
-    end = -1
 
-    for i, char in enumerate(content[start:], start=start):
+    for i in range(start, len(content)):
+        char = content[i]
         if escape_next:
             escape_next = False
             continue
@@ -106,7 +137,7 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
             escape_next = True
             continue
 
-        if char == '"' and not escape_next:
+        if char == '"':
             in_string = not in_string
             continue
 
@@ -118,14 +149,9 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
         elif char == "}":
             depth -= 1
             if depth == 0:
-                end = i
-                break
+                return i
 
-    if end == -1:
-        return None
-
-    json_str = content[start : end + 1]
-    return _try_parse_json(json_str)
+    return -1
 
 
 def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:

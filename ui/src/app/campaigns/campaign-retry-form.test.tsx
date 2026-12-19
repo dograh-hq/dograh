@@ -11,12 +11,14 @@ const mocks = vi.hoisted(() => ({
     defaults: vi.fn(),
     configList: vi.fn(),
     campaign: vi.fn(),
+    search: '',
     router: { push: vi.fn(), replace: vi.fn() },
     auth: { user: { id: 'operator' }, loading: false, getAccessToken: vi.fn(async () => 'test-token'), redirectToLogin: vi.fn() },
 }));
 
 vi.mock('next/navigation', () => ({
     useRouter: () => mocks.router,
+    useSearchParams: () => new URLSearchParams(mocks.search),
     useParams: () => ({ campaignId: '42' }),
 }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => mocks.auth }));
@@ -55,6 +57,9 @@ beforeEach(() => {
         disconnect() {}
     });
 
+    mocks.search = '';
+    mocks.router.push.mockClear();
+    mocks.router.replace.mockClear();
     mocks.create.mockReset().mockResolvedValue({ data: { id: 42 } });
     mocks.update.mockReset().mockResolvedValue({ data: { id: 42 } });
     mocks.defaults.mockResolvedValue({
@@ -96,4 +101,20 @@ it.each([['0', 0], ['3', 3], ['', 2]])('saves edited retry limit %j as %d', asyn
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update.mock.calls[0][0].body.retry_config.max_retries).toBe(expected);
+});
+
+const listSearch = 'list=page%3D3%26sort_by%3Dcreated_at%26sort_order%3Dasc';
+
+it.each(['Save Changes', 'Cancel', 'Back to Campaign'])('preserves the list URL on %s', async (name) => {
+    mocks.search = listSearch;
+    render(<EditCampaignPage />);
+    fireEvent.click(await screen.findByRole('button', { name }));
+    await waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith(`/campaigns/42?${listSearch}`));
+});
+
+it('preserves the list URL when a completed campaign redirects to details', async () => {
+    mocks.search = listSearch;
+    mocks.campaign.mockResolvedValueOnce({ data: { state: 'completed' } });
+    render(<EditCampaignPage />);
+    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(`/campaigns/42?${listSearch}`));
 });

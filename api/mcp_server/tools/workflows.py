@@ -5,6 +5,7 @@ from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tools._workflow_projection import project_workflow_to_sdk_view
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError
+from api.services.authz.permissions import Perm
 
 
 @traced_tool
@@ -16,7 +17,7 @@ async def list_workflows(status: str | None = "active") -> list[dict]:
     metadata. Defaults to active agents; pass `status="archived"` to
     list archived agents, or `status=None` to list all.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
     workflows = await db_client.get_all_workflows_for_listing(
         organization_id=user.selected_organization_id,
         status=status,
@@ -39,7 +40,7 @@ async def get_workflow(workflow_id: int) -> dict:
     Output shape:
         {"id": int, "name": str, "status": str, "version": "draft" | "published" | "legacy", "version_number": int | None, "code": "<TS source>"}
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
     workflow = await db_client.get_workflow(
         workflow_id, organization_id=user.selected_organization_id
     )

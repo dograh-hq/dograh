@@ -13,7 +13,7 @@ const compat = new FlatCompat({
 
 const eslintConfig = [
   // Ignore auto-generated hey-api client files
-  { ignores: ["src/client/client/", "src/client/core/", "src/client/client.gen.ts", "src/client/sdk.gen.ts", "src/client/types.gen.ts", "src/client/index.ts"] },
+  { ignores: ["src/client/client/", "src/client/core/", "src/client/client.gen.ts", "src/client/sdk.gen.ts", "src/client/types.gen.ts", "src/client/index.ts", "src/enterprise/client/", "src/ee/client/"] },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
   {
     plugins: {
@@ -48,6 +48,21 @@ const eslintConfig = [
   {
     files: ["src/lib/uuid.ts"],
     rules: { "no-restricted-properties": "off" },
+  },
+  // src/ee is the separately licensed Enterprise UI. Everything else uses it
+  // through its entry point only, so that file lists the whole surface the
+  // open-source UI depends on.
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/ee/**"],
+    rules: {
+      "no-restricted-imports": ["error", {
+        patterns: [{
+          group: ["@/ee/*", "**/ee/*"],
+          message: "Import Enterprise UI from \"@/ee\" (src/ee/index.ts), not from a file inside it.",
+        }],
+      }],
+    },
   },
 ];
 

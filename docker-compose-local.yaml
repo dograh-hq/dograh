@@ -5,7 +5,8 @@
 # short-name prompt.
 services:
   postgres:
-    image: docker.io/pgvector/pgvector:pg17
+    # Same pin as docker-compose.yaml.
+    image: docker.io/pgvector/pgvector:1.0.0-pg17-bookworm
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres

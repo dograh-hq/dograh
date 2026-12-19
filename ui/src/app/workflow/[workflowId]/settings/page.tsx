@@ -2,7 +2,8 @@
 
 import { ArrowLeft } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { getWorkflowApiV1WorkflowFetchWorkflowIdGet } from "@/client/sdk.gen";
 import type { WorkflowResponse } from "@/client/types.gen";
@@ -10,6 +11,7 @@ import { FlowEdge, FlowNode } from "@/components/flow/types";
 import { PageShell } from "@/components/layout/PageShell";
 import SpinLoader from "@/components/SpinLoader";
 import { Button } from "@/components/ui/button";
+import { AGENT_SAVED_EVENT } from "@/components/workflow-builder/assistantContext";
 import { UnsavedChangesProvider, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAuth } from "@/lib/auth";
 import logger from "@/lib/logger";
@@ -95,7 +97,7 @@ function WorkflowSettingsInner({
     user: { id: string; email?: string };
 }) {
     const router = useRouter();
-    const { confirmNavigate } = useUnsavedChangesContext();
+    const { confirmNavigate, dirtySections } = useUnsavedChangesContext();
     const workflowId = workflow.id;
 
     const initialFlow = useMemo(
@@ -131,6 +133,36 @@ function WorkflowSettingsInner({
     });
     const workflowName = state.workflowName || workflow.name;
 
+    // The assistant beside this page can change the agent. A form that keeps
+    // its own copy of the saved settings starts again from what is saved now,
+    // instead of sending the old values back on its next save. A form with
+    // unsaved edits is left as it is, so the edits are not lost.
+    const [reloads, setReloads] = useState<{ count: number; kept: Record<string, number> }>({ count: 0, kept: {} });
+    const unsaved = useRef(dirtySections);
+    unsaved.current = dirtySections;
+    const { loadSaved } = state;
+    useEffect(() => {
+        const reload = async (event: Event) => {
+            if ((event as CustomEvent<number>).detail !== workflowId) return;
+            const response = await getWorkflowApiV1WorkflowFetchWorkflowIdGet({ path: { workflow_id: workflowId } });
+            if (response.error || !response.data) {
+                toast.error("The assistant changed this agent, but this page could not load the change. Reload the page before saving here.");
+                return;
+            }
+            // Read before the saved values load. After that, a form nobody
+            // touched also differs from what is saved and would count as edited.
+            const editing = [...unsaved.current];
+            loadSaved(response.data);
+            setReloads(({ count, kept }) => ({
+                count: count + 1,
+                kept: Object.fromEntries(editing.map(id => [id, kept[id] ?? count])),
+            }));
+            if (editing.length) toast.info("The assistant changed this agent. Forms with unsaved edits were left as they are and may show older values.");
+        };
+        window.addEventListener(AGENT_SAVED_EVENT, reload);
+        return () => window.removeEventListener(AGENT_SAVED_EVENT, reload);
+    }, [workflowId, loadSaved]);
+
     return (
         <>
             {/* Sticky header */}
@@ -150,6 +182,7 @@ function WorkflowSettingsInner({
 
             <PageShell className="max-w-5xl px-6">
                 <WorkflowSettingsSections
+                    formKey={section => reloads.kept[section] ?? reloads.count}
                     workflowId={workflowId}
                     workflowName={workflowName}
                     workflowUuid={workflow.workflow_uuid}

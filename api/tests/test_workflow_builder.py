@@ -15,18 +15,21 @@ from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE
 from api.mcp_server.auth import builder_mcp_operation, builder_mcp_user
 from api.mcp_server.server import mcp
 from api.mcp_server.ts_bridge import TsBridgeError
-from api.schemas.workflow_builder import BuilderTurnRequest
+from api.schemas.workflow_builder import BuilderSession, BuilderTurnRequest
 from api.services.workflow.builder import (
+    BUILDER_TOOLS,
     builder_turn,
     call_builder_tool,
     save_builder_draft,
 )
 from api.services.workflow.builder_runtime.errors import BuilderModelError
+from api.services.workflow.builder_runtime.tool_errors import from_tool_failure
 from api.services.workflow.builder_runtime.working_copy import source_revision
 from api.services.workflow.builder_validation import preview_workflow_code
 from api.tests.support.builder_execution import builder_execution  # noqa: F401
 from api.tests.support.workflow_authoring import BRIEF
 from api.tests.test_workflow_builder_tracing import _captured_traces  # noqa: F401
+from api.utils.workflow_revision import workflow_revision
 
 pytestmark = pytest.mark.usefixtures("builder_execution")
 
@@ -38,6 +41,40 @@ const qualify = wf.addTyped(agentNode({ name: "Qualify", prompt: "Ask for the ca
 const end = wf.addTyped(endCall({ name: "Goodbye", prompt: "Say goodbye." }));
 wf.edge(start, qualify, { label: "Continue", condition: "The caller is ready" });
 wf.edge(qualify, end, { label: "Done", condition: "The name was collected" });"""
+
+
+async def deployed_specs() -> list[dict]:
+    """The MCP tools a turn hands to the builder on this deployment."""
+    async with Client(mcp) as client:
+        return [
+            {"name": item.name}
+            for item in await client.list_tools()
+            if item.name in BUILDER_TOOLS
+        ]
+
+
+def sse_events(response) -> list[dict]:
+    return [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+
+
+async def turn_events(pending: list[dict], **request):
+    """Run one turn against a checkpoint that is waiting on ``pending``."""
+    user = SimpleNamespace(id=1, selected_organization_id=2)
+    with patch(
+        "api.services.workflow.builder.local_step",
+        AsyncMock(return_value={"pending": pending}),
+    ) as upstream:
+        events = [
+            event
+            async for event in builder_turn(
+                user, uuid4(), BuilderTurnRequest(request_id=uuid4(), **request)
+            )
+        ]
+    return events, upstream
 
 
 @pytest.mark.asyncio
@@ -131,10 +168,54 @@ async def test_mcp_relay_keeps_concurrent_organizations_separate():
         side_effect=catalog,
     ):
         first, second = await asyncio.gather(call(1), call(2))
-    assert first[0]["tool_uuid"] == "org-1"
-    assert second[0]["tool_uuid"] == "org-2"
+    # A result is always an object, so a failure can be told from data.
+    assert [item["tool_uuid"] for item in first["result"]] == ["org-1"]
+    assert [item["tool_uuid"] for item in second["result"]] == ["org-2"]
     assert builder_mcp_user.get() is None
     assert builder_mcp_operation.get() is None
+
+
+@pytest.mark.asyncio
+async def test_relay_returns_typed_failures_instead_of_raising():
+    token = builder_mcp_user.set(SimpleNamespace(id=3, selected_organization_id=27))
+    try:
+        async with Client(mcp) as client:
+            unknown = await call_builder_tool(
+                client, "get_voice_prompting_guide", {"topic": "unknown"}
+            )
+            invalid = await call_builder_tool(client, "get_node_type", {"nope": 1})
+    finally:
+        builder_mcp_user.reset(token)
+    # The tool's own message says what to change, so the model can fix the call.
+    assert unknown["error_kind"] == "fixable" and unknown["error_code"] == "http_404"
+    assert unknown["error"].startswith("Unknown voice-prompting topic: 'unknown'.")
+    assert "turn_taking" in unknown["error"]
+    assert invalid["error_kind"] == "fixable"
+    assert invalid["error_code"] == "invalid_arguments" and "name" in invalid["error"]
+    # A crash is retried at most once and its text never reaches the model.
+    broken = AsyncMock()
+    broken.call_tool.side_effect = RuntimeError(
+        "password=hunter2 rejected at /srv/api/db/client.py"
+    )
+    crash = await call_builder_tool(broken, "list_tools", {})
+    assert crash["error_kind"] == "transient" and crash["error_code"] == "tool_failed"
+    assert "hunter2" not in json.dumps(crash) and "/srv" not in json.dumps(crash)
+    broken.call_tool.assert_awaited_once_with("list_tools", {}, raise_on_error=False)
+    assert builder_mcp_operation.get() is None
+    # A server error's detail can be a subprocess's stderr. It is not passed on,
+    # while a refusal the caller can act on keeps its message.
+    server = from_tool_failure(
+        "get_workflow_code",
+        "Error calling tool 'get_workflow_code': 500: node: /srv/app/bridge.js:12 "
+        "TypeError at Object.<anonymous>",
+    )
+    assert server["error_kind"] == "transient" and server["error_code"] == "http_500"
+    assert "bridge.js" not in json.dumps(server) and "/srv" not in json.dumps(server)
+    limited = from_tool_failure(
+        "list_calls", "Error calling tool 'list_calls': 429: Slow down for a minute."
+    )
+    assert limited["error_kind"] == "transient"
+    assert limited["error"] == "Slow down for a minute."
 
 
 @pytest.mark.asyncio
@@ -194,96 +275,181 @@ async def test_turn_relays_reads_concurrently_and_keeps_results_matched():
 
 
 @pytest.mark.asyncio
-async def test_browser_cannot_supply_mcp_results_or_call_write_tools():
-    client = AsyncMock()
-    assert "error" in await call_builder_tool(
-        client, "create_workflow", {"code": VALID_CODE}
-    )
-    client.call_tool.assert_not_called()
-    user = SimpleNamespace(id=1, selected_organization_id=2)
-    with patch(
-        "api.services.workflow.builder.local_step",
-        AsyncMock(return_value={"pending": [{"id": "tool", "kind": "mcp"}]}),
-    ) as upstream:
+@pytest.mark.parametrize(
+    "arguments, output, told",
+    [
+        ({"dry_run": False}, {"updated": True}, True),
+        # A preview, a save that changed nothing and a refused save leave the
+        # agent as the page already has it.
+        ({"dry_run": True}, {"valid": True, "changes": []}, False),
+        ({"dry_run": False}, {"updated": False}, False),
+        ({"dry_run": False}, {"error": "refused", "error_kind": "fixable"}, False),
+    ],
+)
+async def test_a_saved_settings_change_tells_the_page_to_reload(
+    arguments, output, told
+):
+    user = SimpleNamespace(id=3, selected_organization_id=27)
+    session_id = uuid4()
+    pending = [
+        {
+            "id": "settings",
+            "kind": "mcp",
+            "tool_name": "update_agent_settings",
+            "arguments": {"workflow_id": 41, "changes": {"a": 1}, **arguments},
+        }
+    ]
+    with (
+        patch(
+            "api.services.workflow.builder.local_step",
+            AsyncMock(
+                side_effect=[
+                    {"id": str(session_id), "checkpoint": "write", "pending": pending},
+                    {"id": str(session_id), "checkpoint": "done", "pending": []},
+                ]
+            ),
+        ),
+        patch(
+            "api.services.workflow.builder.call_builder_tool",
+            AsyncMock(return_value=output),
+        ),
+    ):
         events = [
             event
             async for event in builder_turn(
-                user,
-                uuid4(),
-                BuilderTurnRequest(
-                    request_id=uuid4(), answers={"tool": {"valid": ["true"]}}
-                ),
+                user, session_id, BuilderTurnRequest(request_id=uuid4())
             )
         ]
+    assert events[-1]["type"] == "done", events
+    assert ({"type": "saved", "workflow_id": 41} in events) is told
+
+
+@pytest.mark.asyncio
+async def test_browser_cannot_supply_mcp_results_or_call_write_tools():
+    client = AsyncMock()
+    for name in ("create_workflow", "save_workflow", "delete_workflow"):
+        refused = await call_builder_tool(client, name, {"code": VALID_CODE})
+        # Never retried: the tool is not one the builder may run at all.
+        assert refused["error_kind"] == "fatal"
+        assert refused["error_code"] == "not_allowed"
+    client.call_tool.assert_not_called()
+    waiting_on_tool = [{"id": "tool", "kind": "mcp"}]
+    events, upstream = await turn_events(
+        waiting_on_tool, answers={"tool": {"valid": ["true"]}}
+    )
     assert events[-1]["type"] == "error"
+    assert events[-1]["status_code"] == 422
     assert "questions" in events[-1]["message"]
+    assert upstream.await_count == 1
+    # Skipping a card is not a way to resume a tool either.
+    events, upstream = await turn_events(waiting_on_tool, skip_questions=True)
+    assert events[-1]["type"] == "error"
+    assert events[-1]["status_code"] == 422
     assert upstream.await_count == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "kind,interrupt_id",
-    [("mcp", "pending"), ("questions", "pending"), ("plan_approval", "old-plan")],
+    "field,kind,interrupt_id,message",
+    [
+        ("approval", "mcp", "pending", "No matching requirements"),
+        ("approval", "questions", "pending", "No matching requirements"),
+        ("approval", "approval", "pending", "No matching requirements"),
+        ("approval", "plan_approval", "old-plan", "No matching requirements"),
+        ("tool_approval", "mcp", "pending", "No matching change"),
+        ("tool_approval", "questions", "pending", "No matching change"),
+        ("tool_approval", "plan_approval", "pending", "No matching change"),
+        ("tool_approval", "approval", "old-change", "No matching change"),
+    ],
 )
 async def test_browser_cannot_use_approval_to_resume_other_interrupts(
-    kind, interrupt_id
+    field, kind, interrupt_id, message
 ):
-    user = SimpleNamespace(id=1, selected_organization_id=2)
-    with patch(
-        "api.services.workflow.builder.local_step",
-        AsyncMock(return_value={"pending": [{"id": "pending", "kind": kind}]}),
-    ) as upstream:
-        events = [
-            event
-            async for event in builder_turn(
-                user,
-                uuid4(),
-                BuilderTurnRequest(
-                    request_id=uuid4(),
-                    approval={
-                        "interrupt_id": interrupt_id,
-                        "decision": "approve",
-                        "brief_revision": 1,
-                    },
-                ),
-            )
-        ]
-    assert events[-1]["type"] == "error"
-    assert "No matching requirements" in events[-1]["message"]
-    assert upstream.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_browser_cannot_answer_a_plan_as_a_question():
-    user = SimpleNamespace(id=1, selected_organization_id=2)
-    with patch(
-        "api.services.workflow.builder.local_step",
-        AsyncMock(return_value={"pending": [{"id": "plan", "kind": "plan_approval"}]}),
-    ) as upstream:
-        events = [
-            event
-            async for event in builder_turn(
-                user,
-                uuid4(),
-                BuilderTurnRequest(
-                    request_id=uuid4(),
-                    answers={"plan": {"decision": ["approve"]}},
-                ),
-            )
-        ]
-    assert events[-1]["type"] == "error"
-    assert upstream.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_save_revalidates_and_uses_stable_org_scoped_retry_key():
-    user = SimpleNamespace(id=3, selected_organization_id=7)
-    session_id = uuid4()
-    state = SimpleNamespace(
-        checkpoint="current",
-        can_continue=False,
-        proposal=SimpleNamespace(code=VALID_CODE),
+    decision = {"interrupt_id": interrupt_id, "decision": "approve"}
+    if field == "approval":
+        decision["brief_revision"] = 1
+    events, upstream = await turn_events(
+        [{"id": "pending", "kind": kind}], **{field: decision}
     )
+    assert events[-1]["type"] == "error"
+    assert events[-1]["status_code"] == 409
+    assert message in events[-1]["message"]
+    assert upstream.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["plan_approval", "approval"])
+@pytest.mark.parametrize(
+    "request_input",
+    [{"answers": {"card": {"decision": ["approve"]}}}, {"skip_questions": True}],
+    ids=["answers", "skip"],
+)
+async def test_browser_cannot_answer_a_plan_or_an_approval_as_a_question(
+    kind, request_input
+):
+    events, upstream = await turn_events(
+        [{"id": "card", "kind": kind}], **request_input
+    )
+    assert events[-1]["type"] == "error"
+    assert events[-1]["status_code"] == 422
+    assert upstream.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_skipping_resumes_only_the_question_card():
+    user = SimpleNamespace(id=1, selected_organization_id=2)
+    session_id = uuid4()
+    card = {"id": "card", "kind": "questions", "questions": []}
+    with patch(
+        "api.services.workflow.builder.local_step",
+        AsyncMock(
+            side_effect=[
+                {"id": str(session_id), "checkpoint": "asked", "pending": [card]},
+                {"id": str(session_id), "checkpoint": "done", "pending": []},
+            ]
+        ),
+    ) as upstream:
+        events = [
+            event
+            async for event in builder_turn(
+                user,
+                session_id,
+                BuilderTurnRequest(
+                    request_id=uuid4(), checkpoint="asked", skip_questions=True
+                ),
+            )
+        ]
+    assert events[-1]["type"] == "done", events
+    assert upstream.await_args.args[2]["resume"] == {"card": {"skipped": True}}
+
+
+@pytest.mark.asyncio
+async def test_save_revalidates_and_uses_stable_org_scoped_retry_key(
+    builder_execution,  # noqa: F811
+):
+    user = SimpleNamespace(id=3, provider_id="user-3", selected_organization_id=7)
+    session_id = uuid4()
+    definition = {"nodes": [], "edges": []}
+    state = BuilderSession(
+        id=session_id,
+        checkpoint="current",
+        proposal={
+            "name": "Receptionist",
+            "code": VALID_CODE,
+            "summary": "Ready",
+            "workflow": definition,
+        },
+        notes={"purpose": "Front desk for a dental clinic"},
+        checklist=[
+            {
+                "id": "a",
+                "text": "Connect the booking API",
+                "kind": "tool",
+                "href": "/tools",
+            }
+        ],
+    )
+    row = await builder_execution.open_conversation(user, session_id)
     with (
         patch(
             "api.services.workflow.builder.load_session", AsyncMock(return_value=state)
@@ -294,19 +460,26 @@ async def test_save_revalidates_and_uses_stable_org_scoped_retry_key():
                 return_value={
                     "valid": True,
                     "name": "Receptionist",
-                    "workflow": {"nodes": [], "edges": []},
+                    "workflow": definition,
                 }
             ),
         ) as preview,
         patch(
             "api.services.workflow.builder.db_client.create_builder_workflow",
-            AsyncMock(return_value=SimpleNamespace(id=41)),
+            AsyncMock(
+                return_value=SimpleNamespace(id=41, workflow_definition=definition)
+            ),
         ) as create,
+        patch(
+            "api.services.workflow.builder.db_client.get_workflow_origin",
+            AsyncMock(return_value=("builder", False)),
+        ),
     ):
         with pytest.raises(HTTPException) as stale:
             await save_builder_draft(user, session_id, "old")
         assert stale.value.status_code == 409
         create.assert_not_called()
+        assert row["workflow_id"] is None
         assert await save_builder_draft(user, session_id, "current") == 41
         assert await save_builder_draft(user, session_id, "current") == 41
     assert preview.call_args.args == (VALID_CODE, 7)
@@ -314,6 +487,21 @@ async def test_save_revalidates_and_uses_stable_org_scoped_retry_key():
     assert create.call_args_list[0] == create.call_args_list[1]
     assert create.call_args.kwargs["organization_id"] == 7
     assert create.call_args.kwargs["user_id"] == 3
+    # From here the conversation belongs to the agent, with nothing to undo.
+    assert row["workflow_id"] == 41
+    assert row["end_revision"] == workflow_revision(definition)
+    assert row["undo_definition"] is None and row["start_revision"] is None
+    # Notes and the checklist are stored with the agent, without display links.
+    stored = builder_execution.memory[(7, 41)]
+    assert stored["notes"]["purpose"] == "Front desk for a dental clinic"
+    assert stored["checklist"] == [
+        {
+            "id": "a",
+            "text": "Connect the booking API",
+            "kind": "tool",
+            "status": "open",
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -346,11 +534,7 @@ async def test_stream_preserves_mps_error_code_status_and_trace(
         )
     # Headers are already sent when inference starts; the error belongs in SSE.
     assert response.status_code == 200
-    events = [
-        json.loads(line[6:])
-        for line in response.text.splitlines()
-        if line.startswith("data: ")
-    ]
+    events = sse_events(response)
     assert {key: value for key, value in events[-1].items() if key != "seq"} == {
         "type": "error",
         "message": MPS_UNAVAILABLE_PUBLIC_MESSAGE,
@@ -415,32 +599,27 @@ async def test_streaming_route_relays_real_mcp_under_request_identity():
                 json={"request_id": str(uuid4()), "message": "Build an agent"},
             )
     assert response.status_code == 200
-    events = [
-        json.loads(line[6:])
-        for line in response.text.splitlines()
-        if line.startswith("data: ")
-    ]
-    assert events[-1]["type"] == "done"
+    assert sse_events(response)[-1]["type"] == "done"
     catalog.assert_awaited_once_with(organization_id=27, status="active")
-    assert upstream.call_args.args[2]["resume"] == {"catalog": []}
+    assert upstream.call_args.args[2]["resume"] == {"catalog": {"result": []}}
     assert builder_mcp_user.get() is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("submission", ["legacy", "patch"])
 async def test_in_app_editor_loads_saved_source_and_attaches_an_org_tool_without_a_brief(
     monkeypatch,
-    submission,
+    builder_execution,  # noqa: F811
 ):
     from langchain_core.messages import AIMessage
     from langgraph.checkpoint.memory import InMemorySaver
 
+    from api.mcp_server.tools._workflow_projection import project_workflow_to_sdk_view
     from api.mcp_server.ts_bridge import parse_code
     from api.routes.workflow_builder import router
     from api.services.auth.depends import get_user
     from api.services.workflow.builder_runtime import service as runtime
     from api.services.workflow.builder_runtime.agent import builder_instructions
-    from api.tests.test_workflow_builder_runtime import ScriptedModel, tool_call
+    from api.tests.support.builder_harness import ScriptedModel, tool_call
 
     session_id = uuid4()
     saver = InMemorySaver()
@@ -459,8 +638,8 @@ async def test_in_app_editor_loads_saved_source_and_attaches_an_org_tool_without
     )
     monkeypatch.setattr(
         runtime.db_client,
-        "get_workflow_builder_session_id",
-        AsyncMock(return_value=str(session_id)),
+        "get_workflow_origin",
+        AsyncMock(return_value=("blank", True)),
     )
     catalog = AsyncMock(
         return_value=[
@@ -483,63 +662,46 @@ async def test_in_app_editor_loads_saved_source_and_attaches_an_org_tool_without
         yield saver
 
     monkeypatch.setattr(runtime.db_client, "builder_checkpointer", checkpoints)
-    monkeypatch.setattr(runtime.db_client, "save_workflow_draft", AsyncMock())
-    edited = VALID_CODE.replace(
-        'name: "Qualify",', 'name: "Qualify", tool_uuids: ["org-calculator"],'
-    ).replace(
-        "Ask for the caller's name.",
-        "Ask for the caller's name. Use Calculator when the caller requests arithmetic.",
-    )
+    save = AsyncMock()
+    monkeypatch.setattr(runtime.db_client, "save_workflow_draft", save)
+    view = await project_workflow_to_sdk_view(workflow)
+    edits = [
+        {
+            "old_text": 'name: "Qualify",',
+            "new_text": 'name: "Qualify", tool_uuids: ["org-calculator"],',
+        },
+        {
+            "old_text": "Ask for the caller's name.",
+            "new_text": "Ask for the caller's name. Use Calculator when the caller requests arithmetic.",
+        },
+    ]
+    edited = view["code"]
+    for edit in edits:
+        edited = edited.replace(edit["old_text"], edit["new_text"])
     model = ScriptedModel(
         organization_id=27,
         user_id="3",
         replies=[
+            # The assistant reads the request and gives it to the builder.
+            tool_call("hand_over", {"to": "builder"}, "hand"),
+            # The catalog belongs to a toolkit the builder loads on demand.
+            tool_call("load_toolkit", {"name": "tools_integrations"}, "load"),
             tool_call("list_tools", {}, "catalog"),
-            tool_call(
-                "propose_workflow",
-                {
-                    "candidate": {
-                        "code": edited,
-                        "summary": "Added the existing calculator to Qualify.",
-                    }
-                },
-                "candidate",
-            ),
-        ],
-    )
-    if submission == "patch":
-        from api.mcp_server.tools._workflow_projection import (
-            project_workflow_to_sdk_view,
-        )
-
-        view = await project_workflow_to_sdk_view(workflow)
-        edits = [
-            {
-                "old_text": 'name: "Qualify",',
-                "new_text": 'name: "Qualify", tool_uuids: ["org-calculator"],',
-            },
-            {
-                "old_text": "Ask for the caller's name.",
-                "new_text": "Ask for the caller's name. Use Calculator when the caller requests arithmetic.",
-            },
-        ]
-        edited = view["code"]
-        for edit in edits:
-            edited = edited.replace(edit["old_text"], edit["new_text"])
-        model.replies[1:] = [
             tool_call(
                 "patch_workflow",
                 {"expected_revision": source_revision(view["code"]), "edits": edits},
                 "patch",
             ),
             AIMessage(content="Added the existing calculator to Qualify."),
-        ]
+        ],
+    )
     monkeypatch.setattr(runtime, "BuilderChatModel", lambda **kwargs: model)
+    user = SimpleNamespace(id=3, provider_id="user-3", selected_organization_id=27)
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
-        id=3, selected_organization_id=27
-    )
+    app.dependency_overrides[get_user] = lambda: user
+    # Opening the builder on the agent is what creates its conversation.
+    row = await builder_execution.open_conversation(user, session_id, workflow_id=41)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -552,17 +714,14 @@ async def test_in_app_editor_loads_saved_source_and_attaches_an_org_tool_without
             },
         )
     assert response.status_code == 200
-    events = [
-        json.loads(line[6:])
-        for line in response.text.splitlines()
-        if line.startswith("data: ")
-    ]
+    events = sse_events(response)
     assert events[-1]["type"] == "done", events
     sessions = [event["session"] for event in events if event["type"] == "session"]
+    # An edit never stops at a card: only tool relays pause it.
     assert all(item["kind"] == "mcp" for s in sessions for item in s["pending"])
     final = sessions[-1]
     assert not final["pending"]
-    assert final["workflow_id"] == 41
+    assert final["workflow_id"] == 41 and final["mode"] == "build"
     qualify = next(
         node
         for node in final["proposal"]["workflow"]["nodes"]
@@ -570,33 +729,63 @@ async def test_in_app_editor_loads_saved_source_and_attaches_an_org_tool_without
     )
     assert qualify["data"]["tool_uuids"] == ["org-calculator"]
     assert final["proposal"]["code"] == edited
-    assert len(model.seen) == (2 if submission == "legacy" else 3)
-    assert all(
-        messages[0].content == builder_instructions("build", iteration=True)
-        for messages in model.seen
+    assert final["loaded_packs"] == ["tools_integrations"]
+    assert final["messages"][-1]["content"] == (
+        "Added the existing calculator to Qualify."
     )
-    context = json.loads(model.seen[0][1].content)
-    assert "Greet the caller." in context["previous_code"]
-    assert "brief" not in context
+    assert final["messages"][-1]["receipt"] == (
+        "Applied 2 edits. Validated. Not tested on a call."
+    )
+    assert len(model.seen) == 5
+    # The assistant's prompt for the first call, and the builder's for every
+    # step after the handover, whatever the conversation is doing.
+    specs = await deployed_specs()
+    assert model.seen[0][0].content == builder_instructions(specs, "assistant")
+    system = builder_instructions(specs, "builder")
+    assert all(messages[0].content == system for messages in model.seen[1:])
+    assert final["holder"] == "builder"
+    # The saved source is the opening context, with no brief and no planning.
+    opening = model.seen[0][1].content
+    assert opening.startswith("<source revision=")
+    assert "<page>" not in opening and "<agent>" not in opening
+    assert "<toolkit" not in opening
+    assert "Greet the caller." in opening
+    assert all("approved_brief" not in str(m.content) for m in model.seen[-1][1:])
     assert "org-calculator" in str(model.seen[-1])
-    if submission == "patch":
-        statuses = [event["message"] for event in events if event["type"] == "status"]
-        assert "Updating your agent…" in statuses
-        assert "Agent checks passed." in statuses
+    statuses = [event["message"] for event in events if event["type"] == "status"]
+    assert "Starting the builder…" in statuses
+    assert "Updating your agent…" in statuses
+    assert "Agent checks passed." in statuses
     assert all(
         call.args == (41,) and call.kwargs == {"organization_id": 27}
         for call in get_workflow.await_args_list
     )
+    # The catalog, the preview and the save each resolve tools for this organisation.
     assert [call.kwargs for call in catalog.await_args_list] == [
         {"organization_id": 27, "status": "active"},
         {"organization_id": 27, "status": "active"},
         {"organization_id": 27, "status": "active"},
     ]
+    # The edit is saved to the agent's draft when the turn ends, with its undo.
+    assert {"type": "saved", "workflow_id": 41} in [
+        {key: value for key, value in event.items() if key != "seq"} for event in events
+    ]
+    save.assert_awaited_once()
+    assert save.await_args.args == (41,)
+    assert save.await_args.kwargs["expected_workflow_revision"] == workflow_revision(
+        source
+    )
+    assert row["undo_definition"] == source
+    assert row["start_revision"] == workflow_revision(source)
+    assert row["title"] == "Let Qualify use our existing Calculator for arithmetic."
+    assert final["conversation"]["changes_summary"] == "2 edits"
 
 
 @pytest.mark.asyncio
 async def test_local_builder_routes_inference_and_builds_a_real_preview(
-    monkeypatch, captured_traces
+    monkeypatch,
+    captured_traces,
+    builder_execution,  # noqa: F811
 ):
     """Exercise HTTP -> local agent -> MCP -> preview -> draft with fake inference."""
     import httpx
@@ -608,8 +797,10 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
     from api.services.auth.depends import get_user
     from api.services.configuration import model_connections
     from api.services.configuration.registry import DograhLLMService
+    from api.services.voice_prompting_guide import render_guide
     from api.services.workflow.builder_runtime import service as runtime
     from api.services.workflow.builder_runtime.agent import builder_instructions
+    from api.tests.test_workflow_builder_specialists import BUILD
 
     saver = InMemorySaver()
 
@@ -635,9 +826,14 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
         "api.services.workflow.builder_validation.validate_workflow_tool_name_collisions",
         AsyncMock(return_value=[]),
     )
-    create = AsyncMock(return_value=SimpleNamespace(id=92))
+    created = {"nodes": [], "edges": []}
+    create = AsyncMock(return_value=SimpleNamespace(id=92, workflow_definition=created))
     monkeypatch.setattr(
         "api.services.workflow.builder.db_client.create_builder_workflow", create
+    )
+    monkeypatch.setattr(
+        "api.services.workflow.builder.db_client.get_workflow_origin",
+        AsyncMock(return_value=("builder", False)),
     )
     question = {
         "id": "direction",
@@ -648,13 +844,13 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
     replies = [
         ("ask_questions", {"questions": [question]}),
         ("submit_brief", {"brief": BRIEF}),
-        (
-            "write_workflow",
-            {"code": VALID_CODE, "expected_revision": source_revision("")},
-        ),
+        ("write_workflow", {"code": VALID_CODE, "expected_revision": ""}),
         (None, "An inbound receptionist"),
     ]
     expected_calls = len(replies)
+    # The first message taps the choice to build, so the builder has the
+    # conversation from the first call.
+    system = builder_instructions(await deployed_specs(), "builder")
     calls = []
     trace_headers = []
 
@@ -667,21 +863,23 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
         assert "correlation_id" not in body["metadata"]
         assert "mps_billing_version" not in body["metadata"]
         assert "org-service-key" not in str(body)
-        system = next(
+        # One system prompt and one tool list from planning to building. The
+        # prompt is marked so the provider can cache it for the calls that follow.
+        assert [
             message["content"]
             for message in body["messages"]
             if message["role"] == "system"
-        )
-        stage = next(
-            stage
-            for stage in ("build_requirements", "build")
-            if builder_instructions(stage) == system
-        )
-        assert body["metadata"]["builder_stage"] == stage
-        if stage == "build":
-            from api.services.voice_prompting_guide import render_guide
-
-            assert render_guide() in system
+        ] == [
+            [
+                {
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
+        ]
+        # The builder's own tools, with no toolkit loaded.
+        assert {tool["function"]["name"] for tool in body["tools"]} == BUILD
         trace_headers.append(request.headers["traceparent"])
         assert (
             body["metadata"]["builder_session_id"]
@@ -689,15 +887,6 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
         )
         assert body["metadata"]["builder_turn_id"]
         calls.append(body)
-        tools = {tool["function"]["name"] for tool in body["tools"]}
-        from api.services.workflow.builder_runtime.agent import (
-            LOCAL_TOOLS,
-            STAGE_MCP_TOOLS,
-        )
-
-        assert tools == STAGE_MCP_TOOLS[stage] | {
-            tool.name for tool in LOCAL_TOOLS[stage]
-        }
         name, arguments = replies.pop(0)
         message = {"role": "assistant", "content": arguments if name is None else None}
         if name:
@@ -712,7 +901,7 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
 
     app = FastAPI()
     app.include_router(router)
-    user = SimpleNamespace(id=3, selected_organization_id=27)
+    user = SimpleNamespace(id=3, provider_id="user-3", selected_organization_id=27)
     app.dependency_overrides[get_user] = lambda: user
     # Keep the test browser's ASGI transport separate from outbound model calls.
     browser = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
@@ -732,17 +921,16 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
             json={"request_id": str(uuid4()), **payload},
         )
         assert response.status_code == 200
-        events = [
-            json.loads(line[6:])
-            for line in response.text.splitlines()
-            if line.startswith("data: ")
-        ]
+        events = sse_events(response)
         assert events[-1]["type"] == "done", events
         return [event["session"] for event in events if event["type"] == "session"][-1]
 
     async with browser:
-        first = await turn({"message": "Build a receptionist"})
+        # Nothing exists for this session until its first message.
+        assert (await browser.get(f"/workflow/builder/{session_id}")).status_code == 404
+        first = await turn({"message": "Build a receptionist", "capability": "builder"})
         assert first["pending"][0]["kind"] == "questions"
+        assert first["conversation"]["title"] == "Build a receptionist"
         plan = await turn(
             {
                 "checkpoint": first["checkpoint"],
@@ -750,8 +938,8 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
             }
         )
         assert plan["pending"][0]["kind"] == "plan_approval"
-        assert plan["proposal"] is None
-        assert len(calls) == 2  # Only discovery and the brief; no Builder calls.
+        assert plan["proposal"] is None and plan["mode"] == "plan"
+        assert len(calls) == 2  # Only discovery and the brief; nothing is built yet.
         restored_plan = await browser.get(f"/workflow/builder/{session_id}")
         assert restored_plan.json()["pending"] == plan["pending"]
         pending = plan["pending"][0]
@@ -765,8 +953,11 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
                 },
             }
         )
-        assert not final["can_continue"]
+        assert not final["can_continue"] and final["mode"] == "build"
         assert len(final["proposal"]["workflow"]["nodes"]) == 3
+        assert final["messages"][-1]["receipt"] == (
+            "Wrote the agent. Validated. Not tested on a call."
+        )
         restored = await browser.get(f"/workflow/builder/{session_id}")
         assert restored.json()["proposal"] == final["proposal"]
         assert "org-service-key" not in restored.text
@@ -783,16 +974,39 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
         user.selected_organization_id = 28
         assert (await browser.get(f"/workflow/builder/{session_id}")).status_code == 404
     assert create.call_args.kwargs["organization_id"] == 27
+    assert create.call_args.kwargs["builder_session_id"] == str(session_id)
     assert len(calls) == expected_calls
     assert all(args.args[0] == 27 for args in config.await_args_list)
-    # The new-agent builder receives the guide inline, without a retrieval turn.
+    # The mode is a label on the request. The builder plans until the brief
+    # is approved; from then on the conversation is building.
     assert [call["metadata"]["builder_stage"] for call in calls] == [
-        "build_requirements",
-        "build_requirements",
+        "plan",
+        "plan",
         "build",
         "build",
     ]
+    # The voice guide arrives once with the approved brief, not in every prompt.
+    guide = render_guide()
+    assert guide not in system
+    assert [
+        json.dumps(call["messages"]).count(json.dumps(guide)[1:-1]) for call in calls
+    ] == [
+        0,
+        0,
+        1,
+        1,
+    ]
     assert not replies
+    # Saving links the conversation and the agent's notes to the new agent.
+    row = builder_execution.conversations[str(session_id)]
+    assert row["workflow_id"] == 92
+    assert row["end_revision"] == workflow_revision(created)
+    assert [item["content"] for item in row["transcript"] if item["content"]][0] == (
+        "Build a receptionist"
+    )
+    assert builder_execution.memory[(27, 92)]["notes"]["purpose"].startswith(
+        BRIEF["goal"]
+    )
     assert builder_mcp_user.get() is None
     from api.services.workflow.builder_runtime.tracing import current_builder_trace
 
@@ -806,16 +1020,29 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
         "saved",
     ]
     assert len({s.attributes["session.id"] for s in roots}) == 1
-    assert len({s.context.trace_id for s in roots}) == 4
-    turns = {format(s.context.trace_id, "032x"): s for s in roots[:3]}
-    assert {header.split("-")[1] for header in trace_headers} == set(turns)
-    for header in trace_headers:
-        root = turns[header.split("-")[1]]
-        assert header.split("-")[2] == format(root.context.span_id, "016x")
-    for child in (s for s in spans if s.name.startswith("mcp.")):
-        root = turns[format(child.context.trace_id, "032x")]
-        assert child.parent.span_id == root.context.span_id
-        assert child.attributes["session.id"] == root.attributes["session.id"]
+    message, answer, approval, save = roots
+    # One user turn is one trace: the answer and the approval join the trace
+    # their message opened, and saving is its own.
+    assert message.parent is None and save.parent is None
+    for joined in (answer, approval):
+        assert joined.context.trace_id == message.context.trace_id
+        assert joined.parent.span_id == message.context.span_id
+    assert save.context.trace_id != message.context.trace_id
+    turn_trace = format(message.context.trace_id, "032x")
+    assert row["turn_trace"] == (
+        f"00-{turn_trace}-{format(message.context.span_id, '016x')}-01"
+    )
+    # Inference and tools run under the request that made them.
+    assert [header.split("-")[1:3] for header in trace_headers] == [
+        [turn_trace, format(span.context.span_id, "016x")]
+        for span in (message, answer, approval, approval)
+    ]
+    children = [s for s in spans if s.name.startswith("mcp.")]
+    assert children
+    for child in children:
+        assert child.context.trace_id == message.context.trace_id
+        assert child.parent.span_id == approval.context.span_id
+        assert child.attributes["session.id"] == message.attributes["session.id"]
         assert child.attributes["mcp.org_id"] == "27"
     assert json.loads(roots[-1].attributes["langfuse.observation.output"]) == {
         "workflow_id": 92
@@ -825,6 +1052,7 @@ async def test_local_builder_routes_inference_and_builds_a_real_preview(
 @pytest.mark.asyncio
 async def test_builder_refuses_a_turn_before_storing_it_without_a_dograh_key(
     monkeypatch,
+    builder_execution,  # noqa: F811
 ):
     from api.routes.workflow_builder import router
     from api.services.auth.depends import get_user
@@ -855,3 +1083,5 @@ async def test_builder_refuses_a_turn_before_storing_it_without_a_dograh_key(
     assert response.status_code == 400
     assert "Agent builder runs on Dograh models" in response.json()["detail"]
     admitted.assert_not_awaited()
+    # Not even an empty conversation is left behind.
+    assert not builder_execution.conversations

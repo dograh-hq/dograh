@@ -14,13 +14,16 @@ from pydantic import BaseModel
 
 from api.db import db_client
 from api.enums import TriggerState, WorkflowStatus
-from api.routes.model_connections import SecretSafeRoute
+from api.routes.secret_safe import SecretSafeRoute
 from api.schemas.model_connections import ModelConfigurationOverride
+from api.services.authz.context import ensure_api_key_permission
+from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
 )
 from api.services.quota_service import authorize_workflow_run_start
+from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.factory import get_telephony_provider_by_id
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
@@ -29,7 +32,10 @@ from api.services.telephony.outbound_readiness import (
 )
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import mark_workflow_run_failed
+from api.services.workflow_run_failure import (
+    mark_workflow_run_failed,
+    record_uncertain_outbound_call,
+)
 from api.utils.common import get_backend_endpoints
 
 router = APIRouter(prefix="/public/agent", route_class=SecretSafeRoute)
@@ -87,6 +93,7 @@ async def _validate_api_key(x_api_key: str):
     api_key = await db_client.validate_api_key(x_api_key)
     if not api_key:
         raise HTTPException(status_code=401, detail="Invalid API key")
+    await ensure_api_key_permission(api_key, Perm.CALLS_CREATE)
     return api_key
 
 
@@ -367,6 +374,11 @@ async def _execute_resolved_target(
             workflow_id=target.workflow.id,
             organization_id=target.organization_id,
         )
+    except CallInitiationUncertainError as e:
+        await record_uncertain_outbound_call(
+            workflow_run.id, provider.PROVIDER_NAME, resolved_cfg_id, e
+        )
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         logger.warning(
             f"Failed to initiate call for workflow run {workflow_run.id}: {e}"

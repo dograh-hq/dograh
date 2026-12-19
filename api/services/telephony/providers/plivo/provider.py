@@ -23,6 +23,8 @@ from api.services.telephony.base import (
     ProviderSyncResult,
     TelephonyProvider,
 )
+from api.services.telephony.providers.plivo.billing import notify_managed_call
+from api.services.telephony.registry import MANAGED_BY
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -39,6 +41,7 @@ class PlivoProvider(TelephonyProvider):
     WEBHOOK_ENDPOINT = "plivo-xml"
 
     def __init__(self, config: Dict[str, Any]):
+        self.is_managed = config.get("managed_by") == MANAGED_BY
         self.auth_id = config.get("auth_id")
         self.auth_token = config.get("auth_token")
         self.application_id = config.get("application_id")
@@ -339,6 +342,7 @@ class PlivoProvider(TelephonyProvider):
         if workflow_run and workflow_run.gathered_context:
             call_id = workflow_run.gathered_context.get("call_id")
 
+        routed_call_id = call_id
         if not call_id:
             call_id = start_data.get("callId") or start_data.get("callUUID")
 
@@ -347,15 +351,27 @@ class PlivoProvider(TelephonyProvider):
             await websocket.close(code=4400, reason="Missing call ID")
             return
 
-        await run_pipeline_telephony(
-            websocket,
-            provider_name=self.PROVIDER_NAME,
-            workflow_id=workflow_id,
-            workflow_run_id=workflow_run_id,
-            organization_id=organization_id,
-            call_id=call_id,
-            transport_kwargs={"stream_id": stream_id, "call_id": call_id},
-        )
+        initial = (workflow_run.initial_context or {}) if workflow_run else {}
+        try:
+            await run_pipeline_telephony(
+                websocket,
+                provider_name=self.PROVIDER_NAME,
+                workflow_id=workflow_id,
+                workflow_run_id=workflow_run_id,
+                organization_id=organization_id,
+                call_id=call_id,
+                transport_kwargs={"stream_id": stream_id, "call_id": call_id},
+            )
+        finally:
+            # Plivo may close an inbound stream without a StopStream callback.
+            # Use the UUID captured at inbound routing, even on disconnect.
+            if initial.get("direction") == "inbound":
+                await notify_managed_call(
+                    self,
+                    organization_id,
+                    routed_call_id or initial.get("call_id"),
+                    workflow_run_id,
+                )
 
     @classmethod
     def can_handle_webhook(
@@ -380,21 +396,39 @@ class PlivoProvider(TelephonyProvider):
             to_number=normalize_telephony_address(to_raw).canonical if to_raw else "",
             direction=webhook_data.get("Direction", ""),
             call_status=webhook_data.get("CallStatus", ""),
-            account_id=webhook_data.get("AuthID") or webhook_data.get("ParentAuthID"),
+            # ParentAuthID is shared by sibling subaccounts. Keep it in the
+            # signed payload, but never use it to identify the receiving account.
+            account_id=webhook_data.get("AuthID"),
             raw_data=webhook_data,
         )
 
     @staticmethod
     def validate_account_id(config_data: dict, webhook_account_id: str) -> bool:
-        if webhook_account_id:
-            return config_data.get("auth_id") == webhook_account_id
-        # AuthID is not always present in Plivo webhooks (undocumented field).
-        # Fall back to checking that the org has a Plivo config at all.
-        logger.warning(
-            "Plivo webhook missing AuthID/ParentAuthID - "
-            "falling back to config existence check"
+        return (
+            bool(webhook_account_id)
+            and config_data.get("auth_id") == webhook_account_id
         )
-        return bool(config_data.get("auth_id"))
+
+    @classmethod
+    async def verify_inbound_account(
+        cls,
+        config: dict[str, Any],
+        url: str,
+        webhook_data: dict[str, Any],
+        headers: dict[str, str],
+        body: str = "",
+    ) -> bool:
+        # MA-V3 authenticates the parent even on subaccount calls. Only V3
+        # distinguishes the actual account when several orgs list this number.
+        # https://www.plivo.com/docs/voice/concepts/signature-validation
+        if not config.get("auth_id") or not isinstance(config.get("auth_token"), str):
+            return False
+        return await cls(config).verify_webhook_signature(
+            url,
+            webhook_data,
+            headers.get("x-plivo-signature-v3", ""),
+            headers.get("x-plivo-signature-v3-nonce", ""),
+        )
 
     async def verify_inbound_signature(
         self,
@@ -586,6 +620,7 @@ class PlivoProvider(TelephonyProvider):
         transfer_id: str,
         conference_name: str,
         timeout: int = 30,
+        workflow_run_id: int | None = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Dial the transfer destination and point its answer URL at the conference.
@@ -606,6 +641,13 @@ class PlivoProvider(TelephonyProvider):
         hangup_url = (
             f"{backend_endpoint}/api/v1/telephony/plivo/transfer-result/{transfer_id}"
         )
+
+        if self.is_managed:
+            # Plivo signs this URL, including the run ID. A conference can
+            # outlive the short-lived Redis context used to bridge the legs.
+            if not workflow_run_id:
+                raise ValueError("Managed Plivo transfers require a workflow run ID")
+            hangup_url += f"?workflow_run_id={workflow_run_id}"
 
         endpoint = f"{self.base_url}/Call/"
         data = {

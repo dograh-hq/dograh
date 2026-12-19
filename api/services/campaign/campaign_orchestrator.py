@@ -453,7 +453,13 @@ class CampaignOrchestrator:
         """Check all running campaigns for completion or orphaned work."""
         logger.debug("Checking for stale campaigns...")
 
-        await campaign_call_dispatcher.recover_stale_dispatches()
+        try:
+            await campaign_call_dispatcher.recover_stale_dispatches()
+        except Exception as e:
+            # Keep going so retries, claim recovery and the other campaigns
+            # still run. A campaign with a stale call cannot complete until
+            # this recovery succeeds.
+            logger.error(f"Stale dispatch recovery failed: {e}")
         campaigns = await db_client.get_campaigns_by_status(statuses=["running"])
 
         for campaign in campaigns:

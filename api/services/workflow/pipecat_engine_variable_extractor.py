@@ -9,7 +9,7 @@ from opentelemetry import trace
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 
-from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.gen_ai import parse_llm_response
 from api.services.pipecat.tracing_config import ensure_tracing
 from api.services.workflow.conversation_history import build_conversation_history
 from api.services.workflow.dto import ExtractionVariableDTO
@@ -25,6 +25,10 @@ ENGINE_OWNED_CONTEXT_KEYS = frozenset(
         "mapped_call_disposition",
         "call_status",
         "call_tags",
+        # Provider callbacks and the stale-call sweeps find runs by these.
+        "call_id",
+        "call_initiation_uncertain",
+        "call_recovery_token",
         "answer_supervisor",
         "tool_results",
         "llm_fallback_metrics",
@@ -33,6 +37,7 @@ ENGINE_OWNED_CONTEXT_KEYS = frozenset(
         "nodes_visited",
         "agent_visits",
         "agent_transfers",
+        "transfer_result",
     }
 )
 
@@ -149,7 +154,9 @@ async def extract_variables(
         extracted = {}
     else:
         try:
-            extracted = parse_llm_json(llm_response, raise_on_error=strict)
+            extracted = parse_llm_response(
+                llm_response, expected="json", raise_on_error=strict
+            )
         except ValueError as exc:
             raise ExtractionResponseError("Invalid extraction JSON") from exc
         if strict and (

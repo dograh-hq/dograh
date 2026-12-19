@@ -1,3 +1,6 @@
+{{- if and .Values.workers.metricsPort (not .Values.secrets.existingSecret) }}
+{{- fail "workers.metricsPort requires secrets.existingSecret with ENABLE_PROMETHEUS_METRICS=true and METRICS_SCRAPE_TOKEN" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -47,9 +50,20 @@ spec:
           image: {{ include "dograh.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["./scripts/run_arq_worker.sh"]
+          {{- if .Values.workers.metricsPort }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.workers.metricsPort }}
+          {{- end }}
           envFrom:
             {{- include "dograh.backendEnvFrom" . | nindent 12 }}
           env:
+          {{- if .Values.workers.metricsPort }}
+            - name: ARQ_METRICS_HOST
+              value: "0.0.0.0"
+            - name: ARQ_METRICS_PORT
+              value: {{ .Values.workers.metricsPort | quote }}
+          {{- end }}
             {{- include "dograh.dbEnv" . | nindent 12 }}
           livenessProbe:
             {{- toYaml .Values.workers.livenessProbe | nindent 12 }}

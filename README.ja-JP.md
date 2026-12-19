@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/⚡_60秒でセルフホスト-コマンド1つ-111827?style=for-the-badge" alt="60秒でセルフホスト">
   </a>
   &nbsp;
-  <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g">
+  <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ">
     <img src="https://img.shields.io/badge/💬_Slackに参加-コミュニティ-4A154B?style=for-the-badge&logo=slack" alt="Slackに参加">
   </a>
 </p>
@@ -133,7 +133,7 @@ Codex、Claude Code、Cursor、または任意の MCP クライアントを接�
 
 ### 音声と電話連携
 
-- Twilio、Vonage、Telnyx、Plivo、Vobiz、Cloudonix、Asterisk ARI などの電話連携を標準搭載
+- Twilio、Vonage、Telnyx、Plivo、Vobiz、Cloudonix、Asterisk ARI、Dial などの電話連携を標準搭載
 - 対応する電話連携プロバイダーでは通話転送による有人対応が可能
 - 独自の LLM、TTS、STT、電話連携プロバイダーを接続可能。成果物は同梱の MinIO または AWS / S3 互換ストレージに保存できます
 
@@ -174,7 +174,7 @@ Codex、Claude Code、Cursor、または任意の MCP クライアントを接�
 - **GitHub Discussions** -- ユースケースを共有し、質問し、ワークフローのレシピを交換できます。
 - **GitHub Issues** -- バグ報告や機能リクエストに利用してください。
 
-👉 参加はこちら → [Dograh Community Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g)
+👉 参加はこちら → [Dograh Community Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ)
 
 ## 🙌 コントリビューション
 
@@ -206,5 +206,5 @@ Dograh AI は [BSD 2-Clause License](LICENSE) のもとで公開されていま�
   <p align="center">
     <a href="https://github.com/dograh-hq/dograh">⭐ GitHub で Star する</a> |
     <a href="https://app.dograh.com">☁️ クラウド版を試す</a> |
-    <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g">💬 Slack に参加</a>
+    <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ">💬 Slack に参加</a>
   </p>

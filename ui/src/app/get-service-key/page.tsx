@@ -17,6 +17,7 @@ import { useRef, useState } from 'react';
 
 import { createServiceKeyApiV1UserServiceKeysPost } from '@/client/sdk.gen';
 import { EmailSignInCode } from '@/components/auth/EmailSignInCode';
+import { VerifyEmail } from '@/components/auth/VerifyEmail';
 import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -166,11 +167,9 @@ function VerifiedServiceKeyForm() {
                 <Button className="h-11 w-full" onClick={createKey} disabled={busy || auth.loading || !auth.isAuthenticated}>
                     {busy ? <Loader2 className="animate-spin" aria-hidden /> : <KeyRound aria-hidden />}{busy ? 'Creating key…' : 'Create service key'}
                 </Button>
-            </> : <Button asChild className="h-11 w-full"><Link href="/handler/account-settings">Open account settings<ArrowRight aria-hidden /></Link></Button>}
+            </> : <Button asChild className="h-11 w-full"><Link href="/workspace">Open workspaces<ArrowRight aria-hidden /></Link></Button>}
             <p className="text-xs leading-5 text-muted-foreground">Eligible verified accounts receive a one-time trial grant. Your existing balance is retained.</p>
-        </div> : user ? <Button asChild className="h-11 w-full">
-            <Link href="/handler/account-settings">Verify email in account settings<ArrowRight aria-hidden /></Link>
-        </Button> : <div className="space-y-5">
+        </div> : user ? <VerifyEmail user={user} /> : <div className="space-y-5">
             <form onSubmit={sendEmail} className="space-y-4">
                 <div className="space-y-2">
                     <Label htmlFor="key-email">Email</Label>

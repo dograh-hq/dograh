@@ -267,7 +267,9 @@ class TransferHarness:
         metrics_aggregator = PipelineMetricsAggregator()
         self._watch_metrics(metrics_aggregator)
 
+        self.on_agent_configured = Mock()
         self.engine = PipecatEngine(
+            on_agent_configured=self.on_agent_configured,
             llm=source_llm,
             context=context,
             workflow=source_workflow,
@@ -381,7 +383,7 @@ class TransferHarness:
                 variable_extraction_llm=destination_llm,
                 tts=self.destination_tts,
                 recording_router=None,
-                user_config=None,
+                user_config=SimpleNamespace(),
                 runtime_configuration={"llm_model": "billing-model"},
                 is_realtime=False,
                 is_child=True,
@@ -497,6 +499,9 @@ async def test_transfer_hands_the_call_over_without_dropping_it():
         engine = harness.engine
         outcome = engine.transfer_coordinator.completed[-1]
         assert outcome["outcome"] == "completed", outcome
+        harness.on_agent_configured.assert_called_once_with(
+            engine.active_agent.user_config
+        )
         assert harness.built_destinations == [DESTINATION_WORKFLOW_ID]
 
         # The call itself never went anywhere.
@@ -1168,6 +1173,7 @@ async def test_a_handover_that_fails_to_activate_leaves_the_conversation_alone()
 
         outcome = engine.transfer_coordinator.completed[-1]
         assert outcome["outcome"] == "activation_failed"
+        harness.on_agent_configured.assert_not_called()
         assert engine.active_agent.visit_id == source_visit
         assert any(
             m.get("content") == "Caller spoke during activation"

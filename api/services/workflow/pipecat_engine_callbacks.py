@@ -31,6 +31,15 @@ if TYPE_CHECKING:
 async def handle_user_idle(engine: "PipecatEngine", aggregator, attempt: int) -> None:
     """Execute the monitor's idle decision; timing and retry state live there."""
     logger.info(f"Handling user_idle, attempt: {attempt}")
+    source = getattr(getattr(engine, "active_agent", None), "llm", None)
+    if getattr(source, "supports_idle_reminder", True) is False:
+        # The service accepts no mid-session text turn, so no farewell will
+        # be generated and there is no response to wait for.
+        if attempt > 1:
+            await engine.end_call_with_reason(
+                EndTaskReason.USER_IDLE_MAX_DURATION_EXCEEDED.value
+            )
+        return
     if attempt > 1:
         # Claim the farewell response before requesting it. Realtime services
         # deliver audio after the push returns, so the call may only end once

@@ -12,7 +12,6 @@ from pipecat.frames.frames import (
     InterimTranscriptionFrame,
     SpeechOutputAudioRawFrame,
     TranscriptionFrame,
-    TTSAudioRawFrame,
     TTSSpeakFrame,
     TTSTextFrame,
 )
@@ -86,8 +85,6 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
     service.create_task = lambda coro, name: asyncio.create_task(coro, name=name)
     service.cancel_task = cancel
     service.push_frame = AsyncMock()
-    audio = TTSAudioRawFrame(audio=bytes(480), sample_rate=24000, num_channels=1)
-    service._synthesize_greeting = AsyncMock(return_value=audio)
     service._context = LLMContext()
     await service._update_settings(LLMSettings(system_instruction="First node"))
     try:
@@ -98,15 +95,19 @@ async def test_duplex_opens_once_masks_audio_and_reseeds_on_transition(monkeypat
         assert not service.opening_input_ready
         sockets[0].connected.set()
         await asyncio.wait_for(service.wait_for_input_ready(), 2)
-        service._synthesize_greeting.assert_awaited_once_with("Welcome!")
-        frames = [call.args[0] for call in service.push_frame.await_args_list]
-        assert [f.text for f in frames if isinstance(f, TTSTextFrame)] == ["Welcome!"]
-        assert frames.count(audio) == 1
+        service.push_frame.assert_not_awaited()
         assert "Welcome!" not in bodies[0]["system_instruction"]
-        assert bodies[0]["input_mode"] == "silent"
-        assert bodies[0]["input"] == [
-            {"type": "model_output", "content": [{"type": "text", "text": "Welcome!"}]}
-        ]
+        assert "first speaker" in bodies[0]["system_instruction"]
+        assert "input" not in bodies[0]
+        assert "input_mode" not in bodies[0]
+        assert (
+            bodies[0]["generation_config"]["speech_config"][0]["voice"]
+            == service._settings.voice
+        )
+        await service.process_frame(
+            TTSSpeakFrame("Duplicate"), FrameDirection.DOWNSTREAM
+        )
+        assert len(bodies) == 1
         assert "First node" in bodies[0]["system_instruction"]
         assert bodies[0]["store"] is False
         assert bodies[0]["model"] == "gemini-live-duplex-1"
@@ -152,20 +153,6 @@ async def test_recorded_greeting_is_not_requested_again():
 
 
 @pytest.mark.asyncio
-async def test_duplex_tts_timeout_uses_natural_greeting():
-    service = create("gemini-live-duplex-1")
-    service._synthesize_greeting = AsyncMock(side_effect=TimeoutError)
-    service._run_session = AsyncMock()
-    service.create_task = lambda coro, name: asyncio.create_task(coro, name=name)
-    await service._handle_initial_greeting(LLMContext(), "Scripted greeting")
-    await service._session_task
-    body = await service._create_body()
-    assert "input" not in body
-    assert "Scripted greeting" not in body["system_instruction"]
-    assert "greet the caller" in body["system_instruction"]
-
-
-@pytest.mark.asyncio
 async def test_duplex_trims_only_excess_silence_and_preserves_speech(monkeypatch):
     service = create("gemini-live-duplex-1")
     push = AsyncMock()
@@ -177,16 +164,17 @@ async def test_duplex_trims_only_excess_silence_and_preserves_speech(monkeypatch
         audio=b"\x00\x10" * 960, sample_rate=24000, num_channels=1
     )
     await service.push_frame(silence)
-    await service.push_frame(
-        TTSAudioRawFrame(audio=bytes(48000), sample_rate=24000, num_channels=1)
+    long_speech = SpeechOutputAudioRawFrame(
+        audio=b"\x00\x10" * 24000, sample_rate=24000, num_channels=1
     )
+    await service.push_frame(long_speech)
     await service.push_frame(silence)
     await service.push_frame(speech)
     assert [
         c.args[0]
         for c in push.await_args_list
         if isinstance(c.args[0], SpeechOutputAudioRawFrame)
-    ] == [silence, speech]
+    ] == [silence, long_speech, speech]
 
 
 @pytest.mark.asyncio
@@ -196,12 +184,30 @@ async def test_duplex_interleaved_transcripts_keep_speaker_and_id(monkeypatch):
     monkeypatch.setattr(llm.GeminiLiveInteractionsLLMService, "push_frame", push)
     service.broadcast_frame = AsyncMock()
     service._restart_model_turn_timer = AsyncMock()
+    service.send_client_event = AsyncMock()
+    await service._send_audio(bytes(640))
+    await service._handle_server_event(
+        llm.events.TranscriptStartEvent(
+            event_type="output.transcript.start", source="user", transcript_id="caller"
+        )
+    )
+    await service._handle_server_event(
+        llm.events.TranscriptDeltaEvent(
+            event_type="output.transcript.delta",
+            transcript_id="caller",
+            text="Phantom greeting",
+            transcription_type="final",
+        )
+    )
+    service.broadcast_frame.assert_not_awaited()
+    push.assert_not_awaited()
+    await service._send_audio(b"\x00\x10" * 320)
     for source, transcript_id, text in [
         ("user", "caller", " What is"),
         ("model", "agent", " Mm-hmm."),
         ("user", "caller", " the capital?"),
     ]:
-        if transcript_id not in service._transcript_sources:
+        if source == "model":
             await service._handle_server_event(
                 llm.events.TranscriptStartEvent(
                     event_type="output.transcript.start",

@@ -1,25 +1,13 @@
 """Dograh opening, playback and node changes for Gemini Live Duplex."""
 
-import base64
-import io
 import time
-import wave
-
-import aiohttp
-from loguru import logger
 
 from api.services.pipecat.realtime.conversation import RealtimeConversationMixin
 from pipecat.audio.utils import is_silence
 from pipecat.frames.frames import (
     InterimTranscriptionFrame,
-    LLMFullResponseEndFrame,
-    LLMFullResponseStartFrame,
     SpeechOutputAudioRawFrame,
-    TextType,
     TranscriptionFrame,
-    TTSAudioRawFrame,
-    TTSStartedFrame,
-    TTSStoppedFrame,
     TTSTextFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
@@ -40,6 +28,8 @@ class DograhGeminiDuplexLLMService(
         self._opening_instruction = ""
         self._spoken_greeting = None
         self._playback_until = 0.0
+        self._received_audio = False
+        self._pending_user_starts = {}
         self._attached_socket = None
         self._session_tools = None
         # The upstream warning about omitted history does not apply here.
@@ -58,69 +48,43 @@ class DograhGeminiDuplexLLMService(
             self._attached_socket = self._websocket
         await super()._handle_server_event(evt)
 
+    async def _send_audio(self, pcm):
+        # Include only PCM actually sent to Google after mute and resampling.
+        if not self._received_audio and pcm and not is_silence(pcm):
+            self._received_audio = True
+        await super()._send_audio(pcm)
+
+    async def _handle_transcript_start(self, evt):
+        # Google can emit a caller transcript during opening silence. Delay
+        # the turn boundary too, so a phantom turn cannot trigger the workflow.
+        if evt.source == "user" and not self._received_audio:
+            self._pending_user_starts[evt.transcript_id] = evt
+            return
+        await super()._handle_transcript_start(evt)
+
+    async def _handle_transcript_delta(self, evt):
+        if evt.transcript_id in self._pending_user_starts:
+            if not self._received_audio:
+                return
+            # Genuine speech can continue under the same transcript id.
+            await super()._handle_transcript_start(
+                self._pending_user_starts.pop(evt.transcript_id)
+            )
+        await super()._handle_transcript_delta(evt)
+
+    async def _handle_transcript_stop(self, evt):
+        if self._pending_user_starts.pop(evt.transcript_id, None) is None:
+            await super()._handle_transcript_stop(evt)
+
     async def _prepare_user_audio(self, frame):
         return await self._prepare_audio_frame(
             frame, sample_rate=INPUT_SAMPLE_RATE, resampler=self._resampler
         )
 
-    async def _synthesize_greeting(self, text):
-        # A verbatim line in the Duplex prompt can be transcribed as caller
-        # speech even with zero PCM. Use Google's verbatim speech endpoint.
-        body = {
-            "model": "gemini-3.8-flash-lite-tts",
-            "store": False,
-            "input": text,
-            "response_format": {"type": "audio"},
-            "generation_config": {
-                "speech_config": [{"voice": self._settings.voice or "Fola"}]
-            },
-        }
-        async with (
-            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session,
-            session.post(
-                f"{self._base_url}/interactions", headers=self._headers(), json=body
-            ) as response,
-        ):
-            response.raise_for_status()
-            result = await response.json()
-        data = result["steps"][-1]["content"][0]["data"]
-        with wave.open(io.BytesIO(base64.b64decode(data)), "rb") as wav:
-            audio = wav.readframes(wav.getnframes())
-            if wav.getsampwidth() != 2 or wav.getnchannels() != 1 or not audio:
-                raise ValueError("Invalid greeting audio")
-            return TTSAudioRawFrame(
-                audio=audio, sample_rate=wav.getframerate(), num_channels=1
-            )
-
     async def _handle_initial_greeting(self, context, greeting_text):
-        try:
-            audio = await self._synthesize_greeting(greeting_text)
-        except (
-            aiohttp.ClientError,
-            TimeoutError,
-            ValueError,
-            KeyError,
-            IndexError,
-            TypeError,
-            wave.Error,
-            EOFError,
-        ) as exc:
-            logger.warning(
-                "Duplex greeting synthesis failed ({}), using a natural greeting",
-                type(exc).__name__,
-            )
-            await self._handle_context(context)
-            return
-        self._context = context
-        await self._push_frames(
-            LLMFullResponseStartFrame(),
-            TTSStartedFrame(),
-            TTSTextFrame(greeting_text, text_type=TextType.SENTENCE),
-            audio,
-            TTSStoppedFrame(),
-            LLMFullResponseEndFrame(),
-        )
-        await self._open_after_prerecorded_greeting(greeting_text)
+        # Duplex can infer a caller turn from a literal script even with silent
+        # input. Let the live voice open using the workflow's persona instead.
+        await self._handle_context(context)
 
     async def _open_after_prerecorded_greeting(self, transcript):
         self._spoken_greeting = transcript
@@ -136,15 +100,11 @@ class DograhGeminiDuplexLLMService(
             transcript_id := getattr(frame.result, "transcript_id", None)
         ):
             frame.metadata["duplex_transcript_id"] = transcript_id
-        if isinstance(frame, (SpeechOutputAudioRawFrame, TTSAudioRawFrame)):
+        if isinstance(frame, SpeechOutputAudioRawFrame):
             # Google can send continuous PCM faster than playback. Discard
-            # only excess silence, including silence queued behind the opener.
+            # only excess silence.
             now = time.monotonic()
-            if (
-                isinstance(frame, SpeechOutputAudioRawFrame)
-                and self._playback_until - now >= 0.25
-                and is_silence(frame.audio)
-            ):
+            if self._playback_until - now >= 0.25 and is_silence(frame.audio):
                 return
             self._playback_until = (
                 max(now, self._playback_until) + frame.num_frames / frame.sample_rate
@@ -156,7 +116,8 @@ class DograhGeminiDuplexLLMService(
             return
         if not self._handled_initial_context and not self._opening_instruction:
             self._opening_instruction = (
-                "Start the conversation now and greet the caller."
+                "You are the first speaker. Begin the call immediately with a "
+                "friendly greeting and a short offer to help. The caller is listening silently."
             )
         self._handled_initial_context = True
         await super()._handle_context(context)
@@ -224,6 +185,7 @@ class DograhGeminiDuplexLLMService(
             return changed
         self._reset_workflow_playback_on_disconnect()
         self._spoken_greeting = None
+        self._pending_user_starts.clear()
         self._transcript_sources.clear()
         self._transcript_text.clear()
         self._completed.clear()

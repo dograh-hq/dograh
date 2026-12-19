@@ -15,6 +15,7 @@ export interface RealtimeFeedbackMessage {
     type: RealtimeFeedbackMessageType;
     text: string;
     final?: boolean;
+    duplexSession?: string;
     timestamp: string;
     functionName?: string;
     toolCallId?: string;

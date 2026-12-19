@@ -23,7 +23,10 @@ GOOGLE_VERTEX_MODELS = (
     "gemini-3.5-flash-lite",
 )
 
+GEMINI_LIVE_DUPLEX = "gemini-live-duplex-1"
 GOOGLE_REALTIME_MODELS = (
+    "gemini-live-1",
+    GEMINI_LIVE_DUPLEX,
     "gemini-3.8-live",
     "gemini-4-live",
     "gemini-3.1-flash-live-preview",

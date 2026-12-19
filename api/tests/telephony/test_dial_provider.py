@@ -97,7 +97,7 @@ async def test_serializer_decodes_caller_media():
     pcm = b"\x00\x10" * 160
     payload = base64.b64encode(g711.pcm_to_ulaw(pcm)).decode()
 
-    frame = await serializer.deserialize(
+    (frame,) = await serializer.deserialize(
         json.dumps({"type": "media", "payload": payload, "seq": 1})
     )
 
@@ -110,11 +110,10 @@ async def test_serializer_encodes_agent_media_as_mulaw():
     serializer = await _serializer()
     pcm = b"\x00\x10" * 160
 
-    out = json.loads(
-        await serializer.serialize(
-            OutputAudioRawFrame(audio=pcm, sample_rate=8000, num_channels=1)
-        )
+    (message,) = await serializer.serialize(
+        OutputAudioRawFrame(audio=pcm, sample_rate=8000, num_channels=1)
     )
+    out = json.loads(message)
 
     assert out["type"] == "media"
     assert len(base64.b64decode(out["payload"])) == 160  # 1 byte per μ-law sample
@@ -122,7 +121,7 @@ async def test_serializer_encodes_agent_media_as_mulaw():
 
 async def test_serializer_maps_dtmf_and_ignores_lifecycle_frames():
     serializer = await _serializer()
-    dtmf = await serializer.deserialize(json.dumps({"type": "dtmf", "digit": "#"}))
+    (dtmf,) = await serializer.deserialize(json.dumps({"type": "dtmf", "digit": "#"}))
     assert isinstance(dtmf, InputDTMFFrame)
     assert dtmf.button.value == "#"
 
@@ -132,17 +131,19 @@ async def test_serializer_maps_dtmf_and_ignores_lifecycle_frames():
         {"type": "mark", "name": "x"},
         {"type": "dtmf", "digit": "x"},
     ):
-        assert await serializer.deserialize(json.dumps(frame)) is None
-    assert await serializer.deserialize("not json") is None
+        assert await serializer.deserialize(json.dumps(frame)) == []
+    assert await serializer.deserialize("not json") == []
 
 
 async def test_serializer_sends_clear_on_interruption_and_end_call_once():
     serializer = await _serializer()
-    assert json.loads(await serializer.serialize(InterruptionFrame())) == {
+    assert json.loads((await serializer.serialize(InterruptionFrame()))[0]) == {
         "type": "clear"
     }
-    assert json.loads(await serializer.serialize(EndFrame())) == {"type": "end_call"}
-    assert await serializer.serialize(CancelFrame()) is None
+    assert json.loads((await serializer.serialize(EndFrame()))[0]) == {
+        "type": "end_call"
+    }
+    assert await serializer.serialize(CancelFrame()) == []
 
 
 # --------------------------------------------------------------------------
@@ -747,7 +748,7 @@ async def test_serializer_drops_malformed_media_instead_of_raising():
         frame = await serializer.deserialize(
             json.dumps({"type": "media", "payload": payload})
         )
-        assert frame is None
+        assert frame == []
 
 
 async def test_wrapper_keeps_control_frames_when_dropping_old_audio():

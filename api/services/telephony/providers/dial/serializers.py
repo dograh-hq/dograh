@@ -51,71 +51,73 @@ class DialFrameSerializer(FrameSerializer):
         self._call_id = call_id
         self._hangup_sent = False
 
-    async def serialize(self, frame: Frame) -> str | bytes | None:
+    async def serialize(self, frame: Frame) -> list[str | bytes]:
         if isinstance(frame, (EndFrame, CancelFrame)):
             # Pipecat writes the stop frame before closing the socket, so the
             # hangup travels in-band; Dial refuses reconnects after end_call.
             if self._hangup_sent:
-                return None
+                return []
             self._hangup_sent = True
             logger.debug(f"Sending end_call for Dial call {self._call_id}")
-            return json.dumps({"type": "end_call"})
+            return [json.dumps({"type": "end_call"})]
 
         if isinstance(frame, InterruptionFrame):
             await self._reset_audio_out()
-            return json.dumps({"type": "clear"})
+            return [json.dumps({"type": "clear"})]
 
         if isinstance(frame, AudioRawFrame):
             data = await self._resample_audio_out(frame)
             if not data:
-                return None
+                return []
             payload = base64.b64encode(g711.pcm_to_ulaw(data)).decode("utf-8")
-            return json.dumps({"type": "media", "payload": payload})
+            return [json.dumps({"type": "media", "payload": payload})]
 
         if isinstance(
             frame, (OutputTransportMessageFrame, OutputTransportMessageUrgentFrame)
         ):
             if self.should_ignore_frame(frame):
-                return None
-            return json.dumps(frame.message)
+                return []
+            return [json.dumps(frame.message)]
 
-        return None
+        return []
 
-    async def deserialize(self, data: str | bytes) -> Frame | None:
+    async def deserialize(self, data: str | bytes) -> list[Frame]:
         try:
             message = json.loads(data)
         except (json.JSONDecodeError, TypeError):
             logger.warning(f"Dial call {self._call_id}: ignoring non-JSON frame")
-            return None
+            return []
 
         if not isinstance(message, dict):
-            return None
+            return []
 
         message_type = message.get("type")
 
         if message_type == "media":
             payload_base64 = message.get("payload")
             if not payload_base64 or not isinstance(payload_base64, str):
-                return None
+                return []
             # A bad frame is dropped, not raised: an exception here would end
             # pipecat's receive loop and with it the call.
             try:
                 ulaw = base64.b64decode(payload_base64, validate=True)
             except (binascii.Error, ValueError):
                 logger.warning(f"Dial call {self._call_id}: dropping malformed media")
-                return None
+                return []
             audio = await self._resample_audio_in(g711.ulaw_to_pcm(ulaw))
             if not audio:
-                return None
-            return InputAudioRawFrame(
-                audio=audio, num_channels=1, sample_rate=self._sample_rate
-            )
+                return []
+            return [
+                InputAudioRawFrame(
+                    audio=audio, num_channels=1, sample_rate=self._sample_rate
+                )
+            ]
 
         if message_type == "dtmf":
             try:
-                return InputDTMFFrame(KeypadEntry(message.get("digit")))
+                return [InputDTMFFrame(KeypadEntry(message.get("digit")))]
             except ValueError:
-                return None
+                return []
 
         if message_type == "call_ended":
             # The socket closes right after; pipecat's disconnect handling
@@ -123,13 +125,13 @@ class DialFrameSerializer(FrameSerializer):
             logger.info(
                 f"Dial call {self._call_id} ended: reason={message.get('reason')}"
             )
-            return None
+            return []
 
         if message_type == "duration_warning":
             logger.info(
                 f"Dial call {self._call_id} nears its duration cap: "
                 f"{message.get('seconds_remaining')}s remaining"
             )
-            return None
+            return []
 
-        return None
+        return []

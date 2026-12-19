@@ -24,9 +24,10 @@ async def settle_managed_call(
         if attempt <= len(RETRY_DELAYS):
             raise Retry(defer=RETRY_DELAYS[attempt - 1]) from exc
         logger.error(
-            "Managed call settlement exhausted retries for {} org={} call={}",
+            "Managed call settlement exhausted retries for {} org={} call={} run={}",
             provider,
             organization_id,
             call_id,
+            workflow_run_id,
         )
         raise

@@ -5,9 +5,10 @@ provider registry — see ProviderSpec.router.
 """
 
 import json
+from typing import Annotated
 from xml.sax.saxutils import escape
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse
@@ -258,7 +259,11 @@ async def handle_plivo_transfer_xml(
 
 
 @router.post("/plivo/transfer-result/{transfer_id}", include_in_schema=False)
-async def handle_plivo_transfer_result(transfer_id: str, request: Request):
+async def handle_plivo_transfer_result(
+    transfer_id: str,
+    request: Request,
+    workflow_run_id: Annotated[int | None, Query(gt=0, le=2147483647)] = None,
+):
     """
     Plivo hangup callback for the outbound transfer destination.
 
@@ -278,10 +283,17 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
 
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
-    if not transfer_context:
+    # The run ID is only a routing hint until Plivo's signature over the
+    # full URL and form body has been verified below.
+    if transfer_context:
+        if (
+            workflow_run_id is not None
+            and workflow_run_id != transfer_context.workflow_run_id
+        ):
+            return {"status": "error", "reason": "invalid_transfer_id"}
+        workflow_run_id = transfer_context.workflow_run_id
+    elif workflow_run_id is None:
         return {"status": "error", "reason": "invalid_transfer_id"}
-
-    workflow_run_id = transfer_context.workflow_run_id
 
     workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
     if not workflow_run:
@@ -294,15 +306,17 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
         workflow_run, workflow.organization_id
     )
 
+    if not transfer_context and (
+        provider.PROVIDER_NAME != "plivo" or not provider.is_managed
+    ):
+        return {"status": "error", "reason": "invalid_transfer_id"}
+
     is_valid = await provider.verify_inbound_signature(
         str(request.url), data, dict(request.headers)
     )
     if not is_valid:
         logger.warning(f"Invalid Plivo signature for transfer result {transfer_id}")
         return {"status": "error", "reason": "invalid_signature"}
-
-    original_call_uuid = transfer_context.original_call_sid
-    conference_name = transfer_context.conference_name
 
     if not hangup_cause:
         return {"status": "pending"}
@@ -311,6 +325,19 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
         provider, workflow.organization_id, destination_call_uuid, workflow_run_id
     )
 
+    if not transfer_context:
+        # The transfer flow has ended. Only settle, never republish events.
+        if hangup_cause == "NORMAL_CLEARING":
+            await notify_managed_call(
+                provider,
+                workflow.organization_id,
+                (workflow_run.gathered_context or {}).get("call_id"),
+                workflow_run_id,
+            )
+        return {"status": "success"}
+
+    original_call_uuid = transfer_context.original_call_sid
+    conference_name = transfer_context.conference_name
     if hangup_cause == "USER_BUSY":
         transfer_event = TransferEvent(
             type=TransferEventType.TRANSFER_FAILED,

@@ -172,6 +172,8 @@ class WorkerSettings:
             settle_managed_call,
             max_tries=len(RETRY_DELAYS) + 1,
             timeout=60,
+            # Deduplicate in-flight jobs only. A later callback may recover
+            # a failed attempt. MPS deduplicates debits by carrier call ID.
             keep_result=0,
         ),
         func(process_builder_run, timeout=900),

@@ -37,9 +37,26 @@ class _Session:
 
 
 @pytest.mark.asyncio
-async def test_transfer_call_dials_destination_with_answer_and_hangup_urls():
+@pytest.mark.parametrize("managed", [False, True])
+async def test_transfer_call_dials_destination_with_answer_and_hangup_urls(
+    managed, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from api.services.telephony.registry import MANAGED_BY
+
+    manager = SimpleNamespace(
+        get_transfer_context=AsyncMock(
+            return_value=SimpleNamespace(workflow_run_id=123)
+        )
+    )
+    monkeypatch.setattr(
+        "api.services.telephony.providers.plivo.provider.get_call_transfer_manager",
+        AsyncMock(return_value=manager),
+    )
     provider = PlivoProvider(
         {
+            "managed_by": MANAGED_BY if managed else None,
             "auth_id": "MA123",
             "auth_token": "secret",
             "from_numbers": ["+15551230001"],
@@ -70,7 +87,8 @@ async def test_transfer_call_dials_destination_with_answer_and_hangup_urls():
         "from": "15551230001",
         "answer_url": "https://backend.test/api/v1/telephony/plivo/transfer-xml/conference-1/transfer-1",
         "answer_method": "POST",
-        "hangup_url": "https://backend.test/api/v1/telephony/plivo/transfer-result/transfer-1",
+        "hangup_url": "https://backend.test/api/v1/telephony/plivo/transfer-result/transfer-1"
+        + ("?workflow_run_id=123" if managed else ""),
         "hangup_method": "POST",
         "ring_timeout": 20,
     }

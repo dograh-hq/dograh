@@ -1403,3 +1403,15 @@ async def test_managed_call_retries_are_bounded(monkeypatch):
         assert retry.value.defer_score == delay * 1000
     with pytest.raises(RuntimeError):
         await managed_calls.settle_managed_call({"job_try": 5}, "plivo", 42, "call-id")
+
+
+@pytest.mark.asyncio
+async def test_managed_call_job_forwards_run_id(monkeypatch):
+    from api.tasks import managed_calls
+
+    settle = AsyncMock()
+    monkeypatch.setattr(
+        managed_calls.mps_service_key_client, "settle_managed_call", settle
+    )
+    await managed_calls.settle_managed_call({"job_try": 1}, "plivo", 42, "call-id", 123)
+    settle.assert_awaited_once_with("plivo", 42, "call-id", 123)

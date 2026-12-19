@@ -655,3 +655,47 @@ async def test_billing_links_managed_calls_and_legacy_charges(monkeypatch):
     assert [
         (entry.workflow_run_id, entry.workflow_id) for entry in result.ledger_entries
     ] == [(123, 7), (321, 8), (None, None), (456, 10), (789, None)]
+
+
+@pytest.mark.asyncio
+async def test_billing_links_query_scopes_run_and_carrier_matches(
+    db_session, async_session
+):
+    from uuid import uuid4
+
+    from api.db.models import OrganizationModel, WorkflowModel, WorkflowRunModel
+
+    orgs = [OrganizationModel(provider_id=str(uuid4())) for _ in range(2)]
+    async_session.add_all(orgs)
+    await async_session.flush()
+    local, other = [WorkflowModel(organization_id=o.id, name="Billing") for o in orgs]
+    async_session.add_all([local, other])
+    await async_session.flush()
+
+    def make_run(workflow, mode):
+        return WorkflowRunModel(
+            name="Billing",
+            workflow_id=workflow.id,
+            mode=mode,
+            gathered_context={"call_id": "same-call"},
+        )
+
+    first, second, unrelated, explicit, foreign = [
+        make_run(local, "plivo"),
+        make_run(local, "plivo"),
+        make_run(local, "twilio"),
+        make_run(local, "telnyx"),
+        make_run(other, "plivo"),
+    ]
+    async_session.add_all([first, second, unrelated, explicit, foreign])
+    await async_session.flush()
+    links = await db_session.get_billing_run_links(
+        orgs[0].id, {first.id, explicit.id, foreign.id}, {"same-call"}
+    )
+    assert sorted(links) == sorted(
+        [
+            (first.id, local.id, "same-call"),
+            (second.id, local.id, "same-call"),
+            (explicit.id, local.id, None),
+        ]
+    )

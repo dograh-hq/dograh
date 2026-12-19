@@ -25,6 +25,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.services.settings import LLMSettings
 from pipecat.utils.enums import EndTaskReason
 
+from api.constants import END_NODE_SPEECH_START_TIMEOUT_SECONDS
 from api.db import db_client
 from api.enums import ToolCategory
 from api.errors.failure import (
@@ -534,7 +535,7 @@ class PipecatEngine:
                         # model generation, and transport playback free to continue.
                         # EndFrame closes realtime sessions; transport draining
                         # alone cannot recover audio the model hasn't sent yet.
-                        await closing_speech.wait()
+                        await self._wait_for_closing_speech(closing_speech)
                         if self.agent_can_act(agent):
                             await self.end_call_with_reason(
                                 EndTaskReason.END_CALL.value
@@ -559,6 +560,30 @@ class PipecatEngine:
                 await function_call_params.result_callback(error_result)
 
         return agent.bind_tool(self, transition_func, is_node_transition=True)
+
+    @staticmethod
+    async def _wait_for_closing_speech(speech: SpeechPlayback) -> None:
+        """Wait for an end node's response, unless it never starts.
+
+        A response that has started is awaited until it finishes or hits its
+        own playback deadline. One that has not started within
+        ``END_NODE_SPEECH_START_TIMEOUT_SECONDS`` is given up on, so the call
+        ends gracefully instead of leaving the caller in silence.
+        """
+        try:
+            await asyncio.wait_for(
+                speech.wait(), timeout=END_NODE_SPEECH_START_TIMEOUT_SECONDS
+            )
+            return
+        except TimeoutError:
+            pass
+        if not (speech.started or speech.has_output):
+            logger.warning(
+                f"End node produced no closing speech within "
+                f"{END_NODE_SPEECH_START_TIMEOUT_SECONDS}s; ending the call"
+            )
+            return
+        await speech.wait()
 
     async def _register_transition_function_with_llm(
         self,

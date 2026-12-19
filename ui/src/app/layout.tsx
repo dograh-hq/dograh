@@ -35,8 +35,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Dograh",
-  description: "Open Source Voice Assistant Workflow Builder",
+  title: {
+    default: "QELVION",
+    template: "%s | QELVION",
+  },
+  applicationName: "QELVION",
+  description:
+    "QELVION helps businesses build, deploy and manage intelligent AI voice agents. A Nuvanta Africa product.",
 };
 
 export default function RootLayout({

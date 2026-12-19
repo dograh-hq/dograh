@@ -272,6 +272,7 @@ def worker(monkeypatch):
         gathered_context={
             "call_disposition": "end_call",
         },
+        annotations={},
         logs={
             "conversation": [{"role": "user", "content": "My name is Ada"}],
             "final_extraction": {

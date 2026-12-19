@@ -34,6 +34,7 @@ from api.services.configuration.model_connections import (
 from api.services.configuration.model_connections import (
     get_default_model_configuration as get_default,
 )
+from api.services.configuration.rasen import check_rasen_configuration
 
 router = APIRouter(
     prefix="/model-connections", tags=["model-connections"], route_class=SecretSafeRoute
@@ -223,9 +224,10 @@ async def list_configurations(
 async def create_configuration(
     request: NamedModelConfigurationCreate, user: UserModel = ManageAuth
 ):
-    await resolve_inline_model_configuration(
+    resolved = await resolve_inline_model_configuration(
         user.selected_organization_id, request.configuration
     )
+    await check_rasen_configuration(resolved.effective)
     row = await _write(
         db_client.create_named_model_configuration(
             user.selected_organization_id, **request.model_dump(mode="json")
@@ -279,6 +281,7 @@ async def update_configuration(
             await validate_embedding_compatibility(
                 user.selected_organization_id, resolved.effective
             )
+        await check_rasen_configuration(resolved.effective)
     row = await _write(
         db_client.update_named_model_configuration(
             user.selected_organization_id,

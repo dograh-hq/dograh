@@ -73,6 +73,7 @@ class UserConfigurationValidator:
             ServiceProviders.OPENAI_REALTIME.value: self._check_openai_api_key,
             ServiceProviders.GROK_REALTIME.value: self._check_grok_realtime_api_key,
             ServiceProviders.ULTRAVOX_REALTIME.value: self._check_ultravox_realtime_api_key,
+            ServiceProviders.RASEN_REALTIME.value: self._check_rasen_realtime_api_key,
             ServiceProviders.GOOGLE_REALTIME.value: self._check_google_api_key,
             ServiceProviders.GOOGLE_VERTEX_REALTIME.value: self._check_google_vertex_realtime_api_key,
             ServiceProviders.AZURE_REALTIME.value: self._check_azure_realtime_api_key,
@@ -295,6 +296,7 @@ class UserConfigurationValidator:
             ServiceProviders.ATLASCLOUD.value,
             ServiceProviders.HOPPER.value,
             ServiceProviders.OPENAI_REALTIME.value,
+            ServiceProviders.RASEN_REALTIME.value,
         ):
             return validator(provider, api_key, service_config)
         return validator(provider, api_key)
@@ -536,6 +538,52 @@ class UserConfigurationValidator:
 
     def _check_ultravox_realtime_api_key(self, model: str, api_key: str) -> bool:
         return True
+
+    def _check_rasen_realtime_api_key(
+        self, model: str, api_key: str, service_config
+    ) -> bool:
+        # The catalogue shows if the workspace can use the Realtime API; the
+        # context shows what this key may do.
+        base_url = service_config.base_url.rstrip("/")
+        headers = {"Authorization": f"Bearer {api_key}"}
+        try:
+            response = httpx.get(
+                f"{base_url}/realtime/catalogue", headers=headers, timeout=10.0
+            )
+            if response.status_code == 200:
+                if (response.json().get("access") or {}).get("stopped"):
+                    raise ValueError(
+                        "The Realtime API is stopped for this Rasen workspace."
+                    )
+                response = httpx.get(
+                    f"{base_url}/context", headers=headers, timeout=10.0
+                )
+        except httpx.RequestError:
+            raise ValueError(
+                "Could not connect to Rasen. Check the API address and try again."
+            )
+        if response.status_code == 200:
+            rights = {
+                "config.read",
+                "agents.write",
+                "agents.publish",
+                "calls.read",
+                "calls.write",
+            }
+            if rights <= set(response.json().get("capabilities") or []):
+                return True
+            raise ValueError("This Rasen key is read-only. Use a key with full access.")
+        if response.status_code == 401:
+            raise ValueError("Invalid Rasen API key. Check the key and try again.")
+        if response.status_code == 403:
+            raise ValueError(
+                "This Rasen key cannot use the Realtime API. Ask Rasen for access."
+            )
+        if response.status_code == 400:
+            raise ValueError("Use the API key of a Rasen workspace.")
+        raise ValueError(
+            f"Rasen could not check the key (HTTP {response.status_code}). Try again."
+        )
 
     def _check_speechmatics_api_key(self, model: str, api_key: str) -> bool:
         return True

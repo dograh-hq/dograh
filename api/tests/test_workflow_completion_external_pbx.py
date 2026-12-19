@@ -23,7 +23,12 @@ def stub_completion_steps(monkeypatch):
     monkeypatch.setattr(
         workflow_completion.db_client,
         "get_workflow_run_with_context",
-        AsyncMock(return_value=(SimpleNamespace(extra={}, gathered_context={}), 7)),
+        AsyncMock(
+            return_value=(
+                SimpleNamespace(extra={}, gathered_context={}, annotations={}),
+                7,
+            )
+        ),
     )
     monkeypatch.setattr(
         workflow_completion, "sync_external_pbx_call_record", write_back

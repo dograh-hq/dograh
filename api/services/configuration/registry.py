@@ -121,6 +121,7 @@ class ServiceProviders(str, Enum):
     OPENAI_REALTIME = "openai_realtime"
     GROK_REALTIME = "grok_realtime"
     ULTRAVOX_REALTIME = "ultravox_realtime"
+    RASEN_REALTIME = "rasen_realtime"
     GOOGLE_REALTIME = "google_realtime"
     GOOGLE_VERTEX_REALTIME = "google_vertex_realtime"
     AZURE_REALTIME = "azure_realtime"
@@ -182,6 +183,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.OPENAI_REALTIME,
         ServiceProviders.GROK_REALTIME,
         ServiceProviders.ULTRAVOX_REALTIME,
+        ServiceProviders.RASEN_REALTIME,
         ServiceProviders.GOOGLE_REALTIME,
         ServiceProviders.GOOGLE_VERTEX_REALTIME,
         ServiceProviders.AZURE_REALTIME,
@@ -435,6 +437,12 @@ AWS_BEDROCK_PROVIDER = Provider("aws_bedrock", "AWS Bedrock")
 GOOGLE_VERTEX_PROVIDER = Provider("google_vertex", "Google Vertex")
 GROK_REALTIME_PROVIDER = Provider("grok_realtime", "Grok")
 ULTRAVOX_REALTIME_PROVIDER = Provider("ultravox_realtime", "Ultravox")
+RASEN_REALTIME_PROVIDER = Provider(
+    "rasen_realtime",
+    "Rasen",
+    description="Speech-to-speech for Indian languages and English.",
+    provider_docs_url="https://docs.rasen.ai",
+)
 DEEPGRAM_PROVIDER = Provider("deepgram", "Deepgram")
 ELEVENLABS_PROVIDER = Provider("elevenlabs", "ElevenLabs")
 CARTESIA_PROVIDER = Provider("cartesia", "Cartesia")
@@ -1098,6 +1106,115 @@ class UltravoxRealtimeLLMConfiguration(BaseLLMConfiguration):
     )
 
 
+@register_service(ServiceType.REALTIME, provider=RASEN_REALTIME_PROVIDER)
+class RasenRealtimeLLMConfiguration(BaseLLMConfiguration):
+    provider: Literal[ServiceProviders.RASEN_REALTIME] = ServiceProviders.RASEN_REALTIME
+    # Rasen has one realtime model. Dograh makes the Rasen agent for each workflow.
+    model: Literal["rasen-realtime"] = Field(
+        default="rasen-realtime", json_schema_extra={"readOnly": True}
+    )
+    language: Literal["en", "en-US", "hi", "hi-en"] = Field(
+        default="en",
+        description="Language the caller speaks.",
+        json_schema_extra={
+            "option_labels": {
+                "en": "English (India)",
+                "en-US": "English (US)",
+                "hi": "Hindi",
+                "hi-en": "Hinglish",
+            },
+        },
+    )
+    voice: str | None = Field(
+        default=None,
+        description="Leave empty for the default voice of the language.",
+        json_schema_extra={
+            "voice_catalog": "dropdown",
+            "reset_on_change": ["language"],
+        },
+    )
+    response_patience: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        title="Response patience",
+        description=(
+            "How patient the agent is before it replies. Move right to give callers "
+            "more time to pause. Move left for quicker replies."
+        ),
+        json_schema_extra={
+            "slider": {
+                "step": 5,
+                "unset": 50,
+                "labels": ["Faster replies", "Balanced", "More patient"],
+            }
+        },
+    )
+    noise_suppression: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        title="Noise suppression level",
+        description=(
+            "How strongly background noise is reduced. Higher levels can also "
+            "remove quiet speech."
+        ),
+        json_schema_extra={"slider": {"step": 1, "unset": 25}},
+    )
+    save_summary: bool = Field(
+        default=True,
+        title="Summary from Rasen",
+        description=(
+            "Rasen writes a short summary and Dograh shows it on the run. "
+            "It needs the transcript in Rasen."
+        ),
+    )
+    save_transcript: bool = Field(
+        default=True,
+        title="Transcript in Rasen",
+        description="Rasen also keeps the transcript. Dograh always keeps its own.",
+    )
+    save_recording: bool = Field(
+        default=True,
+        title="Recording in Rasen",
+        description="Rasen also stores the call audio. Dograh always keeps its own.",
+        json_schema_extra={
+            "note": (
+                "Keep the transcript and the recording on to get the most from "
+                "Rasen. Signals shows you what happens in your calls, and "
+                "continual learning makes your agent better with every call."
+            )
+        },
+    )
+    base_url: str = Field(
+        default="https://api.rasen.ai/v1",
+        description="Change this only if Rasen gave you a different API address.",
+    )
+
+    @field_validator("api_key")
+    @classmethod
+    def _one_workspace(cls, value):
+        # A save checks the agent in one workspace; a call must use the same one.
+        if isinstance(value, list) and len(value) > 1:
+            raise ValueError("A Rasen connection takes one API key.")
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _require_encryption(cls, value: str) -> str:
+        # The address carries the key and the caller's voice.
+        if not value.startswith("https://"):
+            raise ValueError("The Rasen API address must start with https://")
+        return value
+
+    @field_validator("save_transcript")
+    @classmethod
+    def _summary_needs_transcript(cls, value: bool, info) -> bool:
+        if info.data.get("save_summary") and not value:
+            raise ValueError("The summary from Rasen needs the transcript in Rasen.")
+        return value
+
+
 @register_service(ServiceType.REALTIME, provider=GOOGLE_PROVIDER)
 class GoogleRealtimeLLMConfiguration(BaseLLMConfiguration):
     provider: Literal[ServiceProviders.GOOGLE_REALTIME] = (
@@ -1228,6 +1345,7 @@ REALTIME_PROVIDERS = {
     ServiceProviders.OPENAI_REALTIME.value,
     ServiceProviders.GROK_REALTIME.value,
     ServiceProviders.ULTRAVOX_REALTIME.value,
+    ServiceProviders.RASEN_REALTIME.value,
     ServiceProviders.GOOGLE_REALTIME.value,
     ServiceProviders.GOOGLE_VERTEX_REALTIME.value,
     ServiceProviders.AZURE_REALTIME.value,
@@ -1260,6 +1378,7 @@ RealtimeConfig = Annotated[
         OpenAIRealtimeLLMConfiguration,
         GrokRealtimeLLMConfiguration,
         UltravoxRealtimeLLMConfiguration,
+        RasenRealtimeLLMConfiguration,
         GoogleRealtimeLLMConfiguration,
         GoogleVertexRealtimeLLMConfiguration,
         AzureRealtimeLLMConfiguration,

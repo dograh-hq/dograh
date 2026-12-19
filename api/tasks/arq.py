@@ -77,6 +77,7 @@ from api.tasks.campaign_tasks import (
     sync_campaign_source,
 )
 from api.tasks.knowledge_base_processing import process_knowledge_base_document
+from api.tasks.rasen_results import fetch_rasen_results
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 from api.tasks.text_chat_completion import finalize_completed_text_chat
 from api.tasks.text_chat_inactivity import (
@@ -172,6 +173,7 @@ class WorkerSettings:
         deliver_webhook,
         complete_inactive_text_chat_session,
         finalize_completed_text_chat,
+        fetch_rasen_results,
     ]
     cron_jobs = [
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),

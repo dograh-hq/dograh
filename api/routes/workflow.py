@@ -52,6 +52,7 @@ from api.services.configuration.masking import (
     mask_workflow_definition,
     merge_workflow_api_keys,
 )
+from api.services.configuration.rasen import check_rasen_configuration
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.reports import generate_workflow_report_csv
@@ -1136,9 +1137,10 @@ async def publish_workflow(
             resolve_model_configuration,
         )
 
-        await resolve_model_configuration(
+        resolved = await resolve_model_configuration(
             user.selected_organization_id, workflow_override=model_override
         )
+        await check_rasen_configuration(resolved.effective)
 
     errors = await _validate_workflow_definition(
         draft.workflow_json,
@@ -1446,12 +1448,13 @@ async def update_workflow(
                     resolve_model_configuration,
                 )
 
-                await resolve_model_configuration(
+                resolved = await resolve_model_configuration(
                     user.selected_organization_id,
                     workflow_override=workflow_configurations[
                         "model_configuration_override"
                     ],
                 )
+                await check_rasen_configuration(resolved.effective)
 
         # Reject upfront if any new trigger path collides with another
         # workflow's trigger — keeps the workflow record from

@@ -1,5 +1,6 @@
 """Provider-specific voice catalogs. Credentials are supplied by the saved connection."""
 
+import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -369,7 +370,48 @@ class SarvamVoiceCatalog(VoiceCatalog):
         return voices
 
 
+class RasenVoiceCatalog(VoiceCatalog):
+    name = "Rasen"
+    base_url = "https://api.rasen.ai/v1"
+    path = "/voices"
+    auth_header = "Authorization"
+    auth_prefix = "Bearer "
+
+    async def voices(self, client, query):
+        # The voice list has the names; the Realtime catalogue has the languages.
+        catalogue, page = await asyncio.gather(
+            self.get(
+                client, url=f"{self.url.removesuffix('/voices')}/realtime/catalogue"
+            ),
+            self.get(client, {"limit": 100}),
+        )
+        names = {voice["id"]: voice for voice in page["items"]}
+        while cursor := page.get("next_cursor"):
+            page = await self.get(client, {"limit": 100, "cursor": cursor})
+            names |= {voice["id"]: voice for voice in page["items"]}
+        language = query.language or "en"
+        offered = next(
+            (item for item in catalogue["languages"] if item["code"] == language), None
+        )
+        # Rasen serves one sample of each voice from its app host, with no key.
+        host = urlparse(self.url).hostname or ""
+        samples = (
+            f"https://app.{host[4:]}/audio/voices" if host.startswith("api.") else ""
+        )
+        return [
+            VoiceInfo(
+                voice_id=voice_id,
+                name=names.get(voice_id, {}).get("name") or voice_id,
+                gender=names.get(voice_id, {}).get("grammatical_gender"),
+                language=language,
+                preview_url=f"{samples}/{voice_id}.mp3" if samples else None,
+            )
+            for voice_id in (offered or {}).get("voices", [])
+        ]
+
+
 VOICE_CATALOGS: dict[str, type[VoiceCatalog]] = {
+    "rasen_realtime": RasenVoiceCatalog,
     "elevenlabs": ElevenLabsVoiceCatalog,
     "cartesia": CartesiaVoiceCatalog,
     "deepgram": DeepgramVoiceCatalog,

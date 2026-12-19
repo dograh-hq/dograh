@@ -72,6 +72,36 @@ Saving a named model configuration checks its structure and supported settings w
 
 For one run, all selected Dograh services must share a service key. You can keep multiple Dograh connections in the catalog and use them in different configurations.
 
+## Use Rasen Realtime
+
+Rasen is a realtime speech-to-speech provider for English, Hindi and Hinglish. You need a Rasen workspace with access to the [Realtime API](https://docs.rasen.ai/enterprise/api-reference/realtime/connect-realtime) and a workspace API key.
+
+1. Add a **Rasen Realtime** provider connection with one workspace API key.
+2. Add a model configuration in **Realtime** mode and select that connection.
+3. Choose the language, the voice and the settings below.
+4. Select a separate LLM for extraction and QA, then save. Dograh checks the key, the language and the voice when you save.
+
+| Setting | What it does |
+|------|-------------------|
+| **Response patience** | The longest pause the agent allows before it replies. Move it left for quicker replies, right to give callers more time to pause. Empty uses the Rasen default. |
+| **Noise suppression level** | How strongly background noise in the caller's audio is reduced, from 0 (off) to 100. Higher levels can also remove quiet speech. Empty uses the level of the Rasen agent, 25 unless you changed it in Rasen. |
+| **Summary from Rasen** | On by default. Rasen writes a short summary and Dograh shows it on the run. It needs the transcript in Rasen. |
+| **Transcript in Rasen**, **Recording in Rasen** | On by default. Rasen also keeps the transcript and the call audio. Keep both on to get the most from Rasen: Signals shows you what happens in your calls, and continual learning makes your agent better with every call. |
+
+Your Dograh workflow stays in control of prompts, tools, the greeting, extraction and recordings. Rasen and Dograh store call data separately, so delete it in each product.
+
+### Rasen agents and Dograh versions
+
+There is nothing to set up in Rasen. Dograh keeps one Rasen agent for each Dograh agent. The Rasen agent holds the language, the voice and the recording, transcript and summary settings. When you change one of them in Dograh, the next call publishes a new version of that Rasen agent. Response patience and the noise level go with each call and make no new version.
+
+- The first call of a Dograh agent, and the first call after such a change, wait while Dograh updates the Rasen agent. Later calls use it directly.
+- At the start of each call, Dograh asks Rasen which agent version and storage settings it used. If they are not the expected ones, Dograh publishes its settings again and starts the call once more. Nothing is sent to a call with other settings.
+- Rasen starts each call with the version that is live at that moment. If two calls of one Dograh agent start at the same moment with different settings (for example a test call of a draft with a new voice during published calls), one of them can end with a message. Start it again.
+- Dograh's settings win. If somebody publishes another language, voice or storage setting for the agent in Rasen, the next call publishes the Dograh settings again.
+- A Rasen workspace holds a limited number of Realtime agents. At the limit, the first call of a new Dograh agent ends with a message, and agents that exist continue to work. Archive in Rasen the agents that you no longer use.
+
+Dograh tags each Rasen call with the Dograh agent id, version and run id, so you can find the calls of one Dograh agent in Rasen.
+
 ## Configure an individual agent
 
 1. Open the agent's **Settings** and its model configuration section.

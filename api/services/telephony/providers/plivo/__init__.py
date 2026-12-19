@@ -74,8 +74,26 @@ async def _ensure_application_id(
         async with aiohttp.ClientSession() as session:
             async with session.post(endpoint, json=body, auth=auth) as response:
                 if response.status not in (200, 201, 202):
+                    # Keep the provider's diagnostic and support request ID,
+                    # never the entire response or our Basic credentials.
+                    try:
+                        error = await response.json(content_type=None)
+                    except (ValueError, aiohttp.ClientError):
+                        error = None
+                    diagnostic = {}
+                    if isinstance(error, dict):
+                        for field in ("api_id", "error", "message", "error_code"):
+                            value = error.get(field)
+                            if not isinstance(value, (str, int)):
+                                continue
+                            text = str(value)
+                            for secret in (auth.encode(), auth_id, auth_token):
+                                text = text.replace(secret, "[redacted]")
+                            diagnostic[field] = " ".join(text.split())[:500]
                     logger.error(
-                        "[Plivo] applicationCreate failed (HTTP {})", response.status
+                        "[Plivo] applicationCreate failed (HTTP {}): {}",
+                        response.status,
+                        diagnostic,
                     )
                     raise HTTPException(
                         status_code=response.status,

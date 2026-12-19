@@ -2,7 +2,9 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 
+from api.services.telephony.providers import plivo
 from api.services.telephony.providers.plivo.provider import PlivoProvider
 
 
@@ -73,3 +75,37 @@ async def test_transfer_call_dials_destination_with_answer_and_hangup_urls():
         "ring_timeout": 20,
     }
     assert result["call_sid"] == "destination-request-uuid"
+
+
+@pytest.mark.asyncio
+async def test_application_rejection_logs_only_redacted_provider_diagnostics(
+    monkeypatch,
+):
+    session = _Session()
+    response = _Response()
+    response.status = 400
+    response.json = AsyncMock(
+        return_value={
+            "error": "Invalid answer URL for SA-test with private-token",
+            "api_id": "request-123",
+            "unrelated": "untrusted-body",
+        }
+    )
+    monkeypatch.setattr(session, "post", lambda *args, **kwargs: response)
+    monkeypatch.setattr(plivo.aiohttp, "ClientSession", lambda: session)
+    monkeypatch.setattr(
+        plivo, "get_backend_endpoints", AsyncMock(return_value=("https://test", ""))
+    )
+    with (
+        patch.object(plivo.logger, "error") as log,
+        pytest.raises(HTTPException) as exc,
+    ):
+        await plivo._ensure_application_id(
+            {"auth_id": "SA-test", "auth_token": "private-token"}
+        )
+    assert exc.value.status_code == 400
+    assert "Invalid answer URL" not in exc.value.detail
+    logged = str(log.call_args)
+    assert "Invalid answer URL" in logged and "request-123" in logged
+    for secret in ("SA-test", "private-token", "untrusted-body"):
+        assert secret not in logged

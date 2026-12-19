@@ -58,14 +58,6 @@ def state(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def sip_present(monkeypatch):
-    """Whether the managed configuration already exists; False by default."""
-    mock = AsyncMock(return_value=False)
-    monkeypatch.setattr(managed_configurations, "has_managed_configuration", mock)
-    return mock
-
-
-@pytest.fixture(autouse=True)
 def sip(monkeypatch):
     """Managed telephony provisioning. Autouse so no test reaches a provider."""
     mock = AsyncMock()
@@ -149,9 +141,7 @@ async def test_completed_bootstrap_short_circuits(state, lease, mps, catalog, si
 
 
 @pytest.mark.asyncio
-async def test_pending_sentinel_does_not_short_circuit(
-    state, lease, mps, catalog, sip, sip_present
-):
+async def test_pending_sentinel_does_not_short_circuit(state, lease, mps, catalog, sip):
     """Only a terminal lease means done; a pending one is work in progress."""
     state.sentinel = {"status": LEASE_PENDING}
     state.default = EXISTING_DEFAULT
@@ -163,22 +153,14 @@ async def test_pending_sentinel_does_not_short_circuit(
 
 
 @pytest.mark.asyncio
-async def test_fully_provisioned_org_backfills_its_leases(
-    state, lease, mps, catalog, sip, sip_present
-):
-    """Orgs provisioned before the leases existed must reach the fast path
-    without minting a key or reprovisioning telephony."""
-    state.default = EXISTING_DEFAULT
-    sip_present.return_value = True
-
-    assert await bootstrap.ensure_organization_bootstrapped(
+async def test_failed_telephony_lease_completion_does_not_break_auth(state, lease, sip):
+    state.sentinel = DONE
+    lease.complete.side_effect = RuntimeError("database unavailable")
+    assert not await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
     )
-
-    mps.assert_not_awaited()
-    catalog.assert_not_awaited()
-    sip.assert_not_awaited()
-    assert _completed_keys(lease) == [bootstrap._BOOTSTRAP_KEY, CLOUDONIX_KEY]
+    sip.assert_awaited_once()
+    lease.release.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -42,16 +42,6 @@ def find_managed_configuration(rows: list[Any], spec: ProviderSpec):
     return None
 
 
-async def has_managed_configuration(organization_id: int, spec: ProviderSpec) -> bool:
-    """Whether the organization already holds Dograh's configuration for ``spec``.
-
-    Deliberately ignores rows the customer configured themselves: those carry
-    their own provider credentials and are not ours to reprovision or replace.
-    """
-    rows = await db_client.list_telephony_configurations(organization_id)
-    return find_managed_configuration(rows, spec) is not None
-
-
 async def ensure_managed_configuration(
     organization_id: int,
     spec: ProviderSpec,
@@ -76,6 +66,15 @@ async def ensure_managed_configuration(
     rows = await db_client.list_telephony_configurations(organization_id)
     existing = find_managed_configuration(rows, spec)
     existing_credentials = (existing.credentials or {}) if existing else None
+    if (
+        DEPLOYMENT_MODE == "oss"
+        and existing_credentials
+        and existing_credentials.get("provisioning_id")
+        != fetched.get("provisioning_id")
+    ):
+        # On OSS, another member can trigger bootstrap but MPS scopes the
+        # allocation to the person. Never switch a workspace to their account.
+        raise ValueError("Managed telephony allocation does not match the stored owner")
     credentials = {
         **(existing_credentials or {}),
         **fetched,
@@ -138,6 +137,5 @@ __all__ = [
     "MANAGED_BY",
     "ensure_managed_configuration",
     "find_managed_configuration",
-    "has_managed_configuration",
     "managed_provider_specs",
 ]

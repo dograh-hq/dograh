@@ -35,7 +35,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { BuyPhoneNumberDialog } from "@/components/telephony/BuyPhoneNumberDialog";
 import { ConfigFormDialog } from "@/components/telephony/ConfigFormDialog";
 import { PhoneNumberDialog } from "@/components/telephony/PhoneNumberDialog";
-import { formatCredits, rentalOf } from "@/components/telephony/rentedPhoneNumber";
+import { rentalLabel, rentalOf } from "@/components/telephony/rentedPhoneNumber";
 import { SetupChecklistCard } from "@/components/telephony/SetupChecklistCard";
 import { SipConnectivityCard } from "@/components/telephony/SipConnectivityCard";
 import { TrunkCard } from "@/components/telephony/TrunkCard";
@@ -106,6 +106,8 @@ export default function TelephonyConfigurationDetailPage() {
       : "";
   const providerWebhookUrl = `${webhookBaseUrl}/api/v1/telephony/${config?.provider}/webhook`;
   const [phoneNumbers, setPhoneNumbers] = useState<PhoneNumberResponse[]>([]);
+  const phoneRows = phoneNumbers.map((number) => ({ number, rental: rentalOf(number) }));
+  const reservation = phoneRows.find(({ rental }) => rental?.idempotency_key)?.number;
   const [loading, setLoading] = useState(true);
   const [syncingNumbers, setSyncingNumbers] = useState(false);
   const [editConfigOpen, setEditConfigOpen] = useState(false);
@@ -564,7 +566,7 @@ export default function TelephonyConfigurationDetailPage() {
             )}
             {config.can_buy_phone_numbers ? (
               <Button size="sm" onClick={() => setBuyDialogOpen(true)}>
-                <ShoppingCart className="h-4 w-4 mr-2" /> Buy number
+                <ShoppingCart className="h-4 w-4 mr-2" /> {reservation ? "Retry purchase" : "Buy number"}
               </Button>
             ) : (
               <Button size="sm" onClick={() => openPhoneDialog(null)}>
@@ -605,7 +607,7 @@ export default function TelephonyConfigurationDetailPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {phoneNumbers.map((n) => (
+                {phoneRows.map(({ number: n, rental }) => (
                   <TableRow key={n.id}>
                     <TableCell className="font-mono">{n.address}</TableCell>
                     <TableCell>
@@ -642,11 +644,8 @@ export default function TelephonyConfigurationDetailPage() {
                             <Star className="h-3 w-3 fill-current" /> Default caller
                           </Badge>
                         )}
-                        {rentalOf(n) && (
-                          <Badge variant="outline">
-                            Bought ·{" "}
-                            {rentalOf(n)?.status === "active" ? `${formatCredits(rentalOf(n)?.monthly_price_credits)} credits/mo` : `Rental ${rentalOf(n)?.status}`}
-                          </Badge>
+                        {rental && (
+                          <Badge variant="outline">{rentalLabel(rental)}</Badge>
                         )}
                       </div>
                     </TableCell>
@@ -718,7 +717,9 @@ export default function TelephonyConfigurationDetailPage() {
                           variant="ghost"
                           size="sm"
                           onClick={() => setPhoneDeleteTarget(n)}
-                          title="Delete"
+                          title={rental ? "Release" : "Delete"}
+                          aria-label={rental ? "Release" : "Delete"}
+                          disabled={Boolean(rental?.idempotency_key)}
                         >
                           <Trash2 className="h-4 w-4 text-destructive" />
                         </Button>
@@ -754,8 +755,9 @@ export default function TelephonyConfigurationDetailPage() {
         <BuyPhoneNumberDialog
           open={buyDialogOpen}
           onOpenChange={setBuyDialogOpen}
+          reservation={reservation}
           configId={configId}
-          onPurchased={fetchAll}
+          onRefresh={fetchAll}
         />
       )}
 

@@ -19,6 +19,7 @@ from api.db.membership_client import (
     MembershipNotFoundError,
     StackMemberProfile,
     WorkspaceBusyError,
+    WorkspaceHasRentalsError,
 )
 from api.db.models import UserModel
 from api.schemas.membership import (
@@ -388,6 +389,11 @@ async def delete_workspace(
         )
     except MembershipNotFoundError:
         raise HTTPException(status_code=404, detail="Workspace not found")
+    except WorkspaceHasRentalsError:
+        raise HTTPException(
+            status_code=409,
+            detail="Finish pending purchases and release rented phone numbers before deleting this workspace.",
+        )
     except WorkspaceBusyError:
         raise HTTPException(
             status_code=409,

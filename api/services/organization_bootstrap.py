@@ -222,7 +222,6 @@ async def _bootstrap_managed_telephony(
     """
     from api.services.telephony.managed_configurations import (
         ensure_managed_configuration,
-        has_managed_configuration,
     )
 
     key = managed_telephony_key(spec.name)
@@ -241,10 +240,10 @@ async def _bootstrap_managed_telephony(
         return False
 
     try:
-        if not await has_managed_configuration(organization_id, spec):
-            await ensure_managed_configuration(
-                organization_id, spec, created_by=created_by
-            )
+        # A claimed lease may belong to a pre-existing row. Refresh its
+        # tenant credentials without touching customer-owned configurations.
+        await ensure_managed_configuration(organization_id, spec, created_by=created_by)
+        await db_client.complete_configuration_lease(organization_id, key, owner_token)
     except Exception:
         # Deliberately leave the lease pending rather than releasing it: the
         # staleness window then throttles retries instead of re-attempting a
@@ -256,7 +255,6 @@ async def _bootstrap_managed_telephony(
         )
         return False
 
-    await db_client.complete_configuration_lease(organization_id, key, owner_token)
     return True
 
 

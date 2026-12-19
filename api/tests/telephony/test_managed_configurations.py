@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api import constants
+from api.db.telephony_configuration_client import TelephonyConfigurationConflictError
 from api.services.telephony import managed_configurations as managed
 from api.services.telephony import registry
 from api.services.telephony.providers.plivo import provisioning as plivo_provisioning
@@ -107,9 +108,7 @@ async def test_an_unchanged_configuration_is_left_alone(db):
 
 @pytest.mark.asyncio
 async def test_rotated_credentials_update_the_row_through_the_routing_guard(db):
-    db.rows = [
-        _row({"auth_id": "SA123", "auth_token": "old", "managed_by": MANAGED_BY})
-    ]
+    db.rows = [_row({**FETCHED, "auth_token": "old", "managed_by": MANAGED_BY})]
     spec = _spec(preprocess=AsyncMock(side_effect=lambda creds, _existing: creds))
 
     await managed.ensure_managed_configuration(42, spec, created_by="u")
@@ -174,3 +173,40 @@ def test_a_customer_edit_cannot_unmark_the_managed_plivo_row():
         spec.server_managed_credential_fields
     )
     assert spec.managed_provisioning.configuration_name == "Dograh Plivo"
+
+
+@pytest.mark.parametrize("managed_winner", [True, False])
+async def test_concurrent_signup_only_reuses_a_managed_row(db, managed_winner):
+    winner = _row({"managed_by": MANAGED_BY} if managed_winner else {})
+
+    async def conflict(**kwargs):
+        db.rows.append(winner)
+        raise TelephonyConfigurationConflictError("configuration name already taken")
+
+    db.create.side_effect = conflict
+    if managed_winner:
+        assert (
+            await managed.ensure_managed_configuration(42, _spec(), created_by="u")
+            is winner
+        )
+    else:
+        with pytest.raises(TelephonyConfigurationConflictError):
+            await managed.ensure_managed_configuration(42, _spec(), created_by="u")
+    db.update.assert_not_awaited()
+
+
+async def test_oss_refresh_cannot_switch_to_another_members_domain(monkeypatch, db):
+    monkeypatch.setattr(managed, "DEPLOYMENT_MODE", "oss")
+    db.rows = [
+        _row(
+            {"managed_by": MANAGED_BY, "provisioning_id": "original"},
+            provider="cloudonix",
+        )
+    ]
+    spec = _spec(name="cloudonix")
+    with pytest.raises(ValueError, match="stored owner"):
+        await managed.ensure_managed_configuration(
+            42, spec, created_by="another-member"
+        )
+    spec.preprocess_credentials_on_save.assert_not_awaited()
+    db.update.assert_not_awaited()

@@ -379,26 +379,27 @@ class MPSServiceKeyClient:
         timeout: httpx.Timeout | None = None,
     ) -> dict:
         """Call one of MPS's managed-number routes for an organization."""
-        async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
-            response = await client.request(
-                method,
-                f"{self.base_url}{path}",
-                headers=await self._tenant_headers(organization_id, created_by),
-                params=params,
-                json=json,
-            )
+        try:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+                response = await client.request(
+                    method,
+                    f"{self.base_url}{path}",
+                    headers=await self._tenant_headers(organization_id, created_by),
+                    params=params,
+                    json=json,
+                )
+        except httpx.RequestError as exc:
+            raise MPSUnavailableError(operation) from exc
 
-        if response.status_code in (200, 201):
+        try:
             data = response.json()
-            if not isinstance(data, dict):
-                raise MPSUnavailableError(operation)
+        except ValueError:
+            data = None
+        if response.status_code in (200, 201) and isinstance(data, dict):
             return data
 
         if response.status_code in self._CUSTOMER_REFUSAL_STATUSES:
-            try:
-                detail = response.json().get("detail")
-            except ValueError:
-                detail = None
+            detail = data.get("detail") if isinstance(data, dict) else None
             if isinstance(detail, dict) and isinstance(detail.get("message"), str):
                 raise MPSRequestRejectedError(
                     operation,
@@ -468,7 +469,7 @@ class MPSServiceKeyClient:
             # recovers it, but only if they retry).
             timeout=httpx.Timeout(30.0),
         )
-        if not {"rental_id", "number", "status"}.issubset(rental):
+        if not all(rental.get(key) for key in ("rental_id", "number", "status")):
             raise MPSUnavailableError("buy_managed_number")
         return rental
 

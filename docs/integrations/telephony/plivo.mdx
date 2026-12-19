@@ -9,15 +9,19 @@ Plivo is a cloud communications platform that provides global voice and messagin
 
 ## Rent a number on hosted Dograh
 
-If you see **Dograh Plivo** under **Telephony configurations**, your workspace
-already has a managed [Plivo subaccount](https://www.plivo.com/docs/account/concepts/subaccounts).
-You don't need your own Plivo credentials for this configuration.
+Under **Telephony configurations**, open your Plivo configuration and look
+for **Buy number**. This action confirms you can rent numbers on a managed
+[Plivo subaccount](https://www.plivo.com/docs/account/concepts/subaccounts).
+The default name is **Dograh Plivo**, but a configuration can be renamed.
+You don't need your own Plivo credentials.
 
-1. Open **Dograh Plivo** and select **Buy number**. Search by US area code or
+1. Select **Buy number**. Search by US area code or
    leave it blank. Only US local voice numbers are available.
 2. Select a number, check its monthly price in credits, and confirm the purchase.
    Inventory can change between search and purchase. If the request times out,
-   reopen the dialog in the same browser and retry the pending purchase.
+   reopen the dialog and select **Retry purchase**. Dograh reuses the original
+   request so you won't pay twice. Confirm the pending purchase before
+   choosing another number.
 3. Edit the number and assign an **Inbound workflow**. Call the number to test
    the agent. To use it for outbound calls, select it as your caller ID.
 
@@ -41,7 +45,7 @@ Before setting up Plivo integration, you'll need:
 - At least one Plivo phone number
 - Dograh AI instance running and accessible
 
-## Configuration
+## Configure your own Plivo account
 
 ### Step 1: Get Plivo Credentials
 
@@ -85,7 +89,11 @@ the public URL and Plivo signature headers.
 
 Plivo numbers don't carry an `answer_url` directly — the URL lives on a Plivo **Application**, and each number is linked to one application. **When you save an inbound workflow on a phone number, Dograh automatically pushes the webhook URL to your Plivo Application's `answer_url`** (provided the credentials are correct). You don't need to set the webhook by hand. If Dograh auto-created the application during configuration save, the `answer_url` is already set and this push is a no-op.
 
-### Step 1: Link the Phone Number to Your Plivo Application
+### Step 1: Link your own number to your Plivo Application
+
+Only follow the Plivo Console steps below for numbers on your own Plivo
+account. For numbers rented through Dograh, skip to Step 2. Dograh has
+already linked the number for you.
 
 1. Go to **Phone Numbers** → **Your Numbers** in the [Plivo Console](https://console.plivo.com/)
 2. Open the number you want to use for inbound calls
@@ -99,7 +107,9 @@ Plivo numbers don't carry an `answer_url` directly — the URL lives on a Plivo 
 3. Set its **Inbound workflow** to the agent that should answer
 4. Save
 
-### Step 3: Verify the Answer URL on the Plivo Application
+### Step 3: Verify the Answer URL on your own Plivo Application
+
+For a hosted rental, skip this check and go to **Test Inbound Calling**.
 
 1. Open your Plivo Application in the [Plivo Console](https://console.plivo.com/) under **Voice** → **Applications**
 2. Confirm:
@@ -118,7 +128,7 @@ Plivo numbers don't carry an `answer_url` directly — the URL lives on a Plivo 
      self-hosted Dograh, replace `api.dograh.com` with your backend domain.
    </Note>
 
-### Step 4: Verify Setup
+### Step 4: Verify self-hosted setup
 
 - Ensure your Dograh AI instance is publicly accessible
 - Verify any firewalls allow Plivo's IP ranges
@@ -127,7 +137,7 @@ Plivo numbers don't carry an `answer_url` directly — the URL lives on a Plivo 
 
 1. Call your configured Plivo phone number from another phone
 2. Verify your Dograh AI voice agent answers and responds
-3. Check call logs in both Dograh AI dashboard and Plivo Console
+3. Check call logs in Dograh. If you own the Plivo account, you can also check the Plivo Console.
 
 ## Troubleshooting
 

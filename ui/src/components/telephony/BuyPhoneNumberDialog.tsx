@@ -8,7 +8,7 @@ import {
   purchasePhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPurchasePost,
   searchAvailablePhoneNumbersApiV1OrganizationsTelephonyConfigsConfigIdAvailablePhoneNumbersGet,
 } from "@/client/sdk.gen";
-import type { AvailablePhoneNumber } from "@/client/types.gen";
+import type { AvailablePhoneNumber, PhoneNumberResponse } from "@/client/types.gen";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,13 +24,40 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { createUuid } from "@/lib/uuid";
 
-import { formatCredits } from "./rentedPhoneNumber";
+import { formatCredits, rentalOf } from "./rentedPhoneNumber";
 
 interface BuyPhoneNumberDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   configId: number;
-  onPurchased: () => void;
+  reservation?: Pick<PhoneNumberResponse, "address" | "label" | "extra_metadata">;
+  onRefresh: () => void;
+}
+
+type SelectedNumber = Pick<AvailablePhoneNumber, "number" | "monthly_price_credits">;
+
+interface PendingPurchase {
+  number: SelectedNumber;
+  key: string;
+  label?: string;
+}
+
+function readPending(storageKey: string): PendingPurchase | null {
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (!saved) return null;
+    const attempt = JSON.parse(saved);
+    if (typeof attempt?.number?.number === "string" && typeof attempt.key === "string") {
+      return attempt;
+    }
+  } catch { /* Server-side reservations also survive a reload. */ }
+  return null;
+}
+
+function clearPending(storageKey: string, key: string) {
+  // A second tab may already have moved on to another purchase.
+  if (readPending(storageKey)?.key !== key) return;
+  try { localStorage.removeItem(storageKey); } catch { /* optional persistence */ }
 }
 
 /**
@@ -42,13 +69,15 @@ export function BuyPhoneNumberDialog({
   open,
   onOpenChange,
   configId,
-  onPurchased,
+  reservation,
+  onRefresh,
 }: BuyPhoneNumberDialogProps) {
   const { user, loading: authLoading } = useAuth();
   const [areaCode, setAreaCode] = useState("");
   const [results, setResults] = useState<AvailablePhoneNumber[] | null>(null);
   const [searching, setSearching] = useState(false);
-  const [selected, setSelected] = useState<AvailablePhoneNumber | null>(null);
+  const [selected, setSelected] = useState<SelectedNumber | null>(null);
+  const [pending, setPending] = useState(false);
   const [label, setLabel] = useState("");
   const [buying, setBuying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,28 +86,38 @@ export function BuyPhoneNumberDialog({
   const [purchaseKey, setPurchaseKey] = useState("");
   const pendingKey = `managed-number-purchase:${configId}`;
 
+  const restorePurchase = (attempt: PendingPurchase) => {
+    setPending(true);
+    setSelected(attempt.number);
+    setPurchaseKey(attempt.key);
+    setLabel(attempt.label ?? "");
+  };
+
   useEffect(() => {
     if (!open) return;
     setAreaCode("");
     setResults(null);
     setSelected(null);
+    setPending(false);
     setLabel("");
     setError(null);
-    try {
-      const saved = localStorage.getItem(pendingKey);
-      if (saved) {
-        const pending = JSON.parse(saved);
-        if (pending.number?.number && typeof pending.key === "string") {
-          setSelected(pending.number);
-          setPurchaseKey(pending.key);
-          setError("A previous purchase may be pending. Retry to confirm it without paying twice.");
-        }
-      }
-    } catch { /* Storage may be unavailable. In-dialog retries still work. */ }
-  }, [open, pendingKey]);
+    const saved = readPending(pendingKey);
+    if (saved) {
+      restorePurchase(saved);
+      return;
+    }
+    const key = reservation && rentalOf(reservation)?.idempotency_key;
+    if (reservation && key) {
+      restorePurchase({
+        number: { number: reservation.address, monthly_price_credits: "" },
+        label: reservation.label ?? "",
+        key,
+      });
+    }
+  }, [open, pendingKey, reservation]);
 
   const search = async () => {
-    if (authLoading || !user) return;
+    if (authLoading || !user || pending || buying) return;
     setSearching(true);
     setError(null);
     setSelected(null);
@@ -108,19 +147,27 @@ export function BuyPhoneNumberDialog({
   };
 
   const choose = (number: AvailablePhoneNumber) => {
+    if (pending || buying) return;
     if (selected?.number !== number.number) setPurchaseKey(createUuid());
     setSelected(number);
     setError(null);
   };
 
   const buy = async () => {
-    if (!selected || authLoading || !user) return;
+    if (!selected || authLoading || !user || buying) return;
+    const saved = readPending(pendingKey);
+    if (saved && saved.key !== purchaseKey) {
+      restorePurchase(saved);
+      setError("Another tab started a purchase. Confirm that purchase first.");
+      return;
+    }
     setBuying(true);
+    setPending(true);
     setError(null);
     try {
       localStorage.setItem(
         pendingKey,
-        JSON.stringify({ number: selected, key: purchaseKey }),
+        JSON.stringify({ number: selected, key: purchaseKey, label }),
       );
     } catch { /* Keep the in-memory retry identity. */ }
     try {
@@ -135,24 +182,36 @@ export function BuyPhoneNumberDialog({
             },
           },
         );
-      if (res.error) {
-        const detail = (res.error as { detail?: unknown }).detail;
-        if (detail && typeof detail === "object" && "error" in detail &&
-            detail.error === "purchase_failed" && "message" in detail &&
-            typeof detail.message === "string") {
-          setError(detail.message);
-          // The backend confirmed failure and reversed any debit. A new click
-          // may create a new purchase. Timeouts/pending results keep the old key.
-          try { localStorage.removeItem(pendingKey); } catch { /* optional persistence */ }
+      if (!res.data?.id) {
+        const detail = (res.error as { detail?: unknown } | undefined)?.detail;
+        const reason = detail && typeof detail === "object" && "error" in detail
+          ? detail.error
+          : undefined;
+        setError(
+          detail && typeof detail === "object" && "message" in detail &&
+            typeof detail.message === "string"
+            ? detail.message
+            : detailFromError(res.error, "") || "Couldn't confirm the purchase. Retry to check its status.",
+        );
+        // MPS uses 409 for both a definite refusal and a pending purchase.
+        // Transport failures and server errors leave the outcome unknown.
+        const refused = [400, 402, 404, 409, 422].includes(res.response?.status ?? 0);
+        if (reason === "purchase_failed" || (refused && reason !== "purchase_in_progress")) {
+          clearPending(pendingKey, purchaseKey);
+          setPending(false);
           setPurchaseKey(createUuid());
-        } else {
-          setError(detailFromError(res.error, "Failed to buy this number"));
+          if (!selected.monthly_price_credits) setSelected(null);
         }
         return;
       }
-      try { localStorage.removeItem(pendingKey); } catch { /* optional persistence */ }
-      toast.success(`${selected.number} added to this configuration`);
-      onPurchased();
+      clearPending(pendingKey, purchaseKey);
+      setPending(false);
+      if (rentalOf(res.data)?.status === "purchasing") {
+        toast.info(`Purchase pending for ${selected.number}`);
+      } else {
+        toast.success(`${selected.number} added to this configuration`);
+      }
+      onRefresh();
       onOpenChange(false);
     } catch {
       // The purchase may have gone through; retrying reuses the same key.
@@ -162,10 +221,16 @@ export function BuyPhoneNumberDialog({
     }
   };
 
+  const dismiss = () => {
+    if (buying) return;
+    onOpenChange(false);
+    if (pending || reservation) onRefresh();
+  };
+
   const price = selected ? formatCredits(selected.monthly_price_credits) : null;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !buying && onOpenChange(next)}>
+    <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Buy a phone number</DialogTitle>
@@ -191,10 +256,10 @@ export function BuyPhoneNumberDialog({
               onChange={(event) =>
                 setAreaCode(event.target.value.replace(/\D/g, "").slice(0, 10))
               }
-              disabled={searching || buying}
+              disabled={searching || buying || pending}
             />
           </div>
-          <Button type="submit" variant="outline" disabled={searching || buying}>
+          <Button type="submit" variant="outline" disabled={searching || buying || pending}>
             {searching ? (
               <Loader2 className="h-4 w-4 mr-2 animate-spin" />
             ) : (
@@ -224,7 +289,7 @@ export function BuyPhoneNumberDialog({
                       type="button"
                       onClick={() => choose(number)}
                       aria-pressed={isSelected}
-                      disabled={buying}
+                      disabled={buying || pending}
                       className={`flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm ${
                         isSelected
                           ? "border-primary bg-primary/5"
@@ -256,14 +321,20 @@ export function BuyPhoneNumberDialog({
               placeholder="Sales line"
               value={label}
               onChange={(event) => setLabel(event.target.value)}
-              disabled={buying}
+              disabled={buying || pending}
             />
-            <p className="text-xs text-muted-foreground">
-              You’ll pay {price} credits now and each month at renewal.
-              If your balance is too low at renewal, the carrier takes the number
-              back permanently. There’s no grace period. You’ll also pay the
-              carrier’s cost for each call after it ends.
-            </p>
+            {pending ? (
+              <p className="text-sm">
+                Purchase pending for {selected.number}. Retry to confirm it without paying twice.
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                You’ll pay {price} credits now and each month at renewal.
+                If your balance is too low at renewal, the carrier takes the number
+                back permanently. There’s no grace period. You’ll also pay the
+                carrier’s cost for each call after it ends.
+              </p>
+            )}
           </div>
         )}
 
@@ -276,14 +347,14 @@ export function BuyPhoneNumberDialog({
         <DialogFooter>
           <Button
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={dismiss}
             disabled={buying}
           >
             Cancel
           </Button>
           <Button onClick={buy} disabled={!selected || buying}>
             {buying && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-            {selected ? `Buy for ${price} credits` : "Buy number"}
+            {pending ? "Retry purchase" : selected ? `Buy for ${price} credits` : "Buy number"}
           </Button>
         </DialogFooter>
       </DialogContent>

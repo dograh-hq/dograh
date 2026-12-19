@@ -11,6 +11,12 @@
 - [x] Poll rental status every five minutes. Disable released numbers and
       clear their default caller ID without requiring a callback from MPS.
 
+## Before deploying Dograh
+
+- [ ] Verify that MPS serves `PUT /api/v1/cloudonix/domains/self` for hosted
+      and self-hosted installations. Cloudonix provisioning runs independently
+      of the Plivo flag when a workspace first claims its provider lease.
+
 ## Before enabling a hosted deployment
 
 - [ ] Deploy the MPS migrations and managed number API first. Configure the

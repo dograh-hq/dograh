@@ -879,17 +879,6 @@ async def delete_telephony_configuration(
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
-    # Deleting the configuration would drop the rows that are the only way to
-    # release its rented numbers, and they would keep billing.
-    await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
-    if await managed_numbers.configuration_has_rented_numbers(config_id):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Release the numbers bought on this configuration before deleting it."
-            ),
-        )
-
     try:
         deleted = await db_client.delete_telephony_configuration(
             config_id, user.selected_organization_id
@@ -1371,7 +1360,7 @@ async def purchase_phone_number(
         # Only a confirmed terminal failure permits a fresh purchase identity.
         detail = (
             {"error": e.code, "message": str(e)}
-            if e.code == "purchase_failed"
+            if e.code in ("purchase_failed", "purchase_in_progress")
             else str(e)
         )
         raise HTTPException(status_code=e.status_code, detail=detail) from e

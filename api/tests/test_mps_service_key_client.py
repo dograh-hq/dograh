@@ -1195,6 +1195,8 @@ def _managed_numbers_client(monkeypatch, response):
                     "timeout": self.timeout,
                 }
             )
+            if isinstance(response, Exception):
+                raise response
             return response
 
     monkeypatch.setattr(mps_client_module.httpx, "AsyncClient", FakeAsyncClient)
@@ -1264,6 +1266,11 @@ async def test_customer_refusals_carry_mps_message(monkeypatch, status_code):
     [
         (_Response(401, {"detail": "bad secret"}), "Dograh's auth is Dograh's fault"),
         (_Response(503, {"detail": {"error": "x", "message": "y"}}), "outage"),
+        (httpx.ReadTimeout("timeout"), "MPS timed out"),
+        (httpx.ConnectError("down"), "MPS unreachable"),
+        (httpx.Response(409, json=["unexpected"]), "non-object refusal"),
+        (httpx.Response(402, json=None), "empty refusal"),
+        (httpx.Response(200, text="not json"), "invalid JSON"),
         (_Response(409, {"detail": "no message"}), "refusal with no message"),
         (_Response(201, {"rental_id": "r-1"}), "rental missing fields"),
     ],

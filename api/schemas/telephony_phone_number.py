@@ -140,7 +140,7 @@ class AvailablePhoneNumbersResponse(BaseModel):
 class PhoneNumberPurchaseRequest(BaseModel):
     """Rent a number found through ``available-phone-numbers``."""
 
-    number: str = Field(..., min_length=1, max_length=32)
+    number: str = Field(..., pattern=r"^\+[1-9][0-9]{6,14}$")
     # Generated once per purchase attempt by the client and reused on retry,
     # so a timed-out request can never buy (or charge for) a second number.
     idempotency_key: str = Field(..., min_length=8, max_length=64)

@@ -20,7 +20,7 @@ from api.db.telephony_phone_number_client import (
     PROVIDER_METADATA_KEY,
     TelephonyPhoneNumberConflictError,
 )
-from api.errors.mps import MPSRequestRejectedError
+from api.errors.mps import MPSRequestRejectedError, MPSUnavailableError
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.telephony import registry
 from api.services.telephony.registry import MANAGED_BY, ProviderSpec
@@ -28,15 +28,6 @@ from api.utils.telephony_address import normalize_telephony_address
 
 # Under ``extra_metadata[PROVIDER_METADATA_KEY]``.
 RENTAL_KEY = "rental"
-
-# What the row keeps of MPS's rental, for display and for releasing it.
-_RENTAL_FIELDS = (
-    "rental_id",
-    "status",
-    "monthly_price_credits",
-    "current_period_start",
-    "current_period_end",
-)
 
 
 class ManagedNumberError(Exception):
@@ -85,18 +76,11 @@ def rental_of(phone_number: TelephonyPhoneNumberModel) -> dict[str, Any] | None:
     if not isinstance(provider_metadata, dict):
         return None
     rental = provider_metadata.get(RENTAL_KEY)
-    if isinstance(rental, dict) and rental.get("rental_id"):
+    if isinstance(rental, dict) and (
+        rental.get("rental_id") or rental.get("idempotency_key")
+    ):
         return rental
     return None
-
-
-async def configuration_has_rented_numbers(configuration_id: int) -> bool:
-    numbers = await db_client.list_phone_numbers_for_config(configuration_id)
-    return any(
-        rental_of(number)
-        and rental_of(number).get("status") not in ("released", "failed")
-        for number in numbers
-    )
 
 
 def _require_purchase_spec(configuration: TelephonyConfigurationModel) -> ProviderSpec:
@@ -161,26 +145,37 @@ async def buy_number(
         raise ManagedNumberError(str(e)) from e
 
     canonical = normalize_telephony_address(number).canonical
-    # Refuse before paying for a number the organization could not store:
-    # addresses are unique per organization.
-    existing = await db_client.get_phone_number_by_address(organization_id, canonical)
-    if existing is not None:
-        previous = rental_of(existing)
-        if existing.telephony_configuration_id != configuration.id or not previous:
-            raise ManagedNumberError(
-                f"{canonical} is already configured in this organization.",
-                status_code=409,
-            )
-        if previous.get("status") != "active":
-            # A new rental would have a different ID. Returning this old row
-            # would leave the new rental billed but impossible to release.
-            raise ManagedNumberError(
-                "Remove the previous rental from this configuration before buying the number again.",
-                status_code=409,
-            )
-        # An earlier attempt already saved this number. Never start a new
-        # carrier purchase against an occupied row, even if polling is behind.
-        return existing
+    try:
+        row = await db_client.reserve_number_purchase(
+            organization_id, configuration.id, canonical, idempotency_key, label
+        )
+    except TelephonyPhoneNumberConflictError as exc:
+        raise ManagedNumberError(
+            f"{canonical} is already configured in this organization.", status_code=409
+        ) from exc
+    if row is None:
+        raise ManagedNumberError(
+            "Configuration is no longer available.", status_code=409
+        )
+
+    previous = rental_of(row)
+    if row.telephony_configuration_id != configuration.id or not previous:
+        raise ManagedNumberError(
+            f"{canonical} is already configured in this organization.", status_code=409
+        )
+    if previous.get("status") not in ("active", "purchasing"):
+        raise ManagedNumberError(
+            "Remove the previous rental from this configuration before buying the number again.",
+            status_code=409,
+        )
+    if previous.get("rental_id"):
+        # Already bound to an MPS rental. Polling will finish a pending purchase.
+        return row
+    if previous.get("idempotency_key") != idempotency_key:
+        raise ManagedNumberError(
+            "A purchase for this number is pending. Retry the original purchase.",
+            status_code=409,
+        )
 
     try:
         rental = await mps_service_key_client.buy_managed_number(
@@ -192,36 +187,20 @@ async def buy_number(
             params=purchase_params,
         )
     except MPSRequestRejectedError as e:
+        if e.code != "purchase_in_progress":
+            await db_client.discard_number_reservation(
+                organization_id, row.id, idempotency_key
+            )
         raise _rejected(e) from e
 
-    rental_snapshot = {field: rental.get(field) for field in _RENTAL_FIELDS}
-    try:
-        return await db_client.create_phone_number(
-            organization_id=organization_id,
-            telephony_configuration_id=configuration.id,
-            address=rental["number"],
-            country_code=rental.get("country_iso"),
-            label=label,
-            extra_metadata={PROVIDER_METADATA_KEY: {RENTAL_KEY: rental_snapshot}},
-        )
-    except TelephonyPhoneNumberConflictError:
-        # A concurrent retry of the same purchase stored it first.
-        row = await db_client.get_phone_number_by_address(
-            organization_id, normalize_telephony_address(rental["number"]).canonical
-        )
-        if (
-            row is not None
-            and row.telephony_configuration_id == configuration.id
-            and (rental_of(row) or {}).get("rental_id") == rental["rental_id"]
-        ):
-            return row
-        logger.error(
-            "Rented number (rental {}) for organization {} but could not store it; "
-            "retrying the purchase with the same idempotency key recovers it",
-            rental["rental_id"],
-            organization_id,
-        )
-        raise
+    if rental["number"] != canonical:
+        raise MPSUnavailableError("buy_managed_number")
+    saved = await db_client.apply_rental_snapshot(
+        configuration.id, organization_id, rental, reservation_id=row.id
+    )
+    if saved is None:
+        raise MPSUnavailableError("buy_managed_number")
+    return saved
 
 
 async def release_number(
@@ -238,8 +217,13 @@ async def release_number(
     can still stop billing for numbers already rented.
     """
     rental = rental_of(phone_number)
-    if rental is None or not managed_rental_spec(configuration):
+    if rental is None:
         return False
+    if not _is_managed(configuration) or not rental.get("rental_id"):
+        raise ManagedNumberError(
+            "This rental cannot be released yet. Confirm the purchase first.",
+            status_code=409,
+        )
     try:
         await mps_service_key_client.release_managed_number(
             configuration.provider,

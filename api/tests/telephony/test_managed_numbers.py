@@ -6,15 +6,16 @@ it gives the number back instead of leaving it billing.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from api import constants
 from api.db.models import OrganizationModel
-from api.errors.mps import MPSRequestRejectedError
+from api.errors.mps import MPSRequestRejectedError, MPSUnavailableError
 from api.routes import organization as routes
 from api.schemas.telephony_config import TelephonyConfigurationUpdateRequest
 from api.schemas.telephony_phone_number import (
@@ -410,7 +411,9 @@ async def test_sync_follows_mps_pages_and_applies_release_when_sales_are_off(
     monkeypatch.setattr(
         managed_rentals.mps_service_key_client, "managed_rental_page", pages
     )
-    await managed_rentals.sync_managed_rentals({})
+    await managed_rentals.sync_managed_rentals(
+        {"redis": AsyncMock(get=AsyncMock(return_value=None))}
+    )
     assert [call.args for call in pages.await_args_list] == [
         ("plivo", org.id, 0),
         ("plivo", org.id, 12),
@@ -418,3 +421,171 @@ async def test_sync_follows_mps_pages_and_applies_release_when_sales_are_off(
     row = await org.db.get_phone_number_for_config(first.id, org.config.id)
     assert not row.is_active
     assert managed_numbers.rental_of(row)["status"] == "released"
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "alice",
+        "sip:alice@example.com",
+        "+0123456789",
+        "14155550100",
+        "+1234567890123456",
+    ],
+)
+def test_purchase_requires_an_e164_number(number):
+    with pytest.raises(ValidationError):
+        PhoneNumberPurchaseRequest(number=number, idempotency_key=KEY)
+
+
+async def test_purchase_reserves_number_and_configuration_before_calling_mps(org, mps):
+    async def check_reservation(*args, **kwargs):
+        [pending] = await org.db.list_phone_numbers_for_config(org.config.id)
+        assert not pending.is_active
+        assert managed_numbers.rental_of(pending) == {
+            "status": "purchasing",
+            "idempotency_key": KEY,
+        }
+        with pytest.raises(HTTPException) as error:
+            await routes.delete_telephony_configuration(org.config.id, org.user)
+        assert error.value.status_code == 409
+        with pytest.raises(HTTPException) as error:
+            await routes.delete_phone_number(org.config.id, pending.id, org.user)
+        assert error.value.status_code == 409
+        with pytest.raises(HTTPException) as error:
+            await _buy(org, key="another-attempt")
+        assert error.value.status_code == 409
+        return RENTAL
+
+    mps.buy.side_effect = check_reservation
+    result = await _buy(org)
+    assert result.is_active and result.country_code == "US"
+    assert "idempotency_key" not in result.extra_metadata["provider"]["rental"]
+    mps.buy.assert_awaited_once()
+    mps.release.assert_not_awaited()
+
+
+async def test_stale_configuration_cannot_start_purchase_after_deletion(org, mps):
+    await routes.delete_telephony_configuration(org.config.id, org.user)
+    with pytest.raises(managed_numbers.ManagedNumberError):
+        await managed_numbers.buy_number(
+            org.config,
+            organization_id=org.id,
+            created_by="user",
+            number=NUMBER,
+            idempotency_key=KEY,
+        )
+    mps.buy.assert_not_awaited()
+
+
+async def test_pending_or_unconfirmed_purchase_keeps_retry_identity(org, mps):
+    mps.buy.side_effect = [
+        MPSUnavailableError("buy_managed_number"),
+        MPSRequestRejectedError(
+            "buy_managed_number",
+            status_code=409,
+            code="purchase_in_progress",
+            message="Pending",
+        ),
+        RENTAL,
+    ]
+    with pytest.raises(MPSUnavailableError):
+        await _buy(org)
+    [pending] = await org.db.list_phone_numbers_for_config(org.config.id)
+    with pytest.raises(HTTPException) as error:
+        await _buy(org)
+    assert error.value.detail == {"error": "purchase_in_progress", "message": "Pending"}
+    result = await _buy(org)
+    assert result.id == pending.id and result.is_active
+    assert [c.kwargs["idempotency_key"] for c in mps.buy.await_args_list] == [KEY] * 3
+
+
+async def test_poll_recovers_lost_response_and_ignores_prior_rentals(
+    org, mps, monkeypatch
+):
+    from api.tasks import managed_rentals
+
+    mps.buy.side_effect = MPSUnavailableError("buy_managed_number")
+    with pytest.raises(MPSUnavailableError):
+        await _buy(org)
+    [pending] = await org.db.list_phone_numbers_for_config(org.config.id)
+    monkeypatch.setattr(managed_rentals, "DEPLOYMENT_MODE", "saas")
+    pages = AsyncMock(
+        return_value={
+            "rentals": [
+                {**RENTAL, "rental_id": "old", "status": "released"},
+                {**RENTAL, "rental_id": "other", "number": "+14155550099"},
+                RENTAL,
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        managed_rentals.mps_service_key_client, "managed_rental_page", pages
+    )
+    await managed_rentals.sync_managed_rentals(
+        {"redis": AsyncMock(get=AsyncMock(return_value=None))}
+    )
+    row = await org.db.get_phone_number_for_config(pending.id, org.config.id)
+    assert row.is_active
+    assert managed_numbers.rental_of(row)["rental_id"] == RENTAL["rental_id"]
+    assert (await _buy(org)).id == pending.id
+    mps.buy.assert_awaited_once()
+
+
+async def test_bound_purchase_retry_and_activation_preserve_manual_disable(org, mps):
+    mps.buy.return_value = {**RENTAL, "status": "purchasing"}
+    first = await _buy(org)
+    assert not first.is_active
+    assert (await _buy(org)).id == first.id
+    mps.buy.assert_awaited_once()
+    active = await org.db.apply_rental_snapshot(org.config.id, org.id, RENTAL)
+    assert active.is_active
+    await org.db.update_phone_number(first.id, org.config.id, is_active=False)
+    renewed = await org.db.apply_rental_snapshot(org.config.id, org.id, RENTAL)
+    assert not renewed.is_active
+
+
+async def test_release_still_calls_mps_after_purchase_capability_removed(
+    org, mps, monkeypatch
+):
+    first = await _buy(org)
+    monkeypatch.setattr(managed_numbers, "managed_rental_spec", lambda config: None)
+    result = await routes.delete_phone_number(org.config.id, first.id, org.user)
+    assert result["message"] == "Phone number released"
+    mps.release.assert_awaited_once()
+
+
+async def test_poll_resumes_after_slow_tenant_and_wraps(monkeypatch):
+    from api.tasks import managed_rentals as sync
+
+    monkeypatch.setattr(sync, "DEPLOYMENT_MODE", "saas")
+    configs = [
+        SimpleNamespace(id=i, organization_id=i, provider="plivo") for i in (1, 2, 3)
+    ]
+    monkeypatch.setattr(
+        sync.db_client,
+        "managed_rental_configurations",
+        AsyncMock(side_effect=lambda after: [c for c in configs if c.id > after]),
+    )
+    pages = AsyncMock(
+        side_effect=[
+            MPSUnavailableError("sync_managed_numbers", status_code=502),
+            {"rentals": []},
+            {"rentals": []},
+            {"rentals": []},
+        ]
+    )
+    monkeypatch.setattr(sync.mps_service_key_client, "managed_rental_page", pages)
+    warning = Mock()
+    monkeypatch.setattr(sync.logger, "warning", warning)
+    redis = AsyncMock(get=AsyncMock(return_value=None))
+    clock = iter([0, 0, sync._SYNC_SECONDS])
+    monkeypatch.setattr(sync, "monotonic", lambda: next(clock))
+    await sync.sync_managed_rentals({"redis": redis})
+    assert redis.set.await_args.args == (sync._CURSOR_KEY, 1)
+    assert warning.call_args.args[2:] == ("sync_managed_numbers", 502)
+    redis.get.return_value = b"1"
+    monkeypatch.setattr(sync, "monotonic", lambda: 0)
+    await sync.sync_managed_rentals({"redis": redis})
+    assert [c.args[1] for c in pages.await_args_list] == [1, 2, 3, 1]
+    redis.delete.assert_awaited_once_with(sync._CURSOR_KEY)

@@ -225,3 +225,52 @@ async def test_managed_setup_never_creates_after_an_incomplete_lookup(
     assert error.value.status_code == 502
     assert len(session.get_calls) == 2
     assert not session.post_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_inbound_session_settles_without_stop_callback(monkeypatch, disconnect):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from starlette.websockets import WebSocketDisconnect
+
+    from api.services.telephony.providers.plivo import billing
+    from api.services.telephony.registry import MANAGED_BY
+    from api.tasks import arq
+
+    provider = PlivoProvider({"managed_by": MANAGED_BY})
+    call_id = str(uuid4())
+    run = SimpleNamespace(
+        initial_context={"direction": "inbound", "call_id": call_id},
+        gathered_context={},
+    )
+    socket = AsyncMock()
+    socket.receive_text.return_value = json.dumps(
+        {"event": "start", "start": {"streamId": "s", "callId": str(uuid4())}}
+    )
+    monkeypatch.setattr(billing, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(arq, "enqueue_job", AsyncMock())
+    with (
+        patch(
+            "api.services.telephony.providers.plivo.provider.db_client.get_workflow_run",
+            new=AsyncMock(return_value=run),
+        ),
+        patch(
+            "api.services.pipecat.run_pipeline.run_pipeline_telephony",
+            new_callable=AsyncMock,
+        ) as pipeline,
+    ):
+        if disconnect:
+            pipeline.side_effect = WebSocketDisconnect()
+            with pytest.raises(WebSocketDisconnect):
+                await provider.handle_websocket(socket, 7, 11, 123)
+        else:
+            await provider.handle_websocket(socket, 7, 11, 123)
+    arq.enqueue_job.assert_awaited_once_with(
+        "settle_managed_call",
+        "plivo",
+        11,
+        call_id,
+        _job_id=f"managed-call:plivo:11:{call_id}",
+    )

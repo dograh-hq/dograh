@@ -23,6 +23,7 @@ from api.services.telephony.base import (
     ProviderSyncResult,
     TelephonyProvider,
 )
+from api.services.telephony.providers.plivo.billing import notify_managed_call
 from api.services.telephony.registry import MANAGED_BY
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
@@ -349,15 +350,22 @@ class PlivoProvider(TelephonyProvider):
             await websocket.close(code=4400, reason="Missing call ID")
             return
 
-        await run_pipeline_telephony(
-            websocket,
-            provider_name=self.PROVIDER_NAME,
-            workflow_id=workflow_id,
-            workflow_run_id=workflow_run_id,
-            organization_id=organization_id,
-            call_id=call_id,
-            transport_kwargs={"stream_id": stream_id, "call_id": call_id},
-        )
+        initial = (workflow_run.initial_context or {}) if workflow_run else {}
+        try:
+            await run_pipeline_telephony(
+                websocket,
+                provider_name=self.PROVIDER_NAME,
+                workflow_id=workflow_id,
+                workflow_run_id=workflow_run_id,
+                organization_id=organization_id,
+                call_id=call_id,
+                transport_kwargs={"stream_id": stream_id, "call_id": call_id},
+            )
+        finally:
+            # Plivo may close an inbound stream without a StopStream callback.
+            # Use the UUID captured at inbound routing, even on disconnect.
+            if initial.get("direction") == "inbound":
+                await notify_managed_call(self, organization_id, initial.get("call_id"))
 
     @classmethod
     def can_handle_webhook(

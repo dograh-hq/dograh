@@ -720,19 +720,20 @@ async def test_transfer_result_rejects_invalid_signature():
     ],
 )
 async def test_managed_plivo_settlement(monkeypatch, event, managed, mode, expected):
-    from api.services.telephony.providers.plivo import _config_loader, routes
+    from api.services.telephony.providers.plivo import _config_loader, billing, routes
     from api.services.telephony.registry import MANAGED_BY
+    from api.tasks import arq
 
     provider = PlivoProvider(
         _config_loader({"managed_by": MANAGED_BY if managed else None})
     )
     provider.verify_inbound_signature = AsyncMock(return_value=True)
-    monkeypatch.setattr(routes, "DEPLOYMENT_MODE", mode)
+    monkeypatch.setattr(billing, "DEPLOYMENT_MODE", mode)
     monkeypatch.setattr(
         routes, "get_telephony_provider_for_run", AsyncMock(return_value=provider)
     )
     monkeypatch.setattr(routes, "_process_status_update", AsyncMock())
-    monkeypatch.setattr(routes, "enqueue_job", AsyncMock())
+    monkeypatch.setattr(arq, "enqueue_job", AsyncMock())
     monkeypatch.setattr(
         routes.db_client,
         "get_workflow_run_by_id",
@@ -749,7 +750,7 @@ async def test_managed_plivo_settlement(monkeypatch, event, managed, mode, expec
     )
     await handle_plivo_hangup_callback(123, request)
     if expected:
-        routes.enqueue_job.assert_awaited_once_with(
+        arq.enqueue_job.assert_awaited_once_with(
             "settle_managed_call",
             "plivo",
             11,
@@ -757,13 +758,13 @@ async def test_managed_plivo_settlement(monkeypatch, event, managed, mode, expec
             _job_id=f"managed-call:plivo:11:{call_id}",
         )
     else:
-        routes.enqueue_job.assert_not_awaited()
+        arq.enqueue_job.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_transfer_completion_reports_both_legs():
     with patch(
-        "api.services.telephony.providers.plivo.routes._notify_managed_call",
+        "api.services.telephony.providers.plivo.routes.notify_managed_call",
         new_callable=AsyncMock,
     ) as notify:
         await _invoke_transfer_result("NORMAL_CLEARING")

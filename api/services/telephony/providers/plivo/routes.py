@@ -5,7 +5,6 @@ provider registry — see ProviderSpec.router.
 """
 
 import json
-from uuid import UUID
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Request
@@ -13,10 +12,10 @@ from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse
 
-from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import get_telephony_provider_for_run
+from api.services.telephony.providers.plivo.billing import notify_managed_call
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
     _process_status_update,
@@ -25,8 +24,6 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
-from api.tasks.arq import enqueue_job
-from api.tasks.function_names import FunctionNames
 
 router = APIRouter()
 
@@ -49,33 +46,6 @@ def _conference_xml_response(conference_name: str) -> HTMLResponse:
     <Conference endConferenceOnExit="true">{safe_conference_name}</Conference>
 </Response>"""
     return HTMLResponse(content=xml, media_type="application/xml")
-
-
-async def _notify_managed_call(provider, organization_id, call_id):
-    if DEPLOYMENT_MODE == "oss" or not provider.is_managed:
-        return
-    try:
-        call_id = str(UUID(call_id))
-    except (ValueError, TypeError, AttributeError):
-        logger.error(
-            "Missing or invalid managed Plivo CallUUID for org {}", organization_id
-        )
-        return
-    try:
-        await enqueue_job(
-            FunctionNames.SETTLE_MANAGED_CALL,
-            "plivo",
-            organization_id,
-            call_id,
-            _job_id=f"managed-call:plivo:{organization_id}:{call_id}",
-        )
-    except Exception:
-        # A queue outage must not prevent call finalization or transfer cleanup.
-        logger.exception(
-            "Could not queue managed Plivo settlement org={} call={}",
-            organization_id,
-            call_id,
-        )
 
 
 async def _handle_plivo_status_callback(
@@ -123,7 +93,7 @@ async def _handle_plivo_status_callback(
         or str(callback_data.get("CallStatus", "")).lower()
         in {"completed", "busy", "no-answer", "failed", "cancel", "canceled", "timeout"}
     ):
-        await _notify_managed_call(
+        await notify_managed_call(
             provider, workflow.organization_id, callback_data.get("CallUUID")
         )
 
@@ -334,7 +304,7 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
     if not hangup_cause:
         return {"status": "pending"}
 
-    await _notify_managed_call(
+    await notify_managed_call(
         provider, workflow.organization_id, destination_call_uuid
     )
 
@@ -352,7 +322,7 @@ async def handle_plivo_transfer_result(transfer_id: str, request: Request):
         )
     elif hangup_cause == "NORMAL_CLEARING":
         # An inbound stream can stop long before the conference ends.
-        await _notify_managed_call(
+        await notify_managed_call(
             provider, workflow.organization_id, original_call_uuid
         )
         # Call answered and then the conference was exited (both legs done)

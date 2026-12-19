@@ -66,8 +66,17 @@ def _slugify(value: str) -> str:
     return slug
 
 
+def _non_ascii_name(value: str) -> str | None:
+    """Name a value with non-ASCII letters, hashing it as the server reports it."""
+    hashed_name = non_ascii_function_name(value)
+    if hashed_name is None:
+        return None
+    digest = hashlib.sha256(value.encode()).hexdigest()[:8]
+    return f"{hashed_name.rsplit('_', 1)[0]}_{digest}"
+
+
 def _ascii_slug(value: str) -> str:
-    if hashed_name := non_ascii_function_name(value):
+    if hashed_name := _non_ascii_name(value):
         return hashed_name
     return _slugify(value)
 
@@ -76,11 +85,10 @@ def _remote_name(value: str) -> str:
     """Namespace the MCP server's own tool name, keeping usable names as they are."""
     if PROVIDER_NAME_RE.fullmatch(value):
         return value
+    if hashed_name := _non_ascii_name(value):
+        return hashed_name
     digest = hashlib.sha256(value.encode()).hexdigest()[:8]
-    if hashed_name := non_ascii_function_name(value):
-        slug = hashed_name.rsplit("_", 1)[0]
-    else:
-        slug = _slugify(value)
+    slug = _slugify(value)
     return f"{slug}_{digest}" if slug else f"tool_{digest}"
 
 

@@ -193,3 +193,11 @@ def test_namespace_function_name_distinguishes_non_ascii_remote_names_by_case():
     assert FUNCTION_NAME_RE.match(first)
     assert FUNCTION_NAME_RE.match(second)
     assert first != second
+
+
+def test_namespace_function_name_distinguishes_non_ascii_dograh_names_by_case():
+    first = namespace_function_name("客户A", "lookup")
+    second = namespace_function_name("客户a", "lookup")
+    assert FUNCTION_NAME_RE.match(first)
+    assert FUNCTION_NAME_RE.match(second)
+    assert first != second

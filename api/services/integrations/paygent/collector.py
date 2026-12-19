@@ -35,6 +35,8 @@ from pipecat.metrics.metrics import (
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection
 
+from api.services.pipecat.usage_metrics import gross_prompt_tokens
+
 
 def _detect_provider(name: str, fallback: str = "unknown") -> str:
     """Map a processor/model name to a canonical Paygent provider slug dynamically."""
@@ -113,11 +115,9 @@ class _UsageAccumulator:
         return self.stt_audio_seconds
 
     def add_llm(self, usage: LLMTokenUsage) -> None:
-        self.llm_prompt_tokens += usage.prompt_tokens or 0
+        self.llm_prompt_tokens += gross_prompt_tokens(usage.model_dump())
         self.llm_completion_tokens += usage.completion_tokens or 0
-        self.llm_cached_tokens += (usage.cache_read_input_tokens or 0) + (
-            usage.cache_creation_input_tokens or 0
-        )
+        self.llm_cached_tokens += usage.cache_read_input_tokens or 0
 
     def add_tts_metrics(self, data: Any) -> None:
         if not self._has_tts_metrics:

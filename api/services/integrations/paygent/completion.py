@@ -21,6 +21,7 @@ from typing import Any
 from loguru import logger
 
 from api.services.integrations.base import IntegrationCompletionContext
+from api.services.pipecat.usage_metrics import gross_prompt_tokens
 
 from .client import PaygentCallSnapshot, PaygentDeliveryConfig, deliver
 from .node import PaygentNodeData
@@ -117,11 +118,11 @@ async def run_completion(
                     # as in-conversation LLM usage.
                     if key.startswith("QAAnalysis|||"):
                         continue
-                    snapshot.llm_prompt_tokens += val.get("prompt_tokens", 0)
-                    snapshot.llm_completion_tokens += val.get("completion_tokens", 0)
-                    snapshot.llm_cached_tokens += val.get(
-                        "cache_read_input_tokens", 0
-                    ) + val.get("cache_creation_input_tokens", 0)
+                    snapshot.llm_prompt_tokens += gross_prompt_tokens(val)
+                    snapshot.llm_completion_tokens += val.get("completion_tokens") or 0
+                    snapshot.llm_cached_tokens += (
+                        val.get("cache_read_input_tokens") or 0
+                    )
                     parts = key.split("|||")
                     if len(parts) == 2:
                         llm_providers.append(parts[0])

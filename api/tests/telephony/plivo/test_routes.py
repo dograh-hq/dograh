@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -705,3 +706,155 @@ async def test_transfer_result_rejects_invalid_signature():
     manager.claim_transfer_step.assert_not_awaited()
     manager.publish_transfer_event.assert_not_awaited()
     manager.remove_transfer_context.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event,managed,mode,expected,failure",
+    [
+        ("Hangup", True, "saas", True, None),
+        ("Hangup", True, "saas", True, "error"),
+        ("Hangup", True, "saas", True, "timeout"),
+        ("Hangup", True, "saas", False, "signature"),
+        ("StopStream", True, "saas", True, None),
+        ("stopped", True, "saas", True, None),
+        ("StartStream", True, "saas", False, None),
+        ("Hangup", False, "saas", False, None),
+        ("Hangup", True, "oss", False, None),
+    ],
+)
+async def test_managed_plivo_settlement(
+    monkeypatch, event, managed, mode, expected, failure
+):
+    from api.services.telephony.providers.plivo import _config_loader, billing, routes
+    from api.services.telephony.registry import MANAGED_BY
+    from api.tasks import arq
+
+    provider = PlivoProvider(
+        _config_loader({"managed_by": MANAGED_BY if managed else None})
+    )
+    provider.verify_inbound_signature = AsyncMock(return_value=failure != "signature")
+    monkeypatch.setattr(billing, "DEPLOYMENT_MODE", mode)
+    monkeypatch.setattr(
+        routes, "get_telephony_provider_for_run", AsyncMock(return_value=provider)
+    )
+    monkeypatch.setattr(routes, "_process_status_update", AsyncMock())
+    monkeypatch.setattr(arq, "enqueue_job", AsyncMock())
+    monkeypatch.setattr(
+        routes.db_client,
+        "get_workflow_run_by_id",
+        AsyncMock(return_value=SimpleNamespace(workflow_id=7)),
+    )
+    monkeypatch.setattr(
+        routes.db_client,
+        "get_workflow_by_id",
+        AsyncMock(return_value=SimpleNamespace(organization_id=11)),
+    )
+    call_id = str(uuid4())
+    request = _request(
+        path="/hangup", query={}, form_data={"Event": event, "CallUUID": call_id}
+    )
+    if failure == "error":
+        arq.enqueue_job.side_effect = ConnectionError("redis unavailable")
+    elif failure == "timeout":
+        monkeypatch.setattr(billing, "ENQUEUE_TIMEOUT_SECONDS", 0.01)
+
+        async def blocked(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        arq.enqueue_job.side_effect = blocked
+    response = await asyncio.wait_for(
+        handle_plivo_hangup_callback(123, request), timeout=1
+    )
+    if failure == "signature":
+        assert response["reason"] == "invalid_signature"
+        routes._process_status_update.assert_not_awaited()
+    else:
+        assert response == {"status": "success"}
+        routes._process_status_update.assert_awaited_once()
+    if expected:
+        arq.enqueue_job.assert_awaited_once_with(
+            "settle_managed_call",
+            "plivo",
+            11,
+            call_id,
+            123,
+            _job_id=f"managed-call:plivo:11:{call_id}",
+        )
+    else:
+        arq.enqueue_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_transfer_completion_reports_both_legs():
+    with patch(
+        "api.services.telephony.providers.plivo.routes.notify_managed_call",
+        new_callable=AsyncMock,
+    ) as notify:
+        await _invoke_transfer_result("NORMAL_CLEARING")
+    assert [call.args[1:] for call in notify.await_args_list] == [
+        (11, "destination-call-uuid", 123),
+        (11, "original-call-uuid", 123),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tampered", [False, True])
+async def test_expired_transfer_uses_signed_run_id(monkeypatch, tampered):
+    from api.services.telephony.providers.plivo import routes
+
+    provider = _provider()
+    provider.is_managed = True
+    original, destination = str(uuid4()), str(uuid4())
+    manager = AsyncMock()
+    manager.get_transfer_context.return_value = None
+    monkeypatch.setattr(
+        routes, "get_call_transfer_manager", AsyncMock(return_value=manager)
+    )
+    monkeypatch.setattr(
+        routes, "get_telephony_provider_for_run", AsyncMock(return_value=provider)
+    )
+    monkeypatch.setattr(routes, "notify_managed_call", AsyncMock())
+    run = SimpleNamespace(workflow_id=7, gathered_context={"call_id": original})
+    monkeypatch.setattr(
+        routes.db_client, "get_workflow_run_by_id", AsyncMock(return_value=run)
+    )
+    monkeypatch.setattr(
+        routes.db_client,
+        "get_workflow_by_id",
+        AsyncMock(return_value=SimpleNamespace(organization_id=11)),
+    )
+    path = "/api/v1/telephony/plivo/transfer-result/transfer-1"
+    form = {
+        "Event": "Hangup",
+        "CallUUID": destination,
+        "HangupCause": "NORMAL_CLEARING",
+    }
+    signature = _signature(
+        provider,
+        path=path,
+        query={"workflow_run_id": 123},
+        form_data=form,
+        nonce="1234",
+    )
+    run_id = 456 if tampered else 123
+    request = _request(
+        path=path,
+        query={"workflow_run_id": run_id},
+        form_data=form,
+        headers={
+            "X-Plivo-Signature-V3": signature,
+            "X-Plivo-Signature-V3-Nonce": "1234",
+        },
+    )
+    response = await handle_plivo_transfer_result("transfer-1", request, run_id)
+    if tampered:
+        assert response["reason"] == "invalid_signature"
+        routes.notify_managed_call.assert_not_awaited()
+    else:
+        assert response == {"status": "success"}
+        assert [c.args for c in routes.notify_managed_call.await_args_list] == [
+            (provider, 11, destination, 123),
+            (provider, 11, original, 123),
+        ]
+    manager.publish_transfer_event.assert_not_awaited()

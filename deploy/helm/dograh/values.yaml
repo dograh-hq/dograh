@@ -265,6 +265,7 @@ web:
 # ARQ background workers
 # -----------------------------------------------------------------------------
 workers:
+  metricsPort: 0  # Authenticated ARQ metrics, 0 disables the listener
   replicaCount: 1
 
   resources:

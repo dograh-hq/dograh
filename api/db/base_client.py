@@ -4,11 +4,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import DATABASE_URL
+from api.services.observability.database import MeasuredPool
 
 
 class BaseDBClient:
     def __init__(self):
-        self.engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
+        self.engine = create_async_engine(
+            DATABASE_URL, poolclass=MeasuredPool, pool_pre_ping=True
+        )
         self.async_session = async_sessionmaker(bind=self.engine)
 
     async def execute_raw_query(

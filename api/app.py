@@ -93,6 +93,14 @@ async def lifespan(app: FastAPI):
         # /health/active-calls during autoscaling load tests.
         mps_voice.start()
         metrics.start()
+        runtime = metrics.get_runtime()
+        if runtime is not None:
+            from api.db import db_client
+            from api.services.observability.database import DatabaseMetrics
+
+            database_metrics = DatabaseMetrics(
+                db_client.engine, runtime.provider.get_meter("dograh.database")
+            )
         loop_lag.start()
         # Routes exceptions that escape tasks and timer callbacks; demotes one
         # known aioice teardown race and leaves everything else at ERROR.
@@ -119,6 +127,8 @@ async def lifespan(app: FastAPI):
                         await close_prompt_cache()
                 finally:
                     await loop_lag.stop()
+                    if runtime is not None:
+                        database_metrics.close()
                     metrics.stop()
 
 

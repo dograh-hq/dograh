@@ -112,7 +112,9 @@ async def lifespan(app: FastAPI):
             from api.services.workflow.text_chat_stream import (
                 finish_streaming_text_chat_turns,
             )
+            from api.tasks.managed_calls import drain_managed_call_enqueues
 
+            await drain_managed_call_enqueues()
             await finish_streaming_text_chat_turns()
             await call_event_delivery.shutdown()
             await mps_voice.shutdown()

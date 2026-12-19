@@ -728,7 +728,7 @@ async def test_managed_plivo_settlement(
 ):
     from api.services.telephony.providers.plivo import _config_loader, billing, routes
     from api.services.telephony.registry import MANAGED_BY
-    from api.tasks import arq
+    from api.tasks import arq, managed_calls
 
     provider = PlivoProvider(
         _config_loader({"managed_by": MANAGED_BY if managed else None})
@@ -754,13 +754,16 @@ async def test_managed_plivo_settlement(
     request = _request(
         path="/hangup", query={}, form_data={"Event": event, "CallUUID": call_id}
     )
+    release = asyncio.Event()
+    delivered = asyncio.Event()
     if failure == "error":
-        arq.enqueue_job.side_effect = ConnectionError("redis unavailable")
+        monkeypatch.setattr(managed_calls, "ENQUEUE_RETRY_DELAYS", (0,))
+        arq.enqueue_job.side_effect = [ConnectionError("redis unavailable"), None]
     elif failure == "timeout":
-        monkeypatch.setattr(billing, "ENQUEUE_TIMEOUT_SECONDS", 0.01)
 
         async def blocked(*args, **kwargs):
-            await asyncio.Event().wait()
+            await release.wait()
+            delivered.set()
 
         arq.enqueue_job.side_effect = blocked
     response = await asyncio.wait_for(
@@ -772,8 +775,17 @@ async def test_managed_plivo_settlement(
     else:
         assert response == {"status": "success"}
         routes._process_status_update.assert_awaited_once()
+    if failure == "timeout":
+        assert not delivered.is_set()
+        # A simultaneous pipeline exit must not start a second enqueue.
+        await billing.notify_managed_call(provider, 11, call_id, 123)
+        arq.enqueue_job.assert_awaited_once()
+        release.set()
+        await asyncio.wait_for(delivered.wait(), timeout=1)
+    await asyncio.wait_for(managed_calls.drain_managed_call_enqueues(), timeout=1)
     if expected:
-        arq.enqueue_job.assert_awaited_once_with(
+        assert arq.enqueue_job.await_count == (2 if failure == "error" else 1)
+        arq.enqueue_job.assert_awaited_with(
             "settle_managed_call",
             "plivo",
             11,
@@ -858,3 +870,21 @@ async def test_expired_transfer_uses_signed_run_id(monkeypatch, tampered):
             (provider, 11, original, 123),
         ]
     manager.publish_transfer_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_submission_allows_a_later_callback(monkeypatch):
+    from api.tasks import arq, managed_calls
+
+    call_id = str(uuid4())
+    enqueue = AsyncMock(side_effect=[ConnectionError(), ConnectionError(), None])
+    monkeypatch.setattr(arq, "enqueue_job", enqueue)
+    monkeypatch.setattr(managed_calls, "ENQUEUE_RETRY_DELAYS", (0,))
+    with patch.object(managed_calls.logger, "error") as error:
+        await managed_calls.enqueue_managed_call("plivo", 11, call_id, 123)
+        await asyncio.wait_for(managed_calls.drain_managed_call_enqueues(), timeout=1)
+        error.assert_called_once()
+        assert error.call_args.args[1:] == (f"managed-call:plivo:11:{call_id}", 123)
+    await managed_calls.enqueue_managed_call("plivo", 11, call_id, 123)
+    await asyncio.wait_for(managed_calls.drain_managed_call_enqueues(), timeout=1)
+    assert enqueue.await_count == 3

@@ -23,7 +23,6 @@ from api.services.telephony.base import (
     ProviderSyncResult,
     TelephonyProvider,
 )
-from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.providers.plivo.billing import notify_managed_call
 from api.services.telephony.registry import MANAGED_BY
 from api.utils.common import get_backend_endpoints
@@ -621,6 +620,7 @@ class PlivoProvider(TelephonyProvider):
         transfer_id: str,
         conference_name: str,
         timeout: int = 30,
+        workflow_run_id: int | None = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Dial the transfer destination and point its answer URL at the conference.
@@ -645,11 +645,9 @@ class PlivoProvider(TelephonyProvider):
         if self.is_managed:
             # Plivo signs this URL, including the run ID. A conference can
             # outlive the short-lived Redis context used to bridge the legs.
-            manager = await get_call_transfer_manager()
-            context = await manager.get_transfer_context(transfer_id)
-            if not context or not context.workflow_run_id:
-                raise ValueError("Missing managed Plivo transfer context")
-            hangup_url += f"?workflow_run_id={context.workflow_run_id}"
+            if not workflow_run_id:
+                raise ValueError("Managed Plivo transfers require a workflow run ID")
+            hangup_url += f"?workflow_run_id={workflow_run_id}"
 
         endpoint = f"{self.base_url}/Call/"
         data = {

@@ -39,21 +39,10 @@ class _Session:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("managed", [False, True])
 async def test_transfer_call_dials_destination_with_answer_and_hangup_urls(
-    managed, monkeypatch
+    managed,
 ):
-    from types import SimpleNamespace
-
     from api.services.telephony.registry import MANAGED_BY
 
-    manager = SimpleNamespace(
-        get_transfer_context=AsyncMock(
-            return_value=SimpleNamespace(workflow_run_id=123)
-        )
-    )
-    monkeypatch.setattr(
-        "api.services.telephony.providers.plivo.provider.get_call_transfer_manager",
-        AsyncMock(return_value=manager),
-    )
     provider = PlivoProvider(
         {
             "managed_by": MANAGED_BY if managed else None,
@@ -79,6 +68,7 @@ async def test_transfer_call_dials_destination_with_answer_and_hangup_urls(
             transfer_id="transfer-1",
             conference_name="conference-1",
             timeout=20,
+            workflow_run_id=123,
         )
 
     payload = session.post_calls[0][1]

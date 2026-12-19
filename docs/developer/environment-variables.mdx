@@ -42,6 +42,12 @@ The relevant required variables for each mode are noted in the descriptions belo
 | `OSS_JWT_SECRET` | N/A | **Required for OSS deployments.** Secret used to sign JWT tokens. Must be set to a strong random value in production |
 | `OSS_JWT_EXPIRY_HOURS` | `720` | JWT token lifetime in hours (default: 30 days) |
 | `ENABLE_SIGNUP` | `true` | Set to `false` to disable public signup on invite-only installs — `POST /api/v1/auth/signup` returns 403 and the login page hides the Sign up link |
+| `AUTH_LOGIN_EMAIL_MAX_ATTEMPTS` | `10` | Login requests allowed per normalized email within the email window; additional requests return HTTP 429 |
+| `AUTH_LOGIN_EMAIL_WINDOW_SECONDS` | `900` | Fixed window in seconds for the per-email login throttle |
+| `AUTH_LOGIN_IP_MAX_ATTEMPTS` | `30` | Login requests allowed per client IP within the IP window; additional requests return HTTP 429 |
+| `AUTH_LOGIN_IP_WINDOW_SECONDS` | `300` | Fixed window in seconds for the per-IP login throttle |
+| `AUTH_SIGNUP_IP_MAX_ATTEMPTS` | `10` | Signup requests allowed per client IP within the signup window; additional requests return HTTP 429 |
+| `AUTH_SIGNUP_IP_WINDOW_SECONDS` | `3600` | Fixed window in seconds for the per-IP signup throttle |
 
 <Warning>
 Never use the placeholder `OSS_JWT_SECRET` in a production deployment. Generate a strong random secret and store it securely.

@@ -612,6 +612,7 @@ def test_cloudonix_metadata_leaves_outbound_trunks_to_the_dedicated_form():
         "application_id",
         "application_uuid",
         "managed_by",
+        "managed_owner_id",
         "provisioning_id",
     )
     assert SPEC.account_scoped_server_managed_credential_fields == (
@@ -630,6 +631,7 @@ def test_display_credentials_drop_server_managed_fields_and_mask_the_token():
         "application_id": "5278",
         "application_uuid": "app-uuid",
         "managed_by": "dograh-mps",
+        "managed_owner_id": "workspace-owner",
         "provisioning_id": "11111111-1111-4111-8111-111111111111",
     }
 

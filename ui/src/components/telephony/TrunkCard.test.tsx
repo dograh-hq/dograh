@@ -127,6 +127,7 @@ function renderCard(
 ) {
   return render(
     <TrunkCard
+      canManage
       configuration={configuration}
       phoneNumbers={phoneNumbers}
       onChanged={handlers.onChanged ?? vi.fn()}

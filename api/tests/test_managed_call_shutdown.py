@@ -54,3 +54,18 @@ async def test_shutdown_does_not_wait_indefinitely_for_redis_cleanup(monkeypatch
     finally:
         release.set()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_enqueue_gets_full_ten_seconds_before_cancellation(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    task = Mock()
+    wait = AsyncMock(side_effect=[(set(), {task}), ({task}, set())])
+    monkeypatch.setattr(managed_calls, "_pending", {"call": task})
+    monkeypatch.setattr(managed_calls.asyncio, "wait", wait)
+
+    await managed_calls.drain_managed_call_enqueues()
+
+    assert [call.kwargs["timeout"] for call in wait.await_args_list] == [10, 1]
+    task.cancel.assert_called_once_with()

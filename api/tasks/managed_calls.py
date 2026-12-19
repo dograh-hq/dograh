@@ -12,7 +12,7 @@ RETRY_DELAYS = (5, 15, 30, 60)
 ENQUEUE_RETRY_DELAYS = (1, 5, 15)
 # Allow the Redis client to reconnect, but also bound a stalled socket read.
 ENQUEUE_ATTEMPT_TIMEOUT = 240
-SHUTDOWN_DRAIN_SECONDS = 9
+SHUTDOWN_DRAIN_SECONDS = 10
 SHUTDOWN_CANCEL_SECONDS = 1
 
 # Retain a strong reference while Redis reconnects. Concurrent callbacks

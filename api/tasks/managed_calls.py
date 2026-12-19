@@ -12,6 +12,8 @@ RETRY_DELAYS = (5, 15, 30, 60)
 ENQUEUE_RETRY_DELAYS = (1, 5, 15)
 # Allow the Redis client to reconnect, but also bound a stalled socket read.
 ENQUEUE_ATTEMPT_TIMEOUT = 240
+SHUTDOWN_DRAIN_SECONDS = 9
+SHUTDOWN_CANCEL_SECONDS = 1
 
 # Retain a strong reference while Redis reconnects. Concurrent callbacks
 # for the same leg share the same submission in this API process.
@@ -65,11 +67,16 @@ async def enqueue_managed_call(provider, organization_id, call_id, workflow_run_
 async def drain_managed_call_enqueues():
     if not _pending:
         return
-    _, pending = await asyncio.wait(list(_pending.values()), timeout=10)
+    _, pending = await asyncio.wait(
+        list(_pending.values()), timeout=SHUTDOWN_DRAIN_SECONDS
+    )
     for task in pending:
         logger.error("Shutdown interrupted settlement enqueue for {}", task.get_name())
         task.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
+    if pending:
+        # A Redis operation can take time to unwind cancellation. Never let
+        # cleanup consume the budget reserved for event delivery and teardown.
+        await asyncio.wait(pending, timeout=SHUTDOWN_CANCEL_SECONDS)
 
 
 async def settle_managed_call(

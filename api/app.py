@@ -25,6 +25,7 @@ if SENTRY_DSN and (
     print(f"Sentry initialized in environment: {ENVIRONMENT}")
 
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI, Request
@@ -54,6 +55,16 @@ from api.tasks.arq import get_arq_redis
 API_PREFIX = "/api/v1"
 
 mcp_app = mcp.http_app(path="/", stateless_http=True)
+
+
+async def _finish_pending_work() -> None:
+    from api.services.workflow.text_chat_stream import finish_streaming_text_chat_turns
+    from api.tasks.managed_calls import drain_managed_call_enqueues
+
+    # Both use the existing 20s Helm shutdown window before event delivery.
+    await asyncio.gather(
+        finish_streaming_text_chat_turns(), drain_managed_call_enqueues()
+    )
 
 
 @asynccontextmanager
@@ -109,13 +120,7 @@ async def lifespan(app: FastAPI):
             yield  # Run app
         finally:
             logger.info("Starting graceful shutdown...")
-            from api.services.workflow.text_chat_stream import (
-                finish_streaming_text_chat_turns,
-            )
-            from api.tasks.managed_calls import drain_managed_call_enqueues
-
-            await drain_managed_call_enqueues()
-            await finish_streaming_text_chat_turns()
+            await _finish_pending_work()
             await call_event_delivery.shutdown()
             await mps_voice.shutdown()
             try:

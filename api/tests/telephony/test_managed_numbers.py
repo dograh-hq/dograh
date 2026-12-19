@@ -322,6 +322,56 @@ async def test_a_refused_release_keeps_the_number(org, mps):
     assert len(await org.db.list_phone_numbers_for_config(org.config.id)) == 1
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"rental_id": "another-rental", "status": "released"},
+        {"rental_id": RENTAL["rental_id"], "status": "active"},
+        {"rental_id": RENTAL["rental_id"], "status": "purchasing"},
+        {"rental_id": RENTAL["rental_id"]},
+        {},
+    ],
+)
+async def test_unconfirmed_release_preserves_number_and_rental(org, mps, response):
+    bought = await _buy(org)
+    await org.db.set_default_caller_id(bought.id, org.config.id)
+    mps.release.return_value = response
+
+    with pytest.raises(MPSUnavailableError) as exc:
+        await routes.delete_phone_number(org.config.id, bought.id, org.user)
+
+    assert exc.value.operation == "release_managed_number"
+    routes._sync_inbound_for_phone_number.assert_not_awaited()
+    [row] = await org.db.list_phone_numbers_for_config(org.config.id)
+    assert row.is_active and row.is_default_caller_id
+    assert managed_numbers.rental_of(row) == bought.extra_metadata["provider"]["rental"]
+
+
+async def test_release_in_progress_disables_routing_but_keeps_the_rental(org, mps):
+    bought = await _buy(org)
+    await org.db.set_default_caller_id(bought.id, org.config.id)
+    mps.release.side_effect = [
+        {**RENTAL, "status": "releasing"},
+        {**RENTAL, "status": "released"},
+    ]
+    with pytest.raises(HTTPException) as raised:
+        await routes.delete_phone_number(org.config.id, bought.id, org.user)
+    assert raised.value.status_code == 409
+    routes._sync_inbound_for_phone_number.assert_not_awaited()
+    [row] = await org.db.list_phone_numbers_for_config(org.config.id)
+    assert not row.is_active and not row.is_default_caller_id
+    assert managed_numbers.rental_of(row)["status"] == "releasing"
+    await routes.delete_phone_number(org.config.id, bought.id, org.user)
+    assert await org.db.list_phone_numbers_for_config(org.config.id) == []
+
+
+async def test_already_failed_purchase_can_be_removed(org, mps):
+    bought = await _buy(org)
+    mps.release.return_value = {**RENTAL, "status": "failed"}
+    await routes.delete_phone_number(org.config.id, bought.id, org.user)
+    assert await org.db.list_phone_numbers_for_config(org.config.id) == []
+
+
 async def test_a_released_number_stops_routing_even_if_the_detach_fails(
     org, mps, monkeypatch
 ):
@@ -573,6 +623,43 @@ async def test_release_still_calls_mps_after_purchase_capability_removed(
     result = await routes.delete_phone_number(org.config.id, first.id, org.user)
     assert result["message"] == "Phone number released"
     mps.release.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        ({"rentals": "private-response"}, "Invalid MPS rental list"),
+        ({"rentals": [{"rental_id": "private-id"}]}, "Incomplete MPS rental"),
+        (
+            {"rentals": [{**RENTAL, "number": "private-address"}]},
+            "Invalid MPS rental address",
+        ),
+        ({"rentals": [], "next_cursor": 0}, "Invalid MPS rental cursor"),
+        ({"rentals": [], "next_cursor": "private-cursor"}, "Invalid MPS rental cursor"),
+    ],
+)
+async def test_sync_reports_only_the_validation_reason(monkeypatch, page, reason):
+    from api.tasks import managed_rentals as sync
+
+    config = SimpleNamespace(id=9, organization_id=5, provider="plivo")
+    monkeypatch.setattr(sync, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        sync.db_client,
+        "managed_rental_configurations",
+        AsyncMock(side_effect=[[config], []]),
+    )
+    monkeypatch.setattr(
+        sync.mps_service_key_client, "managed_rental_page", AsyncMock(return_value=page)
+    )
+    cleanup = AsyncMock()
+    monkeypatch.setattr(sync.db_client, "clear_stale_number_reservations", cleanup)
+    warning = Mock()
+    monkeypatch.setattr(sync.logger, "warning", warning)
+    await sync.sync_managed_rentals(
+        {"redis": AsyncMock(get=AsyncMock(return_value=None))}
+    )
+    assert warning.call_args.args[1:] == (config.id, reason)
+    cleanup.assert_not_awaited()
 
 
 async def test_poll_resumes_after_slow_tenant_and_wraps(monkeypatch):

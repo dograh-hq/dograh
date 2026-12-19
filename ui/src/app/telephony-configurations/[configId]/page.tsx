@@ -535,6 +535,7 @@ export default function TelephonyConfigurationDetailPage() {
 
       {config.supports_trunks ? (
         <TrunkCard
+          canManage={canManage}
           configuration={config}
           phoneNumbers={phoneNumbers}
           onChanged={fetchAll}
@@ -751,14 +752,14 @@ export default function TelephonyConfigurationDetailPage() {
       </Card>
 
       <ConfigFormDialog
-        open={editConfigOpen}
+        open={canManage && editConfigOpen}
         onOpenChange={setEditConfigOpen}
         existing={config}
         onSaved={fetchAll}
       />
 
       <PhoneNumberDialog
-        open={phoneDialogOpen}
+        open={canManage && phoneDialogOpen}
         onOpenChange={setPhoneDialogOpen}
         configId={configId}
         supportsOutbound={config?.supports_outbound !== false}
@@ -780,7 +781,7 @@ export default function TelephonyConfigurationDetailPage() {
       )}
 
       <AlertDialog
-        open={!!phoneDeleteTarget}
+        open={canManage && !!phoneDeleteTarget}
         onOpenChange={(o) => !o && setPhoneDeleteTarget(null)}
       >
         <AlertDialogContent>

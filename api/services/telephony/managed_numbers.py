@@ -258,13 +258,26 @@ async def release_number(
             organization_id,
         )
         snapshot = {"rental_id": rental_id, "status": "released"}
-    # The number is gone at the carrier. Disable the row (and its default
-    # caller ID) now, so a failure in the caller's later detach or delete
-    # cannot leave it routing calls for a number the organization lost.
-    if snapshot.get("rental_id") != rental_id or snapshot.get("status") not in (
-        "releasing",
+    # MPS also returns a terminal "failed" for a purchase that was already
+    # unwound. Never infer a release from a 2xx response alone.
+    status = snapshot.get("status")
+    if snapshot.get("rental_id") != rental_id or status not in (
         "released",
+        "failed",
+        "releasing",
     ):
-        snapshot = {**snapshot, "rental_id": rental_id, "status": "releasing"}
+        logger.warning(
+            "MPS did not confirm release of rental {} for organization {}",
+            rental_id,
+            organization_id,
+        )
+        raise MPSUnavailableError("release_managed_number")
+
+    # Disable routing before detaching, even if provider cleanup later fails.
     await db_client.apply_rental_snapshot(configuration.id, organization_id, snapshot)
+    if status == "releasing":
+        raise ManagedNumberError(
+            "The carrier is still releasing this number. Try again after the release completes.",
+            status_code=409,
+        )
     return True

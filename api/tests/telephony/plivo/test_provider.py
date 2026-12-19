@@ -122,6 +122,8 @@ class _JsonResponse:
         return None
 
     async def json(self, content_type=None):
+        if isinstance(self._payload, Exception):
+            raise self._payload
         return self._payload
 
 
@@ -133,7 +135,8 @@ class _AppSession(_Session):
 
     def get(self, endpoint, *, params, auth):
         self.get_calls.append(params)
-        return _JsonResponse(200, self.pages.pop(0))
+        page = self.pages.pop(0)
+        return page if isinstance(page, _JsonResponse) else _JsonResponse(200, page)
 
     def post(self, endpoint, *, json, auth):
         self.post_calls.append((endpoint, json, auth))
@@ -179,3 +182,46 @@ async def test_a_managed_setup_creates_its_named_application_once(monkeypatch):
     )
     assert result["application_id"] == "NEW"
     assert session.post_calls[0][1]["app_name"] == "dograh-p1"
+
+
+@pytest.mark.parametrize(
+    "last_page",
+    [
+        _JsonResponse(503, {"error": "temporarily unavailable"}),
+        _JsonResponse(200, ValueError("invalid JSON")),
+        _JsonResponse(200, TimeoutError()),
+        {"meta": {"next": None}, "objects": None},
+        {"meta": {"next": None}, "objects": [{"app_name": "dograh-p1"}]},
+        {"meta": {"next": "/3"}, "objects": []},
+        {"objects": []},
+    ],
+    ids=[
+        "http-error",
+        "invalid-json",
+        "timeout",
+        "invalid-list",
+        "missing-id",
+        "empty-next",
+        "missing-meta",
+    ],
+)
+async def test_managed_setup_never_creates_after_an_incomplete_lookup(
+    monkeypatch, last_page
+):
+    session = _AppSession(
+        [
+            {"meta": {"next": "/2"}, "objects": [{"app_name": "other", "app_id": "1"}]},
+            last_page,
+        ]
+    )
+    monkeypatch.setattr(plivo.aiohttp, "ClientSession", lambda: session)
+    monkeypatch.setattr(
+        plivo, "get_backend_endpoints", AsyncMock(return_value=("https://test", ""))
+    )
+    with pytest.raises(HTTPException) as error:
+        await plivo._ensure_application_id(
+            {"auth_id": "SA", "auth_token": "t", "provisioning_id": "p1"}
+        )
+    assert error.value.status_code == 502
+    assert len(session.get_calls) == 2
+    assert not session.post_calls

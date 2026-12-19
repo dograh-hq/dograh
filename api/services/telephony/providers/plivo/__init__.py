@@ -38,31 +38,55 @@ async def _find_application(
     auth_id: str,
     app_name: str,
 ) -> str | None:
-    """The id of the account's Application named ``app_name``, if any.
-
-    Best effort: a failed lookup returns None and the caller creates one.
-    """
+    """Return None only after a complete, successful search of the account."""
     endpoint = f"{PLIVO_API_BASE_URL}/Account/{auth_id}/Application/"
     offset = 0
+
+    def lookup_failure(reason: str) -> HTTPException:
+        # Plivo may have accepted an earlier POST before a local save failed.
+        # Never create a second Application on an inconclusive lookup.
+        logger.warning(
+            "[Plivo] Application lookup failed at offset {} ({})", offset, reason
+        )
+        return HTTPException(
+            status_code=502,
+            detail="Could not check for an existing Plivo Application. Please retry.",
+        )
+
     while True:
-        async with session.get(
-            endpoint,
-            params={"limit": _PLIVO_PAGE_SIZE, "offset": offset},
-            auth=auth,
-        ) as response:
-            if response.status != 200:
-                return None
-            data = await response.json(content_type=None)
+        try:
+            async with session.get(
+                endpoint,
+                params={"limit": _PLIVO_PAGE_SIZE, "offset": offset},
+                auth=auth,
+            ) as response:
+                if response.status != 200:
+                    raise lookup_failure(f"HTTP {response.status}")
+                data = await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise lookup_failure(type(exc).__name__) from exc
+
         objects = data.get("objects") if isinstance(data, dict) else None
-        if not isinstance(objects, list) or not objects:
-            return None
+        if not isinstance(objects, list):
+            raise lookup_failure("invalid list")
         for app in objects:
-            if isinstance(app, dict) and app.get("app_name") == app_name:
+            if not isinstance(app, dict) or not isinstance(app.get("app_name"), str):
+                raise lookup_failure("invalid Application")
+            if app["app_name"] == app_name:
                 app_id = app.get("app_id")
-                return str(app_id) if app_id else None
+                if type(app_id) is int and app_id > 0:
+                    return str(app_id)
+                if not isinstance(app_id, str) or not app_id.strip():
+                    raise lookup_failure("missing Application ID")
+                return app_id
+
         meta = data.get("meta")
-        if not (isinstance(meta, dict) and meta.get("next")):
+        if not isinstance(meta, dict) or "next" not in meta:
+            raise lookup_failure("missing pagination")
+        if meta["next"] is None:
             return None
+        if not objects or not isinstance(meta["next"], str) or not meta["next"]:
+            raise lookup_failure("invalid pagination")
         offset += len(objects)
 
 

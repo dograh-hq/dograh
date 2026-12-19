@@ -1262,20 +1262,30 @@ async def test_customer_refusals_carry_mps_message(monkeypatch, status_code):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("response", "why"),
+    ("response", "should_log"),
     [
-        (_Response(401, {"detail": "bad secret"}), "Dograh's auth is Dograh's fault"),
-        (_Response(503, {"detail": {"error": "x", "message": "y"}}), "outage"),
-        (httpx.ReadTimeout("timeout"), "MPS timed out"),
-        (httpx.ConnectError("down"), "MPS unreachable"),
-        (httpx.Response(409, json=["unexpected"]), "non-object refusal"),
-        (httpx.Response(402, json=None), "empty refusal"),
-        (httpx.Response(200, text="not json"), "invalid JSON"),
-        (_Response(409, {"detail": "no message"}), "refusal with no message"),
-        (_Response(201, {"rental_id": "r-1"}), "rental missing fields"),
+        pytest.param(_Response(401, {"detail": "bad secret"}), True, id="auth"),
+        pytest.param(
+            _Response(503, {"detail": {"error": "x", "message": "y"}}),
+            True,
+            id="outage",
+        ),
+        pytest.param(httpx.ReadTimeout("timeout"), True, id="timeout"),
+        pytest.param(httpx.ConnectError("down"), True, id="unreachable"),
+        pytest.param(
+            httpx.Response(409, json=["unexpected"]), True, id="non-object-refusal"
+        ),
+        pytest.param(httpx.Response(402, json=None), True, id="empty-refusal"),
+        pytest.param(httpx.Response(200, text="not json"), True, id="invalid-json"),
+        pytest.param(
+            _Response(409, {"detail": "no message"}), True, id="missing-message"
+        ),
+        pytest.param(
+            _Response(201, {"rental_id": "r-1"}), False, id="incomplete-rental"
+        ),
     ],
 )
-async def test_everything_else_is_an_mps_outage(monkeypatch, response, why):
+async def test_everything_else_is_an_mps_outage(monkeypatch, response, should_log):
     client, _ = _managed_numbers_client(monkeypatch, response)
 
     log = Mock()
@@ -1289,12 +1299,14 @@ async def test_everything_else_is_an_mps_outage(monkeypatch, response, why):
             idempotency_key="key-123456",
             params={},
         )
-    if isinstance(response, Exception) or response.status_code >= 400:
+    if should_log:
         log.assert_called_once()
         assert log.call_args.kwargs == {
             "operation": "buy_managed_number",
             "organization_id": 42,
         }
+    else:
+        log.assert_not_called()
 
 
 def _fake_pricing_client(monkeypatch, response):

@@ -18,6 +18,10 @@ _SYNC_SECONDS = 210
 _RESERVATION_WINDOW = timedelta(minutes=15)
 
 
+class _InvalidRentalPage(ValueError):
+    """Only static diagnostics may be logged, never the MPS payload."""
+
+
 async def _sync_configuration(config):
     cursor = 0
     observed_at = datetime.now(UTC)
@@ -26,14 +30,20 @@ async def _sync_configuration(config):
         page = await mps_service_key_client.managed_rental_page(
             config.provider, config.organization_id, cursor
         )
-        if not isinstance(page.get("rentals"), list):
-            raise ValueError("Invalid MPS rental list")
+        if not isinstance(page, dict) or not isinstance(page.get("rentals"), list):
+            raise _InvalidRentalPage("Invalid MPS rental list")
         for rental in page["rentals"]:
-            if not rental.get("rental_id") or not rental.get("status"):
-                raise ValueError("Incomplete MPS rental")
-            address = normalize_telephony_address(rental["number"])
+            if not isinstance(rental, dict) or not all(
+                isinstance(rental.get(field), str) and rental[field].strip()
+                for field in ("rental_id", "status", "number")
+            ):
+                raise _InvalidRentalPage("Incomplete MPS rental")
+            try:
+                address = normalize_telephony_address(rental["number"])
+            except ValueError as exc:
+                raise _InvalidRentalPage("Invalid MPS rental address") from exc
             if address.address_type != "pstn":
-                raise ValueError("Invalid MPS rental address")
+                raise _InvalidRentalPage("Invalid MPS rental address")
             number = address.canonical
             if rental["status"] not in ("failed", "released"):
                 live_numbers.add(number)
@@ -51,8 +61,8 @@ async def _sync_configuration(config):
                 live_numbers=live_numbers,
             )
             return
-        if next_cursor <= cursor:
-            raise ValueError("Invalid MPS rental cursor")
+        if type(next_cursor) is not int or next_cursor <= cursor:
+            raise _InvalidRentalPage("Invalid MPS rental cursor")
         cursor = next_cursor
 
 
@@ -90,9 +100,12 @@ async def sync_managed_rentals(ctx):
                     exc.status_code,
                 )
             except Exception as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, _InvalidRentalPage)
+                    else type(exc).__name__
+                )
                 logger.warning(
-                    "Rental sync failed for configuration {} ({})",
-                    config.id,
-                    type(exc).__name__,
+                    "Rental sync failed for configuration {} ({})", config.id, reason
                 )
     await redis.delete(_CURSOR_KEY)

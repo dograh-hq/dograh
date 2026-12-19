@@ -54,8 +54,9 @@ async def ensure_managed_configuration(
     save hook stays responsible for deployment-specific resources, such as the
     application whose callback URL names this deployment's API.
 
-    The workspace owner holds an OSS allocation. The organization owns a
-    hosted allocation. Rotating model-service keys leaves both unchanged.
+    OSS allocations stay with the original owner recorded in ``managed_owner_id``,
+    even after workspace ownership changes. Hosted allocations belong to the
+    organization. Rotating model-service keys leaves both unchanged.
     """
     managed = spec.managed_provisioning
     rows = await db_client.list_telephony_configurations(organization_id)

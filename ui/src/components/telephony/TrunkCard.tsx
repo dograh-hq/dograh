@@ -51,6 +51,7 @@ import { Switch } from "@/components/ui/switch";
 import { detailFromError } from "@/lib/apiError";
 
 interface TrunkCardProps {
+  canManage: boolean;
   configuration: TelephonyConfigurationDetail;
   /** Every number on the configuration; the card picks out each trunk's own. */
   phoneNumbers: PhoneNumberResponse[];
@@ -69,6 +70,7 @@ interface TrunkCardProps {
  * including the ones that belong to no trunk.
  */
 export function TrunkCard({
+  canManage,
   configuration,
   phoneNumbers,
   onChanged,
@@ -179,15 +181,17 @@ export function TrunkCard({
               numbers below.
             </CardDescription>
           </div>
-          <Button size="sm" onClick={openCreate} disabled={submitting}>
-            <Plus className="h-4 w-4 mr-2" /> Add trunk
-          </Button>
+          {canManage && (
+            <Button size="sm" onClick={openCreate} disabled={submitting}>
+              <Plus className="h-4 w-4 mr-2" /> Add trunk
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           {trunks.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No trunks yet. Add one pointing at your SIP carrier or PBX to place
-              outbound calls on this configuration.
+              No trunks yet.
+              {canManage && " Add one pointing at your SIP carrier or PBX to place outbound calls on this configuration."}
             </p>
           ) : (
             trunks.map((trunk) => {
@@ -215,36 +219,38 @@ export function TrunkCard({
                         </p>
                       )}
                     </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={submitting}
-                        onClick={() => onAddPhoneNumber(trunk)}
-                      >
-                        <Plus className="h-4 w-4 mr-2" /> Add number
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={submitting}
-                        onClick={() => openEdit(trunk)}
-                        aria-label={`Edit trunk ${trunk.name}`}
-                        title="Edit trunk"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={submitting}
-                        onClick={() => setDeleteTarget(trunk)}
-                        aria-label={`Delete trunk ${trunk.name}`}
-                        title="Delete trunk"
-                      >
-                        <Trash2 className="h-4 w-4 text-destructive" />
-                      </Button>
-                    </div>
+                    {canManage && (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => onAddPhoneNumber(trunk)}
+                        >
+                          <Plus className="h-4 w-4 mr-2" /> Add number
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => openEdit(trunk)}
+                          aria-label={`Edit trunk ${trunk.name}`}
+                          title="Edit trunk"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => setDeleteTarget(trunk)}
+                          aria-label={`Delete trunk ${trunk.name}`}
+                          title="Delete trunk"
+                        >
+                          <Trash2 className="h-4 w-4 text-destructive" />
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   {assigned.length === 0 ? (
@@ -277,15 +283,17 @@ export function TrunkCard({
                               </Badge>
                             )}
                           </div>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => onEditPhoneNumber(number)}
-                            aria-label={`Edit ${number.address}`}
-                            title="Edit phone number"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
+                          {canManage && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onEditPhoneNumber(number)}
+                              aria-label={`Edit ${number.address}`}
+                              title="Edit phone number"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -297,7 +305,7 @@ export function TrunkCard({
         </CardContent>
       </Card>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog open={canManage && dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{editing ? "Edit trunk" : "Add trunk"}</DialogTitle>
@@ -362,7 +370,7 @@ export function TrunkCard({
       </Dialog>
 
       <AlertDialog
-        open={!!deleteTarget}
+        open={canManage && !!deleteTarget}
         onOpenChange={(next) => !next && setDeleteTarget(null)}
       >
         <AlertDialogContent>

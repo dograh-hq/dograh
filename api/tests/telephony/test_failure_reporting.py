@@ -127,11 +127,15 @@ def test_inbound_validation_mapping_separates_config_and_quota():
     assert quota.code == "plivo-concurrent-call-limit"
 
 
-def test_signature_failure_is_not_customer_notification_eligible():
-    failure = failure_from_telephony_error(
+@pytest.mark.parametrize(
+    "error",
+    [
         TelephonyError.SIGNATURE_VALIDATION_FAILED,
-        provider="twilio",
-    )
+        TelephonyError.PHONE_NUMBER_NOT_CONFIGURED,
+    ],
+)
+def test_unverified_webhook_is_not_customer_notification_eligible(error):
+    failure = failure_from_telephony_error(error, provider="plivo")
 
     assert failure is not None
     assert failure.context["notification_eligible"] is False

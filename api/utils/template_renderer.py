@@ -23,7 +23,7 @@ from api.utils.template_clock import template_now
 # Only the legacy "fallback:" form splits on a colon; any other text is kept whole.
 TEMPLATE_VAR_PATTERN = (
     r"\{\{\s*([^|\s}]+)"
-    r"(?:\s*\|\s*(fallback\s*(?=:)|[^}]++)(?::([^}]+))?)?\s*\}\}"
+    r"(?:\s*\|\s*(fallback\s*(?=:)|[^}]++)(?::([^}]*))?)?\s*\}\}"
 )
 
 _CURRENT_TIME_PREFIX = "current_time"

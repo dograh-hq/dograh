@@ -156,6 +156,16 @@ class ARIConnection:
             WeakValueDictionary()
         )
 
+        # Long-lived HTTP session shared by _ari_request, _delete_bridge and
+        # _delete_channel. Without it each ARI REST call opens a new aiohttp
+        # ClientSession, pays a fresh TCP/TLS handshake to Asterisk, and
+        # resolves the ari_endpoint hostname again (the DNS cache lives in
+        # the connector). On the first call after a worker has been idle
+        # for an hour this is the dominant part of the inbound latency. One
+        # session per ARIConnection keeps the TCP connection warm and the
+        # DNS cache populated. Opened in start(), closed in stop().
+        self._http_session: Optional[aiohttp.ClientSession] = None
+
     async def _get_redis(self) -> aioredis.Redis:
         """Get Redis client instance (lazy init)."""
         if not self._redis_client:
@@ -266,6 +276,11 @@ class ARIConnection:
             return
         self._running = True
         self._task = asyncio.create_task(self._connection_loop())
+        # Open the shared HTTP session up front so the first ARI REST call
+        # after a long idle does not pay a fresh TCP/TLS handshake and DNS
+        # lookup. Without this the cold-call latency the issue tracks
+        # silently returns whenever the manager has been idle.
+        self._http_session = aiohttp.ClientSession()
         logger.info(
             f"[ARI org={self.organization_id}] Started connection to "
             f"{redact_failure_message(self.ari_endpoint)}"
@@ -282,6 +297,9 @@ class ARIConnection:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self._http_session and not self._http_session.closed:
+            await self._http_session.close()
+        self._http_session = None
         logger.info(
             f"[ARI org={self.organization_id}] Stopped connection to "
             f"{redact_failure_message(self.ari_endpoint)}"
@@ -705,12 +723,19 @@ class ARIConnection:
             )
 
     async def _ari_request(self, method: str, path: str, **kwargs) -> dict:
-        """Make an ARI REST API request."""
+        """Make an ARI REST API request.
 
+        Uses the connection-level session so the TCP connection to Asterisk
+        is reused and the DNS lookup is cached. ``start()`` opens the
+        session; if a caller hits this before ``start()`` (which should not
+        happen in production but tests do it) we lazily create one and
+        close it on the way out so the test's reference is released.
+        """
         url = f"{self.ari_endpoint}/ari{path}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
-
-        async with aiohttp.ClientSession() as session:
+        own_session = self._http_session is None
+        session = self._http_session or aiohttp.ClientSession()
+        try:
             async with session.request(method, url, auth=auth, **kwargs) as response:
                 response_text = await response.text()
                 if response.status not in (200, 201, 204):
@@ -722,6 +747,9 @@ class ARIConnection:
                 if response_text:
                     return json.loads(response_text)
                 return {}
+        finally:
+            if own_session:
+                await session.close()
 
     async def _answer_channel(self, channel_id: str) -> bool:
         """Answer an ARI channel."""
@@ -1329,8 +1357,9 @@ class ARIConnection:
 
         url = f"{self.ari_endpoint}/ari/bridges/{bridge_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
-
-        async with aiohttp.ClientSession() as session:
+        own_session = self._http_session is None
+        session = self._http_session or aiohttp.ClientSession()
+        try:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1365,6 +1394,9 @@ class ARIConnection:
                 f"[ARI org={self.organization_id}] Failed to delete bridge {bridge_id}: "
                 f"{delete_status} {delete_error}"
             )
+        finally:
+            if own_session:
+                await session.close()
 
     # ======== CALL TRANSFER HELPER METHODS ========
 
@@ -1489,8 +1521,9 @@ class ARIConnection:
 
         url = f"{self.ari_endpoint}/ari/channels/{channel_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
-
-        async with aiohttp.ClientSession() as session:
+        own_session = self._http_session is None
+        session = self._http_session or aiohttp.ClientSession()
+        try:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1506,6 +1539,9 @@ class ARIConnection:
                         f"[ARI org={self.organization_id}] Failed to delete channel {channel_id}: "
                         f"{response.status} {text}"
                     )
+        finally:
+            if own_session:
+                await session.close()
 
 
 class ARIManager:

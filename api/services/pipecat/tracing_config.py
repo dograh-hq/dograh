@@ -12,6 +12,7 @@ from api.constants import (
     LANGFUSE_PUBLIC_KEY,
     LANGFUSE_SECRET_KEY,
 )
+from api.utils.outbound_sessions import trace_exporter_options
 from pipecat.utils.run_context import get_current_org_id
 from pipecat.utils.tracing.langfuse_helpers import (
     set_trace_public_resolver,
@@ -116,10 +117,17 @@ class _OrgRoutingExporter(SpanExporter):
             logger.info(f"Updating OTEL exporter for org {org_id}")
             existing.shutdown()
 
+        try:
+            options = trace_exporter_options(endpoint)
+        except ValueError:
+            self.unregister_org(org_id)
+            logger.warning("Rejected Langfuse destination for org {}", org_id)
+            return
         self._org_hosts[key] = normalized_host
         exporter = OTLPSpanExporter(
             endpoint=endpoint,
             headers={"Authorization": f"Basic {auth}"},
+            **options,
         )
         self._org_exporters[key] = exporter
         logger.info(f"Registered OTEL exporter for org {org_id}")

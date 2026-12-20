@@ -56,6 +56,7 @@ from api.services.telephony.transfer_event_protocol import (
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
+from api.utils.outbound_sessions import user_aiohttp_session, user_websocket
 
 # Redis key pattern and TTL for channel-to-run mapping
 # Shared with the originating side, which writes the mapping before the
@@ -362,7 +363,7 @@ class ARIConnection:
             f"{redact_failure_message(self.ari_endpoint)}..."
         )
 
-        async with websockets.connect(
+        async with user_websocket(
             ws_url,
             ping_interval=self._ping_interval,
             ping_timeout=10,
@@ -710,7 +711,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari{path}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with user_aiohttp_session() as session:
             async with session.request(method, url, auth=auth, **kwargs) as response:
                 response_text = await response.text()
                 if response.status not in (200, 201, 204):
@@ -1330,7 +1331,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari/bridges/{bridge_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with user_aiohttp_session() as session:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1490,7 +1491,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari/channels/{channel_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with user_aiohttp_session() as session:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(

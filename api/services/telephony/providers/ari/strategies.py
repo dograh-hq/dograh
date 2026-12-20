@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Dict
 from loguru import logger
 from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
 
+from api.utils.outbound_sessions import user_aiohttp_session
+
 if TYPE_CHECKING:
     from .external_pbx import ExternalPBXAdapter
 
@@ -29,7 +31,6 @@ class ARIBridgeSwapStrategy(TransferStrategy):
     async def execute_transfer(self, context: Dict[str, Any]) -> bool:
         """Execute bridge swap transfer for Asterisk ARI."""
         try:
-            import aiohttp
             import redis.asyncio as aioredis
             from aiohttp import BasicAuth
 
@@ -103,7 +104,7 @@ class ARIBridgeSwapStrategy(TransferStrategy):
             destination_channel_id = transfer_context.call_sid
             if not destination_channel_id:
                 logger.error(
-                    f"[ARI Transfer] No destination channel in transfer context"
+                    "[ARI Transfer] No destination channel in transfer context"
                 )
                 return False
 
@@ -128,7 +129,7 @@ class ARIBridgeSwapStrategy(TransferStrategy):
             )
 
             # 4. Execute bridge swap operations via ARI REST API
-            async with aiohttp.ClientSession() as session:
+            async with user_aiohttp_session() as session:
                 # Add destination channel to existing bridge
                 add_url = f"{ari_endpoint}/ari/bridges/{bridge_id}/addChannel"
                 async with session.post(
@@ -212,7 +213,6 @@ class ARIHangupStrategy(HangupStrategy):
     async def execute_hangup(self, context: Dict[str, Any]) -> bool:
         """Hang up the Asterisk channel via ARI REST API."""
         try:
-            import aiohttp
             from aiohttp import BasicAuth
 
             channel_id = context["channel_id"]
@@ -236,7 +236,7 @@ class ARIHangupStrategy(HangupStrategy):
             endpoint = f"{ari_endpoint}/ari/channels/{channel_id}"
             auth = BasicAuth(app_name, app_password)
 
-            async with aiohttp.ClientSession() as session:
+            async with user_aiohttp_session() as session:
                 if bye_wait_seconds > 0 and await self._await_external_pbx_bye(
                     session, endpoint, auth, channel_id, bye_wait_seconds
                 ):

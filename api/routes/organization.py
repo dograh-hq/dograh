@@ -104,6 +104,7 @@ from api.services.workflow.disposition_codes import (
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
+from api.utils.url_security import Destination, hosted, resolve_destination
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
@@ -438,10 +439,24 @@ async def get_model_configuration_preferences_legacy(
 
 def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
     """If the client re-submitted a masked sensitive field, restore the original."""
+    spec = telephony_registry.get_optional(provider)
+    changed_secrets = {
+        secret
+        for endpoint, secrets in (
+            spec.endpoint_credentials if hosted() and spec else ()
+        )
+        if _get_nested_field(request_dict, endpoint)
+        != _get_nested_field(existing, endpoint)
+        for secret in secrets
+    }
     for field_name in _sensitive_fields(provider):
         v = _get_nested_field(request_dict, field_name)
         existing_value = _get_nested_field(existing, field_name)
         if v and is_mask_of(v, existing_value or ""):
+            if field_name in changed_secrets:
+                raise HTTPException(
+                    422, "Re-enter credentials when changing a telephony endpoint"
+                )
             _set_nested_field(request_dict, field_name, existing_value)
 
 
@@ -472,6 +487,21 @@ def _credentials_from_payload(config: TelephonyConfigRequest) -> dict:
     payload.pop("provider", None)
     payload.pop("from_numbers", None)
     return payload
+
+
+async def _validate_telephony_destinations(spec, credentials):
+    if not hosted() or not spec:
+        return
+    for endpoint, _ in spec.endpoint_credentials:
+        value = _get_nested_field(credentials, endpoint)
+        if value is None:
+            continue
+        try:
+            await resolve_destination(value, Destination.HTTP)
+        except ValueError as exc:
+            raise HTTPException(
+                422, "Telephony endpoints must use public HTTP(S) destinations"
+            ) from exc
 
 
 async def _run_preprocess_hook(
@@ -505,6 +535,7 @@ async def _run_preprocess_hook(
         ):
             credentials[field] = existing_credentials[field]
 
+    await _validate_telephony_destinations(spec, credentials)
     if spec.preprocess_credentials_on_save:
         return await spec.preprocess_credentials_on_save(
             credentials, existing_credentials
@@ -857,6 +888,16 @@ async def reactivate_telephony_configuration(
     """
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
+
+    if hosted():
+        existing = await db_client.get_telephony_configuration_for_org(
+            config_id, user.selected_organization_id
+        )
+        if not existing:
+            raise HTTPException(404, "Telephony configuration not found")
+        await _validate_telephony_destinations(
+            telephony_registry.get_optional(existing.provider), existing.credentials
+        )
 
     updated = await db_client.set_telephony_configuration_active(
         config_id, user.selected_organization_id
@@ -1670,6 +1711,23 @@ async def save_langfuse_credentials(
         "project_id": request.project_id.strip(),
         "traces_public": request.traces_public,
     }
+
+    try:
+        await resolve_destination(config_value["host"], Destination.HTTP)
+    except ValueError as exc:
+        raise HTTPException(
+            422, "Langfuse host must use a public HTTP(S) destination"
+        ) from exc
+
+    if hosted() and existing_config and existing_config.value:
+        previous = existing_config.value
+        if normalize_langfuse_host(previous.get("host")) != config_value["host"] and (
+            is_mask_of(request.public_key, previous.get("public_key", ""))
+            or is_mask_of(request.secret_key, previous.get("secret_key", ""))
+        ):
+            raise HTTPException(
+                422, "Re-enter the Langfuse keys when changing the host"
+            )
 
     # Preserve masked fields
     if existing_config and existing_config.value:

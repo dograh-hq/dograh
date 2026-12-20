@@ -385,6 +385,8 @@ class ProviderSpec:
     # create/update. Called with the post-mask, post-merge credentials dict
     # and must return the dict to write. Raise HTTPException to abort save.
     preprocess_credentials_on_save: Optional[CredentialsPreprocessor] = None
+    # Dotted URL fields and the credentials that may only be reused at that URL.
+    endpoint_credentials: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Optional hook reporting outstanding setup for a stored configuration.
     # Unset means the provider is ready as soon as its credentials are saved.
     setup_checklist_resolver: Optional[SetupChecklistResolver] = None

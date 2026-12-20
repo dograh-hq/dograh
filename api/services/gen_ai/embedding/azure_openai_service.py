@@ -73,6 +73,10 @@ class AzureOpenAIEmbeddingService(BaseEmbeddingService):
                 "Operations will fail until endpoint and API key are configured."
             )
 
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.close()
+
     def get_model_id(self) -> str:
         return self.model_id
 

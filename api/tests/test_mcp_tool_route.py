@@ -435,10 +435,8 @@ async def test_hosted_mcp_rejects_nonpublic_destination_before_discovery(
     tool.definition["config"]["url"] = "https://server.example/mcp"
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
     monkeypatch.setattr(
-        "api.utils.url_security.socket.getaddrinfo",
-        lambda *args, **kwargs: [
-            (None, None, None, None, (ip, 443)) for ip in ("8.8.8.8", "10.0.0.2")
-        ],
+        "dns.asyncresolver.resolve_name",
+        AsyncMock(return_value=MagicMock(addresses=lambda: ["8.8.8.8", "10.0.0.2"])),
     )
     monkeypatch.setattr(service, "enforce_tool_authoring_limit", AsyncMock())
     monkeypatch.setattr(

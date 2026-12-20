@@ -891,7 +891,7 @@ async def reactivate_telephony_configuration(
 
     if hosted():
         existing = await db_client.get_telephony_configuration_for_org(
-            config_id, user.selected_organization_id
+            config_id, user.selected_organization_id, active_only=False
         )
         if not existing:
             raise HTTPException(404, "Telephony configuration not found")

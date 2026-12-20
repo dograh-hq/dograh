@@ -204,10 +204,10 @@ def validate_provider_connection(provider, credentials, connection_settings):
                 {**payload, "provider": schema.model_fields["provider"].default}
             )
             _check_required_credentials(service)
-            _check_model_destinations(service)
-            return service
         except (ValidationError, HTTPException):
             continue
+        _check_model_destinations(service)
+        return service
     raise _invalid(
         "Connection credentials or connection settings are incomplete or invalid"
     )

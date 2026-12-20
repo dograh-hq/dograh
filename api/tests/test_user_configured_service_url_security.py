@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -97,10 +98,10 @@ def test_saas_rejects_unsupported_service_url_schemes(monkeypatch):
 def test_saas_checks_resolved_hostname_ips(monkeypatch):
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
 
-    def fake_getaddrinfo(*_args, **_kwargs):
-        return [(None, None, None, None, ("10.0.0.10", 443))]
+    def fake_resolve(*_args, **_kwargs):
+        return SimpleNamespace(addresses=lambda: ["10.0.0.10"])
 
-    monkeypatch.setattr("api.utils.url_security.socket.getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr("dns.resolver.resolve_name", fake_resolve)
 
     with pytest.raises(ValueError, match="public IP"):
         validate_user_configured_service_url(
@@ -112,10 +113,10 @@ def test_saas_checks_resolved_hostname_ips(monkeypatch):
 def test_saas_allows_public_service_url(monkeypatch):
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
 
-    def fake_getaddrinfo(*_args, **_kwargs):
-        return [(None, None, None, None, ("8.8.8.8", 443))]
+    def fake_resolve(*_args, **_kwargs):
+        return SimpleNamespace(addresses=lambda: ["8.8.8.8"])
 
-    monkeypatch.setattr("api.utils.url_security.socket.getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr("dns.resolver.resolve_name", fake_resolve)
 
     validate_user_configured_service_url(
         "https://api.example.com/v1",
@@ -126,10 +127,10 @@ def test_saas_allows_public_service_url(monkeypatch):
 def test_saas_allows_public_websocket_service_url(monkeypatch):
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
 
-    def fake_getaddrinfo(*_args, **_kwargs):
-        return [(None, None, None, None, ("8.8.8.8", 443))]
+    def fake_resolve(*_args, **_kwargs):
+        return SimpleNamespace(addresses=lambda: ["8.8.8.8"])
 
-    monkeypatch.setattr("api.utils.url_security.socket.getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr("dns.resolver.resolve_name", fake_resolve)
 
     validate_user_configured_service_url(
         "wss://api.example.com/v1",
@@ -351,9 +352,9 @@ async def test_http_connection_uses_only_validated_address(monkeypatch, address)
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
     lookups = []
 
-    def resolve(host, port, **kwargs):
-        lookups.append((host, port))
-        return [(None, None, None, None, (address, port))]
+    async def resolve(host, **kwargs):
+        lookups.append(host)
+        return SimpleNamespace(addresses=lambda: [address])
 
     async def send(transport, request):
         assert request.url.host == address
@@ -367,13 +368,13 @@ async def test_http_connection_uses_only_validated_address(monkeypatch, address)
             stream=httpx.ByteStream(b"redirect"),
         )
 
-    monkeypatch.setattr("api.utils.url_security.socket.getaddrinfo", resolve)
+    monkeypatch.setattr("dns.asyncresolver.resolve_name", resolve)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     async with user_http_client(timeout=1) as client:
         response = await client.get(
             "https://example.org:8443/path?q=1", headers={"Host": "unrelated.example"}
         )
-    assert lookups == [("example.org", 8443)]
+    assert lookups == ["example.org"]
     assert response.status_code == 302
     assert response.text == "redirect"
 
@@ -390,10 +391,8 @@ async def test_rejects_entire_mixed_dns_answer(monkeypatch, address):
 
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
     monkeypatch.setattr(
-        "api.utils.url_security.socket.getaddrinfo",
-        lambda *args, **kwargs: [
-            (None, None, None, None, (ip, 443)) for ip in ("8.8.8.8", address)
-        ],
+        "dns.asyncresolver.resolve_name",
+        AsyncMock(return_value=SimpleNamespace(addresses=lambda: ["8.8.8.8", address])),
     )
 
     async def unexpected(*args):
@@ -438,7 +437,11 @@ async def test_connect_timeout_leaves_time_for_next_address(monkeypatch):
 
     addresses = [ipaddress.ip_address(ip) for ip in ("1.1.1.1", "8.8.8.8")]
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
-    monkeypatch.setattr(url_security, "_public_addresses", lambda *args: addresses)
+    monkeypatch.setattr(
+        url_security,
+        "public_addresses",
+        AsyncMock(return_value=list(map(str, addresses))),
+    )
     attempts = []
 
     async def send(transport, request):
@@ -462,11 +465,9 @@ async def test_pinned_https_verifies_certificate_against_requested_hostname(
     monkeypatch, tmp_path, use_mcp
 ):
     import asyncio
-    import ipaddress
     import ssl
     from datetime import UTC, datetime, timedelta
 
-    import certifi
     import httpx
     import httpx2
     from cryptography import x509
@@ -505,18 +506,21 @@ async def test_pinned_https_verifies_certificate_against_requested_hostname(
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert_file, key_file)
-    monkeypatch.setattr(certifi, "where", lambda: str(cert_file))
-    if use_mcp:
-        # HTTPX2 uses the OS trust store. Trust only our fixture's CA in this test.
-        monkeypatch.setattr(
-            "truststore.SSLContext",
-            lambda protocol: ssl.create_default_context(cafile=cert_file),
-        )
+    # Pass the test CA directly to the transport. The truststore and certifi
+    # defaults vary by OS and may already be cached by other tests.
+    transport = httpx2.AsyncHTTPTransport if use_mcp else httpx.AsyncHTTPTransport
+    original_init = transport.__init__
+
+    def with_fixture_ca(self, *args, **kwargs):
+        kwargs["verify"] = ssl.create_default_context(cafile=cert_file)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(transport, "__init__", with_fixture_ca)
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
     monkeypatch.setattr(
         url_security,
-        "_public_addresses",
-        lambda *args: [ipaddress.ip_address("127.0.0.1")],
+        "public_addresses",
+        AsyncMock(return_value=["127.0.0.1"]),
     )
 
     async def serve(reader, writer):

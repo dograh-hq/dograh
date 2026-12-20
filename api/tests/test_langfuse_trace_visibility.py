@@ -113,3 +113,27 @@ def test_visibility_agrees_with_routing(exporter):
         set_current_org_id(org_id)
         assert exporter.has_org(org_id) is routed_to_own_project
         assert resolve(None) is routed_to_own_project
+
+
+def test_blocked_org_never_inherits_default_export_or_visibility(exporter, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    exporter._default_exporter = Mock()
+    set_current_org_id(ORG)
+    span = SimpleNamespace(attributes={"dograh.org_id": ORG})
+    with patch.object(tracing_config, "OTLPSpanExporter") as factory:
+        exporter.register_org(ORG, **CREDS)
+        exporter.register_org(ORG, **{**CREDS, "host": "file:///invalid"})
+        factory.return_value.shutdown.assert_called_once()
+        exporter.export([span])
+        exporter._default_exporter.export.assert_not_called()
+        assert resolve("true") is False
+        assert tracing_config.get_trace_url("trace") is None
+        exporter.register_org(ORG, **CREDS)
+        exporter.export([span])
+        factory.return_value.export.assert_called_once_with([span])
+        exporter.unregister_org(ORG)
+        exporter.export([span])
+        exporter._default_exporter.export.assert_called_once_with([span])

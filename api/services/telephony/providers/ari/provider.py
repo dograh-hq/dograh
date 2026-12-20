@@ -17,6 +17,7 @@ from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunMode
+from api.errors import BlockedOutboundDestination
 from api.services.telephony.base import (
     CallInitiationResult,
     NormalizedInboundData,
@@ -146,37 +147,41 @@ class ARIProvider(TelephonyProvider):
             # returns, without ever entering Stasis. Publish our chosen ID
             # first so the manager can resolve even that earliest event.
             await register_channel(channel_id, workflow_run_id)
-            async with session.post(
-                endpoint,
-                params=params,
-                auth=self._get_auth(),
-            ) as response:
-                response_text = await response.text()
+            try:
+                async with session.post(
+                    endpoint,
+                    params=params,
+                    auth=self._get_auth(),
+                ) as response:
+                    response_text = await response.text()
 
-                if response.status != 200:
-                    await unregister_channel(channel_id)
-                    raise HTTPException(
-                        status_code=response.status,
-                        detail=f"Failed to create ARI channel: {response_text}",
+                    if response.status != 200:
+                        await unregister_channel(channel_id)
+                        raise HTTPException(
+                            status_code=response.status,
+                            detail=f"Failed to create ARI channel: {response_text}",
+                        )
+
+                    response_data = json.loads(response_text)
+
+                    logger.info(
+                        f"[ARI] Channel created: {channel_id} "
+                        f"state={response_data.get('state')}"
                     )
 
-                response_data = json.loads(response_text)
-
-                logger.info(
-                    f"[ARI] Channel created: {channel_id} "
-                    f"state={response_data.get('state')}"
-                )
-
-                return CallInitiationResult(
-                    call_id=channel_id,
-                    status=response_data.get("state", "created"),
-                    caller_number=from_number,
-                    provider_metadata={
-                        "call_id": channel_id,
-                        "channel_name": response_data.get("name", ""),
-                    },
-                    raw_response=response_data,
-                )
+                    return CallInitiationResult(
+                        call_id=channel_id,
+                        status=response_data.get("state", "created"),
+                        caller_number=from_number,
+                        provider_metadata={
+                            "call_id": channel_id,
+                            "channel_name": response_data.get("name", ""),
+                        },
+                        raw_response=response_data,
+                    )
+            except BlockedOutboundDestination:
+                await unregister_channel(channel_id)
+                raise
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get channel status from ARI."""

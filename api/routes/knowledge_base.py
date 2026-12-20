@@ -1,6 +1,7 @@
 """API routes for knowledge base operations."""
 
 import uuid
+from contextlib import aclosing
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -517,13 +518,14 @@ async def search_chunks(
             resolve_correlation=True,
         )
 
-        # Perform search
-        results = await embedding_service.search_similar_chunks(
-            query=request.query,
-            organization_id=user.selected_organization_id,
-            limit=request.limit,
-            document_uuids=request.document_uuids,
-        )
+        async with aclosing(embedding_service):
+            # Perform search
+            results = await embedding_service.search_similar_chunks(
+                query=request.query,
+                organization_id=user.selected_organization_id,
+                limit=request.limit,
+                document_uuids=request.document_uuids,
+            )
 
         # Apply similarity threshold if provided
         if request.min_similarity is not None:

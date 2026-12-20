@@ -6,16 +6,18 @@ the policy independently on the final request and own its DNS result.
 
 import asyncio
 import ipaddress
-import socket
-from concurrent.futures import ThreadPoolExecutor
+import re
 from enum import Enum
 
+import dns.asyncresolver
+import dns.resolver
 import httpx
 import httpx2
+from dns.exception import DNSException
 from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
-from api.errors import BlockedOutboundDestination
+from api.errors import BlockedOutboundDestination, BlockedOutboundHeader
 
 _TRANSLATION_NETWORKS = tuple(
     ipaddress.ip_network(cidr)
@@ -40,8 +42,6 @@ class Destination(Enum):
     WEBSOCKET = "websocket"
 
 
-# Slow lookups must not exhaust the application's default executor.
-_dns_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="outbound-dns")
 _DNS_TIMEOUT = 5.0
 
 
@@ -57,6 +57,15 @@ def parse_destination(
     if isinstance(value, str):
         if "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
             raise BlockedOutboundDestination(invalid)
+        if purpose is Destination.HTTP_TEMPLATE:
+            authority = value.partition("://")[2].split("/", 1)[0].split("?", 1)[0]
+            if "{" in authority or "}" in authority:
+                raise BlockedOutboundDestination(
+                    f"{field_name} requires a fixed hostname resolving to a public IP address"
+                )
+            # Fallback values may contain '?' or '#'. They are percent-encoded
+            # by the renderer and must not become URL delimiters here.
+            value = re.sub(r"\{\{[^{}]*\}\}", "_", value)
         parser = httpx2.URL if purpose is Destination.MCP else httpx.URL
         try:
             url = parser(value)
@@ -70,6 +79,8 @@ def parse_destination(
     schemes = {"http", "https"}
     if purpose is Destination.MODEL:
         schemes.update(("ws", "wss"))
+        # Model connection settings are public. Provider parameters such as
+        # Azure api_version are supplied separately by the SDK.
         if url.query:
             raise BlockedOutboundDestination(invalid)
     elif purpose is Destination.WEBSOCKET:
@@ -80,12 +91,6 @@ def parse_destination(
                 f"{field_name} must be an http, https, ws, or wss URL"
             )
         raise BlockedOutboundDestination(invalid)
-    if purpose is Destination.HTTP_TEMPLATE and isinstance(value, str):
-        authority = value.partition("://")[2].split("/", 1)[0].split("?", 1)[0]
-        if "{" in authority or "}" in authority:
-            raise BlockedOutboundDestination(
-                f"{field_name} requires a fixed hostname resolving to a public IP address"
-            )
     if (
         url.userinfo
         or url.fragment
@@ -108,14 +113,23 @@ def resolve_destination_sync(
     if not hosted():
         return None
     url = parse_destination(value, purpose, field_name)
-    lookup = _dns_pool.submit(
-        _public_addresses, url.raw_host.decode("ascii"), url.port, field_name
-    )
+    hostname = url.raw_host.decode("ascii")
+    literal = _literal(hostname, field_name)
+    if literal is not None:
+        return _public_addresses([literal], field_name)
     try:
-        return [str(ip) for ip in lookup.result(timeout=_DNS_TIMEOUT)]
-    except TimeoutError as exc:
-        lookup.cancel()
-        raise ValueError("Could not resolve service URL hostname") from exc
+        answer = dns.resolver.resolve_name(
+            hostname, lifetime=_DNS_TIMEOUT, search=False
+        )
+    except (DNSException, OSError) as exc:
+        raise DestinationResolutionError(
+            "Could not resolve service URL hostname"
+        ) from exc
+    return _public_addresses(answer.addresses(), field_name)
+
+
+class DestinationResolutionError(ValueError):
+    """A name failed to resolve, distinct from a prohibited address."""
 
 
 def validate_user_configured_service_url(url: str, *, field_name: str) -> None:
@@ -130,57 +144,49 @@ async def resolve_destination(
     if not hosted():
         return None
     url = parse_destination(value, purpose, field_name)
-    return await public_addresses(url.raw_host.decode("ascii"), url.port, field_name)
+    return await public_addresses(url.raw_host.decode("ascii"), field_name)
 
 
-async def public_addresses(
-    hostname: str, port: int | None, field_name: str = "URL"
-) -> list[str]:
-    lookup = asyncio.get_running_loop().run_in_executor(
-        _dns_pool, _public_addresses, hostname, port, field_name
-    )
+async def public_addresses(hostname: str, field_name: str = "URL") -> list[str]:
+    """Cancel DNS I/O at the deadline, without occupying a getaddrinfo worker."""
+    literal = _literal(hostname, field_name)
+    if literal is not None:
+        return _public_addresses([literal], field_name)
     try:
-        addresses = await asyncio.wait_for(lookup, timeout=_DNS_TIMEOUT)
-    except TimeoutError as exc:
-        raise ValueError("Could not resolve service URL hostname") from exc
-    return [str(ip) for ip in addresses]
+        async with asyncio.timeout(_DNS_TIMEOUT):
+            answer = await dns.asyncresolver.resolve_name(
+                hostname, lifetime=_DNS_TIMEOUT, search=False
+            )
+    except (DNSException, OSError) as exc:
+        raise DestinationResolutionError(
+            "Could not resolve service URL hostname"
+        ) from exc
+    return _public_addresses(answer.addresses(), field_name)
 
 
-def _public_addresses(
-    hostname: str, port: int | None, field_name: str
-) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+def _literal(hostname: str, field_name: str) -> str | None:
     if hostname.rstrip(".").lower() == "localhost":
-        logger.bind(security_event="blocked_outbound_destination").warning(
-            "Blocked outbound request to localhost"
-        )
         raise BlockedOutboundDestination(
             f"{field_name} cannot point to localhost in SaaS mode"
         )
-    addresses = _resolve_hostname_ips(hostname, port)
-    if not addresses or any(_is_blocked_saas_service_ip(ip) for ip in addresses):
+    try:
+        return str(ipaddress.ip_address(hostname))
+    except ValueError:
+        return None
+
+
+def _public_addresses(answers, field_name: str) -> list[str]:
+    addresses = list(dict.fromkeys(answers))
+    if not addresses or any(
+        _is_blocked_saas_service_ip(ipaddress.ip_address(ip)) for ip in addresses
+    ):
         logger.bind(security_event="blocked_outbound_destination").warning(
             "Blocked outbound request to a non-public address"
         )
         raise BlockedOutboundDestination(
             f"{field_name} must resolve to a public IP address in SaaS mode"
         )
-    return list(dict.fromkeys(addresses))
-
-
-def _resolve_hostname_ips(
-    hostname: str, port: int | None
-) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    try:
-        return [ipaddress.ip_address(hostname)]
-    except ValueError:
-        pass
-
-    try:
-        addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as e:
-        raise ValueError("Could not resolve service URL hostname") from e
-
-    return [ipaddress.ip_address(addr_info[4][0]) for addr_info in addr_infos]
+    return addresses
 
 
 def _is_blocked_saas_service_ip(
@@ -236,12 +242,10 @@ class _PublicHTTPTransport(httpx.AsyncBaseTransport):
             if not addresses:
                 raise BlockedOutboundDestination("No approved address")
             hostname = url.raw_host.decode("ascii")
-        except ValueError as exc:
-            if isinstance(exc.__cause__, (socket.gaierror, TimeoutError)):
-                raise EndpointResolutionError(
-                    "Could not resolve endpoint", request=request
-                ) from exc
-            raise
+        except DestinationResolutionError as exc:
+            raise EndpointResolutionError(
+                "Could not resolve endpoint", request=request
+            ) from exc
         headers = request.headers.copy()
         headers["Host"] = url.netloc.decode("ascii")
         headers["Accept-Encoding"] = "identity"
@@ -326,9 +330,7 @@ def validate_outbound_headers(headers) -> None:
         "trailer",
     }
     if any(key.strip().lower() in reserved for key in (headers or {})):
-        raise BlockedOutboundDestination(
-            "Unsupported outbound routing or framing header"
-        )
+        raise BlockedOutboundHeader("Unsupported outbound routing or framing header")
 
 
 def pinned_requests(request, endpoint, addresses):

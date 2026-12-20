@@ -1,5 +1,4 @@
 import asyncio
-from ipaddress import ip_address
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
@@ -80,9 +79,8 @@ async def test_hosted_mcp_blocks_discovery_and_saved_sessions_before_http(
 ):
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
     monkeypatch.setattr(
-        url_security.socket,
-        "getaddrinfo",
-        lambda *args, **kwargs: [(None, None, None, None, ("192.168.0.1", 443))],
+        "dns.asyncresolver.resolve_name",
+        AsyncMock(return_value=Mock(addresses=lambda: ["192.168.0.1"])),
     )
     send = AsyncMock(side_effect=AssertionError("unexpected HTTP request"))
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", send)
@@ -104,8 +102,13 @@ async def test_hosted_mcp_blocks_discovery_and_saved_sessions_before_http(
 
 async def test_hosted_mcp_pins_whole_session_and_rechecks_next_session(monkeypatch):
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
-    lookup = Mock(side_effect=[[ip_address("8.8.8.8")], [ip_address("127.0.0.1")]])
-    monkeypatch.setattr(url_security, "_resolve_hostname_ips", lookup)
+    lookup = AsyncMock(
+        side_effect=[
+            Mock(addresses=lambda: ["8.8.8.8"]),
+            Mock(addresses=lambda: ["127.0.0.1"]),
+        ]
+    )
+    monkeypatch.setattr("dns.asyncresolver.resolve_name", lookup)
     original_send = httpx2.AsyncHTTPTransport.handle_async_request
     requests = []
     async with running_mcp_server() as mock_url:
@@ -134,7 +137,9 @@ async def test_hosted_mcp_pins_whole_session_and_rechecks_next_session(monkeypat
             assert "echo:hi" in await session.call("mcp__example__echo", {"text": "hi"})
         finally:
             await session.close_managed()
-        lookup.assert_called_once_with("server.example", 8443)
+        lookup.assert_awaited_once_with(
+            "server.example", lifetime=url_security._DNS_TIMEOUT, search=False
+        )
         assert len(requests) >= 3
         for request in requests:
             assert request.url.host == "8.8.8.8"
@@ -178,9 +183,8 @@ async def test_mcp_fallback_uses_only_approved_addresses_and_original_host(monke
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
     addresses = ["2606:4700:4700::1111", "8.8.8.8"]
     monkeypatch.setattr(
-        url_security,
-        "_resolve_hostname_ips",
-        lambda *_: list(map(ip_address, addresses)),
+        "dns.asyncresolver.resolve_name",
+        AsyncMock(return_value=Mock(addresses=lambda: addresses)),
     )
     send = AsyncMock(
         side_effect=[

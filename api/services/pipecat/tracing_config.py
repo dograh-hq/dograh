@@ -68,9 +68,13 @@ class _OrgRoutingExporter(SpanExporter):
     def __init__(self, default_exporter):
         self._default_exporter = default_exporter
         self._org_exporters = {}
+        self._blocked_orgs: set[str] = set()
         self._org_hosts = {}
         self._org_project_ids = {}
         self._org_traces_public = {}
+
+    def is_blocked(self, org_id):
+        return str(org_id) in self._blocked_orgs
 
     def get_org_host(self, org_id):
         return self._org_hosts.get(str(org_id))
@@ -113,14 +117,14 @@ class _OrgRoutingExporter(SpanExporter):
                 and existing._headers.get("Authorization") == f"Basic {auth}"
             ):
                 return
-            # Credentials changed — shut down the old exporter
-            logger.info(f"Updating OTEL exporter for org {org_id}")
-            existing.shutdown()
 
         try:
             options = trace_exporter_options(endpoint)
         except ValueError:
-            self.unregister_org(org_id)
+            # Rejecting a configured destination must never opt an org into
+            # the operator's project or its trace visibility policy.
+            self._blocked_orgs.add(key)
+            self._remove_exporter(key)
             logger.warning("Rejected Langfuse destination for org {}", org_id)
             return
         self._org_hosts[key] = normalized_host
@@ -129,18 +133,26 @@ class _OrgRoutingExporter(SpanExporter):
             headers={"Authorization": f"Basic {auth}"},
             **options,
         )
+        previous = self._org_exporters.get(key)
         self._org_exporters[key] = exporter
+        self._blocked_orgs.discard(key)
+        if previous:
+            previous.shutdown()
         logger.info(f"Registered OTEL exporter for org {org_id}")
 
     def unregister_org(self, org_id):
         key = str(org_id)
+        self._remove_exporter(key)
+        self._blocked_orgs.discard(key)
+
+    def _remove_exporter(self, key):
         exporter = self._org_exporters.pop(key, None)
         self._org_hosts.pop(key, None)
         self._org_project_ids.pop(key, None)
         self._org_traces_public.pop(key, None)
         if exporter:
             exporter.shutdown()
-            logger.info(f"Unregistered OTEL exporter for org {org_id}")
+            logger.info(f"Unregistered OTEL exporter for org {key}")
 
     def export(self, spans):
         default_spans = []
@@ -158,7 +170,7 @@ class _OrgRoutingExporter(SpanExporter):
             org_id = span.attributes.get("dograh.org_id") if span.attributes else None
             if org_id and str(org_id) in self._org_exporters:
                 org_buckets.setdefault(str(org_id), []).append(span)
-            else:
+            elif not self.is_blocked(org_id):
                 default_spans.append(span)
 
         result = SpanExportResult.SUCCESS
@@ -169,7 +181,16 @@ class _OrgRoutingExporter(SpanExporter):
                 result = r
 
         for oid, batch in org_buckets.items():
-            r = self._org_exporters[oid].export(batch)
+            exporter = self._org_exporters.get(oid)
+            if exporter is None or self.is_blocked(oid):
+                continue
+            try:
+                r = exporter.export(batch)
+            except ValueError:
+                # A DNS or policy failure at send time affects only this org.
+                logger.warning("Rejected Langfuse export for org {}", oid)
+                result = SpanExportResult.FAILURE
+                continue
             if r != SpanExportResult.SUCCESS:
                 result = r
 
@@ -203,6 +224,8 @@ def _resolve_trace_public() -> bool:
     ``_OrgAttributeSpanProcessor.on_start``, so both see one org id per span.
     """
     org_id = get_current_org_id()
+    if org_id and _org_routing_exporter and _org_routing_exporter.is_blocked(org_id):
+        return False
     if org_id and _org_routing_exporter and _org_routing_exporter.has_org(org_id):
         return _org_routing_exporter.is_org_traces_public(org_id)
     return traces_public_from_env()
@@ -408,6 +431,8 @@ def get_trace_url(trace_id: str, org_id=None) -> str | None:
     host = None
     project_id = None
     if org_id and _org_routing_exporter:
+        if _org_routing_exporter.is_blocked(org_id):
+            return None
         host = _org_routing_exporter.get_org_host(str(org_id))
         if host:
             project_id = _org_routing_exporter.get_org_project_id(str(org_id))

@@ -2,12 +2,13 @@
 
 import ipaddress
 import socket
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import aiohttp
 import requests
 import websockets
 from aiohttp.abc import AbstractResolver, ResolveResult
+from urllib3.exceptions import NewConnectionError
 
 from api.errors import BlockedOutboundDestination
 from api.utils.url_security import (
@@ -23,7 +24,7 @@ from api.utils.url_security import (
 
 class _Resolver(AbstractResolver):
     async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
-        addresses = await public_addresses(host, port)
+        addresses = await public_addresses(host)
         return [
             ResolveResult(
                 hostname=host,
@@ -82,18 +83,27 @@ class _DirectConnection(websockets.connect):
 async def user_websocket(url: str, **kwargs):
     addresses = await resolve_destination(url, Destination.WEBSOCKET)
     if addresses is None:
-        connection = websockets.connect(url, **kwargs)
-    else:
-        target = parse_destination(url, Destination.WEBSOCKET)
-        # websockets retains the original URI for Host, TLS SNI and verification.
-        connection = _DirectConnection(
-            url,
-            host=addresses[0],
-            port=target.port or (443 if target.scheme == "wss" else 80),
-            proxy=None,
-            **kwargs,
-        )
-    async with connection as ws:
+        async with websockets.connect(url, **kwargs) as ws:
+            yield ws
+        return
+    target = parse_destination(url, Destination.WEBSOCKET)
+    port = target.port or (443 if target.scheme == "wss" else 80)
+    if len(addresses) > 1:
+        kwargs["open_timeout"] = kwargs.get("open_timeout", 10) / len(addresses)
+    # Only the handshake can be retried. Errors from the caller's session
+    # must propagate without reconnecting or replaying an operation.
+    async with AsyncExitStack() as stack:
+        for index, address in enumerate(addresses):
+            try:
+                ws = await stack.enter_async_context(
+                    _DirectConnection(
+                        url, host=address, port=port, proxy=None, **kwargs
+                    )
+                )
+                break
+            except OSError:
+                if index == len(addresses) - 1:
+                    raise
         yield ws
 
 
@@ -104,25 +114,42 @@ class _PinnedAdapter(requests.adapters.HTTPAdapter):
         self.endpoint = endpoint
         super().__init__()
 
-    def build_connection_pool_key_attributes(self, request, verify, cert=None):
-        host, options = super().build_connection_pool_key_attributes(
-            request, verify, cert
-        )
+    def send(self, request, **kwargs):
         target = parse_destination(request.url, Destination.HTTP)
         if (target.scheme, target.netloc) != (
             self.endpoint.scheme,
             self.endpoint.netloc,
         ):
             raise BlockedOutboundDestination("Trace exporter origin changed")
-        name = target.raw_host.decode("ascii")
         addresses = resolve_destination_sync(
             request.url, Destination.HTTP, "Trace endpoint"
         )
         if not addresses:
             raise BlockedOutboundDestination("No approved trace endpoint")
-        host["host"] = str(addresses[0])
-        request.headers["Host"] = target.netloc.decode("ascii")
-        if target.scheme == "https":
+        timeout = kwargs.get("timeout")
+        if isinstance(timeout, (int, float)) and len(addresses) > 1:
+            kwargs["timeout"] = (timeout / len(addresses), timeout)
+        for index, address in enumerate(addresses):
+            pinned = request.copy()
+            pinned.url = str(target.copy_with(host=address))
+            pinned.headers["Host"] = target.netloc.decode("ascii")
+            try:
+                return super().send(pinned, **kwargs)
+            except requests.ConnectionError as exc:
+                # Never repeat a POST after a read or response failure.
+                reason = getattr(exc.args[0], "reason", None) if exc.args else None
+                if index == len(addresses) - 1 or not (
+                    isinstance(exc, requests.ConnectTimeout)
+                    or isinstance(reason, NewConnectionError)
+                ):
+                    raise
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host, options = super().build_connection_pool_key_attributes(
+            request, verify, cert
+        )
+        if self.endpoint.scheme == "https":
+            name = self.endpoint.raw_host.decode("ascii")
             options.update(server_hostname=name, assert_hostname=name)
         return host, options
 

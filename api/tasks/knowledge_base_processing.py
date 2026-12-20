@@ -7,6 +7,7 @@ and DB writes locally.
 
 import os
 import tempfile
+from contextlib import aclosing
 
 from loguru import logger
 
@@ -225,34 +226,35 @@ async def process_knowledge_base_document(
             resolve_correlation=True,
         )
 
-        mps_chunks = mps_response.get("chunks", [])
-        if not mps_chunks:
-            logger.warning(f"Document {document_id}: MPS returned zero chunks")
+        async with aclosing(embedding_service):
+            mps_chunks = mps_response.get("chunks", [])
+            if not mps_chunks:
+                logger.warning(f"Document {document_id}: MPS returned zero chunks")
 
-        chunk_records = []
-        chunk_texts = []
-        for chunk in mps_chunks:
-            contextualized = chunk.get("contextualized_text") or chunk["chunk_text"]
-            chunk_records.append(
-                KnowledgeBaseChunkModel(
-                    document_id=document_id,
-                    organization_id=organization_id,
-                    chunk_text=chunk["chunk_text"],
-                    contextualized_text=contextualized,
-                    chunk_index=chunk["chunk_index"],
-                    chunk_metadata=chunk.get("chunk_metadata") or {},
-                    embedding_model=embedding_service.get_model_id(),
-                    embedding_dimension=embedding_service.get_embedding_dimension(),
-                    token_count=chunk.get("token_count", 0),
+            chunk_records = []
+            chunk_texts = []
+            for chunk in mps_chunks:
+                contextualized = chunk.get("contextualized_text") or chunk["chunk_text"]
+                chunk_records.append(
+                    KnowledgeBaseChunkModel(
+                        document_id=document_id,
+                        organization_id=organization_id,
+                        chunk_text=chunk["chunk_text"],
+                        contextualized_text=contextualized,
+                        chunk_index=chunk["chunk_index"],
+                        chunk_metadata=chunk.get("chunk_metadata") or {},
+                        embedding_model=embedding_service.get_model_id(),
+                        embedding_dimension=embedding_service.get_embedding_dimension(),
+                        token_count=chunk.get("token_count", 0),
+                    )
                 )
-            )
-            chunk_texts.append(contextualized)
+                chunk_texts.append(contextualized)
 
-        logger.info(
-            f"Generating embeddings for {len(chunk_texts)} chunks "
-            f"using {embedding_service.get_model_id()}"
-        )
-        embeddings = await _embed_texts_in_batches(embedding_service, chunk_texts)
+            logger.info(
+                f"Generating embeddings for {len(chunk_texts)} chunks "
+                f"using {embedding_service.get_model_id()}"
+            )
+            embeddings = await _embed_texts_in_batches(embedding_service, chunk_texts)
         if len(embeddings) != len(chunk_records):
             raise ValueError(
                 "Embedding count mismatch: "

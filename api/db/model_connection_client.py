@@ -142,12 +142,22 @@ class ModelConnectionClient(BaseDBClient):
             return row
 
     async def update_provider_connection(
-        self, organization_id, connection_uuid, *, changes, expected_revision=None
+        self,
+        organization_id,
+        connection_uuid,
+        *,
+        changes,
+        expected_revision=None,
+        allow_archived=False,
     ):
         async with self.async_session() as session:
             await self._lock_catalog(session, organization_id)
             row = await self._catalog_row(
-                session, ProviderConnectionModel, organization_id, connection_uuid
+                session,
+                ProviderConnectionModel,
+                organization_id,
+                connection_uuid,
+                active_only=not allow_archived,
             )
             if row is None:
                 raise ModelCatalogNotFound("Provider connection not found")

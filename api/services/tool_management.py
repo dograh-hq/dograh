@@ -34,6 +34,7 @@ from api.services.workflow.tools.mcp_tool import (
 )
 from api.utils.url_security import (
     Destination,
+    DestinationResolutionError,
     resolve_destination,
     validate_outbound_headers,
 )
@@ -227,6 +228,11 @@ async def validate_tool_destination(definition: dict[str, Any]) -> None:
         raise ToolManagementError("invalid_tool_headers", str(exc)) from exc
     try:
         await resolve_destination(config.get("url"), purpose)
+    except DestinationResolutionError as exc:
+        raise ToolManagementError(
+            f"invalid_{category}_url",
+            f"Could not resolve the {label} hostname. Check the hostname or retry.",
+        ) from exc
     except ValueError as exc:
         raise ToolManagementError(
             f"invalid_{category}_url",
@@ -455,6 +461,24 @@ async def update_tool_for_user(
     )
 
     return build_tool_response(tool, include_created_by=source == "api")
+
+
+async def unarchive_tool_for_user(tool_uuid: str, user: UserModel) -> ToolResponse:
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise ToolManagementError(
+            "organization_required", "No organization selected for the user"
+        )
+    existing = await db_client.get_tool_by_uuid(
+        tool_uuid, organization_id, include_archived=True
+    )
+    if not existing:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+    await validate_tool_destination(existing.definition)
+    tool = await db_client.unarchive_tool(tool_uuid, organization_id)
+    if not tool:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+    return build_tool_response(tool)
 
 
 async def refresh_mcp_tool_for_user(

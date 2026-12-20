@@ -90,7 +90,9 @@ async def create_workflow(code: str) -> dict[str, Any]:
       field, missing required, wrong type, option out of range).
     - `schema_validation` — wire-format (DTO) rejection; rare.
     - `graph_validation` — structural rule broken (e.g. no start node,
-      unreachable node, edge to/from the wrong node type).
+      unreachable node, edge to/from the wrong node type), or an active
+      endpoint or header violates the deployment policy. Correct the
+      node and field identified in `errors` before retrying.
     - `missing_name` — `new Workflow({ name })` is absent or empty; the
       name is required and there is no prior workflow to fall back to.
     - `trigger_path_conflict` — a trigger node's path is already used by

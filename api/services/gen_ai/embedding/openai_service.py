@@ -74,6 +74,10 @@ class OpenAIEmbeddingService(BaseEmbeddingService):
                 "Operations will fail until API key is configured in Model Configurations."
             )
 
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.close()
+
     def get_model_id(self) -> str:
         """Return the model identifier."""
         return self.model_id

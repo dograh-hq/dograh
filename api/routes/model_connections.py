@@ -136,8 +136,10 @@ async def update_connection(
     request: ProviderConnectionUpdate,
     user: UserModel = ManageAuth,
 ):
+    # Permit endpoint repair while keeping an archived connection inactive.
+    repair = hosted() and request.connection_settings is not None
     row = await db_client.get_provider_connection(
-        user.selected_organization_id, connection_uuid
+        user.selected_organization_id, connection_uuid, active_only=not repair
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Provider connection not found")
@@ -157,7 +159,10 @@ async def update_connection(
             settings.get(field) != row.connection_settings.get(field)
             for field in ("base_url", "endpoint")
         )
-        and (credentials.keys() - changes.get("credentials", {}).keys())
+        and (
+            {key for key, value in credentials.items() if value}
+            - changes.get("credentials", {}).keys()
+        )
     ):
         raise HTTPException(
             422, "Re-enter credentials when changing the service endpoint"
@@ -180,6 +185,7 @@ async def update_connection(
             connection_uuid,
             changes=changes,
             expected_revision=revision,
+            allow_archived=repair,
         )
     )
     return _connection_response(updated)

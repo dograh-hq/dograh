@@ -25,7 +25,7 @@ _PROVIDER_HOSTS = {
     "elevenlabs": r"api(?:[.][a-z0-9-]+[.]residency)?[.]elevenlabs[.]io",
     "murf": r"(?:[a-z0-9-]+[.])?api[.]murf[.]ai",
     "huggingface": r"router[.]huggingface[.]co",
-    "minimax": r"api[.](?:minimax[.]io|minimaxi[.](?:chat|com))",
+    "minimax": r"(?:api(?:-uw)?[.]minimax[.]io|api[.]minimaxi[.](?:chat|com))",
     "azure_realtime": r"[a-z0-9-]+[.](?:openai[.]azure[.]com|services[.]ai[.]azure[.]com|cognitiveservices[.]azure[.]com)",
 }
 

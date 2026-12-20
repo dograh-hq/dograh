@@ -62,7 +62,10 @@ from api.services.workflow.configuration_policy import (
     WorkflowConfigurationNotFoundError,
     apply_external_pbx_mapping_policy,
 )
-from api.services.workflow.destinations import validate_workflow_destinations
+from api.services.workflow.destinations import (
+    WorkflowDestinationError,
+    validate_workflow_destinations,
+)
 from api.services.workflow.dto import ReactFlowDTO, sanitize_workflow_definition
 from api.services.workflow.duplicate import duplicate_workflow
 from api.services.workflow.errors import ItemKind, WorkflowError
@@ -1587,8 +1590,8 @@ async def duplicate_workflow_endpoint(
                 workflow.workflow_configurations
             ),
         }
-    except BlockedOutboundDestination as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+    except WorkflowDestinationError as e:
+        raise _validation_errors_http_exception(e.errors) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

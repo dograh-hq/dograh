@@ -1,6 +1,5 @@
 """Hosted destination contracts. All external DNS and HTTP sends are synthetic."""
 
-import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -30,8 +29,12 @@ PUBLIC = "8.8.8.8"
 @pytest.fixture(autouse=True)
 def hosted(monkeypatch):
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
-    lookup = Mock(return_value=[(None, None, None, None, (PUBLIC, 443))])
-    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    lookup = Mock(return_value=[PUBLIC])
+    answer = SimpleNamespace(addresses=lookup)
+    monkeypatch.setattr("dns.resolver.resolve_name", Mock(return_value=answer))
+    monkeypatch.setattr(
+        "dns.asyncresolver.resolve_name", AsyncMock(return_value=answer)
+    )
     return lookup
 
 
@@ -122,7 +125,10 @@ async def test_workflow_checks_all_three_fields_and_never_resolves_placeholders(
             "nodes": [
                 {
                     "id": "start",
-                    "data": {"pre_call_fetch_url": "https://{{host}}/path"},
+                    "data": {
+                        "pre_call_fetch_mode": "always",
+                        "pre_call_fetch_url": "https://{{host}}/path",
+                    },
                 },
                 {
                     "id": "hook",
@@ -130,12 +136,17 @@ async def test_workflow_checks_all_three_fields_and_never_resolves_placeholders(
                 },
                 {
                     "id": "qa",
-                    "data": {"qa_endpoint": "https://service.example/?key=redact"},
+                    "data": {
+                        "qa_use_workflow_llm": False,
+                        "qa_provider": "azure",
+                        "qa_endpoint": "https://service.example/?key=redact",
+                    },
                 },
                 {
                     "id": "ok",
                     "data": {
-                        "pre_call_fetch_url": "https://service.example/{{id}}?foo={{name}}"
+                        "pre_call_fetch_mode": "always",
+                        "pre_call_fetch_url": "https://service.example/{{id}}?foo={{name}}",
                     },
                 },
             ]
@@ -147,7 +158,10 @@ async def test_workflow_checks_all_three_fields_and_never_resolves_placeholders(
         "data.qa_endpoint",
     ]
     assert "redact" not in str(errors)
-    hosted.assert_called_once_with("service.example", None, type=socket.SOCK_STREAM)
+    hosted.assert_called_once_with()
+    url_security.dns.asyncresolver.resolve_name.assert_awaited_once_with(
+        "service.example", lifetime=url_security._DNS_TIMEOUT, search=False
+    )
 
 
 async def test_connection_restore_and_changed_destination_do_not_probe_or_write(
@@ -248,7 +262,7 @@ async def test_model_rechecks_on_send_and_refuses_origin_change_or_redirect(
             await client.get("https://other.example")
         with pytest.raises(BlockedOutboundDestination):
             await client.get(url)
-        hosted.return_value = [(None, None, None, None, ("10.0.0.1", 443))]
+        hosted.return_value = ["10.0.0.1"]
         with pytest.raises(BlockedOutboundDestination):
             await client.get(url)
     send.assert_awaited_once()
@@ -306,9 +320,7 @@ async def test_ari_nested_endpoint_is_checked_before_preprocessing(field):
 
 
 async def test_ari_validates_dns_and_literals_before_socket(hosted):
-    hosted.return_value = [
-        (None, None, None, None, (ip, 443)) for ip in (PUBLIC, "10.0.0.1")
-    ]
+    hosted.return_value = [PUBLIC, "10.0.0.1"]
     async with outbound_sessions.user_aiohttp_session() as session:
         for url in ("https://pbx.example", "http://127.0.0.1"):
             with pytest.raises(BlockedOutboundDestination):
@@ -328,21 +340,35 @@ async def test_ari_websocket_uses_validated_address(monkeypatch):
     connect.assert_called_once()
 
 
-def test_trace_exporter_pins_verified_host_and_rechecks_on_next_export(hosted):
+def test_trace_exporter_pins_verified_host_and_rechecks_on_next_export(
+    hosted, monkeypatch
+):
     url = "https://traces.example/api/public/otel/v1/traces"
-    with outbound_sessions.trace_exporter_options(url)["session"] as session:
-        assert not session.trust_env and session.max_redirects == 0
-        adapter = session.get_adapter(url)
-        request = requests.Request("POST", url).prepare()
+    hosted.return_value = [PUBLIC, "1.1.1.1"]
+    attempts = []
+
+    def attempt(adapter, request, **kwargs):
         pool = adapter.get_connection_with_tls_context(request, True)
-        assert pool.host == PUBLIC
+        attempts.append(pool.host)
         assert (
             pool.assert_hostname == pool.conn_kw["server_hostname"] == "traces.example"
         )
         assert request.headers["Host"] == "traces.example"
-        hosted.return_value = [(None, None, None, None, ("10.0.0.1", 443))]
+        if len(attempts) == 1:
+            raise requests.ConnectTimeout()
+        return requests.Response()
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", attempt)
+    with outbound_sessions.trace_exporter_options(url)["session"] as session:
+        assert not session.trust_env and session.max_redirects == 0
+        adapter = session.get_adapter(url)
+        request = requests.Request("POST", url).prepare()
+        adapter.send(request, timeout=5)
+        assert attempts == [PUBLIC, "1.1.1.1"]
+        hosted.return_value = ["10.0.0.1"]
         with pytest.raises(ValueError):
-            adapter.get_connection_with_tls_context(request, True)
+            adapter.send(request, timeout=5)
+        assert attempts == [PUBLIC, "1.1.1.1"]
 
 
 async def test_trace_credentials_are_not_reused_on_host_change(monkeypatch):
@@ -456,3 +482,205 @@ async def test_reserved_tool_headers_rejected_before_dns(hosted, name):
     with pytest.raises(tool_management.ToolManagementError, match="framing"):
         await tool_management.validate_tool_destination(definition)
     hosted.assert_not_called()
+
+
+async def test_parked_telephony_config_can_be_checked_and_reactivated(monkeypatch):
+    row = SimpleNamespace(
+        provider="ari", credentials={"ari_endpoint": "https://pbx.example"}
+    )
+    lookup = AsyncMock(return_value=row)
+    db = organization.db_client
+    monkeypatch.setattr(db, "get_telephony_configuration_for_org", lookup)
+    monkeypatch.setattr(
+        db, "set_telephony_configuration_active", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(organization, "_detail_response", AsyncMock(return_value=row))
+    assert await organization.reactivate_telephony_configuration(42, USER) is row
+    lookup.assert_any_await(42, USER.selected_organization_id, active_only=False)
+    db.set_telephony_configuration_active.assert_awaited_once()
+
+
+def test_minimax_us_west_and_query_free_registered_defaults():
+    model_destinations.validate_provider_origin(
+        "https://api-uw.minimax.io/v1/t2a_v2", "minimax"
+    )
+    with pytest.raises(BlockedOutboundDestination):
+        model_destinations.validate_provider_origin(
+            "https://api-uw.minimax.io.example/v1", "minimax"
+        )
+    for providers in REGISTRY.values():
+        for schema in providers.values():
+            for name in ("base_url", "endpoint"):
+                field = schema.model_fields.get(name)
+                if field and isinstance(field.default, str):
+                    assert "?" not in field.default
+
+
+async def test_ari_handshake_uses_next_approved_address_but_never_replays_body(
+    hosted, monkeypatch
+):
+    hosted.return_value = [PUBLIC, "1.1.1.1"]
+    first = AsyncMock()
+    first.__aenter__.side_effect = OSError("connect failed")
+    second = AsyncMock()
+    connect = Mock(side_effect=[first, second])
+    monkeypatch.setattr(outbound_sessions, "_DirectConnection", connect)
+    with pytest.raises(OSError, match="after handshake"):
+        async with outbound_sessions.user_websocket("wss://pbx.example"):
+            raise OSError("after handshake")
+    assert [call.kwargs["host"] for call in connect.call_args_list] == [
+        PUBLIC,
+        "1.1.1.1",
+    ]
+    second.__aexit__.assert_awaited_once()
+
+
+async def test_dns_timeout_cancels_pending_io_and_allows_new_work(monkeypatch):
+    import asyncio
+
+    stopped = asyncio.Event()
+
+    async def wait_for_lookup(*args, **kwargs):
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(url_security, "_DNS_TIMEOUT", 0.01)
+        patch.setattr("dns.asyncresolver.resolve_name", wait_for_lookup)
+        with pytest.raises(
+            tool_management.ToolManagementError, match="Could not resolve"
+        ):
+            await tool_management.validate_tool_destination(
+                {"type": "http_api", "config": {"url": "https://slow.example"}}
+            )
+    assert stopped.is_set()
+    assert await resolve_destination("https://fast.example", Destination.HTTP) == [
+        PUBLIC
+    ]
+
+
+async def test_url_fallback_is_encoded_before_fragment_validation():
+    template = "https://shop.example/{{sku | fallback:SKU#1}}"
+    await resolve_destination(template, Destination.HTTP_TEMPLATE)
+    assert render_url_template(template, {}) == "https://shop.example/SKU%231"
+    with pytest.raises(BlockedOutboundDestination):
+        await resolve_destination(template + "#fragment", Destination.HTTP_TEMPLATE)
+
+
+async def test_inactive_workflow_fields_skip_policy_and_dns(hosted):
+    url = "https://internal.example"
+    nodes = [
+        {"id": str(i), "data": data}
+        for i, data in enumerate(
+            [
+                {"pre_call_fetch_mode": "disabled", "pre_call_fetch_url": url},
+                {"pre_call_fetch_url": url},
+                {
+                    "qa_enabled": False,
+                    "qa_use_workflow_llm": False,
+                    "qa_provider": "azure",
+                    "qa_endpoint": url,
+                },
+                {"qa_use_workflow_llm": True, "qa_endpoint": url},
+                {
+                    "qa_use_workflow_llm": False,
+                    "qa_provider": "openai",
+                    "qa_endpoint": url,
+                },
+                {
+                    "enabled": False,
+                    "endpoint_url": url,
+                    "custom_headers": [{"key": "Host"}],
+                },
+            ]
+        )
+    ]
+    assert not await validate_workflow_destinations({"nodes": nodes})
+    hosted.assert_not_called()
+
+
+async def test_reserved_webhook_headers_are_field_errors_and_have_their_own_failure_code():
+    from api.errors.failure import ErrorSource, classify_exception
+
+    errors = await validate_workflow_destinations(
+        {
+            "nodes": [
+                {
+                    "id": "hook",
+                    "data": {
+                        "endpoint_url": "https://example.org",
+                        "custom_headers": [{"key": "Host", "value": "custom"}],
+                    },
+                }
+            ]
+        }
+    )
+    assert [error["field"] for error in errors] == ["data.custom_headers"]
+    with pytest.raises(BlockedOutboundDestination) as exc:
+        url_security.validate_outbound_headers({"Transfer-Encoding": "custom"})
+    failure = classify_exception(exc.value, source=ErrorSource.TOOL)
+    assert failure.code == "outbound-header-blocked"
+    assert "headers" in failure.external_message
+
+
+async def test_builder_restore_checks_stored_snapshot(monkeypatch):
+    from api.services.workflow.builder_runtime import conversations
+
+    graph = {"nodes": [{"id": "hook", "data": {"endpoint_url": "http://localhost"}}]}
+    row = {"id": "conversation", "workflow_id": 42, "start_definition": graph}
+    monkeypatch.setattr(conversations, "get", AsyncMock(return_value=row))
+    monkeypatch.setattr(conversations, "_has_active_run", AsyncMock(return_value=False))
+    db = conversations.db_client
+    monkeypatch.setattr(
+        db,
+        "get_workflow",
+        AsyncMock(return_value=SimpleNamespace(workflow_definition={})),
+    )
+    monkeypatch.setattr(db, "save_workflow_draft", AsyncMock())
+    with pytest.raises(HTTPException, match="endpoint_url"):
+        await conversations.restore_start(USER, "conversation")
+    db.save_workflow_draft.assert_not_awaited()
+
+
+async def test_duplicate_reports_every_blocked_node(monkeypatch):
+    from api.routes import workflow
+
+    nodes = [
+        {"id": key, "data": {"endpoint_url": "http://localhost"}}
+        for key in ("first", "second")
+    ]
+    db = workflow.db_client
+    monkeypatch.setattr(db, "get_workflow", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(
+        db,
+        "get_draft_version",
+        AsyncMock(return_value=SimpleNamespace(workflow_json={"nodes": nodes})),
+    )
+    monkeypatch.setattr(db, "create_workflow", AsyncMock())
+    with pytest.raises(HTTPException) as exc:
+        await workflow.duplicate_workflow_endpoint(42, USER)
+    assert exc.value.status_code == 422
+    assert [error["id"] for error in exc.value.detail["errors"]] == ["first", "second"]
+    db.create_workflow.assert_not_awaited()
+
+
+@pytest.mark.parametrize("azure", [False, True])
+async def test_embedding_service_releases_client_on_error(azure):
+    from contextlib import aclosing
+
+    from api.services.gen_ai.embedding.factory import build_embedding_service
+
+    service = await build_embedding_service(
+        db_client=Mock(),
+        provider="azure" if azure else "openai",
+        api_key="key",
+        model="deployment",
+        base_url="https://service.example",
+        endpoint="https://service.example",
+    )
+    with pytest.raises(RuntimeError):
+        async with aclosing(service):
+            raise RuntimeError("aborted")
+    assert service.client.is_closed()

@@ -1,16 +1,37 @@
-"""Validate configured node destinations across all workflow authoring surfaces."""
+"""Validate active node destinations across all workflow authoring surfaces."""
 
 import asyncio
 from typing import Any
 
 from api.services.workflow.errors import ItemKind, WorkflowError
-from api.utils.url_security import Destination, hosted, resolve_destination
+from api.utils.url_security import (
+    Destination,
+    hosted,
+    resolve_destination,
+    validate_outbound_headers,
+)
 
-_NODE_DESTINATIONS = {
-    "pre_call_fetch_url": Destination.HTTP_TEMPLATE,
-    "endpoint_url": Destination.HTTP,
-    "qa_endpoint": Destination.MODEL,
-}
+
+class WorkflowDestinationError(ValueError):
+    def __init__(self, errors: list[WorkflowError]):
+        self.errors = errors
+        super().__init__(errors[0]["message"])
+
+
+def _active_fields(data):
+    mode = data.get("pre_call_fetch_mode")
+    if mode in ("always", "inbound", "outbound") or (
+        mode is None and data.get("pre_call_fetch_enabled")
+    ):
+        yield "pre_call_fetch_url", Destination.HTTP_TEMPLATE, "pre_call_fetch_headers"
+    if data.get("enabled", True):
+        yield "endpoint_url", Destination.HTTP, "custom_headers"
+    if (
+        data.get("qa_enabled", True)
+        and not data.get("qa_use_workflow_llm", True)
+        and data.get("qa_provider") == "azure"
+    ):
+        yield "qa_endpoint", Destination.MODEL, None
 
 
 async def validate_workflow_destinations(
@@ -19,35 +40,58 @@ async def validate_workflow_destinations(
     if not hosted() or not definition:
         return []
 
-    async def allowed(url: str, purpose: Destination) -> bool:
-        try:
-            await resolve_destination(url, purpose)
-        except ValueError:
-            return False
+    slots = asyncio.Semaphore(4)
+
+    async def allowed(url, purpose):
+        async with slots:
+            try:
+                await resolve_destination(url, purpose)
+            except ValueError:
+                return False
         return True
 
-    # Avoid repeated lookups for a shared endpoint. Bound the number of DNS
-    # jobs any single authoring request can submit to the shared executor.
     fields = []
-    targets = {}
+    errors = []
     for node in definition.get("nodes") or []:
         if not isinstance(node, dict) or not isinstance(node.get("data"), dict):
             continue
-        for field, purpose in _NODE_DESTINATIONS.items():
-            value = node["data"].get(field)
+        data = node["data"]
+        for field, purpose, header_field in _active_fields(data):
+            value = data.get(field)
             if value is None or value == "":
                 continue
-            key = (value if isinstance(value, str) else "", purpose)
-            fields.append((node.get("id"), field, key))
-            targets[key] = False
+            if header_field:
+                headers = data.get(header_field)
+                if not isinstance(headers, list):
+                    headers = []
+                try:
+                    validate_outbound_headers(
+                        h["key"]
+                        for h in headers
+                        if isinstance(h, dict) and isinstance(h.get("key"), str)
+                    )
+                except ValueError as exc:
+                    errors.append(
+                        WorkflowError(
+                            kind=ItemKind.node,
+                            id=node.get("id"),
+                            field=f"data.{header_field}",
+                            message=str(exc),
+                        )
+                    )
+            fields.append(
+                (
+                    node.get("id"),
+                    field,
+                    (value if isinstance(value, str) else "", purpose),
+                )
+            )
 
-    keys = list(targets)
-    for start in range(0, len(keys), 4):
-        batch = keys[start : start + 4]
-        results = await asyncio.gather(*(allowed(*key) for key in batch))
-        targets.update(zip(batch, results))
-
-    return [
+    # Share repeated endpoints. Each free slot can start the next lookup immediately.
+    keys = list(dict.fromkeys(key for _, _, key in fields))
+    results = await asyncio.gather(*(allowed(*key) for key in keys))
+    targets = dict(zip(keys, results, strict=True))
+    errors.extend(
         WorkflowError(
             kind=ItemKind.node,
             id=node_id,
@@ -56,4 +100,5 @@ async def validate_workflow_destinations(
         )
         for node_id, field, key in fields
         if not targets[key]
-    ]
+    )
+    return errors

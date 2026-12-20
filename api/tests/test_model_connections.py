@@ -922,3 +922,19 @@ async def test_only_flux_snapshots_include_eot_settings(
             assert {key: values[key] for key in turn_settings} == turn_settings
         else:
             assert turn_settings.keys().isdisjoint(values)
+
+
+async def test_hosted_snapshot_pins_endpoint_when_credentials_rotate(
+    catalog, monkeypatch
+):
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    row = connection("openai")
+    catalog(row, default=True, configuration=pipeline(row))
+    result = await service.resolve_model_configuration(1)
+    row.credentials = {"api_key": "rotated"}
+    restored = await service.hydrate_model_configuration_snapshot(1, result.snapshot)
+    assert restored.llm.api_key == "rotated"
+
+    row.connection_settings = {"base_url": "https://changed.example/v1"}
+    with pytest.raises(HTTPException, match="endpoint changed"):
+        await service.hydrate_model_configuration_snapshot(1, result.snapshot)

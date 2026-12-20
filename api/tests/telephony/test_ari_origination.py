@@ -211,3 +211,13 @@ async def test_uncertain_origination_keeps_mapping_for_later_events(ari_call, er
 
     assert list(ari_call.mappings.values()) == [str(RUN_ID)]
     ari_call.redis.delete.assert_not_awaited()
+
+
+async def test_policy_denial_removes_channel_mapping(ari_call):
+    from api.errors import BlockedOutboundDestination
+
+    ari_call.session.post.side_effect = BlockedOutboundDestination("Blocked")
+    with pytest.raises(BlockedOutboundDestination):
+        await ari_call.provider.initiate_call("1001", "", workflow_run_id=RUN_ID)
+    ari_call.redis.delete.assert_awaited_once()
+    assert not ari_call.mappings

@@ -19,6 +19,7 @@ from api.constants import (
 from api.db import db_client
 from api.mcp_server.auth import builder_mcp_user
 from api.schemas.workflow_builder import BuilderNotes
+from api.services.workflow.destinations import validate_workflow_destinations
 from api.utils.workflow_revision import workflow_revision
 
 from .context import fence_untrusted
@@ -462,6 +463,8 @@ async def _revert(user, conversation_id, definition_key: str, missing: str) -> i
         raise HTTPException(
             409, "The agent changed after this edit, so it can no longer be undone."
         )
+    if errors := await validate_workflow_destinations(row[definition_key]):
+        raise HTTPException(409, errors[0]["message"])
     try:
         await db_client.save_workflow_draft(
             row["workflow_id"],

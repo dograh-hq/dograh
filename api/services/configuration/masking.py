@@ -12,9 +12,11 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, Optional
 
+from api.errors import BlockedOutboundDestination
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import ServiceConfig
 from api.services.integrations import get_node_secret_fields
+from api.utils.url_security import hosted
 
 VISIBLE_CHARS = 4  # number of trailing characters to reveal
 MASK_CHAR = "*"
@@ -212,6 +214,17 @@ def merge_workflow_api_keys(
 
             old_key = old_data.get(field, "")
             if old_key and is_mask_of(incoming_key, old_key):
+                if (
+                    hosted()
+                    and field == "qa_api_key"
+                    and any(
+                        data.get(key) != old_data.get(key)
+                        for key in ("qa_endpoint", "qa_provider")
+                    )
+                ):
+                    raise BlockedOutboundDestination(
+                        "Re-enter the QA key when changing the provider or endpoint"
+                    )
                 data[field] = old_key
 
     return incoming_definition

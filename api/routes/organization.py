@@ -80,6 +80,11 @@ from api.services.posthog_tenant import capture_tenant_event
 from api.services.telephony import managed_numbers
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.base import ProviderPhoneNumberLookupError
+from api.services.telephony.credentials import (
+    changed_endpoint_secrets,
+    credential_field,
+    validate_telephony_destinations,
+)
 from api.services.telephony.factory import (
     get_provider_connectivity,
     get_setup_checklist,
@@ -104,6 +109,12 @@ from api.services.workflow.disposition_codes import (
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
+from api.utils.url_security import (
+    Destination,
+    DestinationResolutionError,
+    hosted,
+    resolve_destination,
+)
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
@@ -130,7 +141,7 @@ def _credentials_for_display(provider_name: str, value: dict) -> dict:
     """
     out = deepcopy(value)
     for field_name in _sensitive_fields(provider_name):
-        v = _get_nested_field(out, field_name)
+        v = credential_field(out, field_name)
         if v:
             _set_nested_field(out, field_name, mask_key(str(v)))
 
@@ -438,20 +449,17 @@ async def get_model_configuration_preferences_legacy(
 
 def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
     """If the client re-submitted a masked sensitive field, restore the original."""
+    spec = telephony_registry.get_optional(provider)
+    changed_secrets = changed_endpoint_secrets(spec, request_dict, existing)
     for field_name in _sensitive_fields(provider):
-        v = _get_nested_field(request_dict, field_name)
-        existing_value = _get_nested_field(existing, field_name)
+        v = credential_field(request_dict, field_name)
+        existing_value = credential_field(existing, field_name)
         if v and is_mask_of(v, existing_value or ""):
+            if field_name in changed_secrets:
+                raise HTTPException(
+                    422, "Re-enter credentials when changing a telephony endpoint"
+                )
             _set_nested_field(request_dict, field_name, existing_value)
-
-
-def _get_nested_field(value: dict, dotted_path: str):
-    current = value
-    for part in dotted_path.split("."):
-        if not isinstance(current, dict):
-            return None
-        current = current.get(part)
-    return current
 
 
 def _set_nested_field(value: dict, dotted_path: str, field_value) -> None:
@@ -472,6 +480,20 @@ def _credentials_from_payload(config: TelephonyConfigRequest) -> dict:
     payload.pop("provider", None)
     payload.pop("from_numbers", None)
     return payload
+
+
+async def _check_telephony_endpoints(spec, credentials):
+    try:
+        await validate_telephony_destinations(spec, credentials)
+    except DestinationResolutionError as exc:
+        raise HTTPException(
+            422,
+            "Could not resolve the telephony hostname. Check the hostname or retry.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            422, "Telephony endpoints must use public HTTP(S) destinations"
+        ) from exc
 
 
 async def _run_preprocess_hook(
@@ -505,6 +527,7 @@ async def _run_preprocess_hook(
         ):
             credentials[field] = existing_credentials[field]
 
+    await _check_telephony_endpoints(spec, credentials)
     if spec.preprocess_credentials_on_save:
         return await spec.preprocess_credentials_on_save(
             credentials, existing_credentials
@@ -857,6 +880,16 @@ async def reactivate_telephony_configuration(
     """
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
+
+    if hosted():
+        existing = await db_client.get_telephony_configuration_for_org(
+            config_id, user.selected_organization_id, active_only=False
+        )
+        if not existing:
+            raise HTTPException(404, "Telephony configuration not found")
+        await _check_telephony_endpoints(
+            telephony_registry.get_optional(existing.provider), existing.credentials
+        )
 
     updated = await db_client.set_telephony_configuration_active(
         config_id, user.selected_organization_id
@@ -1670,6 +1703,27 @@ async def save_langfuse_credentials(
         "project_id": request.project_id.strip(),
         "traces_public": request.traces_public,
     }
+
+    try:
+        await resolve_destination(config_value["host"], Destination.HTTP)
+    except DestinationResolutionError as exc:
+        raise HTTPException(
+            422, "Could not resolve the Langfuse hostname. Check the hostname or retry."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            422, "Langfuse host must use a public HTTP(S) destination"
+        ) from exc
+
+    if hosted() and existing_config and existing_config.value:
+        previous = existing_config.value
+        if normalize_langfuse_host(previous.get("host")) != config_value["host"] and (
+            is_mask_of(request.public_key, previous.get("public_key", ""))
+            or is_mask_of(request.secret_key, previous.get("secret_key", ""))
+        ):
+            raise HTTPException(
+                422, "Re-enter the Langfuse keys when changing the host"
+            )
 
     # Preserve masked fields
     if existing_config and existing_config.value:

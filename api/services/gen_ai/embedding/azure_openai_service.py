@@ -11,6 +11,7 @@ from loguru import logger
 from openai import AsyncAzureOpenAI
 
 from api.db.db_client import DBClient
+from api.services.configuration.model_destinations import model_http_options
 from api.utils.url_security import validate_user_configured_service_url
 
 from .base import BaseEmbeddingService
@@ -60,6 +61,7 @@ class AzureOpenAIEmbeddingService(BaseEmbeddingService):
                 api_key=api_key,
                 azure_endpoint=endpoint,
                 api_version=api_version,
+                **model_http_options(endpoint),
             )
             logger.info(
                 f"Azure OpenAI embedding service initialized with deployment: {model_id}"
@@ -70,6 +72,10 @@ class AzureOpenAIEmbeddingService(BaseEmbeddingService):
                 "Azure OpenAI embedding service initialized without credentials. "
                 "Operations will fail until endpoint and API key are configured."
             )
+
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.close()
 
     def get_model_id(self) -> str:
         return self.model_id

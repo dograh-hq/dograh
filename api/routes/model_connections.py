@@ -1,6 +1,7 @@
 """Authenticated, organization-scoped model connection management."""
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from starlette.concurrency import run_in_threadpool
 
 from api.db import db_client
 from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
@@ -34,6 +35,7 @@ from api.services.configuration.model_connections import (
 from api.services.configuration.model_connections import (
     get_default_model_configuration as get_default,
 )
+from api.utils.url_security import hosted
 
 router = APIRouter(
     prefix="/model-connections", tags=["model-connections"], route_class=SecretSafeRoute
@@ -137,6 +139,13 @@ async def update_connection(
     row = await db_client.get_provider_connection(
         user.selected_organization_id, connection_uuid
     )
+    # Permit endpoint repair while keeping an archived connection inactive.
+    # An ordinary update must still require an active row at write time.
+    repair = row is None and hosted() and request.connection_settings is not None
+    if repair:
+        row = await db_client.get_provider_connection(
+            user.selected_organization_id, connection_uuid, active_only=False
+        )
     if row is None:
         raise HTTPException(status_code=404, detail="Provider connection not found")
     changes = request.model_dump(exclude_unset=True)
@@ -149,6 +158,24 @@ async def update_connection(
         row.credentials, changes.get("credentials", {})
     )
     settings = changes.get("connection_settings", row.connection_settings)
+    endpoint_changed = any(
+        settings.get(field) != row.connection_settings.get(field)
+        for field in ("base_url", "endpoint")
+    )
+    if repair and not endpoint_changed:
+        raise HTTPException(404, "Provider connection not found")
+    if (
+        hosted()
+        and endpoint_changed
+        and (
+            {key for key, value in credentials.items() if value}
+            - changes.get("credentials", {}).keys()
+        )
+    ):
+        raise HTTPException(
+            422, "Re-enter credentials when changing the service endpoint"
+        )
+    # A rename cannot change the destination or enable a new service role.
     if changes.get("credentials") or settings != row.connection_settings:
         await validate_provider_connection_credentials(
             row.provider,
@@ -157,14 +184,13 @@ async def update_connection(
             organization_id=user.selected_organization_id,
             created_by=user.provider_id,
         )
-    else:
-        validate_provider_connection(row.provider, credentials, settings)
     updated = await _write(
         db_client.update_provider_connection(
             user.selected_organization_id,
             connection_uuid,
             changes=changes,
             expected_revision=revision,
+            allow_archived=repair,
         )
     )
     return _connection_response(updated)
@@ -190,6 +216,20 @@ async def archive_connection(connection_uuid: str, user: UserModel = ManageAuth)
     operation_id="restore_provider_connection",
 )
 async def restore_connection(connection_uuid: str, user: UserModel = ManageAuth):
+    if hosted():
+        existing = await db_client.get_provider_connection(
+            user.selected_organization_id, connection_uuid, active_only=False
+        )
+        if existing is None:
+            raise HTTPException(404, "Provider connection not found")
+        # Restore makes the connection available to every compatible service,
+        # including speech. Apply the same destination rules as on creation.
+        await run_in_threadpool(
+            validate_provider_connection,
+            existing.provider,
+            existing.credentials,
+            existing.connection_settings,
+        )
     row = await _write(
         db_client.restore_provider_connection(
             user.selected_organization_id, connection_uuid

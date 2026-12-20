@@ -9,6 +9,10 @@ from loguru import logger
 from api.db import db_client
 from api.enums import StorageBackend
 from api.services.storage import get_storage_for_backend, storage_fs
+from api.services.workflow.destinations import (
+    WorkflowDestinationError,
+    validate_workflow_destinations,
+)
 
 
 def _extract_trigger_paths(workflow_definition: dict) -> list[str]:
@@ -69,6 +73,9 @@ async def duplicate_workflow(
     source_def = draft if draft else source.released_definition
 
     workflow_definition = copy.deepcopy(source_def.workflow_json)
+
+    if errors := await validate_workflow_destinations(workflow_definition):
+        raise WorkflowDestinationError(errors)
 
     # 3. Regenerate trigger UUIDs to avoid conflicts
     if workflow_definition:

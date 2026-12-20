@@ -7,6 +7,7 @@ Implements OpenTelemetry tracing for observability in Langfuse.
 """
 
 import json
+from contextlib import aclosing
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -278,12 +279,13 @@ async def _perform_retrieval(
                 correlation_id=correlation_id,
             )
 
-            results = await embedding_service.search_similar_chunks(
-                query=query,
-                organization_id=organization_id,
-                limit=limit,
-                document_uuids=chunked_uuids if chunked_uuids else None,
-            )
+            async with aclosing(embedding_service):
+                results = await embedding_service.search_similar_chunks(
+                    query=query,
+                    organization_id=organization_id,
+                    limit=limit,
+                    document_uuids=chunked_uuids if chunked_uuids else None,
+                )
 
             for result in results:
                 chunk_info = {

@@ -32,6 +32,7 @@ from api.services.workflow.tools.mcp_tool import (
     McpDefinitionError,
     validate_mcp_definition,
 )
+from api.utils.url_security import resolve_mcp_url
 
 
 class ToolManagementError(ValueError):
@@ -203,6 +204,17 @@ async def validate_tool_references(
             )
 
 
+async def _validate_mcp_destination(url: str) -> None:
+    # A policy rejection must not turn into an empty, successfully saved catalog.
+    try:
+        await resolve_mcp_url(url)
+    except ValueError as exc:
+        raise ToolManagementError(
+            "invalid_mcp_url",
+            "MCP server URL must resolve to a public HTTP(S) destination.",
+        ) from exc
+
+
 async def populate_discovered_tools(
     definition: dict[str, Any], *, organization_id: int
 ) -> dict[str, Any]:
@@ -218,6 +230,7 @@ async def populate_discovered_tools(
     except McpDefinitionError:
         return definition
 
+    await _validate_mcp_destination(cfg["url"])
     credential = await fetch_credential(cfg.get("credential_uuid"), organization_id)
 
     async def _run() -> list:
@@ -447,6 +460,7 @@ async def refresh_mcp_tool_for_user(
         ) from e
 
     await enforce_tool_authoring_limit(user.selected_organization_id)
+    await _validate_mcp_destination(cfg["url"])
     credential = await fetch_credential(
         cfg.get("credential_uuid"), user.selected_organization_id
     )

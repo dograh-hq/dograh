@@ -4,6 +4,7 @@ import socket
 from urllib.parse import urlparse
 
 import httpx
+import httpx2
 from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
@@ -40,18 +41,19 @@ def validate_user_configured_service_url(
     if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname:
         raise ValueError(f"{field_name} must be an http, https, ws, or wss URL")
 
-    hostname = parsed.hostname
-    if hostname.lower() == "localhost":
-        raise BlockedOutboundDestination(
-            f"{field_name} cannot point to localhost in SaaS mode"
-        )
-
-    _public_addresses(hostname, parsed.port, field_name)
+    _public_addresses(parsed.hostname, parsed.port, field_name)
 
 
 def _public_addresses(
     hostname: str, port: int | None, field_name: str
 ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    if hostname.rstrip(".").lower() == "localhost":
+        logger.bind(security_event="blocked_outbound_destination").warning(
+            "Blocked outbound request to localhost"
+        )
+        raise BlockedOutboundDestination(
+            f"{field_name} cannot point to localhost in SaaS mode"
+        )
     addresses = _resolve_hostname_ips(hostname, port)
     if not addresses or any(_is_blocked_saas_service_ip(ip) for ip in addresses):
         logger.bind(security_event="blocked_outbound_destination").warning(
@@ -205,4 +207,86 @@ def user_http_client(*, timeout: float) -> httpx.AsyncClient:
         trust_env=False,
         follow_redirects=False,
         timeout=timeout,
+    )
+
+
+async def resolve_mcp_url(url: str) -> list[str] | None:
+    """Validate the SDK's canonical host. Only OSS may use unrestricted dialing."""
+    if DEPLOYMENT_MODE == "oss":
+        return None
+    try:
+        endpoint = httpx2.URL(url)
+    except httpx2.InvalidURL as exc:
+        raise ValueError("Invalid MCP server URL") from exc
+    if endpoint.scheme not in {"http", "https"} or not endpoint.raw_host:
+        raise ValueError("Expected an absolute HTTP(S) MCP server URL")
+    if endpoint.port is not None and not 1 <= endpoint.port <= 65535:
+        raise ValueError("Invalid MCP server port")
+    addresses = await asyncio.to_thread(
+        _public_addresses, endpoint.raw_host.decode("ascii"), endpoint.port, "MCP URL"
+    )
+    return [str(ip) for ip in addresses]
+
+
+class _PinnedMcpTransport(httpx2.AsyncHTTPTransport):
+    """One pool per MCP session. Keep SSE streaming while pinning every dial."""
+
+    def __init__(self, url: str, addresses: list[str]):
+        super().__init__(trust_env=False)
+        self.endpoint = httpx2.URL(url)
+        self.addresses = addresses
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        url = request.url
+        if (url.scheme, url.netloc) != (self.endpoint.scheme, self.endpoint.netloc):
+            raise BlockedOutboundDestination("MCP server origin changed")
+        headers = request.headers.copy()
+        headers["Host"] = url.netloc.decode("ascii")
+        for index, address in enumerate(self.addresses):
+            timeouts = dict(request.extensions.get("timeout", {}))
+            # Multiple DNS answers share the connection budget. The SSE read
+            # timeout remains independent of connection establishment.
+            if timeouts.get("connect") is not None:
+                timeouts["connect"] /= len(self.addresses)
+            pinned = httpx2.Request(
+                request.method,
+                url.copy_with(host=address),
+                headers=headers,
+                stream=request.stream,
+                extensions={
+                    **request.extensions,
+                    "sni_hostname": url.raw_host.decode("ascii"),
+                    "timeout": timeouts,
+                },
+            )
+            try:
+                response = await super().handle_async_request(pinned)
+            except (httpx2.ConnectError, httpx2.ConnectTimeout):
+                if index == len(self.addresses) - 1:
+                    raise
+                continue
+            # The SDK can follow redirects independently of the client setting.
+            if response.has_redirect_location:
+                await response.aclose()
+                raise BlockedOutboundDestination("MCP server redirects are disabled")
+            return response
+        raise BlockedOutboundDestination("No public MCP server address")
+
+
+async def mcp_http_client(
+    *, url: str, headers: dict[str, str] | None, timeout: float, read_timeout: float
+) -> httpx2.AsyncClient:
+    """The MCP v2 SDK takes an httpx2 client and needs unbuffered streams."""
+    addresses = await resolve_mcp_url(url)
+    timeouts = httpx2.Timeout(effective_http_timeout(timeout), read=read_timeout)
+    if addresses is None:
+        return httpx2.AsyncClient(
+            headers=headers, timeout=timeouts, follow_redirects=True
+        )
+    return httpx2.AsyncClient(
+        headers=headers,
+        timeout=timeouts,
+        transport=_PinnedMcpTransport(url, addresses),
+        trust_env=False,
+        follow_redirects=False,
     )

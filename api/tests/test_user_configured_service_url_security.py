@@ -457,8 +457,9 @@ async def test_connect_timeout_leaves_time_for_next_address(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("use_mcp", [False, True], ids=["http", "mcp"])
 async def test_pinned_https_verifies_certificate_against_requested_hostname(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, use_mcp
 ):
     import asyncio
     import ipaddress
@@ -467,6 +468,7 @@ async def test_pinned_https_verifies_certificate_against_requested_hostname(
 
     import certifi
     import httpx
+    import httpx2
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -504,6 +506,12 @@ async def test_pinned_https_verifies_certificate_against_requested_hostname(
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert_file, key_file)
     monkeypatch.setattr(certifi, "where", lambda: str(cert_file))
+    if use_mcp:
+        # HTTPX2 uses the OS trust store. Trust only our fixture's CA in this test.
+        monkeypatch.setattr(
+            "truststore.SSLContext",
+            lambda protocol: ssl.create_default_context(cafile=cert_file),
+        )
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
     monkeypatch.setattr(
         url_security,
@@ -522,10 +530,22 @@ async def test_pinned_https_verifies_certificate_against_requested_hostname(
 
     async with await asyncio.start_server(serve, "127.0.0.1", 0, ssl=context) as server:
         port = server.sockets[0].getsockname()[1]
-        async with url_security.user_http_client(timeout=3) as client:
-            assert (await client.get(f"https://{host}:{port}/")).text == "ok"
-            with pytest.raises(httpx.ConnectError, match="(?i)hostname mismatch"):
-                await client.get(f"https://other.example.test:{port}/")
+
+        async def fetch(hostname):
+            url = f"https://{hostname}:{port}/"
+            if use_mcp:
+                client = await url_security.mcp_http_client(
+                    url=url, headers=None, timeout=3, read_timeout=5
+                )
+            else:
+                client = url_security.user_http_client(timeout=3)
+            async with client:
+                return await client.get(url)
+
+        assert (await fetch(host)).text == "ok"
+        error = httpx2.ConnectError if use_mcp else httpx.ConnectError
+        with pytest.raises(error, match="(?i)hostname mismatch"):
+            await fetch("other.example.test")
 
 
 @pytest.mark.asyncio

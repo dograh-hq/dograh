@@ -88,8 +88,9 @@ async def user_websocket(url: str, **kwargs):
         return
     target = parse_destination(url, Destination.WEBSOCKET)
     port = target.port or (443 if target.scheme == "wss" else 80)
-    if len(addresses) > 1:
-        kwargs["open_timeout"] = kwargs.get("open_timeout", 10) / len(addresses)
+    open_timeout = kwargs.get("open_timeout", 10)
+    if len(addresses) > 1 and open_timeout is not None:
+        kwargs["open_timeout"] = open_timeout / len(addresses)
     # Only the handshake can be retried. Errors from the caller's session
     # must propagate without reconnecting or replaying an operation.
     async with AsyncExitStack() as stack:

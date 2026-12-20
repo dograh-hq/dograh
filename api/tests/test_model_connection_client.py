@@ -564,3 +564,9 @@ async def test_hosted_archived_endpoint_can_be_repaired_without_reactivation(
     assert not repaired.is_active
     assert repaired.connection_settings == new.connection_settings
     assert await db_session.get_provider_connection(org, row.uuid) is None
+    archived = await db_session.get_provider_connection(
+        org, row.uuid, active_only=False
+    )
+    assert archived is not None
+    assert archived.is_active is False
+    assert archived.connection_settings == new.connection_settings

@@ -30,8 +30,15 @@ _PROVIDER_HOSTS = {
 }
 
 
-def validate_provider_origin(url: str, provider: str) -> None:
+def validate_provider_origin(
+    url: str, provider: str, *, role: str | None = None
+) -> None:
     if not hosted() or provider not in _PROVIDER_HOSTS:
+        return
+    # A reusable connection has no fixed role. Its URL must work for speech
+    # even when the LLM schema happens to validate first. Only an explicitly
+    # selected LLM uses the pinned OpenAI-compatible transport.
+    if role == "llm" and provider in {"minimax", "huggingface"}:
         return
     endpoint = parse_destination(url, Destination.MODEL)
     if (

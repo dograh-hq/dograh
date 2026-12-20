@@ -206,7 +206,7 @@ def validate_provider_connection(provider, credentials, connection_settings):
             _check_required_credentials(service)
         except (ValidationError, HTTPException):
             continue
-        _check_model_destinations(service)
+        _check_model_destinations(service, role="connection")
         return service
     raise _invalid(
         "Connection credentials or connection settings are incomplete or invalid"
@@ -656,7 +656,7 @@ async def _resolve_spec(
     )
 
 
-def _check_model_destinations(service, role=None):
+def _check_model_destinations(service, role):
     """Check effective settings without doing DNS during catalog reads."""
     if not hosted():
         return
@@ -668,9 +668,7 @@ def _check_model_destinations(service, role=None):
             if not url:
                 continue
             parse_destination(url, Destination.MODEL, field)
-            if provider in {"minimax", "huggingface"} and role not in {"stt", "tts"}:
-                continue  # Their LLM clients support the pinned transport.
-            validate_provider_origin(url, provider)
+            validate_provider_origin(url, provider, role=role)
     except ValueError:
         raise _invalid("Invalid model service destination") from None
 

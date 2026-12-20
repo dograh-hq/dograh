@@ -201,8 +201,12 @@ class UserConfigurationValidator:
                         url,
                         field_name=url_field,
                     )
-                    if provider not in {"huggingface", "minimax"}:
-                        validate_provider_origin(url, provider)
+                    role = (
+                        "llm"
+                        if service_name.startswith("llm_fallback_")
+                        else service_name
+                    )
+                    validate_provider_origin(url, provider, role=role)
                 except ValueError as e:
                     return [{"model": service_name, "message": str(e)}]
 

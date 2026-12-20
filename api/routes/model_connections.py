@@ -136,11 +136,16 @@ async def update_connection(
     request: ProviderConnectionUpdate,
     user: UserModel = ManageAuth,
 ):
-    # Permit endpoint repair while keeping an archived connection inactive.
-    repair = hosted() and request.connection_settings is not None
     row = await db_client.get_provider_connection(
-        user.selected_organization_id, connection_uuid, active_only=not repair
+        user.selected_organization_id, connection_uuid
     )
+    # Permit endpoint repair while keeping an archived connection inactive.
+    # An ordinary update must still require an active row at write time.
+    repair = row is None and hosted() and request.connection_settings is not None
+    if repair:
+        row = await db_client.get_provider_connection(
+            user.selected_organization_id, connection_uuid, active_only=False
+        )
     if row is None:
         raise HTTPException(status_code=404, detail="Provider connection not found")
     changes = request.model_dump(exclude_unset=True)

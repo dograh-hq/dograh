@@ -516,8 +516,9 @@ def test_minimax_us_west_and_query_free_registered_defaults():
                     assert "?" not in field.default
 
 
+@pytest.mark.parametrize("timeout, budget", [(None, None), (12, 6)])
 async def test_ari_handshake_uses_next_approved_address_but_never_replays_body(
-    hosted, monkeypatch
+    hosted, monkeypatch, timeout, budget
 ):
     hosted.return_value = [PUBLIC, "1.1.1.1"]
     first = AsyncMock()
@@ -526,11 +527,17 @@ async def test_ari_handshake_uses_next_approved_address_but_never_replays_body(
     connect = Mock(side_effect=[first, second])
     monkeypatch.setattr(outbound_sessions, "_DirectConnection", connect)
     with pytest.raises(OSError, match="after handshake"):
-        async with outbound_sessions.user_websocket("wss://pbx.example"):
+        async with outbound_sessions.user_websocket(
+            "wss://pbx.example", open_timeout=timeout
+        ):
             raise OSError("after handshake")
     assert [call.kwargs["host"] for call in connect.call_args_list] == [
         PUBLIC,
         "1.1.1.1",
+    ]
+    assert [call.kwargs["open_timeout"] for call in connect.call_args_list] == [
+        budget,
+        budget,
     ]
     second.__aexit__.assert_awaited_once()
 
@@ -684,3 +691,27 @@ async def test_embedding_service_releases_client_on_error(azure):
         async with aclosing(service):
             raise RuntimeError("aborted")
     assert service.client.is_closed()
+
+
+@pytest.mark.parametrize(
+    "provider, origin",
+    [
+        ("minimax", "https://api-uw.minimax.io/v1/t2a_v2"),
+        ("huggingface", "https://router.huggingface.co/hf-inference"),
+    ],
+)
+def test_shared_connection_enforces_speech_origin_before_first_role_is_selected(
+    provider, origin
+):
+    from api.services.configuration.model_connections import (
+        validate_provider_connection,
+    )
+
+    credentials = {"api_key": "test"}
+    custom = "https://custom.example/v1"
+    with pytest.raises(HTTPException, match="Invalid model service destination"):
+        validate_provider_connection(provider, credentials, {"base_url": custom})
+    service = validate_provider_connection(provider, credentials, {"base_url": origin})
+    assert service.base_url == origin
+    # Existing LLM-only selections use the pinned SDK. They never open a speech socket.
+    model_destinations.validate_provider_origin(custom, provider, role="llm")

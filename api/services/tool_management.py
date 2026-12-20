@@ -32,7 +32,11 @@ from api.services.workflow.tools.mcp_tool import (
     McpDefinitionError,
     validate_mcp_definition,
 )
-from api.utils.url_security import resolve_mcp_url
+from api.utils.url_security import (
+    Destination,
+    resolve_destination,
+    validate_outbound_headers,
+)
 
 
 class ToolManagementError(ValueError):
@@ -204,14 +208,29 @@ async def validate_tool_references(
             )
 
 
-async def _validate_mcp_destination(url: str) -> None:
-    # A policy rejection must not turn into an empty, successfully saved catalog.
+async def validate_tool_destination(definition: dict[str, Any]) -> None:
+    """Check the effective definition, including a nested transfer resolver."""
+    config = definition.get("config") or {}
+    category = definition.get("type")
+    if category == ToolCategory.MCP.value:
+        purpose, label = Destination.MCP, "MCP server"
+    elif category == ToolCategory.HTTP_API.value:
+        purpose, label = Destination.HTTP_TEMPLATE, "HTTP tool"
+    elif category == ToolCategory.TRANSFER_CALL.value and config.get("resolver"):
+        config = config["resolver"]
+        purpose, label = Destination.HTTP, "Transfer resolver"
+    else:
+        return
     try:
-        await resolve_mcp_url(url)
+        validate_outbound_headers(config.get("headers"))
+    except ValueError as exc:
+        raise ToolManagementError("invalid_tool_headers", str(exc)) from exc
+    try:
+        await resolve_destination(config.get("url"), purpose)
     except ValueError as exc:
         raise ToolManagementError(
-            "invalid_mcp_url",
-            "MCP server URL must resolve to a public HTTP(S) destination.",
+            f"invalid_{category}_url",
+            f"{label} URL must resolve to a public HTTP(S) destination.",
         ) from exc
 
 
@@ -230,7 +249,6 @@ async def populate_discovered_tools(
     except McpDefinitionError:
         return definition
 
-    await _validate_mcp_destination(cfg["url"])
     credential = await fetch_credential(cfg.get("credential_uuid"), organization_id)
 
     async def _run() -> list:
@@ -244,7 +262,7 @@ async def populate_discovered_tools(
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning(f"MCP discovery failed; caching empty list: {e}")
+            logger.warning("MCP discovery failed ({})", type(e).__name__)
             return []
 
     discovered = await asyncio.ensure_future(_run())
@@ -279,6 +297,7 @@ async def create_tool_for_user(
     await validate_tool_references(
         definition, organization_id=user.selected_organization_id
     )
+    await validate_tool_destination(definition)
     definition = await populate_discovered_tools(
         definition,
         organization_id=user.selected_organization_id,
@@ -393,12 +412,22 @@ async def update_tool_for_user(
         await validate_tool_references(
             definition, organization_id=user.selected_organization_id
         )
-        if existing.category == ToolCategory.MCP.value:
+        if existing.category in {
+            ToolCategory.MCP.value,
+            ToolCategory.HTTP_API.value,
+        } or definition.get("config", {}).get("resolver"):
             await enforce_tool_authoring_limit(user.selected_organization_id)
+        await validate_tool_destination(definition)
         definition = await populate_discovered_tools(
             definition,
             organization_id=user.selected_organization_id,
         )
+
+    elif (
+        request.status == ToolStatus.ACTIVE.value
+        and existing.status == ToolStatus.ARCHIVED.value
+    ):
+        await validate_tool_destination(existing.definition)
 
     tool = await db_client.update_tool(
         tool_uuid=tool_uuid,
@@ -460,7 +489,7 @@ async def refresh_mcp_tool_for_user(
         ) from e
 
     await enforce_tool_authoring_limit(user.selected_organization_id)
-    await _validate_mcp_destination(cfg["url"])
+    await validate_tool_destination(tool.definition)
     credential = await fetch_credential(
         cfg.get("credential_uuid"), user.selected_organization_id
     )
@@ -473,7 +502,7 @@ async def refresh_mcp_tool_for_user(
             sse_read_timeout_secs=cfg["sse_read_timeout_secs"],
         )
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"MCP refresh discovery failed: {e}")
+        logger.warning("MCP refresh discovery failed ({})", type(e).__name__)
         discovered = []
 
     if not discovered:

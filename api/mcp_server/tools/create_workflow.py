@@ -33,6 +33,7 @@ from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
 from api.services.authz.permissions import Perm
 from api.services.posthog_tenant import capture_tenant_event
+from api.services.workflow.destinations import validate_workflow_destinations
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.tool_name_validation import (
     validate_workflow_tool_name_collisions,
@@ -138,15 +139,16 @@ async def create_workflow(code: str) -> dict[str, Any]:
     except (ValueError, Exception) as e:  # WorkflowGraph raises ValueError
         return _error_result("graph_validation", str(e))
 
-    tool_name_errors = await validate_workflow_tool_name_collisions(
+    validation_errors = await validate_workflow_tool_name_collisions(
         payload,
         user.selected_organization_id,
     )
-    if tool_name_errors:
+    validation_errors.extend(await validate_workflow_destinations(payload))
+    if validation_errors:
         return _error_result(
             "graph_validation",
-            "\n".join(error["message"] for error in tool_name_errors),
-            errors=tool_name_errors,
+            "\n".join(error["message"] for error in validation_errors),
+            errors=validation_errors,
         )
 
     # 4. Reject upfront if any trigger path collides with another workflow's

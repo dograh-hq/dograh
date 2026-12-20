@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from api.db import db_client
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
+from api.services.workflow.destinations import validate_workflow_destinations
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.layout import reconcile_positions
 from api.services.workflow.lint import lint_workflow, render_spoken
@@ -56,6 +57,7 @@ async def preview_workflow_code(
     if lint_errors:
         return {"valid": False, "errors": lint_errors, "warnings": lint_warnings}
     errors = await validate_workflow_tool_name_collisions(payload, organization_id)
+    errors.extend(await validate_workflow_destinations(payload))
     if errors:
         return {"valid": False, "errors": errors}
 

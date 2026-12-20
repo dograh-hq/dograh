@@ -16,7 +16,11 @@ from api.services.workflow.tools.custom_tool import _resolve_preset_parameters
 from api.utils.campaign_context import CampaignContext, template_value
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import render_template
-from api.utils.url_security import effective_http_timeout, user_http_client
+from api.utils.url_security import (
+    effective_http_timeout,
+    user_http_client,
+    validate_outbound_headers,
+)
 
 
 @dataclass
@@ -320,6 +324,7 @@ async def _execute_http_resolver(
 
     try:
         started_at = time.monotonic()
+        validate_outbound_headers(headers)
         async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,

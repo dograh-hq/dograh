@@ -38,6 +38,7 @@ from api.services.tool_management import (
     enforce_tool_authoring_limit,
     refresh_mcp_tool_for_user,
     update_tool_for_user,
+    validate_tool_destination,
 )
 from api.services.tool_management import (
     populate_discovered_tools as _populate_discovered_tools,
@@ -414,6 +415,16 @@ async def unarchive_tool(
         raise HTTPException(
             status_code=400, detail="No organization selected for the user"
         )
+
+    existing = await db_client.get_tool_by_uuid(
+        tool_uuid, user.selected_organization_id, include_archived=True
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Tool not found")
+    try:
+        await validate_tool_destination(existing.definition)
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     tool = await db_client.unarchive_tool(tool_uuid, user.selected_organization_id)
 

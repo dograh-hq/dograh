@@ -20,7 +20,11 @@ from api.utils.template_clock import template_now
 
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
-TEMPLATE_VAR_PATTERN = r"\{\{\s*([^|\s}]+)(?:\s*\|\s*([^:}]+)(?::([^}]+))?)?\s*\}\}"
+# Only the legacy "fallback:" form splits on a colon; any other text is kept whole.
+TEMPLATE_VAR_PATTERN = (
+    r"\{\{\s*([^|\s}]+)"
+    r"(?:\s*\|\s*(fallback\s*(?=:)|[^}]++)(?::([^}]+))?)?\s*\}\}"
+)
 
 _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"

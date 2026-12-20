@@ -109,7 +109,12 @@ from api.services.workflow.disposition_codes import (
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
-from api.utils.url_security import Destination, hosted, resolve_destination
+from api.utils.url_security import (
+    Destination,
+    DestinationResolutionError,
+    hosted,
+    resolve_destination,
+)
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
@@ -480,6 +485,11 @@ def _credentials_from_payload(config: TelephonyConfigRequest) -> dict:
 async def _check_telephony_endpoints(spec, credentials):
     try:
         await validate_telephony_destinations(spec, credentials)
+    except DestinationResolutionError as exc:
+        raise HTTPException(
+            422,
+            "Could not resolve the telephony hostname. Check the hostname or retry.",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             422, "Telephony endpoints must use public HTTP(S) destinations"
@@ -1696,6 +1706,10 @@ async def save_langfuse_credentials(
 
     try:
         await resolve_destination(config_value["host"], Destination.HTTP)
+    except DestinationResolutionError as exc:
+        raise HTTPException(
+            422, "Could not resolve the Langfuse hostname. Check the hostname or retry."
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             422, "Langfuse host must use a public HTTP(S) destination"

@@ -757,16 +757,48 @@ async def test_legacy_connection_rename_preserves_llm_use_but_restore_checks_spe
     db.restore_provider_connection.assert_not_awaited()
 
 
-async def test_telephony_reactivation_denial_keeps_the_row_parked(monkeypatch):
+@pytest.mark.parametrize(
+    "endpoint, error",
+    [
+        ("https://localhost", "must use public"),
+        ("https://missing.example", "Could not resolve the telephony hostname"),
+    ],
+)
+async def test_telephony_destination_errors_on_save_and_reactivation(
+    monkeypatch, endpoint, error
+):
+    url_security.dns.asyncresolver.resolve_name.side_effect = TimeoutError
     db = organization.db_client
-    row = SimpleNamespace(
-        provider="ari", credentials={"ari_endpoint": "https://localhost"}
-    )
+    row = SimpleNamespace(provider="ari", credentials={"ari_endpoint": endpoint})
     monkeypatch.setattr(
         db, "get_telephony_configuration_for_org", AsyncMock(return_value=row)
     )
     monkeypatch.setattr(db, "set_telephony_configuration_active", AsyncMock())
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(HTTPException, match=error) as exc:
+        await organization._run_preprocess_hook(row.provider, row.credentials)
+    assert exc.value.status_code == 422
+    with pytest.raises(HTTPException, match=error) as exc:
         await organization.reactivate_telephony_configuration(42, USER)
     assert exc.value.status_code == 422
     db.set_telephony_configuration_active.assert_not_awaited()
+
+
+async def test_langfuse_resolution_failure_does_not_save(monkeypatch):
+    url_security.dns.asyncresolver.resolve_name.side_effect = (
+        url_security.dns.resolver.NXDOMAIN
+    )
+    db = organization.db_client
+    monkeypatch.setattr(db, "get_configuration", AsyncMock(return_value=None))
+    monkeypatch.setattr(db, "upsert_configuration", AsyncMock())
+    request = organization.LangfuseCredentialsRequest(
+        host="https://missing.example",
+        public_key="key",
+        secret_key="secret",
+        project_id="project",
+    )
+    with pytest.raises(
+        HTTPException, match="Could not resolve the Langfuse hostname"
+    ) as exc:
+        await organization.save_langfuse_credentials(request, USER)
+    assert exc.value.status_code == 422
+    db.upsert_configuration.assert_not_awaited()

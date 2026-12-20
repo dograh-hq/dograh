@@ -9,6 +9,7 @@ from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE, DOGRAH_DEPLOYMENT_ID
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent
+from api.services.auth.blocked_email_domains import refuse_blocked_email
 from api.services.auth.stack_auth import stackauth
 from api.services.authz.permissions import Role
 from api.services.mps_billing import ensure_signup_grant
@@ -84,6 +85,7 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
     stack_user = await stackauth.get_user(authorization)
     if stack_user is None:
         raise HTTPException(status_code=401, detail="Unauthorized")
+    await refuse_blocked_email(stack_user.get("primary_email"))
 
     # ------------------------------------------------------------------
     # 2. Ensure the user has a team (Stack "selected_team_id")
@@ -486,6 +488,7 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
     user = await db_client.get_user_by_id(api_key_model.created_by)
     if not user:
         raise HTTPException(status_code=401, detail="API key owner not found")
+    await refuse_blocked_email(user.email)
 
     # An API key acts as the person who created it, with the role they hold
     # in the key's organization *now*. Once they leave the organization (or

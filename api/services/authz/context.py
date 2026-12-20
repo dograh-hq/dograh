@@ -23,6 +23,7 @@ from fastapi import Depends, HTTPException, WebSocket
 
 from api.db import db_client
 from api.db.models import UserModel
+from api.services.auth.blocked_email_domains import refuse_blocked_user
 from api.services.auth.depends import ORGANIZATION_ROLE_ATTR, get_user, get_user_ws
 from api.services.authz.permissions import Perm, permissions_for_role
 from api.services.entitlements import ERROR_CODE_HEADER
@@ -149,6 +150,7 @@ async def ensure_api_key_permission(api_key, permission: Perm) -> None:
     """
     if api_key.created_by is None:
         return
+    await refuse_blocked_user(api_key.created_by)
     role = await _stored_role(
         SimpleNamespace(id=api_key.created_by), api_key.organization_id
     )

@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 import requests
@@ -16,7 +17,6 @@ from api.services.configuration import model_destinations
 from api.services.configuration.check_validity import UserConfigurationValidator
 from api.services.configuration.registry import REGISTRY
 from api.services.pipecat.service_factory import create_llm_service_from_provider
-from api.services.telephony.providers.ari import SPEC
 from api.services.workflow.destinations import validate_workflow_destinations
 from api.utils import outbound_sessions, url_security
 from api.utils.template_renderer import render_url_template
@@ -309,8 +309,8 @@ def test_provider_endpoint_inventory():
 @pytest.mark.parametrize("field", ["agent_api", "non_agent_api"])
 async def test_ari_nested_endpoint_is_checked_before_preprocessing(field):
     with pytest.raises(HTTPException) as caught:
-        await organization._validate_telephony_destinations(
-            SPEC,
+        await organization._run_preprocess_hook(
+            "ari",
             {
                 "ari_endpoint": "https://pbx.example",
                 "external_pbx": {field: {"url": "http://localhost"}},
@@ -715,3 +715,58 @@ def test_shared_connection_enforces_speech_origin_before_first_role_is_selected(
     assert service.base_url == origin
     # Existing LLM-only selections use the pinned SDK. They never open a speech socket.
     model_destinations.validate_provider_origin(custom, provider, role="llm")
+
+
+@pytest.mark.parametrize("provider", ["minimax", "huggingface"])
+async def test_legacy_connection_rename_preserves_llm_use_but_restore_checks_speech(
+    monkeypatch, hosted, provider
+):
+    db = model_connections.db_client
+    row = SimpleNamespace(
+        uuid=str(uuid4()),
+        name="old",
+        provider=provider,
+        credentials={"api_key": "key"},
+        connection_settings={"base_url": "https://custom.example/v1"},
+        revision=1,
+        is_active=True,
+    )
+    monkeypatch.setattr(db, "get_provider_connection", AsyncMock(return_value=row))
+    monkeypatch.setattr(db, "update_provider_connection", AsyncMock(return_value=row))
+    monkeypatch.setattr(db, "restore_provider_connection", AsyncMock())
+    monkeypatch.setattr(
+        model_connections, "validate_provider_connection_credentials", AsyncMock()
+    )
+    rename = ProviderConnectionUpdate(
+        name="renamed", connection_settings=row.connection_settings
+    )
+    await model_connections.update_connection(row.uuid, rename, USER)
+    db.update_provider_connection.assert_awaited_once()
+    hosted.assert_not_called()
+    model_connections.validate_provider_connection_credentials.assert_not_awaited()
+
+    row.is_active = False
+    db.get_provider_connection.side_effect = [None, row, row]
+    with pytest.raises(HTTPException) as exc:
+        await model_connections.update_connection(row.uuid, rename, USER)
+    assert exc.value.status_code == 404
+    db.update_provider_connection.assert_awaited_once()
+    with pytest.raises(HTTPException, match="Invalid model service destination") as exc:
+        await model_connections.restore_connection(row.uuid, USER)
+    assert exc.value.status_code == 422
+    db.restore_provider_connection.assert_not_awaited()
+
+
+async def test_telephony_reactivation_denial_keeps_the_row_parked(monkeypatch):
+    db = organization.db_client
+    row = SimpleNamespace(
+        provider="ari", credentials={"ari_endpoint": "https://localhost"}
+    )
+    monkeypatch.setattr(
+        db, "get_telephony_configuration_for_org", AsyncMock(return_value=row)
+    )
+    monkeypatch.setattr(db, "set_telephony_configuration_active", AsyncMock())
+    with pytest.raises(HTTPException) as exc:
+        await organization.reactivate_telephony_configuration(42, USER)
+    assert exc.value.status_code == 422
+    db.set_telephony_configuration_active.assert_not_awaited()

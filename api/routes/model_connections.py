@@ -158,12 +158,15 @@ async def update_connection(
         row.credentials, changes.get("credentials", {})
     )
     settings = changes.get("connection_settings", row.connection_settings)
+    endpoint_changed = any(
+        settings.get(field) != row.connection_settings.get(field)
+        for field in ("base_url", "endpoint")
+    )
+    if repair and not endpoint_changed:
+        raise HTTPException(404, "Provider connection not found")
     if (
         hosted()
-        and any(
-            settings.get(field) != row.connection_settings.get(field)
-            for field in ("base_url", "endpoint")
-        )
+        and endpoint_changed
         and (
             {key for key, value in credentials.items() if value}
             - changes.get("credentials", {}).keys()
@@ -172,6 +175,7 @@ async def update_connection(
         raise HTTPException(
             422, "Re-enter credentials when changing the service endpoint"
         )
+    # A rename cannot change the destination or enable a new service role.
     if changes.get("credentials") or settings != row.connection_settings:
         await validate_provider_connection_credentials(
             row.provider,
@@ -179,10 +183,6 @@ async def update_connection(
             settings,
             organization_id=user.selected_organization_id,
             created_by=user.provider_id,
-        )
-    else:
-        await run_in_threadpool(
-            validate_provider_connection, row.provider, credentials, settings
         )
     updated = await _write(
         db_client.update_provider_connection(
@@ -222,6 +222,8 @@ async def restore_connection(connection_uuid: str, user: UserModel = ManageAuth)
         )
         if existing is None:
             raise HTTPException(404, "Provider connection not found")
+        # Restore makes the connection available to every compatible service,
+        # including speech. Apply the same destination rules as on creation.
         await run_in_threadpool(
             validate_provider_connection,
             existing.provider,

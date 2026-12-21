@@ -162,7 +162,7 @@ class WorkflowRunClient(BaseDBClient):
         name: str,
         workflow_id: int,
         mode: str,
-        user_id: int,
+        user_id: int | None,
         call_type: CallType = CallType.OUTBOUND,
         initial_context: dict = None,
         gathered_context: dict = None,
@@ -175,7 +175,9 @@ class WorkflowRunClient(BaseDBClient):
         campaign_traffic_split: dict | None = None,
         model_configuration_overrides: dict | None = None,
     ) -> WorkflowRunModel:
-        """Create a run."""
+        """Create a run scoped to a workspace or an explicitly supplied legacy user."""
+        if organization_id is None and user_id is None:
+            raise ValueError("Missing workflow scope")
         async with self.async_session() as session:
             workflow_query = (
                 select(WorkflowModel)

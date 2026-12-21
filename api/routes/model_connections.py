@@ -20,6 +20,7 @@ from api.schemas.model_connections import (
     ProviderConnectionUpdate,
     merge_provider_credentials,
 )
+from api.services import account_policy
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
 from api.services.configuration.model_connections import (
@@ -107,6 +108,9 @@ async def list_connections(user: UserModel = ReadAuth, include_archived: bool = 
 async def create_connection(
     request: ProviderConnectionCreate, user: UserModel = ManageAuth
 ):
+    await account_policy.consume(
+        "models.test", user.selected_organization_id, user=user
+    )
     await validate_provider_connection_credentials(
         request.provider,
         request.credentials,
@@ -177,6 +181,9 @@ async def update_connection(
         )
     # A rename cannot change the destination or enable a new service role.
     if changes.get("credentials") or settings != row.connection_settings:
+        await account_policy.consume(
+            "models.test", user.selected_organization_id, user=user
+        )
         await validate_provider_connection_credentials(
             row.provider,
             credentials,

@@ -21,6 +21,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.services import account_policy
 from api.services.configuration.ai_model_configuration import (
     get_effective_ai_model_configuration_for_workflow,
 )
@@ -290,7 +291,7 @@ async def _store_run_correlation_id(
 
 async def _authorize_hosted_workflow_run_start(
     *,
-    workflow_owner: UserModel,
+    actor_user: UserModel | None,
     organization_id: int | None,
     workflow_id: int | None,
     workflow_run_id: int | None,
@@ -329,14 +330,14 @@ async def _authorize_hosted_workflow_run_start(
             service_key=service_key,
             require_correlation_id=requires_correlation,
             minimum_credits=MINIMUM_DOGRAH_CREDITS_FOR_CALL,
-            created_by=(
-                str(workflow_owner.provider_id)
-                if workflow_owner.provider_id is not None
-                else None
-            ),
+            created_by=actor_user.provider_id if actor_user is not None else None,
             metadata={
-                "dograh_user_id": str(workflow_owner.id),
                 "workflow_id": workflow_id,
+                **(
+                    {"dograh_user_id": str(actor_user.id)}
+                    if actor_user is not None
+                    else {}
+                ),
             },
         )
     except _MPS_UNREACHABLE_ERRORS as e:
@@ -634,8 +635,9 @@ async def authorize_workflow_run_start(
     """Authorize a workflow run before any billable call/text runtime starts.
 
     The workflow organization is the billing subject for hosted deployments.
-    OSS deployments are billed per service key instead. The workflow owner is
-    used only as billing metadata.
+    OSS deployments are billed per service key. Only an authenticated actor
+    participates in admission. Inbound and scheduled runs use the workspace.
+    The workflow creator is historical attribution.
     """
     if organization_id is None:
         logger.warning(
@@ -725,18 +727,6 @@ async def authorize_workflow_run_start(
                     error_message="Workflow not found",
                 )
 
-        # A DB read failure here is a "cannot verify" condition, not a
-        # definitive "not found": let it fall through to the outer handler so
-        # it fails closed. The None case below is a genuine missing row and keeps
-        # its specific code.
-        workflow_owner = await db_client.get_user_by_id(workflow.user_id)
-        if not workflow_owner:
-            return QuotaCheckResult(
-                has_quota=False,
-                error_code="user_not_found",
-                error_message="User not found",
-            )
-
         # The run executes its pinned definition's configuration, so the MPS
         # correlation must be minted for the service key in that snapshot.
         # workflow.workflow_configurations is a legacy column synced to the
@@ -744,7 +734,7 @@ async def authorize_workflow_run_start(
         # the definition the run will actually use.
         workflow_configurations = workflow.workflow_configurations
         if workflow_run_id is not None:
-            # As with the owner lookup, a DB read failure falls through to the
+            # A DB read failure falls through to the
             # outer fail-closed handler; only a genuinely missing/mismatched run
             # returns the specific code below.
             workflow_run = await db_client.get_workflow_run(
@@ -778,6 +768,18 @@ async def authorize_workflow_run_start(
                 )
             workflow_configurations = definition.workflow_configurations
 
+        try:
+            await account_policy.consume(
+                "calls.create", organization_id, user=actor_user
+            )
+        except HTTPException as exc:
+            return QuotaCheckResult(
+                has_quota=False,
+                error_code="admission_denied",
+                error_message=exc.detail,
+                status_code=exc.status_code,
+            )
+
         if workflow_run_id is not None:
             # Pins the call-scoped setup the run will execute, so the key
             # authorized here is the key the pipeline uses.
@@ -792,7 +794,7 @@ async def authorize_workflow_run_start(
 
         if DEPLOYMENT_MODE != "oss":
             return await _authorize_hosted_workflow_run_start(
-                workflow_owner=workflow_owner,
+                actor_user=actor_user,
                 organization_id=organization_id,
                 workflow_id=workflow.id,
                 workflow_run_id=workflow_run_id,

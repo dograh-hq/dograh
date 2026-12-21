@@ -20,8 +20,8 @@ api/mcp_server/ts_validator/node_modules/
 sdk/
 venv
 
-# Always exclude private source from the default build context. Enterprise
-# releases supply the pinned submodule as an explicit BuildKit named context.
+# Only private builds supply these sources as separate build contexts.
+cloud
 ee
 api/ee
 api/tests/_enterprise

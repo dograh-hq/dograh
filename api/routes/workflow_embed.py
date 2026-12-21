@@ -10,6 +10,7 @@ from api.constants import BACKEND_API_ENDPOINT, ENVIRONMENT, UI_APP_URL
 from api.db import db_client
 from api.db.models import EmbedTokenModel, UserModel
 from api.enums import PostHogEvent
+from api.services import account_policy
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
 from api.services.posthog_tenant import capture_tenant_event
@@ -80,6 +81,9 @@ async def create_or_update_embed_token(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
 
+    await account_policy.consume(
+        "embed.create", user.selected_organization_id, user=user
+    )
     # Check if an embed token already exists for this workflow
     existing_tokens = await db_client.get_embed_tokens_by_workflow(
         workflow_id, user.selected_organization_id, active_only=False

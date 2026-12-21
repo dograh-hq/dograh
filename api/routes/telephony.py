@@ -82,15 +82,6 @@ class InitiateCallRequest(BaseModel):
     from_phone_number_id: int | None = None
 
 
-def _get_execution_user_id(workflow) -> int:
-    if workflow.user_id is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Workflow has no execution owner",
-        )
-    return workflow.user_id
-
-
 @router.post(
     "/initiate-call",
     **sdk_expose(
@@ -163,7 +154,6 @@ async def initiate_call(
     )
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
-    execution_user_id = _get_execution_user_id(workflow)
 
     # Determine the workflow run mode based on provider type
     workflow_run_mode = provider.PROVIDER_NAME
@@ -216,7 +206,7 @@ async def initiate_call(
                 workflow_run_name,
                 workflow.id,
                 workflow_run_mode,
-                user_id=execution_user_id,
+                user_id=user.id,
                 call_type=CallType.OUTBOUND,
                 initial_context=run_inputs.initial_context,
                 organization_id=user.selected_organization_id,

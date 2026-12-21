@@ -9,10 +9,7 @@ from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE, DOGRAH_DEPLOYMENT_ID
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent
-from api.services.auth.blocked_email_domains import (
-    refuse_blocked_email,
-    refuse_blocked_key_owner,
-)
+from api.services import account_policy
 from api.services.auth.stack_auth import stackauth
 from api.services.authz.permissions import Role
 from api.services.mps_billing import ensure_signup_grant
@@ -88,7 +85,6 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
     stack_user = await stackauth.get_user(authorization)
     if stack_user is None:
         raise HTTPException(status_code=401, detail="Unauthorized")
-    await refuse_blocked_email(stack_user.get("primary_email"))
 
     # ------------------------------------------------------------------
     # 2. Ensure the user has a team (Stack "selected_team_id")
@@ -98,6 +94,7 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
     if not selected_team_id and stack_user.get("selected_team"):
         selected_team_id = stack_user["selected_team"].get("id")
 
+    await account_policy.require_session(stack_user, selected_team_id)
     if not selected_team_id and not allow_teamless:
         raise HTTPException(status_code=400, detail="No team selected")
 
@@ -148,6 +145,7 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
     # 4. Persist Organization (team) and mapping in local database
     # ------------------------------------------------------------------
 
+    await account_policy.require_provisioning(stack_user["id"], selected_team_id)
     try:
         (
             organization,
@@ -239,7 +237,7 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
         created_by=str(stack_user["id"]),
     )
 
-    # Preserve the hosted signup trial without requiring email verification.
+    # Only admitted accounts reach trial provisioning.
     # Retry on later authenticated requests if MPS was unavailable at signup.
     await ensure_signup_grant(organization.id, created_by=str(stack_user["id"]))
 
@@ -305,6 +303,7 @@ async def get_verified_stack_identity(
     team_id = identity.get("selected_team_id") or (
         identity.get("selected_team") or {}
     ).get("id")
+    await account_policy.require_session(identity, team_id)
     organization = await db_client.get_organization_by_id(user.selected_organization_id)
     if not team_id or not organization or organization.provider_id != team_id:
         raise HTTPException(
@@ -491,7 +490,9 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
     user = await db_client.get_user_by_id(api_key_model.created_by)
     if not user:
         raise HTTPException(status_code=401, detail="API key owner not found")
-    await refuse_blocked_key_owner(user)
+    await account_policy.require_creator(
+        api_key_model.created_by, api_key_model.organization_id, owner=user
+    )
 
     # An API key acts as the person who created it, with the role they hold
     # in the key's organization *now*. Once they leave the organization (or
@@ -507,7 +508,7 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
                 detail="API key owner is no longer a member of this organization",
             )
 
-    # Set the organization context to the API key's organization
+    user.api_key_id = getattr(api_key_model, "id", None)
     user.selected_organization_id = api_key_model.organization_id
     setattr(user, ORGANIZATION_ROLE_ATTR, role)
 

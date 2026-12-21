@@ -22,6 +22,7 @@ from api.schemas.workflow_recording import (
 from api.sdk_expose import sdk_expose
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
 from api.services.direct_uploads import create_upload_form
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
@@ -194,11 +195,14 @@ async def list_recordings(
             tts_voice_id=tts_voice_id,
         )
 
+        await record_access(user, "recording", [r.id for r in recordings])
         return RecordingListResponseSchema(
             recordings=[_build_response(r) for r in recordings],
             total=len(recordings),
         )
 
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"Error listing recordings: {exc}")
         raise HTTPException(

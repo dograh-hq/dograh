@@ -12,6 +12,7 @@ from api.enums import WebhookCredentialType
 from api.sdk_expose import sdk_expose
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
 
 router = APIRouter(prefix="/credentials")
 
@@ -134,6 +135,9 @@ async def list_credentials(
         user.selected_organization_id
     )
 
+    await record_access(
+        user, "credential_metadata", [cred.credential_uuid for cred in credentials]
+    )
     return [build_credential_response(cred) for cred in credentials]
 
 
@@ -207,6 +211,7 @@ async def get_credential(
     if not credential:
         raise HTTPException(status_code=404, detail="Credential not found")
 
+    await record_access(user, "credential_metadata", [credential.credential_uuid])
     return build_credential_response(credential)
 
 
@@ -241,9 +246,9 @@ async def update_credential(
             organization_id=user.selected_organization_id,
             name=request.name,
             description=request.description,
-            credential_type=request.credential_type.value
-            if request.credential_type
-            else None,
+            credential_type=(
+                request.credential_type.value if request.credential_type else None
+            ),
             credential_data=request.credential_data,
         )
 

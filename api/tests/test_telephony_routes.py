@@ -125,7 +125,7 @@ def test_initiate_call_rejects_incomplete_setup_before_run_creation():
 
 
 @pytest.mark.parametrize("uncertain", [False, True])
-def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow(uncertain):
+def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(uncertain):
     from api.services.telephony.base import CallInitiationUncertainError
 
     app = _make_test_app()
@@ -215,7 +215,7 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow(uncert
     create_args = create_call.args
     create_kwargs = create_call.kwargs
     assert create_args[1] == workflow.id
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 7
     assert create_kwargs["organization_id"] == workflow.organization_id
     assert create_kwargs["definition_id"] == 77
     assert create_kwargs["initial_context"]["template_key"] == "template-value"

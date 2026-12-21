@@ -133,7 +133,7 @@ async def test_public_agent_rejects_incomplete_outbound_setup_before_run_creatio
         },
     ],
 )
-def test_trigger_route_executes_as_workflow_owner(model_overrides):
+def test_trigger_route_uses_api_key_creator_for_attribution(model_overrides):
     app = _make_test_app()
     client = TestClient(app)
 
@@ -193,6 +193,7 @@ def test_trigger_route_executes_as_workflow_owner(model_overrides):
         workflow_id=workflow.id,
         organization_id=workflow.organization_id,
         workflow_run_id=501,
+        actor_user=None,
     )
     mock_concurrency.acquire_org_slot.assert_awaited_once_with(
         workflow.organization_id,
@@ -206,7 +207,7 @@ def test_trigger_route_executes_as_workflow_owner(model_overrides):
     assert create_kwargs["model_configuration_overrides"] == model_overrides
     assert "model_overrides" not in create_kwargs["initial_context"]
     assert create_kwargs["workflow_id"] == workflow.id
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 22
     assert create_kwargs["organization_id"] == workflow.organization_id
     assert create_kwargs["initial_context"]["agent_uuid"] == "trigger-uuid-123"
     assert create_kwargs["initial_context"]["agent_identifier"] == "trigger-uuid-123"
@@ -410,7 +411,7 @@ def test_workflow_uuid_route_uses_scoped_lookup_and_shared_execution():
     mock_concurrency.bind_workflow_run.assert_awaited_once_with(slot, 601)
 
     create_kwargs = mock_db.create_workflow_run.await_args.kwargs
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 22
     assert (
         create_kwargs["initial_context"]["agent_identifier"] == workflow.workflow_uuid
     )

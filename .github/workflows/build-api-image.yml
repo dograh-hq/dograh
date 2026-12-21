@@ -22,11 +22,12 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'dograh-hq/dograh' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       # The Enterprise build and its check image need the room.
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
         with:
           tool-cache: false
           android: false
@@ -37,14 +38,18 @@ jobs:
           swap-storage: true
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify the production source
-        run: git merge-base --is-ancestor HEAD origin/main
+        id: source
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git ls-tree HEAD -- cloud | cut -d' ' -f1)" = 160000
+          echo "cloud=$(git rev-parse HEAD:cloud)" >> "$GITHUB_OUTPUT"
 
       - name: Fetch public Pipecat dependency
         run: git submodule update --init --recursive -- pipecat
@@ -54,21 +59,45 @@ jobs:
           token: ${{ secrets.DOGRAH_EE_READ_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Build and check the private API
+      - name: Build private API base
         run: |
           tag="prod-$(git rev-parse --short=8 HEAD)"
           echo "TAG=$tag" >> "$GITHUB_ENV"
           ee/build-images.sh local "$tag" --cloud --api-only --platform linux/amd64
+
+      - name: Check out the pinned Cloud package
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dograh-hq/dograh-cloud
+          ref: ${{ steps.source.outputs.cloud }}
+          ssh-key: ${{ secrets.DOGRAH_CLOUD_DEPLOY_KEY }}
+          persist-credentials: false
+          path: cloud
+
+      - name: Install and check the hosted policy
+        env:
+          CLOUD_REVISION: ${{ steps.source.outputs.cloud }}
+        run: |
+          test "$(git -C cloud rev-parse HEAD)" = "$CLOUD_REVISION"
+          # The base was loaded into the current Docker daemon by buildx.
+          docker build --builder "$(docker context show)" --pull=false --network=none \
+            --label "com.dograh.cloud.revision=$CLOUD_REVISION" \
+            -t "local/dograh-api-ee:$TAG" -f - cloud/dograh_cloud <<DOCKER
+          FROM local/dograh-api-ee:$TAG
+          COPY --chown=dograh:dograh *.py /app/dograh_cloud/
+          DOCKER
           docker run --rm --network none -e DEPLOYMENT_MODE=saas \
             -e REDIS_URL=redis://localhost:6379/0 -e DATABASE_URL=postgresql+asyncpg://localhost/dograh \
             -e EXPECTED_EE="$(git rev-parse HEAD:ee)" \
-            "local/dograh-api-ee:$tag" python -c '
+            "local/dograh-api-ee:$TAG" python -c '
           import asyncio, os
           from pathlib import Path
           from api.constants import APP_VERSION
           from api.ee import _build
+          from api.services.account_policy import _provider
+          assert type(_provider()).__module__ == "dograh_cloud.adapter"
           from api.services.enterprise import enterprise
           from api.services.entitlements import Feature, enabled_features
           assert _build.EE_COMMIT == os.environ["EXPECTED_EE"]
@@ -79,7 +108,7 @@ jobs:
           assert asyncio.run(enabled_features()) == frozenset(Feature)
           '
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DOGRAH_CLOUD_BUILD_ROLE_ARN }}
           aws-region: us-east-2
@@ -91,4 +120,4 @@ jobs:
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           docker tag "local/dograh-api-ee:$TAG" "$image"
           docker push "$image"
-          echo "Published dograh-api-ee:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published dograh-api-ee:$TAG with Cloud ${{ steps.source.outputs.cloud }}" >> "$GITHUB_STEP_SUMMARY"

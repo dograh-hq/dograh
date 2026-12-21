@@ -35,6 +35,7 @@ from api.services.campaign.traffic_split import (
     traffic_stats,
     validate_variant_templates,
 )
+from api.services.content_access import record_access, record_runs
 from api.services.filesystem.errors import storage_error_details
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.reports import generate_campaign_report_csv
@@ -964,6 +965,7 @@ async def get_campaign_runs(
 
     total_pages = (total_count + limit - 1) // limit
 
+    await record_runs(user, context, runs)
     return CampaignRunsResponse(
         runs=[run.model_dump() for run in await redact_runs(runs, context)],
         total_count=total_count,
@@ -1219,6 +1221,7 @@ async def download_campaign_report(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
 
+    await record_access(user, "campaign", [campaign_id], action="export")
     output, filename = await generate_campaign_report_csv(
         campaign_id, start_date=start_date, end_date=end_date
     )

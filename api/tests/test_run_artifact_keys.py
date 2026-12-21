@@ -62,8 +62,10 @@ async def test_call_artifacts_require_content_permission_and_run_lookup(
         key, storage_backend="minio", user=analyst.user, context=analyst
     )
     assert result["url"] == "url"
-    log.info.assert_called_once()
-    assert 42 in log.info.call_args.args
+    audit = log.bind.return_value
+    audit.bind.return_value.info.assert_called_once()
+    assert audit.bind.call_args.kwargs["security_event"] == "signed_url_issued"
+    assert audit.bind.call_args.kwargs["workflow_run_id"] == 42
     assert key not in str(log.mock_calls)
     backend.assert_called_once_with("s3")
     lookup.assert_awaited_once_with(42, organization_id=7)
@@ -194,7 +196,15 @@ async def test_writes_persist_and_public_links_resolve(monkeypatch):
             )
         assert exc.value.status_code == 404
     assert sign.await_count == 4
-    assert log.info.call_count == 4
+    audit = log.bind.return_value
+    assert audit.bind.return_value.info.call_count == 4
+    assert (
+        sum(
+            call.kwargs.get("security_event") == "public_download_issued"
+            for call in audit.bind.call_args_list
+        )
+        == 4
+    )
     assert "token" not in str(log.mock_calls)
     assert "secret" not in str(log.mock_calls)
 

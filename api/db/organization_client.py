@@ -45,6 +45,14 @@ class OrganizationClient(BaseDBClient):
             )
             return list(result.scalars().all())
 
+    async def organization_exists_by_provider_id(self, provider_id: str) -> bool:
+        async with self.async_session() as session:
+            return bool(
+                await session.scalar(
+                    select(exists().where(OrganizationModel.provider_id == provider_id))
+                )
+            )
+
     async def get_or_create_organization_by_provider_id(
         self, org_provider_id: str, user_id: int
     ) -> tuple[OrganizationModel, bool]:

@@ -22,8 +22,10 @@ from api.schemas.knowledge_base import (
     ProcessDocumentRequestSchema,
 )
 from api.sdk_expose import sdk_expose
+from api.services import account_policy
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
 from api.services.direct_uploads import create_upload_form
 from api.services.knowledge_base_content import (
     DocumentContentConflictError,
@@ -136,6 +138,9 @@ async def process_document(
         )
         raise HTTPException(status_code=400, detail="Invalid document storage key")
 
+    await account_policy.consume(
+        "knowledge_base.write", user.selected_organization_id, user=user
+    )
     try:
         # Verify the actual object independently of the signed form.
         metadata = await storage_fs.aget_file_metadata(request.s3_key)
@@ -313,6 +318,7 @@ async def get_document_content(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    await record_access(user, "document", [document_uuid])
     try:
         content = await read_document_content(document)
     except DocumentNotEditableError as exc:
@@ -358,6 +364,9 @@ async def save_document_content(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    await account_policy.consume(
+        "knowledge_base.write", user.selected_organization_id, user=user
+    )
     try:
         updated = await update_document_content(
             document,
@@ -530,12 +539,15 @@ async def search_chunks(
             for r in results
         ]
 
+        await record_access(user, "document_chunk", [chunk.id for chunk in chunks])
         return ChunkSearchResponseSchema(
             chunks=chunks,
             query=request.query,
             total_results=len(chunks),
         )
 
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"Error searching chunks: {exc}")
         raise HTTPException(status_code=500, detail="Failed to search chunks") from exc

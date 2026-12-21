@@ -3,7 +3,7 @@
 import asyncio
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -969,8 +969,32 @@ async def test_policy_deferrals_never_consume_a_contact(setup_call, status):
         assert await s.dispatcher.process_batch(48) == 0
     assert s.db.update_queued_run.await_args.kwargs["state"] == "queued"
     s.concurrency.release_slot.assert_awaited_once()
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)
     s.provider.initiate_call.assert_not_awaited()
     if status == 403:
         s.db.pause_running_campaign.assert_awaited_once_with(48, 206)
     else:
         assert "scheduled_for" in s.db.update_queued_run.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_failed_policy_pause_defers_contact_with_backoff(setup_call):
+    s = setup_call
+    s.db.pause_running_campaign = AsyncMock(side_effect=RuntimeError("write failed"))
+    denial = SimpleNamespace(
+        has_quota=False,
+        status_code=403,
+        error_code="admission_denied",
+        error_message="Account unavailable",
+    )
+    start = datetime.now(UTC)
+    with patch(
+        f"{MODULE}.authorize_workflow_run_start", AsyncMock(return_value=denial)
+    ):
+        assert await s.dispatcher.process_batch(48) == 0
+    queued = s.db.update_queued_run.await_args.kwargs
+    assert queued["state"] == "queued"
+    assert (queued["scheduled_for"] - start).total_seconds() >= 60
+    s.concurrency.release_slot.assert_awaited_once()
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)
+    s.provider.initiate_call.assert_not_awaited()

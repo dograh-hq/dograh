@@ -165,44 +165,47 @@ async def test_campaign_download_applies_hosted_budget_and_ttl(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "active,owner,created", [(True, 42, False), (False, 42, False), (False, 3, True)]
+    "active,same_owner,created",
+    [(True, False, False), (False, True, False), (False, False, True)],
 )
-async def test_embed_update_or_owner_rotation(monkeypatch, active, owner, created):
-    from datetime import UTC, datetime
+async def test_embed_update_or_owner_rotation(
+    monkeypatch, db_session, async_session, active, same_owner, created
+):
+    from uuid import uuid4
 
+    from api.db.models import OrganizationModel, UserModel
     from api.routes import workflow_embed as route
 
-    user = SimpleNamespace(id=42, provider_id="actor", selected_organization_id=7)
-    old = SimpleNamespace(id=1, created_by=owner, is_active=active)
-    token = SimpleNamespace(
-        id=2,
-        token="example",
-        allowed_domains=[],
-        settings={},
-        is_active=True,
-        usage_count=0,
-        usage_limit=None,
-        expires_at=None,
-        created_at=datetime.now(UTC),
+    org = OrganizationModel(provider_id=str(uuid4()))
+    async_session.add(org)
+    await async_session.flush()
+    user, other = [
+        UserModel(provider_id=str(uuid4()), selected_organization_id=org.id)
+        for _ in range(2)
+    ]
+    async_session.add_all([user, other])
+    await async_session.flush()
+    workflow = await db_session.create_workflow("Embed", {}, user.id, org.id)
+    owner = user if same_owner else other
+    old, _ = await db_session.publish_embed_token(
+        workflow.id, org.id, owner.id, authorize_creation=AsyncMock()
     )
-    db = AsyncMock()
-    db.get_workflow.return_value = SimpleNamespace(workflow_uuid="workflow")
-    db.get_embed_tokens_by_workflow.return_value = [old]
-    db.update_embed_token.return_value = token
-    db.create_embed_token.return_value = token
-    monkeypatch.setattr(route, "db_client", db)
+    if not active:
+        await db_session.deactivate_workflow_embed_tokens(workflow.id, org.id)
     monkeypatch.setattr(route, "capture_tenant_event", AsyncMock())
     consume = AsyncMock()
     monkeypatch.setattr(policy, "consume", consume)
-    await route.create_or_update_embed_token(1, None, route.EmbedTokenRequest(), user)
+    token = await route.create_or_update_embed_token(
+        workflow.id, None, route.EmbedTokenRequest(), user
+    )
+    assert token.is_active
     if created:
-        consume.assert_awaited_once_with("embed.create", 7, user=user)
-        assert db.create_embed_token.await_args.kwargs["created_by"] == 42
-        db.update_embed_token.assert_not_awaited()
+        consume.assert_awaited_once_with("embed.create", org.id, user=user)
+        assert token.token != old.token
+        assert not (await db_session.get_embed_token_by_id(old.id)).is_active
     else:
         consume.assert_not_awaited()
-        db.update_embed_token.assert_awaited_once()
-        db.create_embed_token.assert_not_awaited()
+        assert token.token == old.token
 
 
 async def test_signup_signals_use_verified_identity_and_trusted_peer(monkeypatch):
@@ -243,3 +246,33 @@ async def test_registration_charges_only_the_insert_winner(db_session, async_ses
         )
         assert inserted is created
     check.assert_awaited_once()
+
+
+async def test_invalid_default_key_never_reserves_workspace(
+    db_session, async_session, db_connection, monkeypatch
+):
+    from uuid import uuid4
+
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from api.db.models import UserModel
+
+    user = UserModel(provider_id=str(uuid4()))
+    async_session.add(user)
+    await async_session.flush()
+    monkeypatch.setattr(
+        db_session,
+        "async_session",
+        async_sessionmaker(db_connection, join_transaction_mode="create_savepoint"),
+    )
+    check = AsyncMock()
+    monkeypatch.setattr(
+        "api.db.organization_client.generate_api_key",
+        lambda: ("unused", None, "prefix"),
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.get_or_create_organization_by_provider_id(
+            str(uuid4()), user.id, authorize_registration=check
+        )
+    check.assert_not_awaited()

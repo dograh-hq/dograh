@@ -80,10 +80,6 @@ class OrganizationClient(BaseDBClient):
 
                 result = await session.execute(stmt)
                 was_created = result.rowcount > 0
-                # Only the insert winner can charge for a first registration.
-                # A refusal rolls the unpublished row back with the transaction.
-                if was_created and authorize_registration is not None:
-                    await authorize_registration()
 
                 # Now fetch the organization (either the one we just created or the one that existed)
                 result = await session.execute(
@@ -112,6 +108,13 @@ class OrganizationClient(BaseDBClient):
                         created_by=user_id,
                     )
                     session.add(api_key)
+                    # Flush constraints before reserving capacity. Only the insert
+                    # winner reserves, and a denial still rolls back both rows.
+                    # On an ambiguous commit the same user/team and source/mailbox
+                    # reservations are idempotent. Grants follow a durable commit.
+                    if authorize_registration is not None:
+                        await session.flush()
+                        await authorize_registration()
                     await session.commit()
 
                 await session.refresh(organization)

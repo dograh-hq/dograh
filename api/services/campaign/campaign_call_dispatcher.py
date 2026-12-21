@@ -380,10 +380,15 @@ class CampaignCallDispatcher:
                         await db_client.pause_running_campaign(
                             campaign.id, campaign.organization_id
                         )
-                    except Exception:
+                    except Exception as exc:
                         logger.exception(
                             "Could not pause campaign {} after denial", campaign.id
                         )
+                        # The pause did not persist. Back off before retrying the
+                        # denial instead of immediately reclaiming the contact.
+                        raise CampaignAdmissionDeferred(
+                            "Campaign pause unavailable", 60
+                        ) from exc
                     raise CampaignDispatchPaused(quota.error_message)
                 raise ValueError(quota.error_message or "Quota exceeded")
 

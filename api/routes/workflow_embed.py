@@ -81,50 +81,34 @@ async def create_or_update_embed_token(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
 
-    # Check if an embed token already exists for this workflow
-    existing_tokens = await db_client.get_embed_tokens_by_workflow(
-        workflow_id, user.selected_organization_id, active_only=False
-    )
-
     expires_at = None
     if embed_request.expires_in_days:
         expires_at = datetime.now(UTC) + timedelta(days=embed_request.expires_in_days)
 
-    # Deactivation followed by publication by a new owner is a rotation.
-    # Never transfer an old secret or its sessions to a different principal.
-    existing = existing_tokens[0] if existing_tokens else None
-    rotate = existing and not existing.is_active and existing.created_by != user.id
-    if existing and not rotate:
-        token = await db_client.update_embed_token(
-            existing_tokens[0].id,
-            user.selected_organization_id,
-            allowed_domains=embed_request.allowed_domains,
-            settings=embed_request.settings,
-            usage_limit=embed_request.usage_limit,
-            expires_at=expires_at,
-            is_active=True,
-        )
-    else:
-        await account_policy.consume(
+    result = await db_client.publish_embed_token(
+        workflow_id=workflow_id,
+        organization_id=user.selected_organization_id,
+        created_by=user.id,
+        authorize_creation=lambda: account_policy.consume(
             "embed.create", user.selected_organization_id, user=user
+        ),
+        allowed_domains=embed_request.allowed_domains,
+        settings=embed_request.settings,
+        usage_limit=embed_request.usage_limit,
+        expires_at=expires_at,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
-        token = await db_client.create_embed_token(
-            workflow_id=workflow_id,
-            organization_id=user.selected_organization_id,
-            created_by=user.id,
-            allowed_domains=embed_request.allowed_domains,
-            settings=embed_request.settings,
-            usage_limit=embed_request.usage_limit,
-            expires_at=expires_at,
-        )
-
+    token, created = result
     await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.AGENT_EMBEDDED,
         organization_id=user.selected_organization_id,
         properties={
             "workflow_uuid": workflow.workflow_uuid,
-            "is_new_token": not existing or rotate,
+            "is_new_token": created,
             "has_domain_restriction": bool(embed_request.allowed_domains),
         },
     )
@@ -208,22 +192,10 @@ async def deactivate_embed_token(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
 
-    # Get active embed tokens for this workflow
-    tokens = await db_client.get_embed_tokens_by_workflow(
-        workflow_id, user.selected_organization_id, active_only=True
-    )
-
-    if not tokens:
+    if not await db_client.deactivate_workflow_embed_tokens(
+        workflow_id, user.selected_organization_id
+    ):
         raise HTTPException(
             status_code=404, detail="No active embed token found for this workflow"
         )
-
-    # Deactivate the token
-    success = await db_client.deactivate_embed_token(
-        tokens[0].id, user.selected_organization_id
-    )
-
-    if success:
-        return {"message": "Embed token deactivated successfully"}
-    else:
-        raise HTTPException(status_code=500, detail="Failed to deactivate embed token")
+    return {"message": "Embed token deactivated successfully"}

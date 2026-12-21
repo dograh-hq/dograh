@@ -222,3 +222,49 @@ async def test_policy_denial_removes_channel_mapping(ari_call):
         await ari_call.provider.initiate_call("1001", "", workflow_run_id=RUN_ID)
     ari_call.redis.delete.assert_awaited_once()
     assert not ari_call.mappings
+
+
+@pytest.mark.asyncio
+async def test_legacy_transfer_channel_requires_both_legs_on_this_connection(
+    ari_call, monkeypatch
+):
+    connection = ari_manager.ARIConnection(
+        organization_id=1,
+        telephony_configuration_id=10,
+        ari_endpoint="http://asterisk.test:8088",
+        app_name="dograh",
+        app_password="secret",
+    )
+    connection._redis_client = ari_call.redis
+    manager = AsyncMock()
+    connection._call_transfer_manager = manager
+    context = SimpleNamespace(
+        workflow_run_id=RUN_ID, original_call_sid="original", call_sid="destination"
+    )
+    manager.get_transfer_context.return_value = context
+    run = SimpleNamespace(
+        mode="ari",
+        is_completed=False,
+        initial_context={"telephony_configuration_id": 10},
+        gathered_context={"call_id": "original"},
+    )
+    lookup = AsyncMock(return_value=run)
+    monkeypatch.setattr(ari_manager.db_client, "get_workflow_run", lookup)
+    ari_call.mappings["ari:transfer_channel:destination"] = "legacy"
+    assert await connection._get_transfer_id_for_channel("destination") == "legacy"
+    lookup.assert_awaited_once_with(RUN_ID, organization_id=1)
+    await connection._handle_transfer_failed("legacy", "destination", "Busy")
+    manager.publish_transfer_event.assert_awaited_once()
+    assert manager.publish_transfer_event.await_args.args[0].status == "failed"
+
+    run.initial_context["telephony_configuration_id"] = 77
+    assert await connection._get_transfer_id_for_channel("destination") is None
+    run.initial_context["telephony_configuration_id"] = 10
+    run.gathered_context["call_id"] = "other"
+    assert await connection._get_transfer_id_for_channel("destination") is None
+    run.gathered_context["call_id"] = "original"
+    context.call_sid = "other"
+    assert await connection._get_transfer_id_for_channel("destination") is None
+    ari_call.mappings["ari:transfer_channel:10:destination"] = "current"
+    assert await connection._get_transfer_id_for_channel("destination") == "current"
+    ari_call.redis.delete.assert_not_awaited()

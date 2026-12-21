@@ -1483,6 +1483,16 @@ class ARIConnection:
             transfer_id = await r.get(
                 f"ari:transfer_channel:{self.telephony_configuration_id}:{channel_id}"
             )
+            if not transfer_id:
+                # Pre-upgrade dialers wrote a channel-only key for five minutes.
+                # Never use that hint to suppress another PBX's normal cleanup.
+                legacy_id = await r.get(f"ari:transfer_channel:{channel_id}")
+                if legacy_id:
+                    manager = await self._get_transfer_manager()
+                    context = await manager.get_transfer_context(legacy_id)
+                    if await self._owns_transfer(context, channel_id):
+                        return legacy_id
+                return None
             logger.debug(
                 f"[ARI Transfer] Looking up transfer_id for channel {channel_id}: {transfer_id}"
             )

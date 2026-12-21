@@ -439,3 +439,71 @@ async def test_dial_duplicate_rejected_at_insert(calls, async_session, db_sessio
             organization_id=calls.org.id,
             gathered_context={"call_id": "duplicate"},
         )
+
+
+@pytest.mark.parametrize("request_id", [None, "request"])
+async def test_pending_legacy_plivo_answer_promotes_once(
+    calls, async_session, db_session, request_id
+):
+    run = WorkflowRunModel(
+        name="Legacy Plivo",
+        mode="plivo",
+        workflow=calls.workflow,
+        initial_context={
+            "telephony_configuration_id": 12,
+            "direction": "outbound",
+            "called_number": "+15551230002",
+        },
+        gathered_context={"call_id": "request", "provider": "plivo"},
+    )
+    async_session.add(run)
+    await async_session.flush()
+    hook = webhooks.WebhookRun(run, None)
+    data = {"CallUUID": "answered", "To": "15551230002"}
+    assert not await plivo._matches_plivo_call(hook, data)
+    assert not await plivo._matches_plivo_call(
+        hook, {**data, "To": "15551230003"}, answer=True
+    )
+    assert not await plivo._matches_plivo_call(
+        hook, {**data, "RequestUUID": "unrelated"}, answer=True
+    )
+    if request_id:
+        data["RequestUUID"] = request_id
+    assert await plivo._matches_plivo_call(hook, data, answer=True)
+    assert run.gathered_context["plivo_request_uuid"] == "request"
+    assert run.gathered_context["call_id"] == "answered"
+    assert await plivo._matches_plivo_call(hook, data, answer=True)
+    assert not await plivo._matches_plivo_call(
+        hook, {**data, "CallUUID": "other"}, answer=True
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["inbound", "running", "completed", "configuration", "final"]
+)
+async def test_legacy_plivo_upgrade_rechecks_eligibility_under_lock(
+    calls, async_session, db_session, change
+):
+    run = WorkflowRunModel(
+        name="Not pending",
+        mode="plivo",
+        workflow=calls.workflow,
+        initial_context={"telephony_configuration_id": 12, "direction": "outbound"},
+        gathered_context={"call_id": "request", "provider": "plivo"},
+        call_type="inbound" if change == "inbound" else "outbound",
+        state="running" if change == "running" else "initialized",
+        is_completed=change == "completed",
+    )
+    if change == "final":
+        run.gathered_context["plivo_request_uuid"] = None
+    async_session.add(run)
+    await async_session.flush()
+    assert not await db_session.promote_telephony_call(
+        provider="plivo",
+        run_id=run.id,
+        organization_id=calls.org.id,
+        request_id="request",
+        call_id="different",
+        legacy_plivo_config_id=99 if change == "configuration" else 12,
+    )
+    assert run.gathered_context["call_id"] == "request"

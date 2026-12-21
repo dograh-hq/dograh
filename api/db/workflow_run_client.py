@@ -991,6 +991,7 @@ class WorkflowRunClient(BaseDBClient):
         provider: str,
         request_id: str,
         call_id: str,
+        legacy_plivo_config_id: int | None = None,
     ) -> bool:
         """Replace the provisional request UUID exactly once, under the run lock."""
         if provider not in {"vobiz", "plivo"} or not request_id or not call_id:
@@ -1010,6 +1011,26 @@ class WorkflowRunClient(BaseDBClient):
             if not run:
                 return False
             context = run.gathered_context or {}
+            if (
+                legacy_plivo_config_id is not None
+                and provider == "plivo"
+                and "plivo_request_uuid" not in context
+            ):
+                # Recheck eligibility under the same lock as promotion. A new
+                # dialer sets the field even when it gets a final UUID directly.
+                initial = run.initial_context or {}
+                if (
+                    run.is_completed
+                    or run.state != WorkflowRunState.INITIALIZED.value
+                    or run.call_type != CallType.OUTBOUND.value
+                    or initial.get("direction") != "outbound"
+                    or initial.get("telephony_configuration_id")
+                    != legacy_plivo_config_id
+                    or context.get("provider") != "plivo"
+                    or context.get("call_id") != request_id
+                ):
+                    return False
+                context = {**context, "plivo_request_uuid": request_id}
             if context.get(f"{provider}_request_uuid") != request_id:
                 return False
             if context.get("call_id") != request_id:

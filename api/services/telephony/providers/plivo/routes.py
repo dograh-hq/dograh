@@ -4,7 +4,6 @@ Mounted under ``/api/v1/telephony`` by ``api.routes.telephony`` via the
 provider registry — see ProviderSpec.router.
 """
 
-import json
 from typing import Annotated
 from xml.sax.saxutils import escape
 
@@ -47,10 +46,14 @@ def _conference_xml_response(conference_name: str) -> HTMLResponse:
     return HTMLResponse(content=xml, media_type="application/xml")
 
 
-async def _matches_plivo_call(webhook: WebhookRun, data: dict) -> bool:
+async def _matches_plivo_call(
+    webhook: WebhookRun, data: dict, *, answer: bool = False
+) -> bool:
     request_id = data.get("RequestUUID") or data.get("request_uuid")
     call_id = data.get("CallUUID") or data.get("call_uuid") or request_id
-    return await webhook.verify_call(call_id, request_id)
+    return await webhook.verify_call(
+        call_id, request_id, plivo_answer_to=data.get("To") if answer else None
+    )
 
 
 async def _handle_plivo_status_callback(
@@ -61,9 +64,7 @@ async def _handle_plivo_status_callback(
 ):
     form_data = await request.form()
     callback_data = dict(form_data)
-    logger.info(
-        f"[run {workflow_run_id}] Received Plivo callback: {json.dumps(callback_data)}"
-    )
+    logger.info(f"[run {workflow_run_id}] Received Plivo callback")
 
     webhook = await resolve_webhook_run("plivo", run_id=workflow_run_id)
     if not webhook:
@@ -147,7 +148,7 @@ async def handle_plivo_xml_webhook(
             "invalid_signature", "Invalid webhook signature."
         )
 
-    if not await _matches_plivo_call(webhook, callback_data):
+    if not await _matches_plivo_call(webhook, callback_data, answer=True):
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
     response_content = await provider.get_webhook_response(

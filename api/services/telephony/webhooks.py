@@ -19,7 +19,11 @@ class WebhookRun(NamedTuple):
     provider: TelephonyProvider
 
     async def verify_call(
-        self, call_id: str | None, request_id: str | None = None
+        self,
+        call_id: str | None,
+        request_id: str | None = None,
+        *,
+        plivo_answer_to: str | None = None,
     ) -> bool:
         """After signature verification, wait for the outbound worker's binding.
 
@@ -55,6 +59,31 @@ class WebhookRun(NamedTuple):
             return False
         if hmac.compare_digest(bound.encode(), call_id.encode()):
             return True
+        if run.mode == "plivo" and "plivo_request_uuid" not in context:
+            # Older dialers stored only the request UUID as call_id. Require
+            # its signed echo, or the signed answer URL and exact destination
+            # when the carrier omits RequestUUID. Never infer this from a
+            # status event that only includes a different call ID.
+            initial = run.initial_context or {}
+            config = initial.get("telephony_configuration_id")
+            destination = initial.get("called_number")
+            if not config or request_id not in (None, bound):
+                return False
+            if request_id is None and not (
+                isinstance(plivo_answer_to, str)
+                and isinstance(destination, str)
+                and destination.removeprefix("+")
+                and plivo_answer_to.removeprefix("+") == destination.removeprefix("+")
+            ):
+                return False
+            return await db_client.promote_telephony_call(
+                run_id=run.id,
+                organization_id=run.workflow.organization_id,
+                provider=run.mode,
+                request_id=bound,
+                call_id=call_id,
+                legacy_plivo_config_id=config,
+            )
         if (
             run.mode not in {"plivo", "vobiz"}
             or context.get(f"{run.mode}_request_uuid") != bound

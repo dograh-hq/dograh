@@ -120,6 +120,10 @@ CALL_STATUS_CONTEXT_KEY = "call_status"
 FINAL_EXTRACTION_TIMEOUT_SECONDS = 10.0
 PROMPT_EXTRACTION_WAIT_SECONDS = 2.0
 INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS = 20.0
+# A realtime model that said goodbye before moving to an End node often has
+# nothing left to say there, so don't hold the call open for the full playback
+# timeout waiting for a reply that never starts.
+END_NODE_REPLY_START_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -528,7 +532,12 @@ class PipecatEngine:
                 if is_end_node:
                     # Register before the tool result can trigger generation.
                     closing_speech = self.speech_playback.expect_response(
-                        source=agent.llm
+                        source=agent.llm,
+                        start_timeout=(
+                            END_NODE_REPLY_START_TIMEOUT_SECONDS
+                            if self._is_realtime
+                            else None
+                        ),
                     )
                     self._mute_pipeline = True
 

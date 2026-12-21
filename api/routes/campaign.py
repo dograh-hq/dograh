@@ -44,6 +44,10 @@ from api.services.telephony.outbound_readiness import (
     requires_e164_destinations,
     resolve_outbound_configuration_id,
 )
+from api.utils.storage_keys import (
+    CAMPAIGNS_PREFIX,
+    is_organization_storage_key,
+)
 
 router = APIRouter(prefix="/campaign")
 
@@ -1170,31 +1174,26 @@ async def get_campaign_source_download_url(
 
     # Verify the file key belongs to the user's organization
     # File key format: campaigns/{org_id}/{uuid}_{filename}.csv
-    if not campaign.source_id.startswith(f"campaigns/{user.selected_organization_id}/"):
+    if not is_organization_storage_key(
+        campaign.source_id, user.selected_organization_id, CAMPAIGNS_PREFIX
+    ):
         raise HTTPException(
             status_code=403,
             detail="Access denied: Source file does not belong to your organization",
         )
 
-    # Generate presigned download URL
+    expires_in = 3600
     try:
         download_url = await storage_fs.aget_signed_url(
-            campaign.source_id,
-            expiration=3600,  # 1 hour
+            campaign.source_id, expiration=expires_in
         )
-
-        if not download_url:
-            raise HTTPException(
-                status_code=500, detail="Failed to generate download URL"
-            )
-
-        return CampaignSourceDownloadResponse(
-            download_url=download_url, expires_in=3600
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to generate download URL: {str(e)}"
-        )
+    except Exception:
+        raise HTTPException(500, "Failed to generate download URL") from None
+    if not download_url:
+        raise HTTPException(500, "Failed to generate download URL")
+    return CampaignSourceDownloadResponse(
+        download_url=download_url, expires_in=expires_in
+    )
 
 
 @router.get("/{campaign_id}/report")

@@ -106,6 +106,7 @@ from api.utils.recording_artifacts import (
     get_recording_storage_key,
     has_recording_track,
 )
+from api.utils.storage_keys import is_plain_filename
 from api.utils.url_security import hosted
 
 router = APIRouter(prefix="/workflow")
@@ -1967,6 +1968,8 @@ async def get_ambient_noise_upload_url(
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
 
+    if not is_plain_filename(request.filename):
+        raise HTTPException(400, "Invalid filename")
     sanitized = re.sub(r"[^a-zA-Z0-9._-]", "_", request.filename)
     storage_key = (
         f"ambient-noise/{user.selected_organization_id}"

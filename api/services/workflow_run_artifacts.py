@@ -20,6 +20,7 @@ from api.services.storage import (
     get_storage_for_backend,
     storage_fs,
 )
+from api.utils.run_artifact_keys import build_run_artifact_key, parse_run_artifact_key
 
 
 class TranscriptDownloadError(Exception):
@@ -69,12 +70,22 @@ async def upload_workflow_run_artifacts(
     Each artifact is uploaded independently; a failure is logged and the
     remaining artifacts are still attempted.
     """
+    if not (mixed_audio_wav or user_audio_wav or bot_audio_wav or transcript_text):
+        return
+    organization_id = await db_client.get_organization_id_by_workflow_run_id(
+        workflow_run_id
+    )
+    if not organization_id:
+        raise ValueError("Cannot upload artifacts without a workflow run owner")
+
     storage_backend = get_current_storage_backend()
 
     recordings_metadata: dict[str, dict] = {}
 
     if mixed_audio_wav:
-        recording_url = f"recordings/{workflow_run_id}.wav"
+        recording_url = build_run_artifact_key(
+            workflow_run_id, "mixed.wav", organization_id
+        )
         logger.info(
             f"Uploading mixed audio to {storage_backend.name} - workflow_run_id: {workflow_run_id}"
         )
@@ -91,7 +102,9 @@ async def upload_workflow_run_artifacts(
             )
 
     if user_audio_wav:
-        user_recording_url = f"recordings/{workflow_run_id}/user.wav"
+        user_recording_url = build_run_artifact_key(
+            workflow_run_id, "user.wav", organization_id
+        )
         logger.info(
             f"Uploading user audio to {storage_backend.name} - workflow_run_id: {workflow_run_id}"
         )
@@ -103,7 +116,9 @@ async def upload_workflow_run_artifacts(
             )
 
     if bot_audio_wav:
-        bot_recording_url = f"recordings/{workflow_run_id}/bot.wav"
+        bot_recording_url = build_run_artifact_key(
+            workflow_run_id, "bot.wav", organization_id
+        )
         logger.info(
             f"Uploading bot audio to {storage_backend.name} - workflow_run_id: {workflow_run_id}"
         )
@@ -122,7 +137,9 @@ async def upload_workflow_run_artifacts(
         )
 
     if transcript_text:
-        transcript_url = f"transcripts/{workflow_run_id}.txt"
+        transcript_url = build_run_artifact_key(
+            workflow_run_id, "transcript.txt", organization_id
+        )
         logger.info(
             f"Uploading transcript to {storage_backend.name} - workflow_run_id: {workflow_run_id}"
         )
@@ -145,7 +162,11 @@ def _read_transcript_file(path: str) -> str:
 
 
 async def download_run_transcript_text(
-    *, transcript_url: str | None, storage_backend: str
+    *,
+    workflow_run_id: int,
+    organization_id: int,
+    transcript_url: str | None,
+    storage_backend: str,
 ) -> str:
     """Return the stored transcript text for a run.
 
@@ -157,6 +178,14 @@ async def download_run_transcript_text(
     """
     if not transcript_url:
         return ""
+
+    artifact = parse_run_artifact_key(transcript_url)
+    if not artifact or not artifact.matches(
+        workflow_run_id, organization_id, "transcript.txt"
+    ):
+        raise TranscriptDownloadError(
+            "Invalid transcript reference for this workflow run"
+        )
 
     # Raises ValueError for an unrecognized backend; let it propagate.
     storage = get_storage_for_backend(storage_backend)

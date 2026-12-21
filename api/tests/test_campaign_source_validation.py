@@ -7,10 +7,10 @@ A PBX dials extensions, SIP URIs and dial strings naming a trunk, and demanding
 E.164 there rejects the only addresses its customer has.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 
 from api.services.campaign.source_sync import CampaignSourceSyncService
@@ -98,19 +98,13 @@ def test_blank_rows_are_skipped_not_rejected():
 )
 async def test_utf8_bom_is_ignored_in_campaign_csv(csv_content, monkeypatch):
     file_key = "campaigns/7/contacts.csv"
-    signed_url = "https://storage.example.test/contacts.csv"
-    get_signed_url = AsyncMock(return_value=signed_url)
-    monkeypatch.setattr(csv_source.storage_fs, "aget_signed_url", get_signed_url)
 
-    async def serve_csv(request):
-        assert str(request.url) == signed_url
-        return httpx.Response(200, content=csv_content.encode("utf-8-sig"))
+    async def download(key, path):
+        assert key == file_key
+        Path(path).write_bytes(csv_content.encode("utf-8-sig"))
+        return True
 
-    transport = httpx.MockTransport(serve_csv)
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        csv_source.httpx, "AsyncClient", lambda: real_async_client(transport=transport)
-    )
+    monkeypatch.setattr(csv_source.storage_fs, "adownload_file", download)
     db = SimpleNamespace(
         get_campaign_by_id=AsyncMock(
             return_value=SimpleNamespace(source_id=file_key, organization_id=7)

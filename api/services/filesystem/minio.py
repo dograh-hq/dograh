@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from loguru import logger
 from minio import Minio
@@ -132,7 +133,7 @@ class MinioFileSystem(BaseFileSystem):
                 base = f"{protocol}://{self.endpoint}"
             else:
                 base = self.public_endpoint
-            return f"{base}/{self.bucket_name}/{file_path}"
+            return f"{base}/{self.bucket_name}/{quote(file_path)}"
         except Exception as e:
             logger.error(f"Error generating MinIO URL: {e}")
             return None
@@ -173,9 +174,7 @@ class MinioFileSystem(BaseFileSystem):
         The bucket policy allows anonymous s3:PutObject, so no signature is needed.
         """
         try:
-            url = f"{self.public_endpoint}/{self.bucket_name}/{file_path}"
-            logger.debug(f"Generated unsigned upload URL: {url}")
-            return url
+            return f"{self.public_endpoint}/{self.bucket_name}/{quote(file_path)}"
         except Exception as e:
             logger.error(f"Error generating MinIO upload URL: {e}")
             return None

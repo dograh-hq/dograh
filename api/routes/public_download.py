@@ -16,6 +16,7 @@ from api.utils.recording_artifacts import (
     get_recording_storage_backend,
     get_recording_storage_key,
 )
+from api.utils.run_artifact_keys import parse_run_artifact_key
 
 router = APIRouter(prefix="/public/download")
 
@@ -52,7 +53,7 @@ async def download_workflow_artifact(
     # 1. Lookup workflow run by token
     workflow_run = await db_client.get_workflow_run_by_public_token(token)
     if not workflow_run:
-        logger.warning(f"Invalid public access token: {token[:8]}...")
+        logger.warning("Invalid public download token")
         raise HTTPException(status_code=404, detail="Invalid or expired token")
 
     # 2. Get file path based on artifact type
@@ -86,12 +87,25 @@ async def download_workflow_artifact(
             detail=f"No {artifact_type} available for this workflow run",
         )
 
+    expected_filename = {
+        "recording": "mixed.wav",
+        "user_recording": "user.wav",
+        "bot_recording": "bot.wav",
+        "transcript": "transcript.txt",
+    }[artifact_type]
+    artifact = parse_run_artifact_key(file_path)
+    if not artifact or not artifact.matches(
+        workflow_run.id, workflow_run.workflow.organization_id, expected_filename
+    ):
+        logger.warning("Unexpected artifact reference for run {}", workflow_run.id)
+        raise HTTPException(404, "Artifact not found")
+
     # 3. Get storage backend for this workflow run
     try:
         storage = get_storage_for_backend(
             artifact_storage_backend or workflow_run.storage_backend
         )
-    except ValueError as e:
+    except ValueError:
         logger.error(f"Invalid storage backend: {workflow_run.storage_backend}")
         raise HTTPException(status_code=500, detail="Storage configuration error")
 
@@ -102,17 +116,16 @@ async def download_workflow_artifact(
             expiration=3600,  # 1 hour
             force_inline=inline,
         )
-    except Exception as e:
-        logger.error(f"Failed to generate signed URL: {e}")
+    except Exception:
+        logger.error("Failed to generate signed URL")
         raise HTTPException(status_code=500, detail="Failed to generate download URL")
 
     if not signed_url:
-        logger.error(f"Storage returned None for signed URL: {file_path}")
+        logger.error("Storage returned no signed URL")
         raise HTTPException(status_code=500, detail="Failed to generate download URL")
 
-    logger.info(
-        f"Generated signed URL for {artifact_type}: workflow_run_id={workflow_run.id}, token={token[:8]}..."
+    return RedirectResponse(
+        url=signed_url,
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
-
-    # 5. Redirect to signed URL
-    return RedirectResponse(url=signed_url, status_code=302)

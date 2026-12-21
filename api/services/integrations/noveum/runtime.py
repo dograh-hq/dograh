@@ -127,8 +127,13 @@ def create_runtime_sessions(
     )
 
     manifest: list[dict[str, Any]] = []
+    if record_audio and not context.organization_id:
+        logger.warning("Skipping Noveum audio for a run with no organization")
+        record_audio = False
     audio_sink = (
-        make_storage_audio_sink(context.workflow_run_id, manifest)
+        make_storage_audio_sink(
+            context.workflow_run_id, manifest, organization_id=context.organization_id
+        )
         if record_audio
         else None
     )

@@ -120,6 +120,8 @@ async def get_call_transcript(call_id: int, workflow_id: int | None = None) -> s
 
     try:
         return await download_run_transcript_text(
+            workflow_run_id=call_id,
+            organization_id=organization_id,
             transcript_url=run.transcript_url,
             storage_backend=run.storage_backend,
         )

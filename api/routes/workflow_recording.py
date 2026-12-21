@@ -135,11 +135,15 @@ async def create_recordings(
     """Create one or more recording records after audio files have been uploaded."""
     # The key comes back from the client, so it must still be the caller's own.
     if not all(
-        is_organization_recording_key(rec.storage_key, user.selected_organization_id)
+        is_organization_recording_key(
+            rec.storage_key,
+            user.selected_organization_id,
+            initial_recording_id=rec.recording_id,
+        )
         for rec in request.recordings
     ):
         logger.warning(
-            f"Rejected recording with a storage key outside the organization: "
+            f"Rejected recording with mismatched storage key: "
             f"user {user.id}, org {user.selected_organization_id}"
         )
         raise HTTPException(status_code=400, detail="Invalid recording storage key")

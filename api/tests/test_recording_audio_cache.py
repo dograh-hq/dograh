@@ -569,7 +569,7 @@ async def test_mutation_routes_invalidate_after_committing(
                     RecordingCreateRequestSchema(
                         recording_id="welcome",
                         transcript="Hello",
-                        storage_key=row.storage_key,
+                        storage_key="recordings/1/welcome/audio.wav",
                     )
                 ]
             ),
@@ -653,7 +653,7 @@ async def test_batch_create_invalidates_once_including_partial_commits(
         recordings=[
             {
                 "recording_id": f"greeting-{i}",
-                "storage_key": f"recordings/1/{i}/audio.wav",
+                "storage_key": f"recordings/1/greeting-{i}/audio.wav",
                 "transcript": "Hello",
             }
             for i in range(20)
@@ -694,7 +694,7 @@ async def test_batch_create_invalidates_if_response_conversion_fails_after_commi
                 recordings=[
                     {
                         "recording_id": "hello",
-                        "storage_key": "recordings/1/abc/recording.wav",
+                        "storage_key": "recordings/1/hello/recording.wav",
                         "transcript": "Hello",
                     }
                 ]

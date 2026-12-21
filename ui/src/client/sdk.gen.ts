@@ -1666,27 +1666,16 @@ export const previewModelConfiguration = <ThrowOnError extends boolean = false>(
 /**
  * Generate a signed S3 URL
  *
- * Return a short-lived signed URL for a file stored on S3 / MinIO.
+ * Sign workspace uploads and workflow run artifacts.
  *
- * Access Control:
- * * Known org-scoped keys (for example ``campaigns/{org_id}/...``,
- * ``ambient-noise/{org_id}/{workflow_id}/...``, and
- * ``recordings/{org_id}/{recording_id}/...``) are authorized by matching the
- * org_id against the requesting user's organization.
- * * Legacy keys (``recordings/{run_id}.wav``, ``transcripts/{run_id}.txt``)
- * are authorized via the workflow run they belong to.
- * * Superusers can request any key.
+ * Call content in both layouts requires access to the owning workflow run.
  */
 export const getSignedUrlApiV1S3SignedUrlGet = <ThrowOnError extends boolean = false>(options: Options<GetSignedUrlApiV1S3SignedUrlGetData, ThrowOnError>): RequestResult<GetSignedUrlApiV1S3SignedUrlGetResponses, GetSignedUrlApiV1S3SignedUrlGetErrors, ThrowOnError> => (options.client ?? client).get<GetSignedUrlApiV1S3SignedUrlGetResponses, GetSignedUrlApiV1S3SignedUrlGetErrors, ThrowOnError>({ url: '/api/v1/s3/signed-url', ...options });
 
 /**
  * Get file metadata for debugging
  *
- * Get file metadata including creation timestamp for debugging.
- *
- * Access Control:
- * * Superusers can request any key.
- * * Regular users can only request resources belonging to **their** workflow runs.
+ * Get metadata for a call artifact in either supported layout.
  */
 export const getFileMetadataApiV1S3FileMetadataGet = <ThrowOnError extends boolean = false>(options: Options<GetFileMetadataApiV1S3FileMetadataGetData, ThrowOnError>): RequestResult<GetFileMetadataApiV1S3FileMetadataGetResponses, GetFileMetadataApiV1S3FileMetadataGetErrors, ThrowOnError> => (options.client ?? client).get<GetFileMetadataApiV1S3FileMetadataGetResponses, GetFileMetadataApiV1S3FileMetadataGetErrors, ThrowOnError>({ url: '/api/v1/s3/file-metadata', ...options });
 

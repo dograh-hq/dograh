@@ -104,8 +104,6 @@ async def duplicate_workflow(
         ambient_cfg = source_wc.get("ambient_noise_configuration")
         if ambient_cfg and ambient_cfg.get("storage_key"):
             old_key = ambient_cfg["storage_key"]
-            filename = posixpath.basename(str(old_key))
-            new_key = f"ambient-noise/{organization_id}/{new_workflow.id}/{filename}"
             if not is_organization_audio_key(old_key, organization_id):
                 # Never copy, or keep pointing at, a file from outside the
                 # organization's own storage.
@@ -115,20 +113,22 @@ async def duplicate_workflow(
                 )
                 ambient_cfg.pop("storage_key", None)
                 ambient_cfg.pop("storage_backend", None)
-                old_key = None
-            try:
-                if old_key is None:
-                    pass
-                elif await _copy_storage_object(
-                    old_key, new_key, ambient_cfg.get("storage_backend", "")
-                ):
-                    ambient_cfg["storage_key"] = new_key
-                else:
-                    logger.warning(
-                        f"Failed to copy ambient noise file {old_key}, keeping original reference"
-                    )
-            except Exception as e:
-                logger.error(f"Error copying ambient noise file: {e}")
+            else:
+                filename = posixpath.basename(old_key)
+                new_key = (
+                    f"ambient-noise/{organization_id}/{new_workflow.id}/{filename}"
+                )
+                try:
+                    if await _copy_storage_object(
+                        old_key, new_key, ambient_cfg.get("storage_backend", "")
+                    ):
+                        ambient_cfg["storage_key"] = new_key
+                    else:
+                        logger.warning(
+                            "Failed to copy ambient noise file, keeping original reference"
+                        )
+                except Exception as e:
+                    logger.error(f"Error copying ambient noise file: {e}")
 
     if source_tcv or source_wc:
         new_workflow = await db_client.update_workflow(

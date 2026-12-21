@@ -21,13 +21,6 @@ import aiohttp
 import redis.asyncio as aioredis
 from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
-from pipecat.transports.smallwebrtc.connection import IceServer, SmallWebRTCConnection
-from pipecat.transports.whatsapp.api import (
-    WhatsAppApi,
-    WhatsAppConnectCall,
-    WhatsAppWebhookRequest,
-)
-from pipecat.transports.whatsapp.client import WhatsAppClient
 from starlette.responses import PlainTextResponse
 
 from api.constants import ENABLE_COTURN, FORCE_TURN_RELAY, REDIS_URL
@@ -49,6 +42,13 @@ from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.telephony_address import normalize_telephony_address
+from pipecat.transports.smallwebrtc.connection import IceServer, SmallWebRTCConnection
+from pipecat.transports.whatsapp.api import (
+    WhatsAppApi,
+    WhatsAppConnectCall,
+    WhatsAppWebhookRequest,
+)
+from pipecat.transports.whatsapp.client import WhatsAppClient
 
 from .provider import signature_matches
 
@@ -605,11 +605,10 @@ async def _answer_claimed_call(
     Meta's side, so the claim stays. Anything that escapes left the call
     untouched.
     """
-    existing_run = await db_client.get_workflow_run_by_call_id(call_id)
-    if existing_run:
-        logger.warning(
-            f"[WhatsApp] Call {call_id} already has workflow_run {existing_run.id}, ignoring duplicate connect"
-        )
+    if await db_client.telephony_call_exists(
+        "whatsapp", call_id=call_id, organization_id=config.organization_id
+    ):
+        logger.warning("[WhatsApp] Ignoring previously handled connect")
         return
 
     access_token = (config.credentials or {}).get("access_token")

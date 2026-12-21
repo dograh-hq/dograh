@@ -10,15 +10,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from pipecat.audio import g711
-from pipecat.frames.frames import (
-    CancelFrame,
-    EndFrame,
-    InputAudioRawFrame,
-    InputDTMFFrame,
-    InterruptionFrame,
-    OutputAudioRawFrame,
-)
 from starlette.websockets import WebSocketDisconnect
 
 import api.services.telephony.providers.dial as dial_package
@@ -32,6 +23,15 @@ from api.services.telephony.providers.dial.signatures import (
     verify_dial_signature,
 )
 from api.services.telephony.providers.dial.websocket import DialWebSocket
+from pipecat.audio import g711
+from pipecat.frames.frames import (
+    CancelFrame,
+    EndFrame,
+    InputAudioRawFrame,
+    InputDTMFFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+)
 
 ACCOUNT_ID = "acct_123"
 AUDIO_SECRET = "audio-secret"
@@ -485,6 +485,7 @@ def _config(**overrides):
 def _run(**overrides):
     defaults = dict(
         id=901,
+        mode="dial",
         workflow_id=33,
         state=WorkflowRunState.INITIALIZED.value,
         initial_context={"provider": "dial", "telephony_configuration_id": 55},
@@ -525,7 +526,7 @@ def test_outbound_socket_runs_the_pipeline_for_the_placed_call():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=_run())
+        db.get_telephony_webhook_run = AsyncMock(return_value=_run())
 
         with TestClient(_app()).websocket_connect(
             f"/api/v1/telephony/dial/ws/{ACCOUNT_ID}/{CALL_ID}",
@@ -551,7 +552,7 @@ def test_socket_with_a_bad_signature_is_closed_without_touching_runs():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=_run())
+        db.get_telephony_webhook_run = AsyncMock(return_value=_run())
 
         with TestClient(_app()).websocket_connect(
             f"/api/v1/telephony/dial/ws/{ACCOUNT_ID}/{CALL_ID}",
@@ -562,7 +563,7 @@ def test_socket_with_a_bad_signature_is_closed_without_touching_runs():
                 ws.receive_text()
 
     assert exc.value.code == 4401
-    db.get_workflow_run_by_call_id.assert_not_awaited()
+    db.get_telephony_webhook_run.assert_not_awaited()
     pipeline.assert_not_awaited()
 
 
@@ -615,7 +616,7 @@ def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
         db.find_inbound_route_by_account = AsyncMock(
             return_value=(_config(), phone_row)
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=None)
+        db.telephony_call_exists = AsyncMock(return_value=False)
         db.get_workflow = AsyncMock(return_value=workflow)
         db.create_workflow_run = AsyncMock(return_value=SimpleNamespace(id=902))
         concurrency.acquire_org_slot = AsyncMock(return_value="slot")
@@ -631,6 +632,10 @@ def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
     assert route_kwargs["account_id"] == ACCOUNT_ID
     assert route_kwargs["to_number"] == "+14155559876"
 
+    db.telephony_call_exists.assert_awaited_once_with("dial", call_id=CALL_ID)
+    db.get_workflow.assert_awaited_once_with(
+        phone_row.inbound_workflow_id, organization_id=11
+    )
     create = db.create_workflow_run.await_args
     assert create.args[2] == "dial"
     assert create.kwargs["gathered_context"] == {"call_id": CALL_ID}
@@ -654,7 +659,7 @@ def test_inbound_call_to_a_number_without_a_workflow_is_hung_up():
         db.find_inbound_route_by_account = AsyncMock(
             return_value=(_config(), SimpleNamespace(id=7, inbound_workflow_id=None))
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=None)
+        db.telephony_call_exists = AsyncMock(return_value=False)
 
         with TestClient(_app()).websocket_connect(
             f"/api/v1/telephony/dial/ws/{ACCOUNT_ID}/{CALL_ID}",
@@ -694,7 +699,7 @@ def test_call_ended_event_updates_the_run():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=_run())
+        db.get_telephony_webhook_run = AsyncMock(return_value=_run())
 
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
@@ -713,7 +718,7 @@ def test_unsigned_event_is_rejected_like_an_unknown_account():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock()
+        db.get_telephony_webhook_run = AsyncMock()
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}",
             content=body,
@@ -721,7 +726,7 @@ def test_unsigned_event_is_rejected_like_an_unknown_account():
         )
 
     assert response.status_code == 404
-    db.get_workflow_run_by_call_id.assert_not_awaited()
+    db.get_telephony_webhook_run.assert_not_awaited()
 
 
 # --------------------------------------------------------------------------
@@ -843,7 +848,7 @@ def test_outbound_socket_for_a_run_on_another_dial_account_is_rejected():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=_run())
+        db.get_telephony_webhook_run = AsyncMock(return_value=_run())
 
         with TestClient(_app()).websocket_connect(
             f"/api/v1/telephony/dial/ws/{ACCOUNT_ID}/{CALL_ID}",
@@ -858,7 +863,10 @@ def test_outbound_socket_for_a_run_on_another_dial_account_is_rejected():
     pipeline.assert_not_awaited()
 
 
-def test_event_for_a_run_on_another_dial_account_is_ignored():
+@pytest.mark.parametrize(
+    "overrides", [{"account_id": "acct_other"}, {"webhook_secret": "different"}]
+)
+def test_event_for_a_run_on_another_dial_account_or_secret_is_ignored(overrides):
     process = AsyncMock()
     body, headers = _signed_event(
         {"type": "call.ended", "data": {"callId": CALL_ID, "status": "busy"}}
@@ -867,7 +875,7 @@ def test_event_for_a_run_on_another_dial_account_is_ignored():
         patch("api.services.telephony.providers.dial.routes.db_client") as db,
         patch(
             "api.services.telephony.providers.dial.routes.get_telephony_provider_for_run",
-            AsyncMock(return_value=_provider(account_id="acct_other")),
+            AsyncMock(return_value=_provider(**overrides)),
         ),
         patch(
             "api.services.telephony.providers.dial.routes._process_status_update",
@@ -877,7 +885,7 @@ def test_event_for_a_run_on_another_dial_account_is_ignored():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=_run())
+        db.get_telephony_webhook_run = AsyncMock(return_value=_run())
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
@@ -908,10 +916,9 @@ def test_outbound_call_ended_before_its_run_is_stored_is_retried():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run = AsyncMock(
-            return_value=_run(is_completed=False, gathered_context={})
+        db.get_telephony_webhook_run = AsyncMock(
+            side_effect=[None, _run(is_completed=False, gathered_context={})]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=None)
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
@@ -950,10 +957,13 @@ def test_outbound_call_ended_waits_for_a_run_stored_moments_later():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run = AsyncMock(
-            return_value=_run(is_completed=False, gathered_context={"call_id": CALL_ID})
+        db.get_telephony_webhook_run = AsyncMock(
+            side_effect=[
+                None,
+                _run(is_completed=False, gathered_context={"call_id": CALL_ID}),
+                _run(),
+            ]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(side_effect=[None, _run()])
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
@@ -1007,13 +1017,13 @@ def test_dashboard_event_acknowledged_without_retry():
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(return_value=None)
+        db.get_telephony_webhook_run = AsyncMock(return_value=None)
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
     assert response.status_code == 200
     assert response.json() == {"status": "ignored"}
-    db.get_workflow_run.assert_not_called()
+    db.get_telephony_webhook_run.assert_awaited_once_with("dial", call_id=CALL_ID)
 
 
 async def test_missing_replacement_secret_keeps_old_webhook():
@@ -1102,7 +1112,7 @@ async def test_early_answer_waits_for_idempotent_replay(monkeypatch):
     monkeypatch.setattr(routes, "_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS", 0)
     run = _run()
     lookup = AsyncMock(side_effect=[None, None, run])
-    monkeypatch.setattr(routes.db_client, "get_workflow_run_by_call_id", lookup)
+    monkeypatch.setattr(routes.db_client, "get_telephony_webhook_run", lookup)
     assert (
         await routes._find_run_for_call(
             CALL_ID, "Conversation handled by a Dograh voice agent. Run 901."
@@ -1159,10 +1169,9 @@ def test_terminal_event_when_recovery_claim_fails(
         db.list_active_telephony_configurations_by_provider = AsyncMock(
             return_value=[_config()]
         )
-        db.get_workflow_run_by_call_id = AsyncMock(
-            side_effect=[None, _run() if concurrently_bound else None]
+        db.get_telephony_webhook_run = AsyncMock(
+            side_effect=[None, pending, _run() if concurrently_bound else None]
         )
-        db.get_workflow_run = AsyncMock(return_value=pending)
         db.bind_uncertain_dial_call = AsyncMock(return_value=False)
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers

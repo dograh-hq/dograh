@@ -7,11 +7,8 @@ provider registry — see ProviderSpec.router.
 import json
 
 from fastapi import APIRouter, HTTPException, Request
-from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 
-from api.db import db_client
-from api.services.telephony.factory import get_telephony_provider_for_run
+from api.services.telephony.webhooks import resolve_webhook_run
 
 router = APIRouter()
 
@@ -21,14 +18,29 @@ async def handle_ncco_webhook(
     workflow_id: int,
     workflow_run_id: int,
     organization_id: int,
+    request: Request,
 ):
     """Handle NCCO (Nexmo Call Control Objects) webhook for Vonage.
 
     Returns JSON response instead of XML like TwiML.
     """
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    provider = await get_telephony_provider_for_run(workflow_run, organization_id)
+    webhook = await resolve_webhook_run(
+        "vonage",
+        run_id=workflow_run_id,
+        workflow_id=workflow_id,
+        organization_id=organization_id,
+    )
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    provider = webhook.provider
+
+    if not await provider.verify_inbound_signature(
+        str(request.url), dict(request.query_params), dict(request.headers)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if not await webhook.verify_call(request.query_params.get("uuid")):
+        raise HTTPException(status_code=404, detail="Workflow run not found")
 
     response_content = await provider.get_webhook_response(
         workflow_id, organization_id, workflow_run_id
@@ -51,32 +63,28 @@ async def _read_json_body(request: Request) -> tuple[dict, str]:
         raise HTTPException(status_code=400, detail="Webhook body is not JSON") from exc
 
 
-async def _handle_vonage_event_request(request: Request, workflow_run_id: int):
-    set_current_run_id(workflow_run_id)
+async def _handle_vonage_event_request(request: Request, workflow_run_id: int | None):
     event_data, raw_body = await _read_json_body(request)
-    logger.info(
-        f"[run {workflow_run_id}] Received Vonage event "
-        f"uuid={event_data.get('uuid')} status={event_data.get('status')}"
+    call_id = event_data.get("uuid")
+    if not isinstance(call_id, str) or not call_id:
+        return {"status": "ok"}
+    webhook = await resolve_webhook_run(
+        "vonage",
+        run_id=workflow_run_id,
+        call_id=call_id if workflow_run_id is None else None,
     )
-
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.error(f"[run {workflow_run_id}] Workflow run not found")
-        return {"status": "error", "message": "Workflow run not found"}
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.error(f"[run {workflow_run_id}] Workflow not found")
-        return {"status": "error", "message": "Workflow not found"}
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    if not webhook:
+        return {"status": "ok"}
+    workflow_run_id = webhook.run.id
+    provider = webhook.provider
     signature_valid = await provider.verify_inbound_signature(
         str(request.url), event_data, dict(request.headers), raw_body
     )
     if not signature_valid:
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    if not await webhook.verify_call(call_id):
+        return {"status": "ok"}
 
     from api.services.telephony.status_processor import (
         StatusCallbackRequest,
@@ -114,15 +122,4 @@ async def handle_vonage_events(
 @router.post("/vonage/events")
 async def handle_vonage_events_without_run(request: Request):
     """Handle application-level events by resolving the run from call UUID."""
-    event_data, _ = await _read_json_body(request)
-    call_id = event_data.get("uuid")
-    if call_id:
-        workflow_run = await db_client.get_workflow_run_by_call_id(call_id)
-        if workflow_run:
-            return await _handle_vonage_event_request(request, workflow_run.id)
-
-    logger.info(
-        "Received unmatched Vonage application event "
-        f"uuid={event_data.get('uuid')} status={event_data.get('status')}"
-    )
-    return {"status": "ok"}
+    return await _handle_vonage_event_request(request, None)

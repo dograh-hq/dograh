@@ -1,7 +1,6 @@
 import base64
 import hashlib
 import hmac
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
@@ -15,6 +14,7 @@ from api.services.telephony.providers.vobiz.routes import (
     handle_vobiz_hangup_callback_by_workflow,
     handle_vobiz_ring_callback,
 )
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 
 def _provider(application_id: str | None = None) -> VobizProvider:
@@ -135,12 +135,7 @@ async def test_vobiz_hangup_callback_accepts_signed_form_body():
     )
 
     with (
-        patch("api.services.telephony.providers.vobiz.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.vobiz.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="call-123"),
         patch(
             "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
             new_callable=AsyncMock,
@@ -151,13 +146,6 @@ async def test_vobiz_hangup_callback_accepts_signed_form_body():
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         result = await handle_vobiz_hangup_callback(
             workflow_run_id=123,
             request=request,
@@ -185,34 +173,25 @@ async def test_vobiz_ring_callback_accepts_signed_form_body():
         headers=headers,
     )
 
-    workflow_run = SimpleNamespace(workflow_id=7, logs={})
-
     with (
-        patch("api.services.telephony.providers.vobiz.routes.db_client") as db_client,
+        mock_webhook_run(provider, call_id="call-123"),
         patch(
-            "api.services.telephony.providers.vobiz.routes.get_telephony_provider_for_run",
+            "api.services.telephony.providers.vobiz.routes.db_client.update_workflow_run",
             new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        ) as update_run,
         patch(
             "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
             new_callable=AsyncMock,
             return_value=("https://example.test", "wss://example.test"),
         ),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-        db_client.update_workflow_run = AsyncMock()
-
         result = await handle_vobiz_ring_callback(
             workflow_run_id=123,
             request=request,
         )
 
     assert result == {"status": "success"}
-    db_client.update_workflow_run.assert_awaited_once()
+    update_run.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -416,12 +395,7 @@ async def test_vobiz_hangup_callback_rejects_missing_signature():
     )
 
     with (
-        patch("api.services.telephony.providers.vobiz.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.vobiz.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="call-123"),
         patch(
             "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
             new_callable=AsyncMock,
@@ -432,13 +406,6 @@ async def test_vobiz_hangup_callback_rejects_missing_signature():
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         with pytest.raises(HTTPException) as exc_info:
             await handle_vobiz_hangup_callback(
                 workflow_run_id=123,
@@ -465,27 +432,18 @@ async def test_vobiz_ring_callback_rejects_missing_signature():
         form_data=form_data,
     )
 
-    workflow_run = SimpleNamespace(workflow_id=7, logs={})
-
     with (
-        patch("api.services.telephony.providers.vobiz.routes.db_client") as db_client,
+        mock_webhook_run(provider, call_id="call-123"),
         patch(
-            "api.services.telephony.providers.vobiz.routes.get_telephony_provider_for_run",
+            "api.services.telephony.providers.vobiz.routes.db_client.update_workflow_run",
             new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        ) as update_run,
         patch(
             "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
             new_callable=AsyncMock,
             return_value=("https://example.test", "wss://example.test"),
         ),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-        db_client.update_workflow_run = AsyncMock()
-
         with pytest.raises(HTTPException) as exc_info:
             await handle_vobiz_ring_callback(
                 workflow_run_id=123,
@@ -493,7 +451,7 @@ async def test_vobiz_ring_callback_rejects_missing_signature():
             )
 
     assert exc_info.value.status_code == 403
-    db_client.update_workflow_run.assert_not_awaited()
+    update_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -515,11 +473,8 @@ async def test_vobiz_hangup_callback_by_workflow_rejects_missing_signature():
     )
 
     with (
-        patch("api.services.telephony.providers.vobiz.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.vobiz.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider, required_scope=("call_id", "workflow_id"), call_id="call-123"
         ),
         patch(
             "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
@@ -531,13 +486,6 @@ async def test_vobiz_hangup_callback_by_workflow_rejects_missing_signature():
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-        db_client.get_workflow_run_by_call_id = AsyncMock(
-            return_value=SimpleNamespace(id=123, workflow_id=7)
-        )
-
         with pytest.raises(HTTPException) as exc_info:
             await handle_vobiz_hangup_callback_by_workflow(
                 workflow_id=7,
@@ -546,3 +494,36 @@ async def test_vobiz_hangup_callback_by_workflow_rejects_missing_signature():
 
     assert exc_info.value.status_code == 403
     process_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "signed,call_id,expected",
+    [(False, "call-123", 403), (True, "different", 404), (True, "call-123", 200)],
+)
+async def test_xml_requires_signed_matching_call(signed, call_id, expected):
+    from api.services.telephony.providers.vobiz.routes import handle_vobiz_xml_webhook
+
+    provider = _provider()
+    provider.get_webhook_response = AsyncMock(return_value="<Response/>")
+    path = "/api/v1/telephony/vobiz-xml"
+    request = _request(
+        path=path,
+        form_data={"CallUUID": call_id, "RequestUUID": "call-123"},
+        headers=_signed_headers(provider, url=f"https://example.test{path}")
+        if signed
+        else {},
+    )
+    with mock_webhook_run(
+        provider,
+        required_scope=("run_id", "workflow_id", "organization_id"),
+        call_id="call-123",
+    ):
+        if expected == 200:
+            response = await handle_vobiz_xml_webhook(7, 123, 11, request)
+            assert response.status_code == 200
+            provider.get_webhook_response.assert_awaited_once()
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await handle_vobiz_xml_webhook(7, 123, 11, request)
+            assert exc.value.status_code == expected
+            provider.get_webhook_response.assert_not_awaited()

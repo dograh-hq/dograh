@@ -3,7 +3,6 @@ Telephony routes - handles all telephony-related endpoints.
 Consolidated from split modules for easier maintenance.
 """
 
-import json
 import uuid
 from typing import Optional
 
@@ -15,7 +14,6 @@ from fastapi import (
     WebSocket,
 )
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
@@ -54,6 +52,7 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.webhooks import resolve_webhook_run
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import (
     mark_workflow_run_failed,
@@ -66,6 +65,7 @@ from api.utils.telephony_helper import (
     numbers_match,
     parse_webhook_request,
 )
+from pipecat.utils.run_context import set_current_run_id
 
 router = APIRouter(prefix="/telephony")
 
@@ -224,6 +224,20 @@ async def initiate_call(
                 raise HTTPException(
                     status_code=400,
                     detail="workflow_run_workflow_mismatch",
+                )
+            if workflow_run_mode == WorkflowRunMode.ARI.value and (
+                not telephony_configuration_id
+                or workflow_run.mode != workflow_run_mode
+                or workflow_run.is_completed
+                or workflow_run.call_type != CallType.OUTBOUND.value
+                or (workflow_run.initial_context or {}).get(
+                    "telephony_configuration_id"
+                )
+                != telephony_configuration_id
+                or (workflow_run.gathered_context or {}).get("call_id")
+            ):
+                raise HTTPException(
+                    409, "ARI run does not match the outbound configuration"
                 )
             workflow_run_name = workflow_run.name
 
@@ -626,7 +640,11 @@ async def websocket_ari_endpoint(websocket: WebSocket):
     await websocket.accept(subprotocol="media")
 
     await _handle_telephony_websocket(
-        websocket, int(workflow_id), int(organization_id), int(workflow_run_id)
+        websocket,
+        int(workflow_id),
+        int(organization_id),
+        int(workflow_run_id),
+        expected_provider=WorkflowRunMode.ARI.value,
     )
 
 
@@ -660,6 +678,8 @@ async def _handle_telephony_websocket(
     organization_id: int,
     workflow_run_id: int,
     token: str | None = None,
+    *,
+    expected_provider: str | None = None,
 ):
     """Shared WebSocket handler logic (connection already accepted).
 
@@ -781,6 +801,12 @@ async def _handle_telephony_websocket(
                     "a telephony provider"
                 ),
             )
+            return
+
+        if workflow_run.mode != provider_type or (
+            expected_provider is not None and provider_type != expected_provider
+        ):
+            await websocket.close(code=4400, reason="Provider mismatch")
             return
 
         logger.info(
@@ -1064,15 +1090,7 @@ async def handle_inbound_fallback(request: Request):
     provider_class = await _detect_provider(webhook_data, headers)
 
     if provider_class:
-        # Use provider-specific error response
-        call_id = (
-            webhook_data.get("CallSid")
-            or webhook_data.get("CallUUID")
-            or webhook_data.get("call_uuid")
-        )
-        logger.info(
-            f"[fallback] Received {provider_class.PROVIDER_NAME} callback for call {call_id}: {json.dumps(webhook_data)}"
-        )
+        logger.info("[fallback] Received {} callback", provider_class.PROVIDER_NAME)
 
         return provider_class.generate_error_response(
             "SYSTEM_UNAVAILABLE",
@@ -1080,9 +1098,7 @@ async def handle_inbound_fallback(request: Request):
         )
     else:
         # Unknown provider - return generic XML
-        logger.info(
-            f"[fallback] Received unknown provider callback: {json.dumps(webhook_data)} and request headers: {json.dumps(headers)}"
-        )
+        logger.info("[fallback] Received unknown provider callback")
 
         return generic_hangup_response()
 
@@ -1258,8 +1274,22 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
 
-    original_call_sid = transfer_context.original_call_sid if transfer_context else None
-    conference_name = transfer_context.conference_name if transfer_context else None
+    if not transfer_context:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    webhook = await resolve_webhook_run(
+        "twilio", run_id=transfer_context.workflow_run_id
+    )
+    if not webhook:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    if not await webhook.provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if transfer_context.call_sid and call_sid != transfer_context.call_sid:
+        raise HTTPException(status_code=403, detail="Call does not belong to transfer")
+
+    original_call_sid = transfer_context.original_call_sid
+    conference_name = transfer_context.conference_name
 
     # Determine the result based on call status with user-friendly messaging
     if call_status in ("in-progress", "answered"):

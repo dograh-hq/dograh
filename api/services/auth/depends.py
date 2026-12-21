@@ -511,6 +511,8 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
                 detail="API key owner is no longer a member of this organization",
             )
 
+    # A workspace credential only carries permissions in its own workspace.
+    user.is_superuser = False
     user.api_key_id = getattr(api_key_model, "id", None)
     user.selected_organization_id = api_key_model.organization_id
     setattr(user, ORGANIZATION_ROLE_ATTR, role)
@@ -531,7 +533,9 @@ async def get_superuser(
     Dependency to check if the authenticated user is a superuser.
     Raises HTTPException if user is not authenticated or not a superuser.
     """
-    user = await get_user(authorization, x_api_key)
+    if x_api_key:
+        raise HTTPException(403, "A superuser session is required.")
+    user = await get_user(authorization)
 
     if not user.is_superuser:
         raise HTTPException(

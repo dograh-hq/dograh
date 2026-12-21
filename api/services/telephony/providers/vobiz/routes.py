@@ -9,23 +9,26 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse
 
 from api.db import db_client
-from api.services.telephony.factory import (
-    get_telephony_provider_for_run,
-)
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
     _process_status_update,
 )
+from api.services.telephony.webhooks import WebhookRun, resolve_webhook_run
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_helper import (
     parse_webhook_request,
 )
 
 router = APIRouter()
+
+
+async def _matches_vobiz_call(webhook: WebhookRun, data: dict) -> bool:
+    request_id = data.get("RequestUUID") or data.get("request_uuid")
+    call_id = data.get("CallUUID") or data.get("call_uuid") or request_id
+    return await webhook.verify_call(call_id, request_id)
 
 
 async def _verify_vobiz_callback(
@@ -54,7 +57,7 @@ async def _verify_vobiz_callback(
 
 @router.post("/vobiz-xml", include_in_schema=False)
 async def handle_vobiz_xml_webhook(
-    workflow_id: int, workflow_run_id: int, organization_id: int
+    workflow_id: int, workflow_run_id: int, organization_id: int, request: Request
 ):
     """
     Handle initial webhook from Vobiz when call is answered.
@@ -62,16 +65,32 @@ async def handle_vobiz_xml_webhook(
 
     Vobiz uses Plivo-compatible XML format similar to Twilio's TwiML.
     """
-    set_current_run_id(workflow_run_id)
     logger.info(
         f"[run {workflow_run_id}] Vobiz XML webhook called - "
         f"workflow_id={workflow_id}, org_id={organization_id}"
     )
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    provider = await get_telephony_provider_for_run(workflow_run, organization_id)
+    webhook = await resolve_webhook_run(
+        "vobiz",
+        run_id=workflow_run_id,
+        workflow_id=workflow_id,
+        organization_id=organization_id,
+    )
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    provider = webhook.provider
 
-    logger.debug(f"[run {workflow_run_id}] Using provider: {provider.PROVIDER_NAME}")
+    callback_data, raw_body = await parse_webhook_request(request)
+    await _verify_vobiz_callback(
+        provider,
+        str(request.url),
+        callback_data,
+        dict(request.headers),
+        raw_body,
+        log_prefix=f"[run {workflow_run_id}]",
+    )
+    if not await _matches_vobiz_call(webhook, callback_data):
+        raise HTTPException(status_code=404, detail="Workflow run not found")
 
     response_content = await provider.get_webhook_response(
         workflow_id, organization_id, workflow_run_id
@@ -94,7 +113,6 @@ async def handle_vobiz_hangup_callback(
     Vobiz sends callbacks to hangup_url when the call terminates.
     This includes call duration, status, and billing information.
     """
-    set_current_run_id(workflow_run_id)
 
     all_headers = dict(request.headers)
 
@@ -106,21 +124,10 @@ async def handle_vobiz_hangup_callback(
         f"[run {workflow_run_id}] Received Vobiz hangup callback {json.dumps(callback_data)}"
     )
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.warning(
-            f"[run {workflow_run_id}] Workflow run not found for Vobiz hangup callback"
-        )
+    webhook = await resolve_webhook_run("vobiz", run_id=workflow_run_id)
+    if not webhook:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.warning(f"[run {workflow_run_id}] Workflow not found")
-        return {"status": "ignored", "reason": "workflow_not_found"}
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    provider = webhook.provider
 
     # Fail closed: Vobiz signs every callback, so reject unsigned/forged ones
     # before they can mutate call state.
@@ -136,6 +143,9 @@ async def handle_vobiz_hangup_callback(
         raw_body,
         log_prefix=f"[run {workflow_run_id}]",
     )
+
+    if not await _matches_vobiz_call(webhook, callback_data):
+        return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     logger.debug(
         f"[run {workflow_run_id}] Processing Vobiz hangup with provider: {provider.PROVIDER_NAME}"
@@ -173,7 +183,6 @@ async def handle_vobiz_ring_callback(
     Vobiz can send callbacks to ring_url when the call starts ringing.
     This is optional and used for tracking ringing status.
     """
-    set_current_run_id(workflow_run_id)
 
     all_headers = dict(request.headers)
 
@@ -185,21 +194,10 @@ async def handle_vobiz_ring_callback(
         f"[run {workflow_run_id}] Received Vobiz ring callback {json.dumps(callback_data)}"
     )
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.warning(
-            f"[run {workflow_run_id}] Workflow run not found for Vobiz ring callback"
-        )
+    webhook = await resolve_webhook_run("vobiz", run_id=workflow_run_id)
+    if not webhook:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.warning(f"[run {workflow_run_id}] Workflow not found")
-        return {"status": "ignored", "reason": "workflow_not_found"}
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    provider = webhook.provider
 
     # Fail closed: reject unsigned/forged ring callbacks before logging them.
     backend_endpoint, _ = await get_backend_endpoints()
@@ -215,12 +213,19 @@ async def handle_vobiz_ring_callback(
         log_prefix=f"[run {workflow_run_id}]",
     )
 
+    if not await _matches_vobiz_call(webhook, callback_data):
+        return {"status": "ignored", "reason": "workflow_run_not_found"}
+
     # Log the ringing event
+    workflow_run = webhook.run
     telephony_callback_logs = workflow_run.logs.get("telephony_status_callbacks", [])
     ring_log = {
         "status": "ringing",
         "timestamp": datetime.now(UTC).isoformat(),
-        "call_id": callback_data.get("call_uuid", callback_data.get("CallUUID", "")),
+        "call_id": callback_data.get("CallUUID")
+        or callback_data.get("call_uuid")
+        or callback_data.get("RequestUUID")
+        or callback_data.get("request_uuid", ""),
         "event_type": "ring",
         "raw_data": callback_data,
     }
@@ -263,34 +268,14 @@ async def handle_vobiz_hangup_callback_by_workflow(
         )
         return {"status": "error", "message": "No call_uuid found"}
 
-    workflow = await db_client.get_workflow_by_id(workflow_id)
-    if not workflow:
-        logger.warning(f"[workflow {workflow_id}] Workflow not found")
-        return {"status": "error", "message": "workflow_not_found"}
-
-    try:
-        workflow_run = await db_client.get_workflow_run_by_call_id(call_uuid)
-    except Exception as e:
-        logger.error(
-            f"[workflow {workflow_id}] Error finding workflow run for call {call_uuid}: {e}"
-        )
-        return {"status": "error", "message": str(e)}
-
-    if not workflow_run or workflow_run.workflow_id != workflow_id:
-        logger.warning(
-            f"[workflow {workflow_id}] No workflow run found for call {call_uuid}"
-        )
+    webhook = await resolve_webhook_run(
+        "vobiz", call_id=call_uuid, workflow_id=workflow_id
+    )
+    if not webhook:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
-    workflow_run_id = workflow_run.id
-    set_current_run_id(workflow_run_id)
-    logger.info(
-        f"[workflow {workflow_id}] Found workflow run {workflow_run_id} for call {call_uuid}"
-    )
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    workflow_run_id = webhook.run.id
+    provider = webhook.provider
 
     # Fail closed: Vobiz signs every callback, so reject unsigned/forged ones
     # before they can mutate call state.

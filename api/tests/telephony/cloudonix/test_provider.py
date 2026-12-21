@@ -601,7 +601,9 @@ def test_cloudonix_metadata_leaves_outbound_trunks_to_the_dedicated_form():
     # cannot address; SipConnectivityCard owns that UI because it also supplies
     # the region the trunk's remote peer is derived from.
     assert not [name for name in fields if name.startswith("outbound_trunk")]
+    assert fields["api_key"].sensitive
     assert set(fields) == {
+        "api_key",
         "bearer_token",
         "domain_id",
         "application_name",

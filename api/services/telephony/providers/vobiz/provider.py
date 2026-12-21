@@ -156,7 +156,11 @@ class VobizProvider(TelephonyProvider):
                     call_id=call_id,
                     status="queued",  # Vobiz returns "message": "call fired"
                     caller_number=from_number,
-                    provider_metadata={"call_id": call_id},
+                    provider_metadata={
+                        "call_id": call_id,
+                        "vobiz_request_uuid": response_data.get("request_uuid")
+                        or response_data.get("RequestUUID"),
+                    },
                     raw_response=response_data,
                 )
 
@@ -336,7 +340,10 @@ class VobizProvider(TelephonyProvider):
         """
         call_status = data.get("CallStatus", "")
         return {
-            "call_id": data.get("CallUUID", ""),
+            "call_id": data.get("CallUUID")
+            or data.get("call_uuid")
+            or data.get("RequestUUID")
+            or data.get("request_uuid", ""),
             "status": TelephonyCallStatus.from_raw(call_status) or call_status,
             "from_number": data.get("From"),
             "to_number": data.get("To"),

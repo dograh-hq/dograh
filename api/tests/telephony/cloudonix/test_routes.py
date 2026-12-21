@@ -1,6 +1,6 @@
 """Regression tests for Cloudonix CDR webhook handling.
 
-A Cloudonix CDR webhook is a public, unauthenticated endpoint that parses
+The Cloudonix CDR webhook must safely parse
 arbitrary external JSON. A partial / malformed payload (missing ``session``,
 or a ``null`` ``session`` / ``disposition``) must produce a graceful error
 response, not an unhandled ``AttributeError`` (HTTP 500).
@@ -109,6 +109,7 @@ async def test_agent_stream_reads_call_metadata_from_start_message():
             "called_number": "+15551230002",
             "direction": "inbound",
             "cloudonix_context": "inbound",
+            "telephony_configuration_id": 7,
         },
         gathered_context={
             "call_id": "session-123",
@@ -152,11 +153,10 @@ async def test_cdr_route_handles_payload_without_session():
     request = _json_request(b'{"domain": "acme.cloudonix.io", "disposition": "ANSWER"}')
 
     with patch(
-        "api.services.telephony.providers.cloudonix.routes.db_client"
-    ) as db_client:
-        db_client.get_workflow_run_by_call_id = AsyncMock(return_value=None)
-
+        "api.services.telephony.webhooks.db_client.get_telephony_webhook_run"
+    ) as lookup:
         result = await handle_cloudonix_cdr(request)
+        lookup.assert_not_awaited()
 
     assert result == {"status": "error", "message": "Missing call_id field"}
 
@@ -167,11 +167,10 @@ async def test_cdr_route_handles_null_session():
     request = _json_request(b'{"domain": "acme.cloudonix.io", "session": null}')
 
     with patch(
-        "api.services.telephony.providers.cloudonix.routes.db_client"
-    ) as db_client:
-        db_client.get_workflow_run_by_call_id = AsyncMock(return_value=None)
-
+        "api.services.telephony.webhooks.db_client.get_telephony_webhook_run"
+    ) as lookup:
         result = await handle_cloudonix_cdr(request)
+        lookup.assert_not_awaited()
 
     assert result == {"status": "error", "message": "Missing call_id field"}
 
@@ -182,11 +181,10 @@ async def test_cdr_route_handles_string_session():
     request = _json_request(b'{"domain": "acme.cloudonix.io", "session": "abc"}')
 
     with patch(
-        "api.services.telephony.providers.cloudonix.routes.db_client"
-    ) as db_client:
-        db_client.get_workflow_run_by_call_id = AsyncMock(return_value=None)
-
+        "api.services.telephony.webhooks.db_client.get_telephony_webhook_run"
+    ) as lookup:
         result = await handle_cloudonix_cdr(request)
+        lookup.assert_not_awaited()
 
     assert result == {"status": "error", "message": "Missing call_id field"}
 

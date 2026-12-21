@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import redis.asyncio as aioredis
 from aiohttp import ClientConnectionError
-from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
 from api.enums import TelephonyCallStatus
@@ -16,6 +15,7 @@ from api.services.telephony.providers.ari.external_pbx import (
 from api.services.telephony.providers.ari.provider import ARIProvider
 from api.services.telephony.providers.ari.strategies import ARIHangupStrategy
 from api.services.workflow.tools import transfer_resolver
+from pipecat.utils.enums import EndTaskReason
 
 
 def _vicidial_config() -> dict:
@@ -877,20 +877,23 @@ async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
     redis.get.return_value = "11"
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
     run = SimpleNamespace(
+        mode="ari",
         initial_context={
+            "telephony_configuration_id": 42,
             "external_pbx_call": {
                 "type": "vicidial",
                 "callerid": "M123",
                 "agent_user": "agent",
                 "lead_id": "42",
-            }
+            },
         },
-        gathered_context={"extracted_variables": {"qualified": "yes"}},
+        gathered_context={
+            "call_id": "channel-1",
+            "extracted_variables": {"qualified": "yes"},
+        },
         workflow=SimpleNamespace(organization_id=7),
     )
-    monkeypatch.setattr(
-        db_client, "get_workflow_run_by_id", AsyncMock(return_value=run)
-    )
+    monkeypatch.setattr(db_client, "get_workflow_run", AsyncMock(return_value=run))
     monkeypatch.setattr(
         db_client,
         "get_workflow_run_configurations",
@@ -912,7 +915,9 @@ async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
         hangup=AsyncMock(return_value=ExternalPBXResult(True, "hangup", "ok")),
     )
 
-    await ARIHangupStrategy(adapter)._terminate_external_pbx_if_any("channel-1")
+    await ARIHangupStrategy(
+        adapter, organization_id=7, configuration_id=42
+    )._terminate_external_pbx_if_any("channel-1")
 
     adapter.update_fields.assert_not_awaited()
     adapter.hangup.assert_awaited_once_with(run.initial_context["external_pbx_call"])
@@ -925,7 +930,9 @@ async def test_hangup_strategy_closes_redis_when_channel_has_no_run(monkeypatch)
     redis.get.return_value = None
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
 
-    await ARIHangupStrategy()._terminate_external_pbx_if_any("missing-channel")
+    await ARIHangupStrategy(
+        organization_id=7, configuration_id=42
+    )._terminate_external_pbx_if_any("missing-channel")
 
     redis.aclose.assert_awaited_once_with()
 
@@ -970,15 +977,17 @@ class _ARISession:
 
 def _external_pbx_run(**gathered) -> SimpleNamespace:
     return SimpleNamespace(
+        mode="ari",
         initial_context={
+            "telephony_configuration_id": 42,
             "external_pbx_call": {
                 "type": "vicidial",
                 "callerid": "M123",
                 "agent_user": "agent",
                 "lead_id": "42",
-            }
+            },
         },
-        gathered_context=gathered,
+        gathered_context={"call_id": "channel-1", **gathered},
         workflow=SimpleNamespace(organization_id=7),
     )
 
@@ -995,9 +1004,7 @@ def _stub_run_lookup(monkeypatch, run) -> AsyncMock:
     redis = AsyncMock()
     redis.get.return_value = "11"
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
-    monkeypatch.setattr(
-        db_client, "get_workflow_run_by_id", AsyncMock(return_value=run)
-    )
+    monkeypatch.setattr(db_client, "get_workflow_run", AsyncMock(return_value=run))
     return redis
 
 
@@ -1017,7 +1024,9 @@ async def test_hangup_lets_the_external_pbx_send_the_bye(monkeypatch):
     session = _ARISession(gone_after=2)
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     assert len(session.get_calls) == 3
@@ -1034,7 +1043,9 @@ async def test_hangup_falls_back_when_the_external_pbx_never_sends_the_bye(monke
     session = _ARISession()
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     assert session.get_calls
@@ -1049,7 +1060,9 @@ async def test_hangup_does_not_wait_when_the_external_pbx_rejects_it(monkeypatch
     session = _ARISession()
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     assert session.get_calls == []
@@ -1064,7 +1077,9 @@ async def test_hangup_does_not_wait_for_a_call_already_transferred_away(monkeypa
     session = _ARISession()
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     adapter.hangup.assert_not_awaited()

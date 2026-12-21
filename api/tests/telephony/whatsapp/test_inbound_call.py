@@ -8,7 +8,6 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
-from pipecat.transports.whatsapp.api import WhatsAppWebhookRequest
 from starlette.requests import Request
 
 from api.db import db_client
@@ -22,6 +21,7 @@ from api.services.telephony.providers.whatsapp.routes import (
     _terminated_by_meta,
     handle_whatsapp_webhook,
 )
+from pipecat.transports.whatsapp.api import WhatsAppWebhookRequest
 
 ROUTES = "api.services.telephony.providers.whatsapp.routes"
 CONCURRENCY = "api.services.call_concurrency.call_concurrency"
@@ -184,7 +184,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -245,7 +245,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -275,7 +275,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             _config_lookup(mock_config),
             patch.object(
                 db_client,
-                "get_workflow_run_by_call_id",
+                "telephony_call_exists",
                 AsyncMock(return_value=MagicMock(id=101)),
             ),
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock()) as mock_acquire,
@@ -299,9 +299,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(_build_mock_config(app_secret=app_secret)),
             patch(f"{ROUTES}._get_redis", AsyncMock(return_value=mock_redis)),
-            patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock()
-            ) as dup_check,
+            patch.object(db_client, "telephony_call_exists", AsyncMock()) as dup_check,
             patch.object(db_client, "create_workflow_run", AsyncMock()) as create_run,
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock()) as mock_acquire,
         ):
@@ -333,7 +331,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{ROUTES}._get_redis", AsyncMock(return_value=mock_redis)),
             patch.object(
                 db_client,
-                "get_workflow_run_by_call_id",
+                "telephony_call_exists",
                 AsyncMock(side_effect=RuntimeError("db down")),
             ),
         ):
@@ -376,7 +374,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -432,7 +430,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,

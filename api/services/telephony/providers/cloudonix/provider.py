@@ -3,6 +3,7 @@ Cloudonix implementation of the TelephonyProvider interface.
 """
 
 import asyncio
+import hmac
 import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -42,13 +43,6 @@ CLOUDONIX_API_BASE_URL = "https://api.cloudonix.io"
 # stream opens. The agent-stream route holds an org concurrency slot while we
 # wait, so an idle socket must not be able to hold it indefinitely.
 AGENT_STREAM_HANDSHAKE_TIMEOUT_S = 10
-
-
-def _key_tail(key: str | None) -> str:
-    """Last 8 characters of an API key, for logs that compare two keys."""
-    if not key:
-        return "MISSING"
-    return key[-8:] if len(key) > 8 else "SHORT_KEY"
 
 
 def _inbound_transports(
@@ -104,6 +98,9 @@ class CloudonixProvider(TelephonyProvider):
                 - from_numbers: List of phone numbers to use (optional, fetched from API if not provided)
         """
         self.bearer_token = config.get("bearer_token")
+        self._status_callback_key = (
+            self.bearer_token if config.get("api_key") is None else config["api_key"]
+        )
         self.domain_id = self._normalize_domain(config.get("domain_id"))
         self.domain_uuid = config.get("domain_uuid")
         self.application_name = config.get("application_name")
@@ -700,6 +697,7 @@ class CloudonixProvider(TelephonyProvider):
                     "outbound" if start_context == "outbound-api" else "inbound"
                 ),
                 "cloudonix_context": start_context,
+                "telephony_configuration_id": config.id,
             }
             await db_client.update_workflow_run(
                 run_id=workflow_run_id,
@@ -959,6 +957,17 @@ class CloudonixProvider(TelephonyProvider):
             webhook_account_id
         ) == CloudonixProvider._normalize_domain(stored_domain)
 
+    def verify_status_callback_key(self, key: str | None) -> bool:
+        """Verify the application key, falling back to the domain key for legacy configurations."""
+        expected = self._status_callback_key
+        return (
+            isinstance(key, str)
+            and bool(key)
+            and isinstance(expected, str)
+            and bool(expected)
+            and hmac.compare_digest(key.encode(), expected.encode())
+        )
+
     async def verify_inbound_signature(
         self,
         url: str,
@@ -966,45 +975,7 @@ class CloudonixProvider(TelephonyProvider):
         headers: Dict[str, str],
         body: str = "",
     ) -> bool:
-        """
-        Verify the API key of an inbound Cloudonix webhook for security.
-
-        Cloudonix uses ``x-cx-apikey`` header validation instead of signature
-        verification. The API key from the webhook should match the
-        bearer_token in our configuration.
-        """
-        api_key = headers.get("x-cx-apikey", "")
-        if not api_key:
-            logger.warning("No x-cx-apikey provided in Cloudonix webhook")
-            return False
-
-        # The bearer_token in config is the same as x-cx-apikey header value
-        if not self.bearer_token:
-            logger.warning("No bearer_token configured for Cloudonix provider")
-            return False
-
-        # Compare the API keys
-        is_valid = api_key == self.bearer_token
-
-        if is_valid:
-            logger.info(
-                f"Cloudonix x-cx-apikey validation successful for "
-                f"domain={self.domain_id}"
-            )
-        else:
-            # A mismatch here usually means the config this request resolved to
-            # is not the one Cloudonix called: the key belongs to whichever
-            # domain took the call, the expected key to whatever the inbound
-            # route matched. Print both tails so the two can be told apart.
-            logger.warning(
-                f"Cloudonix x-cx-apikey validation failed. Received key ending "
-                f"with ...{_key_tail(api_key)}, expected key ending with "
-                f"...{_key_tail(self.bearer_token)} "
-                f"(matched config domain={self.domain_id}, "
-                f"application={self.application_name})"
-            )
-
-        return True  # TODO: update this post clarification from cloudonix
+        return self.verify_status_callback_key(headers.get("x-cx-apikey"))
 
     async def configure_inbound(
         self, address: str, webhook_url: Optional[str]

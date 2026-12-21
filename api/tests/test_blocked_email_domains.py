@@ -52,10 +52,12 @@ async def test_unicode_and_punycode_match_the_same_mps_domain(hosted):
     assert not await hosted.blocks("person@otherbücher.de")
 
 
-async def test_invalid_unicode_subdomain_still_checks_the_parent(hosted):
+@pytest.mark.parametrize("dot", [".", "\u3002", "\uff0e", "\uff61"])
+async def test_invalid_unicode_subdomain_still_checks_the_parent(hosted, dot):
     hosted._fetch.return_value = frozenset({"blocked.example", "xn--bcher-kva.de"})
-    assert await hosted.blocks("person@☃.blocked.example")
-    assert await hosted.blocks("person@☃.bücher.de")
+    assert await hosted.blocks(f"person@☃{dot}blocked.example")
+    assert await hosted.blocks(f"person@☃{dot}bücher.de")
+    assert not await hosted.blocks(f"person@☃{dot}notblocked.example")
 
 
 async def test_refreshes_after_a_minute_and_keeps_the_last_list_on_failure(

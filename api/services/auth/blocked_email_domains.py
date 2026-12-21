@@ -25,6 +25,7 @@ from api.db.models import UserModel
 from api.services.auth.stack_auth import stackauth
 
 REFRESH_SECONDS = 60
+IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")
 
 
 class BlockedEmailDomains:
@@ -78,8 +79,8 @@ class BlockedEmailDomains:
             try:
                 domain = idna.encode(domain, uts46=True).decode("ascii")
             except idna.IDNAError:
-                # A malformed subdomain must not prevent checking its parent.
-                domain = domain.partition(".")[2]
+                # Skip the malformed label at the first IDNA dot and retry its parent.
+                domain = domain.translate(IDNA_DOTS).partition(".")[2]
         labels = domain.lower().rstrip(".").split(".")
         return any(
             ".".join(labels[index:]) in domains for index in range(len(labels) - 1)

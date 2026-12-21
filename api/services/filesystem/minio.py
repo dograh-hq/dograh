@@ -9,6 +9,7 @@ from minio import Minio
 from minio.error import S3Error
 
 from .base import AsyncReadable, BaseFileSystem
+from .errors import storage_error_details
 
 
 class MinioFileSystem(BaseFileSystem):
@@ -134,8 +135,8 @@ class MinioFileSystem(BaseFileSystem):
             else:
                 base = self.public_endpoint
             return f"{base}/{self.bucket_name}/{quote(file_path)}"
-        except Exception as e:
-            logger.error(f"Error generating MinIO URL: {e}")
+        except Exception as exc:
+            logger.error("MinIO URL signing failed ({})", storage_error_details(exc))
             return None
 
     async def aget_file_metadata(self, file_path: str) -> Optional[Dict[str, Any]]:
@@ -175,8 +176,10 @@ class MinioFileSystem(BaseFileSystem):
         """
         try:
             return f"{self.public_endpoint}/{self.bucket_name}/{quote(file_path)}"
-        except Exception as e:
-            logger.error(f"Error generating MinIO upload URL: {e}")
+        except Exception as exc:
+            logger.error(
+                "MinIO upload URL signing failed ({})", storage_error_details(exc)
+            )
             return None
 
     async def adownload_file(self, source_path: str, local_path: str) -> bool:
@@ -188,7 +191,8 @@ class MinioFileSystem(BaseFileSystem):
 
             await asyncio.to_thread(_fget)
             return True
-        except S3Error:
+        except S3Error as exc:
+            logger.error("MinIO download failed ({})", storage_error_details(exc))
             return False
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:

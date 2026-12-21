@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 from loguru import logger
 
 from api.db import db_client
+from api.services.filesystem.errors import storage_error_details
 from api.services.storage import get_storage_for_backend
 from api.utils.recording_artifacts import (
     get_recording_storage_backend,
@@ -116,9 +117,15 @@ async def download_workflow_artifact(
             expiration=3600,  # 1 hour
             force_inline=inline,
         )
-    except Exception:
-        logger.error("Failed to generate signed URL")
-        raise HTTPException(status_code=500, detail="Failed to generate download URL")
+    except Exception as exc:
+        logger.error(
+            "Failed to sign public download for run {} ({})",
+            workflow_run.id,
+            storage_error_details(exc),
+        )
+        raise HTTPException(
+            status_code=500, detail="Failed to generate download URL"
+        ) from None
 
     if not signed_url:
         logger.error("Storage returned no signed URL")

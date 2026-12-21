@@ -15,6 +15,7 @@ from api.services.authz.context import (
     require,
 )
 from api.services.authz.permissions import Perm
+from api.services.filesystem.errors import storage_error_details
 from api.services.storage import get_storage_for_backend, storage_fs
 from api.utils.recording_artifacts import get_recording_storage_backend
 from api.utils.run_artifact_keys import RunArtifactKey, parse_run_artifact_key
@@ -154,9 +155,11 @@ async def get_signed_url(
             raise HTTPException(status_code=500, detail="Failed to generate signed URL")
 
         return {"url": url, "expires_in": expires_in}
-    except (ClientError, ValueError):
-        logger.error("Error generating signed URL")
-        raise HTTPException(status_code=500, detail="Failed to generate signed URL")
+    except (ClientError, ValueError) as exc:
+        logger.error("Error generating signed URL ({})", storage_error_details(exc))
+        raise HTTPException(
+            status_code=500, detail="Failed to generate signed URL"
+        ) from None
 
 
 @router.get(
@@ -177,9 +180,15 @@ async def get_file_metadata(
         storage = get_storage_for_backend(backend) if backend else storage_fs
         metadata = await storage.aget_file_metadata(key)
         return {"key": key, "metadata": metadata}
-    except Exception:
-        logger.error("Error getting file metadata for run {}", artifact.run_id)
-        raise HTTPException(status_code=500, detail="Failed to get file metadata")
+    except Exception as exc:
+        logger.error(
+            "Error getting file metadata for run {} ({})",
+            artifact.run_id,
+            storage_error_details(exc),
+        )
+        raise HTTPException(
+            status_code=500, detail="Failed to get file metadata"
+        ) from None
 
 
 @router.post(
@@ -238,8 +247,12 @@ async def get_presigned_upload_url(
             expires_in=900,
         )
 
-    except Exception:
-        logger.error("Failed to sign campaign CSV upload")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "Failed to sign campaign CSV upload ({})", storage_error_details(exc)
+        )
         raise HTTPException(
             status_code=500, detail="Failed to generate presigned upload URL"
-        )
+        ) from None

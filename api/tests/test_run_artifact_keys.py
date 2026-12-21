@@ -92,11 +92,16 @@ def test_invalid_paths_never_resolve_to_an_owner(key):
 
 
 @pytest.mark.parametrize(
-    "superuser,embedded_org,found",
-    [(False, 7, False), (False, 8, True), (True, 8, True), (True, 7, False)],
+    "superuser,embedded_org,found,status",
+    [
+        (False, 7, False, 403),
+        (False, 8, True, 403),
+        (True, 8, True, 403),
+        (True, 7, False, 404),
+    ],
 )
 async def test_forged_or_missing_run_denied_before_storage(
-    monkeypatch, superuser, embedded_org, found
+    monkeypatch, superuser, embedded_org, found, status
 ):
     context = _context(superuser=superuser)
     key = f"workflow-runs/{embedded_org}/42/transcript.txt"
@@ -113,7 +118,7 @@ async def test_forged_or_missing_run_denied_before_storage(
     ):
         with pytest.raises(HTTPException) as exc:
             await call
-        assert exc.value.status_code in (403, 404)
+        assert exc.value.status_code == status
     storage.assert_not_called()
 
 
@@ -225,7 +230,7 @@ async def test_mcp_transcript_reader_checks_stored_reference(monkeypatch):
         "workflow-runs/8/42/transcript.txt",
         "workflow-runs/7/42/user.wav",
     ):
-        with pytest.raises(artifacts.TranscriptDownloadError):
+        with pytest.raises(artifacts.InvalidTranscriptReference):
             await read(key)
     assert storage.adownload_file.await_count == 2
 

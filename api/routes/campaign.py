@@ -35,6 +35,7 @@ from api.services.campaign.traffic_split import (
     traffic_stats,
     validate_variant_templates,
 )
+from api.services.filesystem.errors import storage_error_details
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.reports import generate_campaign_report_csv
 from api.services.storage import storage_fs
@@ -1187,9 +1188,15 @@ async def get_campaign_source_download_url(
         download_url = await storage_fs.aget_signed_url(
             campaign.source_id, expiration=expires_in
         )
-    except Exception:
+    except Exception as exc:
+        logger.error(
+            "Failed to sign campaign source for campaign {} ({})",
+            campaign_id,
+            storage_error_details(exc),
+        )
         raise HTTPException(500, "Failed to generate download URL") from None
     if not download_url:
+        logger.error("Storage returned no download URL for campaign {}", campaign_id)
         raise HTTPException(500, "Failed to generate download URL")
     return CampaignSourceDownloadResponse(
         download_url=download_url, expires_in=expires_in

@@ -14,6 +14,7 @@ from api.services.campaign.source_sync import (
     ValidationError,
     ValidationResult,
 )
+from api.services.filesystem.errors import storage_error_details
 from api.services.storage import storage_fs
 from api.utils.storage_keys import CAMPAIGNS_PREFIX, is_organization_storage_key
 
@@ -59,12 +60,16 @@ class CSVSyncService(CampaignSourceSyncService):
                 path = str(Path(folder) / "contacts.csv")
                 if not await storage_fs.adownload_file(file_key, path):
                     raise OSError("CSV download failed")
-                async with aiofiles.open(path, encoding="utf-8-sig", newline="") as f:
+                # Match the previous httpx response.text decoder for CSVs
+                # exported with non-UTF-8 bytes and tolerate a UTF-8 BOM.
+                async with aiofiles.open(
+                    path, encoding="utf-8-sig", errors="replace", newline=""
+                ) as f:
                     csv_content = await f.read()
-        except UnicodeDecodeError:
-            raise ValueError("CSV file must use UTF-8 encoding") from None
         except Exception as exc:
-            logger.error("Campaign CSV download failed ({})", type(exc).__name__)
+            logger.error(
+                "Campaign CSV download failed ({})", storage_error_details(exc)
+            )
             raise ValueError("Failed to download CSV file from storage") from None
 
         return self._parse_csv(csv_content)

@@ -18,6 +18,7 @@ from api.mcp_server.tools._call_views import (
 from api.mcp_server.tracing import traced_tool
 from api.services.authz.permissions import Perm
 from api.services.workflow_run_artifacts import (
+    InvalidTranscriptReference,
     TranscriptDownloadError,
     download_run_transcript_text,
 )
@@ -125,6 +126,9 @@ async def get_call_transcript(call_id: int, workflow_id: int | None = None) -> s
             transcript_url=run.transcript_url,
             storage_backend=run.storage_backend,
         )
+    except InvalidTranscriptReference:
+        logger.warning("Invalid transcript reference for call {}", call_id)
+        raise HTTPException(404, "Transcript not found") from None
     except ValueError:
         logger.error(
             f"get_call_transcript: unknown storage backend "

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from botocore.exceptions import ClientError
 from fastapi import HTTPException
 
 from api.routes import campaign, s3_signed_url, workflow, workflow_recording
@@ -18,6 +19,7 @@ from api.schemas.workflow_recording import (
 )
 from api.services.authz.permissions import permissions_for_role
 from api.services.campaign.sources import csv as csv_source
+from api.services.filesystem.errors import storage_error_details
 from api.services.filesystem.minio import MinioFileSystem
 from api.services.pipecat import recording_audio_cache as cache
 from api.utils import storage_keys
@@ -88,6 +90,39 @@ async def test_renamed_and_older_recordings_can_still_play(monkeypatch, key):
     assert await cache._get_recording_audio(row, 16000, None) == b"pcm"
 
 
+async def test_csv_import_preserves_legacy_decoding_and_strips_bom(monkeypatch):
+    async def download(_key, path):
+        Path(path).write_bytes(
+            b"\xef\xbb\xbfphone_number,name\r\n+12125551234,Ren\xe9\r\n"
+        )
+        return True
+
+    monkeypatch.setattr(csv_source.storage_fs, "adownload_file", download)
+    rows = await csv_source.CSVSyncService()._fetch_csv_data("campaigns/42/a.csv")
+    assert rows == [["phone_number", "name"], ["+12125551234", "Ren\ufffd"]]
+
+
+def test_storage_error_details_include_code_and_frames_without_private_data():
+    try:
+        raise ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDenied",
+                    "Message": "https://storage.test/?signature=secret",
+                }
+            },
+            "GetObject",
+        )
+    except ClientError as exc:
+        details = storage_error_details(exc)
+    assert "AccessDenied" in details
+    assert (
+        "test_storage_error_details_include_code_and_frames_without_private_data"
+        in details
+    )
+    assert "secret" not in details
+
+
 async def test_csv_download_failure_does_not_expose_urls(monkeypatch):
     sign = AsyncMock()
     download = AsyncMock(
@@ -100,6 +135,8 @@ async def test_csv_download_failure_does_not_expose_urls(monkeypatch):
     result = await csv_source.CSVSyncService().validate_source("campaigns/42/a.csv", 42)
     assert not result.is_valid
     assert "secret" not in result.error.message
+    assert "OSError" in str(log.mock_calls)
+    assert "_fetch_csv_data" in str(log.mock_calls)
     assert "secret" not in str(log.mock_calls)
     sign.assert_not_awaited()
 

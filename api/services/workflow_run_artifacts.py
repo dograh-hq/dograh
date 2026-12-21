@@ -23,6 +23,10 @@ from api.services.storage import (
 from api.utils.run_artifact_keys import build_run_artifact_key, parse_run_artifact_key
 
 
+class InvalidTranscriptReference(Exception):
+    """The stored transcript key does not belong to the requested call."""
+
+
 class TranscriptDownloadError(Exception):
     """A transcript exists for the run but could not be fetched from storage."""
 
@@ -171,7 +175,8 @@ async def download_run_transcript_text(
     """Return the stored transcript text for a run.
 
     Returns "" when no transcript was recorded (``transcript_url`` is empty).
-    Raises ``ValueError`` for an unknown storage backend and
+    Raises ``InvalidTranscriptReference`` for a mismatched key,
+    ``ValueError`` for an unknown storage backend and
     ``TranscriptDownloadError`` when the object exists but the download
     fails — so callers can tell "no transcript" apart from "couldn't fetch
     it" instead of conflating both as empty.
@@ -183,9 +188,7 @@ async def download_run_transcript_text(
     if not artifact or not artifact.matches(
         workflow_run_id, organization_id, "transcript.txt"
     ):
-        raise TranscriptDownloadError(
-            "Invalid transcript reference for this workflow run"
-        )
+        raise InvalidTranscriptReference
 
     # Raises ValueError for an unrecognized backend; let it propagate.
     storage = get_storage_for_backend(storage_backend)

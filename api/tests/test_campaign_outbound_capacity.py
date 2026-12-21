@@ -949,3 +949,28 @@ async def test_recheck_meeting_another_batch_hands_the_call_end_back():
         await orchestrator._handle_event(waiting)
         await asyncio.wait_for(orchestrator._capacity_rechecks[48], 1)
         assert enqueue.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503, 403])
+async def test_policy_deferrals_never_consume_a_contact(setup_call, status):
+    s = setup_call
+    s.db.pause_running_campaign = AsyncMock()
+    denial = SimpleNamespace(
+        has_quota=False,
+        status_code=status,
+        retry_after=45,
+        error_code="admission_denied",
+        error_message="deferred",
+    )
+    with patch(
+        f"{MODULE}.authorize_workflow_run_start", AsyncMock(return_value=denial)
+    ):
+        assert await s.dispatcher.process_batch(48) == 0
+    assert s.db.update_queued_run.await_args.kwargs["state"] == "queued"
+    s.concurrency.release_slot.assert_awaited_once()
+    s.provider.initiate_call.assert_not_awaited()
+    if status == 403:
+        s.db.pause_running_campaign.assert_awaited_once_with(48, 206)
+    else:
+        assert "scheduled_for" in s.db.update_queued_run.await_args.kwargs

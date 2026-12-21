@@ -196,6 +196,9 @@ async def test_writes_persist_and_public_links_resolve(monkeypatch):
             )
         assert exc.value.status_code == 404
     assert sign.await_count == 4
+    # The three rejected artifact requests also bind their audit context.
+    assert log.bind.call_count == 7
+    assert all(call.kwargs["workflow_run_id"] == 42 for call in log.bind.call_args_list)
     audit = log.bind.return_value
     assert audit.bind.return_value.info.call_count == 4
     assert (

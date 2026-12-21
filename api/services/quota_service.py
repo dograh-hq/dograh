@@ -77,6 +77,7 @@ class QuotaCheckResult:
     error_message: str = ""
     error_code: str = ""
     status_code: int = 402
+    retry_after: int | None = None
 
 
 def _log_mps_exception(
@@ -770,7 +771,12 @@ async def authorize_workflow_run_start(
 
         try:
             await account_policy.consume(
-                "calls.create", organization_id, user=actor_user
+                "calls.create",
+                organization_id,
+                user=actor_user,
+                # Campaign variant preflight checks standing without spending a dial.
+                units=int(workflow_run_id is not None),
+                workflow_run_id=workflow_run_id,
             )
         except HTTPException as exc:
             return QuotaCheckResult(
@@ -778,6 +784,9 @@ async def authorize_workflow_run_start(
                 error_code="admission_denied",
                 error_message=exc.detail,
                 status_code=exc.status_code,
+                retry_after=int((exc.headers or {}).get("Retry-After", 30))
+                if exc.status_code in (429, 503)
+                else None,
             )
 
         if workflow_run_id is not None:

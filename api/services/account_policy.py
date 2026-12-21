@@ -4,6 +4,8 @@ Local installs authenticate with their own provider. Workspace permissions
 and resource ownership are enforced by core in every deployment.
 """
 
+import hashlib
+import ipaddress
 from functools import lru_cache
 from importlib import import_module
 from typing import Protocol
@@ -28,7 +30,13 @@ class AccountPolicy(Protocol):
     ) -> None: ...
     async def provision_workspace(self, user_id: str, team_id: str | None) -> None: ...
     async def consume(
-        self, *, action: str, organization, user_id: str | None, units: int
+        self,
+        *,
+        action: str,
+        organization,
+        user_id: str | None,
+        units: int,
+        workflow_run_id: int | None = None,
     ) -> None: ...
 
 
@@ -61,14 +69,40 @@ async def require_session(identity: dict, team_id: str | None) -> None:
         )
 
 
+def signup_signals(user_id: str) -> dict[str, str]:
+    """Match Connect's source and mailbox digests, using authenticated context only."""
+    from api.services.auth.depends import workspace_session
+    from api.services.content_access import audit_fields
+
+    session = workspace_session.get()
+    if not session or session.provider_id != user_id or not session.verified_email:
+        return {}
+    try:
+        address = ipaddress.ip_address(audit_fields().get("peer_address"))
+    except ValueError:
+        return {}
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    source = (
+        str(ipaddress.ip_network(f"{address}/64", strict=False))
+        if address.version == 6
+        else str(address)
+    )
+    return {
+        "source": hashlib.sha256(source.encode()).hexdigest(),
+        "mailbox": hashlib.sha256(
+            session.verified_email.strip().casefold().encode()
+        ).hexdigest(),
+    }
+
+
 async def require_provisioning(user_id: str | None, team_id: str | None = None) -> None:
     """Check a new provider workspace or the first regional registration of a team."""
     if DEPLOYMENT_MODE != "saas":
         return
     if not user_id:
         raise HTTPException(403, "Workspace creator unavailable.")
-    if not team_id or not await db_client.organization_exists_by_provider_id(team_id):
-        await _provider().provision_workspace(user_id, team_id)
+    await _provider().provision_workspace(user_id, team_id)
 
 
 async def _organization(organization_id: int):
@@ -101,7 +135,12 @@ async def require_creator(
 
 
 async def consume(
-    action: str, organization_id: int, *, user=None, units: int = 1
+    action: str,
+    organization_id: int,
+    *,
+    user=None,
+    units: int = 1,
+    workflow_run_id: int | None = None,
 ) -> None:
     """Charge a budget only after verifying the caller's authority for this operation."""
     if DEPLOYMENT_MODE == "saas":
@@ -111,4 +150,5 @@ async def consume(
             organization=org,
             user_id=user.provider_id if user else None,
             units=units,
+            workflow_run_id=workflow_run_id,
         )

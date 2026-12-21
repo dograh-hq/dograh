@@ -8,6 +8,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import StorageBackend
+from api.services import account_policy
 from api.services.storage import get_storage_for_backend, storage_fs
 from api.services.workflow.destinations import (
     WorkflowDestinationError,
@@ -48,6 +49,8 @@ async def duplicate_workflow(
     workflow_id: int,
     organization_id: int,
     user_id: int,
+    *,
+    actor=None,
 ):
     """Duplicate a workflow including its definition, config, and triggers.
 
@@ -84,6 +87,7 @@ async def duplicate_workflow(
 
     # 4. Create the new workflow
     new_name = f"{source.name} - Duplicate"
+    await account_policy.consume("workflow.create", organization_id, user=actor)
     new_workflow = await db_client.create_workflow(
         name=new_name,
         workflow_definition=workflow_definition,

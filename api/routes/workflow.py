@@ -1570,11 +1570,9 @@ async def duplicate_workflow_endpoint(
     user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> WorkflowResponse:
     """Duplicate a workflow including its definition, configuration, recordings, and triggers."""
-    await account_policy.consume(
-        "workflow.create", user.selected_organization_id, user=user
-    )
     try:
         workflow = await duplicate_workflow(
+            actor=user,
             workflow_id=workflow_id,
             organization_id=user.selected_organization_id,
             user_id=user.id,
@@ -1609,6 +1607,8 @@ async def duplicate_workflow_endpoint(
         raise _validation_errors_http_exception(e.errors) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error duplicating workflow {workflow_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

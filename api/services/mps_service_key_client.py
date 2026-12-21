@@ -152,10 +152,16 @@ class MPSServiceKeyClient:
         team_id = await self._stack_team_id(organization_id)
         if DEPLOYMENT_MODE == "oss" or not team_id or not DOGRAH_MPS_SECRET_KEY:
             raise ValueError("Signup grants require a hosted Stack team")
+        from api.services.account_policy import signup_signals
+
+        headers = self._get_headers(created_by=created_by, stack_team_id=team_id)
+        if DEPLOYMENT_MODE == "saas":
+            for name, value in signup_signals(created_by).items():
+                headers[f"X-Signup-{name}"] = value
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/billing/teams/{team_id}/signup-grant",
-                headers=self._get_headers(created_by=created_by, stack_team_id=team_id),
+                headers=headers,
             )
             response.raise_for_status()
             return response.json()

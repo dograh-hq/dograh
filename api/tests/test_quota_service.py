@@ -1356,14 +1356,29 @@ async def test_authorize_workflow_run_fails_closed_when_storing_oss_correlation(
 
 
 @pytest.mark.asyncio
-async def test_account_budget_denies_before_model_resolution(monkeypatch):
+@pytest.mark.parametrize(
+    "status,headers,retry",
+    [
+        (429, None, 30),
+        (503, {"Retry-After": "later"}, 30),
+        (429, {"Retry-After": "-1"}, 30),
+        (503, {"Retry-After": "67"}, 67),
+        (429, {"Retry-After": "9" * 50}, 30),
+        (403, None, None),
+    ],
+)
+async def test_account_budget_denies_before_model_resolution(
+    monkeypatch, status, headers, retry
+):
     _patch_workflow_context(monkeypatch)
     monkeypatch.setattr(
         quota_service.db_client,
         "is_user_member_of_organization",
         AsyncMock(return_value=True),
     )
-    charge = AsyncMock(side_effect=HTTPException(429, "Account limit reached."))
+    charge = AsyncMock(
+        side_effect=HTTPException(status, "Account limit reached.", headers=headers)
+    )
     monkeypatch.setattr(quota_service.account_policy, "consume", charge)
     resolve = AsyncMock()
     monkeypatch.setattr(
@@ -1374,7 +1389,8 @@ async def test_account_budget_denies_before_model_resolution(monkeypatch):
         workflow_id=7, organization_id=42, actor_user=user
     )
     assert not result.has_quota and result.error_code == "admission_denied"
-    assert result.status_code == 429
+    assert result.status_code == status
+    assert result.retry_after == retry
     charge.assert_awaited_once_with(
         "calls.create", 42, user=user, units=0, workflow_run_id=None
     )

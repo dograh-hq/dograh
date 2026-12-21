@@ -291,45 +291,37 @@ function SplitTracksSection({
 
         const controller = new AbortController();
         const objectUrls: string[] = [];
-        async function loadTracks() {
+        async function loadTrack(track: 'user' | 'bot', key: string) {
+            const url = await getSignedUrl(key, true);
+            if (!isActive || !url) return;
+
+            let recording: Blob;
             try {
-                const [userUrl, botUrl] = await Promise.all([
-                    getSignedUrl(userRecordingUrl, true),
-                    getSignedUrl(botRecordingUrl, true),
-                ]);
-                if (!isActive) return;
-
-                if (!userUrl || !botUrl) return;
-
-                // Reuse the waveform downloads for playback and seeking after
-                // the short-lived storage signatures have expired.
-                const [userTrack, botTrack] = await Promise.all([
-                    fetchTrack(userUrl, controller.signal),
-                    fetchTrack(botUrl, controller.signal),
-                ]);
-                if (!isActive) return;
-                const user = URL.createObjectURL(userTrack);
-                const bot = URL.createObjectURL(botTrack);
-                objectUrls.push(user, bot);
-                setPlaybackUrls({ user, bot });
-                const [userPeaks, botPeaks] = await Promise.all([
-                    loadWaveformPeaks(userTrack),
-                    loadWaveformPeaks(botTrack),
-                ]);
-
-                if (isActive) {
-                    setPeaks({ user: userPeaks, bot: botPeaks });
-                }
+                recording = await fetchTrack(url, controller.signal);
             } catch (error) {
-                if (isActive) console.error('Error loading split track waveforms:', error);
-            } finally {
-                if (isActive) {
-                    setIsLoading(false);
+                // Browsers allow native media playback from storage that
+                // disallows cross-origin JS reads. Preload while signed.
+                if (isActive && error instanceof TypeError) {
+                    setPlaybackUrls((prev) => ({ ...prev, [track]: url }));
                 }
+                return;
             }
+            if (!isActive) return;
+
+            // Reuse the waveform download after the storage signature expires.
+            const playbackUrl = URL.createObjectURL(recording);
+            objectUrls.push(playbackUrl);
+            setPlaybackUrls((prev) => ({ ...prev, [track]: playbackUrl }));
+            const waveform = await loadWaveformPeaks(recording);
+            if (isActive) setPeaks((prev) => ({ ...prev, [track]: waveform }));
         }
 
-        void loadTracks();
+        void Promise.allSettled([
+            loadTrack('user', userRecordingUrl),
+            loadTrack('bot', botRecordingUrl),
+        ]).then(() => {
+            if (isActive) setIsLoading(false);
+        });
 
         return () => {
             isActive = false;
@@ -509,7 +501,7 @@ function SplitTracksSection({
             <audio
                 ref={userAudioRef}
                 src={playbackUrls.user ?? undefined}
-                preload="metadata"
+                preload="auto"
                 className="hidden"
                 onEnded={handleTrackEnded}
                 onLoadedMetadata={updateTimeline}
@@ -518,7 +510,7 @@ function SplitTracksSection({
             <audio
                 ref={botAudioRef}
                 src={playbackUrls.bot ?? undefined}
-                preload="metadata"
+                preload="auto"
                 className="hidden"
                 onEnded={handleTrackEnded}
                 onLoadedMetadata={updateTimeline}
@@ -534,6 +526,7 @@ function SplitTracksSection({
                             type="button"
                             variant="outline"
                             size="sm"
+                            disabled={!playbackUrls[playbackMode === 'user' ? 'bot' : 'user']}
                             aria-pressed={userTrackActive}
                             aria-label={playbackMode === 'user' ? 'Play both tracks' : 'Play user track only'}
                             onClick={() => handleTrackButtonClick('user')}
@@ -552,6 +545,7 @@ function SplitTracksSection({
                             type="button"
                             variant="outline"
                             size="sm"
+                            disabled={!playbackUrls[playbackMode === 'bot' ? 'user' : 'bot']}
                             aria-pressed={botTrackActive}
                             aria-label={playbackMode === 'bot' ? 'Play both tracks' : 'Play bot track only'}
                             onClick={() => handleTrackButtonClick('bot')}

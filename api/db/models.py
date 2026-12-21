@@ -1295,6 +1295,14 @@ class EmbedTokenModel(Base):
     """Model for storing workflow embed tokens"""
 
     __tablename__ = "embed_tokens"
+    __table_args__ = (
+        Index(
+            "uq_embed_tokens_active_workflow",
+            "workflow_id",
+            unique=True,
+            postgresql_where=text("is_active"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     token = Column(String(255), unique=True, nullable=False, index=True)

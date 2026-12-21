@@ -69,6 +69,17 @@ SERVICE_TOKEN_ORG_MISMATCH_MESSAGE = (
 )
 
 
+def _admission_retry_after(exc: HTTPException) -> int | None:
+    if exc.status_code not in (429, 503):
+        return None
+    try:
+        seconds = int((exc.headers or {}).get("Retry-After", "30"))
+    except (ValueError, TypeError):
+        return 30
+    # Bound untrusted upstream values before adding them to a timestamp.
+    return seconds if 0 < seconds <= 86400 else 30
+
+
 @dataclass
 class QuotaCheckResult:
     """Result of a quota check."""
@@ -784,9 +795,7 @@ async def authorize_workflow_run_start(
                 error_code="admission_denied",
                 error_message=exc.detail,
                 status_code=exc.status_code,
-                retry_after=int((exc.headers or {}).get("Retry-After", 30))
-                if exc.status_code in (429, 503)
-                else None,
+                retry_after=_admission_retry_after(exc),
             )
 
         if workflow_run_id is not None:

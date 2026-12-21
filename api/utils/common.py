@@ -36,7 +36,12 @@ def is_local_or_private_url(url: str) -> bool:
         host = host.split("://", 1)[1]
     host = host.split("/", 1)[0]
     # Strip a :port suffix (skip bare IPv6, which contains multiple colons).
-    if host.count(":") == 1:
+    if host.startswith("["):
+        # Bracketed IPv6 literal: the address is what sits inside the brackets.
+        bracket_end = host.find("]")
+        if bracket_end != -1:
+            host = host[1:bracket_end]
+    elif host.count(":") == 1:
         host = host.rsplit(":", 1)[0]
 
     if host == "localhost" or host.endswith(".localhost"):
@@ -115,17 +120,51 @@ def _validate_url(url: str) -> None:
             f"Invalid BACKEND_API_ENDPOINT: invalid characters in hostname '{url}'"
         )
 
-    # Check for invalid port - look for colon followed by anything
-    port_match = re.search(r":([^/]*)$", host_part)
-    if port_match:
-        port_str = port_match.group(1)
+    # Split the authority (host[:port]) from any path, query or fragment; only
+    # the authority carries the host and port.
+    authority = re.split(r"[/?#]", host_part, maxsplit=1)[0]
+
+    # Drop any userinfo; only the host and port are validated here.
+    if "@" in authority:
+        authority = authority.rsplit("@", 1)[1]
+
+    # Separate host from port. A bracketed IPv6 literal keeps its own colons, so
+    # the port only starts after the closing bracket.
+    if authority.startswith("["):
+        bracket_end = authority.find("]")
+        if bracket_end == -1:
+            raise ValueError(
+                f"Invalid BACKEND_API_ENDPOINT: unterminated IPv6 literal in '{url}'"
+            )
+        host = authority[: bracket_end + 1]
+        remainder = authority[bracket_end + 1 :]
+        if remainder and not remainder.startswith(":"):
+            raise ValueError(
+                f"Invalid BACKEND_API_ENDPOINT: invalid characters after host in '{url}'"
+            )
+        port_str = remainder[1:] if remainder else None
+    else:
+        # More than one colon without brackets means an unbracketed IPv6
+        # literal, which is ambiguous and not a valid URL authority.
+        if authority.count(":") > 1:
+            raise ValueError(
+                f"Invalid BACKEND_API_ENDPOINT: unbracketed IPv6 host in '{url}'"
+            )
+        host, _, port = authority.partition(":")
+        port_str = port if ":" in authority else None
+
+    if not host:
+        raise ValueError(f"Invalid BACKEND_API_ENDPOINT: missing host in '{url}'")
+
+    if port_str is not None:
         if not port_str:
             raise ValueError(f"Invalid BACKEND_API_ENDPOINT: empty port in '{url}'")
-        # Check if port is numeric
-        if not port_str.isdigit():
+        # isdigit() also accepts non-ASCII digits such as '٨' or '²', which int()
+        # then either normalises silently or rejects with a bare ValueError. A
+        # port has to be plain ASCII digits.
+        if not (port_str.isascii() and port_str.isdigit()):
             raise ValueError(f"Invalid BACKEND_API_ENDPOINT: invalid port in '{url}'")
-        port = int(port_str)
-        if port < 0 or port > 65535:
+        if int(port_str) > 65535:
             raise ValueError(
                 f"Invalid BACKEND_API_ENDPOINT: port out of range in '{url}'"
             )

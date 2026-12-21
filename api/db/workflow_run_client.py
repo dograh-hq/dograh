@@ -15,6 +15,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
+from api.db.tenant_session import tenant_read
 from api.enums import CallType, StorageBackend, WorkflowRunMode, WorkflowRunState
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
@@ -386,10 +387,10 @@ class WorkflowRunClient(BaseDBClient):
             base_query = (
                 select(WorkflowRunModel)
                 .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
-                .join(UserModel, WorkflowModel.user_id == UserModel.id)
+                .outerjoin(UserModel, WorkflowModel.user_id == UserModel.id)
                 .outerjoin(
                     OrganizationModel,
-                    UserModel.selected_organization_id == OrganizationModel.id,
+                    WorkflowModel.organization_id == OrganizationModel.id,
                 )
             )
 
@@ -405,12 +406,9 @@ class WorkflowRunClient(BaseDBClient):
             order_clause = get_workflow_run_order_clause(sort_by, sort_order)
             result = await session.execute(
                 base_query.options(
-                    joinedload(WorkflowRunModel.workflow).joinedload(
-                        WorkflowModel.user
+                    contains_eager(WorkflowRunModel.workflow).contains_eager(
+                        WorkflowModel.organization
                     ),
-                    joinedload(WorkflowRunModel.workflow)
-                    .joinedload(WorkflowModel.user)
-                    .joinedload(UserModel.selected_organization),
                 )
                 .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
@@ -421,11 +419,7 @@ class WorkflowRunClient(BaseDBClient):
             # Format the response
             formatted_runs = []
             for run in workflow_runs:
-                organization = (
-                    run.workflow.user.selected_organization
-                    if run.workflow.user
-                    else None
-                )
+                organization = run.workflow.organization
                 formatted_runs.append(
                     {
                         "id": run.id,
@@ -479,7 +473,7 @@ class WorkflowRunClient(BaseDBClient):
     async def get_workflow_run(
         self, run_id: int, user_id: int = None, organization_id: int = None
     ) -> WorkflowRunModel | None:
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(WorkflowRunModel)
                 .options(selectinload(WorkflowRunModel.definition))
@@ -563,7 +557,7 @@ class WorkflowRunClient(BaseDBClient):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = "desc",
     ) -> tuple[list[WorkflowRunResponseSchema], int]:
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             # Build base query
             base_query = (
                 select(WorkflowRunModel)
@@ -643,6 +637,7 @@ class WorkflowRunClient(BaseDBClient):
         model_configuration_snapshot: dict | None = None,
         only_if_unfinished: bool = False,
         expected_recovery_token: str | None = None,
+        organization_id: int | None = None,
     ) -> WorkflowRunModel | None:
         """Merge supplied fields under a row lock.
 
@@ -651,11 +646,14 @@ class WorkflowRunClient(BaseDBClient):
         """
         async with self.async_session() as session:
             # Use SELECT FOR UPDATE to lock the row during the update
-            result = await session.execute(
-                select(WorkflowRunModel)
-                .where(WorkflowRunModel.id == run_id)
-                .with_for_update()
-            )
+            query = select(WorkflowRunModel).where(WorkflowRunModel.id == run_id)
+            if organization_id is not None:
+                query = query.where(
+                    WorkflowRunModel.workflow.has(
+                        WorkflowModel.organization_id == organization_id
+                    )
+                )
+            result = await session.execute(query.with_for_update())
             run = result.scalars().first()
             if not run:
                 raise ValueError(f"Workflow run with ID {run_id} not found")
@@ -916,32 +914,47 @@ class WorkflowRunClient(BaseDBClient):
                 for rid, wid, cid, mode in result
             ]
 
-    async def get_workflow_run_by_call_id(
-        self, call_id: str
-    ) -> Optional[WorkflowRunModel]:
-        """Find workflow run by call_id stored in gathered_context.
+    async def get_telephony_webhook_run(
+        self,
+        provider: str,
+        *,
+        run_id: int | None = None,
+        call_id: str | None = None,
+        organization_id: int | None = None,
+        workflow_id: int | None = None,
+    ) -> WorkflowRunModel | None:
+        """Resolve a callback within its provider before selecting a run.
 
-        Args:
-            call_id: The telephony call ID to search for
-
-        Returns:
-            The WorkflowRunModel if found, None otherwise
+        Call IDs can overlap across providers. Load the owning workflow so
+        credentials always use its organization. Ambiguous IDs cannot authorize
+        a callback even when both runs used the same provider.
         """
-        async with self.async_session() as session:
-            # Use JSON text extraction to find matching call_id
-            # This leverages the idx_workflow_runs_call_id index
-            result = await session.execute(
-                select(WorkflowRunModel)
-                .options(
-                    joinedload(WorkflowRunModel.workflow).joinedload(WorkflowModel.user)
-                )
-                .where(
-                    WorkflowRunModel.gathered_context.op("->>")("call_id") == call_id
-                )
-                .order_by(WorkflowRunModel.created_at.desc())
-                .limit(1)
+        if run_id is None and not call_id:
+            return None
+        if call_id is not None and (not isinstance(call_id, str) or not call_id):
+            return None
+        query = (
+            select(WorkflowRunModel)
+            .join(WorkflowRunModel.workflow)
+            .options(contains_eager(WorkflowRunModel.workflow))
+            .where(
+                WorkflowRunModel.mode == provider,
+                WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
             )
-            return result.scalars().first()
+        )
+        if run_id is not None:
+            query = query.where(WorkflowRunModel.id == run_id)
+        if call_id is not None:
+            query = query.where(
+                WorkflowRunModel.gathered_context.op("->>")("call_id") == call_id
+            )
+        if workflow_id is not None:
+            query = query.where(WorkflowRunModel.workflow_id == workflow_id)
+        if organization_id is not None:
+            query = query.where(WorkflowModel.organization_id == organization_id)
+        async with self.async_session() as session:
+            matches = (await session.scalars(query.limit(2))).all()
+            return matches[0] if len(matches) == 1 else None
 
     async def list_voice_runs_for_workflow(
         self,

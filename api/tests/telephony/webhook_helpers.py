@@ -1,0 +1,39 @@
+"""Webhook test doubles that exercise the shared provider guard."""
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from api.services.telephony import webhooks
+
+
+@contextmanager
+def mock_webhook_run(
+    provider,
+    *,
+    call_id=None,
+    run_id=123,
+    workflow_id=7,
+    organization_id=11,
+    gathered_context=None,
+):
+    run = SimpleNamespace(
+        id=run_id,
+        mode=provider.PROVIDER_NAME,
+        initial_context={"provider": provider.PROVIDER_NAME},
+        workflow_id=workflow_id,
+        workflow=SimpleNamespace(organization_id=organization_id),
+        gathered_context=gathered_context or ({"call_id": call_id} if call_id else {}),
+        logs={},
+    )
+    with (
+        patch.object(
+            webhooks.db_client,
+            "get_telephony_webhook_run",
+            AsyncMock(return_value=run),
+        ),
+        patch.object(
+            webhooks, "get_telephony_provider_for_run", AsyncMock(return_value=provider)
+        ) as lookup,
+    ):
+        yield lookup

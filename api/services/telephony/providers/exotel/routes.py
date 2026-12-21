@@ -9,14 +9,12 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 
-from api.db import db_client
-from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
     _process_status_update,
 )
+from api.services.telephony.webhooks import resolve_webhook_run
 
 router = APIRouter()
 
@@ -35,7 +33,6 @@ async def _parse_callback_body(request: Request) -> dict:
 
 @router.post("/exotel/status-callback/{workflow_run_id}")
 async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
-    set_current_run_id(workflow_run_id)
 
     callback_data = await _parse_callback_body(request)
     if not callback_data:
@@ -45,17 +42,10 @@ async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
         f"[run {workflow_run_id}] Exotel status callback: {json.dumps(callback_data)}"
     )
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
+    webhook = await resolve_webhook_run("exotel", run_id=workflow_run_id)
+    if not webhook:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        return {"status": "ignored", "reason": "workflow_not_found"}
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    provider = webhook.provider
 
     is_valid = await provider.verify_inbound_signature(
         str(request.url),
@@ -68,7 +58,7 @@ async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
 
     parsed = provider.parse_status_callback(callback_data)
     expected_call_id = None
-    gathered = workflow_run.gathered_context or {}
+    gathered = webhook.run.gathered_context or {}
     if isinstance(gathered, dict):
         expected_call_id = gathered.get("call_id")
     presented = parsed.get("call_id") or ""

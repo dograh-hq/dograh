@@ -82,10 +82,9 @@ async def _post_existing_run_invalid_signature(
     request = _request(_body(), {}, query_string)
 
     with (
-        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
+        patch("api.services.telephony.webhooks.db_client") as db_client,
         patch(
-            "api.services.telephony.providers.telnyx.routes."
-            "get_telephony_provider_for_run",
+            "api.services.telephony.webhooks.get_telephony_provider_for_run",
             new_callable=AsyncMock,
             return_value=provider,
         ),
@@ -100,11 +99,13 @@ async def _post_existing_run_invalid_signature(
             return_value=False,
         ),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
+        db_client.get_telephony_webhook_run = AsyncMock(
+            return_value=SimpleNamespace(
+                id=123,
+                mode="telnyx",
+                initial_context={},
+                workflow=SimpleNamespace(organization_id=11),
+            )
         )
 
         with pytest.raises(HTTPException) as exc_info:
@@ -119,10 +120,9 @@ async def _post_unknown_run(query_string: bytes = b"") -> HTTPException:
     request = _request(_body(), {}, query_string)
 
     with (
-        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
+        patch("api.services.telephony.webhooks.db_client") as db_client,
         patch(
-            "api.services.telephony.providers.telnyx.routes."
-            "get_telephony_provider_for_run",
+            "api.services.telephony.webhooks.get_telephony_provider_for_run",
             new_callable=AsyncMock,
             return_value=provider,
         ),
@@ -131,7 +131,7 @@ async def _post_unknown_run(query_string: bytes = b"") -> HTTPException:
             new_callable=AsyncMock,
         ),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=None)
+        db_client.get_telephony_webhook_run = AsyncMock(return_value=None)
 
         with pytest.raises(HTTPException) as exc_info:
             await handle_telnyx_events(request, workflow_run_id=999999)

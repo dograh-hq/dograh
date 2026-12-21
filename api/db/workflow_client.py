@@ -18,6 +18,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
+from api.db.tenant_session import tenant_read
 from api.utils.workflow_revision import workflow_revision
 
 
@@ -842,7 +843,7 @@ class WorkflowClient(BaseDBClient):
                 "for tenant scoping; use get_workflow_by_id for unscoped "
                 "system lookups."
             )
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(WorkflowModel)
                 .options(

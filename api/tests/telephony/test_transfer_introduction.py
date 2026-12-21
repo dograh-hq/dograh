@@ -23,6 +23,7 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 
 class MemoryRedis:
@@ -92,31 +93,22 @@ async def transfer(monkeypatch):
         "get_backend_endpoints",
         AsyncMock(return_value=("https://api.example.com", "")),
     )
-    monkeypatch.setattr(
-        routes.db_client,
-        "get_workflow_run_by_id",
-        AsyncMock(return_value=SimpleNamespace(workflow_id=3)),
-    )
-    monkeypatch.setattr(
-        routes.db_client,
-        "get_workflow_by_id",
-        AsyncMock(return_value=SimpleNamespace(organization_id=7)),
-    )
-    provider_lookup = AsyncMock(return_value=provider)
-    monkeypatch.setattr(routes, "get_telephony_provider_for_run", provider_lookup)
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/v1/telephony")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://api.example.com"
     ) as client:
-        yield SimpleNamespace(
-            client=client,
-            manager=manager,
-            redis=redis,
-            context=context,
-            provider=provider,
-            lookup=provider_lookup,
-        )
+        with mock_webhook_run(
+            provider, call_id="CA-caller", run_id=42, workflow_id=3, organization_id=7
+        ) as provider_lookup:
+            yield SimpleNamespace(
+                client=client,
+                manager=manager,
+                redis=redis,
+                context=context,
+                provider=provider,
+                lookup=provider_lookup,
+            )
 
 
 async def signed_post(client, path, data, secret="test-secret"):

@@ -3,6 +3,7 @@ Cloudonix implementation of the TelephonyProvider interface.
 """
 
 import asyncio
+import hmac
 import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -104,6 +105,7 @@ class CloudonixProvider(TelephonyProvider):
                 - from_numbers: List of phone numbers to use (optional, fetched from API if not provided)
         """
         self.bearer_token = config.get("bearer_token")
+        self._status_callback_key = config.get("api_key") or self.bearer_token
         self.domain_id = self._normalize_domain(config.get("domain_id"))
         self.domain_uuid = config.get("domain_uuid")
         self.application_name = config.get("application_name")
@@ -700,6 +702,7 @@ class CloudonixProvider(TelephonyProvider):
                     "outbound" if start_context == "outbound-api" else "inbound"
                 ),
                 "cloudonix_context": start_context,
+                "telephony_configuration_id": config.id,
             }
             await db_client.update_workflow_run(
                 run_id=workflow_run_id,
@@ -958,6 +961,17 @@ class CloudonixProvider(TelephonyProvider):
         return CloudonixProvider._normalize_domain(
             webhook_account_id
         ) == CloudonixProvider._normalize_domain(stored_domain)
+
+    def verify_status_callback_key(self, key: str | None) -> bool:
+        """Require a known key for the optional run-specific status endpoint.
+
+        The voice application handler below permits an application key that
+        differs from the domain token. That check cannot authorize updates to
+        an existing run.
+        """
+        if not key or not self._status_callback_key:
+            return False
+        return hmac.compare_digest(key.encode(), self._status_callback_key.encode())
 
     async def verify_inbound_signature(
         self,

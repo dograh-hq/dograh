@@ -18,6 +18,20 @@ import nacl.signing
 from fastapi import HTTPException, WebSocketDisconnect
 from loguru import logger
 
+from api.db import db_client
+from api.enums import TelephonyCallStatus, WorkflowRunMode
+from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
+from api.services.telephony import ws_auth
+from api.services.telephony.base import (
+    CallInitiationResult,
+    NormalizedInboundData,
+    ProviderPhoneNumberLookupError,
+    ProviderSyncResult,
+    TelephonyProvider,
+)
+from api.utils.common import get_backend_endpoints
+from api.utils.telephony_address import normalize_telephony_address
+
 # 5-min replay window — matches Telnyx SDKs (Python/Node/Go/Ruby/PHP);
 # Source: github.com/team-telnyx/telnyx-python src/telnyx/lib/webhook_verification.py
 TELNYX_TIMESTAMP_TOLERANCE_SECONDS = 300
@@ -34,26 +48,17 @@ STREAM_START_TIMEOUT_SECONDS = 5.0
 # timeout has to run from the answer, which arrives on a different request.
 STREAM_START_POLL_SECONDS = 1.0
 
-from api.db import db_client
-from api.enums import TelephonyCallStatus, WorkflowRunMode
-from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
-from api.services.telephony import ws_auth
-from api.services.telephony.base import (
-    CallInitiationResult,
-    NormalizedInboundData,
-    ProviderPhoneNumberLookupError,
-    ProviderSyncResult,
-    TelephonyProvider,
-)
-from api.utils.common import get_backend_endpoints
-from api.utils.telephony_address import normalize_telephony_address
-
 _ANSWERED_STATUSES = frozenset(
     {TelephonyCallStatus.IN_PROGRESS.value, TelephonyCallStatus.ANSWERED.value}
 )
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
+
+
+def transfer_client_state(transfer_id: str) -> str:
+    """Put the transfer ID in the signed event payload, even if the call control ID changes."""
+    return base64.b64encode(transfer_id.encode()).decode("ascii")
 
 
 def normalize_event_type(event_type: str) -> str:
@@ -1003,6 +1008,7 @@ class TelnyxProvider(TelephonyProvider):
             "webhook_url_method": "POST",
         }
         payload.update(kwargs)
+        payload["client_state"] = transfer_client_state(transfer_id)
 
         endpoint = f"{self.TELNYX_API_BASE}/calls"
 

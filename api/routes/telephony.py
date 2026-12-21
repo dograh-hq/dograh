@@ -54,6 +54,7 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.webhooks import resolve_webhook_run
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import (
     mark_workflow_run_failed,
@@ -626,7 +627,11 @@ async def websocket_ari_endpoint(websocket: WebSocket):
     await websocket.accept(subprotocol="media")
 
     await _handle_telephony_websocket(
-        websocket, int(workflow_id), int(organization_id), int(workflow_run_id)
+        websocket,
+        int(workflow_id),
+        int(organization_id),
+        int(workflow_run_id),
+        expected_provider=WorkflowRunMode.ARI.value,
     )
 
 
@@ -660,6 +665,8 @@ async def _handle_telephony_websocket(
     organization_id: int,
     workflow_run_id: int,
     token: str | None = None,
+    *,
+    expected_provider: str | None = None,
 ):
     """Shared WebSocket handler logic (connection already accepted).
 
@@ -781,6 +788,12 @@ async def _handle_telephony_websocket(
                     "a telephony provider"
                 ),
             )
+            return
+
+        if workflow_run.mode != provider_type or (
+            expected_provider is not None and provider_type != expected_provider
+        ):
+            await websocket.close(code=4400, reason="Provider mismatch")
             return
 
         logger.info(
@@ -1258,8 +1271,22 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
 
-    original_call_sid = transfer_context.original_call_sid if transfer_context else None
-    conference_name = transfer_context.conference_name if transfer_context else None
+    if not transfer_context:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    webhook = await resolve_webhook_run(
+        "twilio", run_id=transfer_context.workflow_run_id
+    )
+    if not webhook:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    if not await webhook.provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if transfer_context.call_sid and call_sid != transfer_context.call_sid:
+        raise HTTPException(status_code=403, detail="Call does not belong to transfer")
+
+    original_call_sid = transfer_context.original_call_sid
+    conference_name = transfer_context.conference_name
 
     # Determine the result based on call status with user-friendly messaging
     if call_status in ("in-progress", "answered"):

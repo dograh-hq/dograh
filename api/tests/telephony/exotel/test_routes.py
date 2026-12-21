@@ -188,6 +188,7 @@ async def test_status_callback_rejects_missing_bound_call_id():
     )
 
     with (
+        patch("api.services.telephony.webhooks.asyncio.sleep", AsyncMock()),
         mock_webhook_run(
             provider, run_id=42, organization_id=9, gathered_context=gathered_context
         ),
@@ -199,7 +200,7 @@ async def test_status_callback_rejects_missing_bound_call_id():
     ):
         await handle_exotel_status_callback(42, request)
 
-    assert exc.value.status_code == 403
+    assert exc.value.status_code == 503
     process_status.assert_not_awaited()
 
 

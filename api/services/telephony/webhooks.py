@@ -1,6 +1,7 @@
 """Bind provider-specific callbacks to their stored workflow run and configuration."""
 
 import asyncio
+import hmac
 from typing import NamedTuple
 
 from fastapi import HTTPException
@@ -16,11 +17,6 @@ from pipecat.utils.run_context import set_current_run_id
 class WebhookRun(NamedTuple):
     run: WorkflowRunModel
     provider: TelephonyProvider
-
-    def matches_call(self, call_id: str | None) -> bool:
-        """For callbacks with a stable call ID, require a stored binding."""
-        stored = (self.run.gathered_context or {}).get("call_id")
-        return isinstance(call_id, str) and bool(call_id) and call_id == stored
 
     async def verify_call(
         self, call_id: str | None, request_id: str | None = None
@@ -55,7 +51,9 @@ class WebhookRun(NamedTuple):
             raise HTTPException(
                 503, "Call binding pending", headers={"Retry-After": "1"}
             )
-        if bound == call_id:
+        if not isinstance(bound, str):
+            return False
+        if hmac.compare_digest(bound.encode(), call_id.encode()):
             return True
         if (
             run.mode not in {"plivo", "vobiz"}

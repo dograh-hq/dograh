@@ -4,7 +4,6 @@ Mounted under ``/api/v1/telephony`` by ``api.routes.telephony`` via the
 provider registry.
 """
 
-import hmac
 import json
 
 from fastapi import APIRouter, HTTPException, Request
@@ -33,7 +32,6 @@ async def _parse_callback_body(request: Request) -> dict:
 
 @router.post("/exotel/status-callback/{workflow_run_id}")
 async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
-
     callback_data = await _parse_callback_body(request)
     if not callback_data:
         return {"status": "ignored", "reason": "malformed_body"}
@@ -57,31 +55,7 @@ async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     parsed = provider.parse_status_callback(callback_data)
-    expected_call_id = None
-    gathered = webhook.run.gathered_context or {}
-    if isinstance(gathered, dict):
-        expected_call_id = gathered.get("call_id")
-    presented = parsed.get("call_id") or ""
-    # Fail closed: require a run-bound CallSid and an exact match before
-    # processing (covers early callbacks before metadata persist).
-    if not expected_call_id or not presented:
-        logger.warning(
-            f"[run {workflow_run_id}] Exotel status missing CallSid binding "
-            f"expected={expected_call_id!r} got={presented!r}"
-        )
-        raise HTTPException(status_code=403, detail="CallSid binding required")
-    try:
-        bound = hmac.compare_digest(
-            str(expected_call_id).encode("utf-8"),
-            str(presented).encode("utf-8"),
-        )
-    except (TypeError, UnicodeError):
-        bound = False
-    if not bound:
-        logger.warning(
-            f"[run {workflow_run_id}] Exotel status CallSid mismatch "
-            f"expected={expected_call_id!r} got={presented!r}"
-        )
+    if not await webhook.verify_call(parsed.get("call_id")):
         raise HTTPException(status_code=403, detail="CallSid mismatch")
 
     await _process_status_update(

@@ -308,7 +308,9 @@ async def test_twilio_transfer_requires_a_signed_destination(client, calls):
         manager.publish_transfer_event.assert_awaited_once()
 
 
-@pytest.mark.parametrize("provider", ["plivo", "vobiz", "twilio", "vonage"])
+@pytest.mark.parametrize(
+    "provider", ["plivo", "vobiz", "twilio", "vonage", "exotel", "cloudonix", "telnyx"]
+)
 async def test_signed_callback_waits_for_placement_and_preserves_scope(
     provider, monkeypatch
 ):

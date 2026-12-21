@@ -151,7 +151,7 @@ async def handle_cloudonix_status_callback(
         return {"status": "ignored", "reason": "malformed_body"}
     parsed_data = provider.parse_status_callback(callback_data)
 
-    if not webhook.matches_call(parsed_data["call_id"]):
+    if not await webhook.verify_call(parsed_data["call_id"]):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     # Create StatusCallbackRequest from parsed data

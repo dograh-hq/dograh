@@ -58,6 +58,7 @@ Watch this step-by-step guide to set up Cloudonix with Dograh AI:
 3. Select **Cloudonix** as your provider
 4. Enter your credentials:
    - Bearer Token
+   - Webhook API Key (optional). Enter the key sent in the `x-cx-apikey` header if it differs from the Bearer Token. Dograh requires a matching key for inbound voice, transfer results, call status and call detail records. Verify each callback type before switching live traffic.
    - Domain ID
    - Application Name — *optional*. Leave blank and Dograh will auto-create a Voice Application on save (with the application `url` and CXML runtime already configured) and store its name on this configuration.
 5. Click **Save Configuration**

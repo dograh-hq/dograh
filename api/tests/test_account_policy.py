@@ -164,6 +164,36 @@ async def test_campaign_download_applies_hosted_budget_and_ttl(monkeypatch):
     assert sign.await_count == 1
 
 
+async def test_duplicate_charges_only_for_a_source_in_the_selected_workspace(
+    db_session, monkeypatch
+):
+    from api.routes import workflow
+
+    user, _ = await db_session.get_or_create_user_by_provider_id("duplicate-user")
+    home = await db_session.create_organization_with_owner(
+        name="Home", owner_user_id=user.id
+    )
+    other = await db_session.create_organization_with_owner(
+        name="Other", owner_user_id=user.id
+    )
+    source = await db_session.create_workflow("Source", {}, user.id, home.id)
+    charge = AsyncMock()
+    monkeypatch.setattr(policy, "consume", charge)
+    monkeypatch.setattr(workflow, "capture_tenant_event", AsyncMock())
+
+    user.selected_organization_id = other.id
+    for workflow_id in (-1, source.id):
+        with pytest.raises(HTTPException) as rejected:
+            await workflow.duplicate_workflow_endpoint(workflow_id, user)
+        assert rejected.value.status_code == 404
+    charge.assert_not_awaited()
+
+    user.selected_organization_id = home.id
+    duplicate = await workflow.duplicate_workflow_endpoint(source.id, user)
+    assert duplicate["id"] != source.id
+    charge.assert_awaited_once_with("workflow.create", home.id, user=user)
+
+
 @pytest.mark.parametrize(
     "active,same_owner,created",
     [(True, False, False), (False, True, False), (False, False, True)],
@@ -199,13 +229,16 @@ async def test_embed_update_or_owner_rotation(
         workflow.id, None, route.EmbedTokenRequest(), user
     )
     assert token.is_active
+    persisted = await db_session.get_embed_token_by_id(token.id)
     if created:
         consume.assert_awaited_once_with("embed.create", org.id, user=user)
         assert token.token != old.token
+        assert persisted.created_by == user.id
         assert not (await db_session.get_embed_token_by_id(old.id)).is_active
     else:
         consume.assert_not_awaited()
         assert token.token == old.token
+        assert persisted.created_by == owner.id
 
 
 async def test_registration_charges_only_the_insert_winner(db_session, async_session):
@@ -231,11 +264,13 @@ async def test_invalid_default_key_never_reserves_workspace(
 ):
     from uuid import uuid4
 
+    from sqlalchemy import select
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from api.db.models import UserModel
+    from api.db.models import OrganizationModel, UserModel
 
+    team = str(uuid4())
     user = UserModel(provider_id=str(uuid4()))
     async_session.add(user)
     await async_session.flush()
@@ -251,6 +286,10 @@ async def test_invalid_default_key_never_reserves_workspace(
     )
     with pytest.raises(IntegrityError):
         await db_session.get_or_create_organization_by_provider_id(
-            str(uuid4()), user.id, authorize_registration=check
+            team, user.id, authorize_registration=check
         )
     check.assert_not_awaited()
+    remaining = await async_session.scalar(
+        select(OrganizationModel.id).where(OrganizationModel.provider_id == team)
+    )
+    assert remaining is None

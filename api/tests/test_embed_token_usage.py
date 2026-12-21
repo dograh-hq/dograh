@@ -1,10 +1,13 @@
 import asyncio
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from api.db.models import OrganizationModel, UserModel
+from api.db import db_client
+from api.db.models import OrganizationModel, UserModel, WorkflowModel
 
 
 @pytest.mark.asyncio
@@ -49,14 +52,9 @@ async def test_reserve_embed_token_usage_enforces_limit_and_org_scope(
     assert embed_token.usage_count == 1
 
 
-@pytest.mark.asyncio
-async def test_concurrent_owner_rotation_creates_one_secret(test_engine, monkeypatch):
-    from sqlalchemy import delete
-    from sqlalchemy.ext.asyncio import async_sessionmaker
-
-    from api.db import db_client
-    from api.db.models import WorkflowModel
-
+@pytest.fixture
+async def disabled_embed(test_engine, monkeypatch):
+    """Commit the setup so competing transactions see the same disabled token."""
     sessions = async_sessionmaker(test_engine, expire_on_commit=False)
     monkeypatch.setattr(db_client, "async_session", sessions)
     async with sessions() as session:
@@ -71,28 +69,11 @@ async def test_concurrent_owner_rotation_creates_one_secret(test_engine, monkeyp
         await session.commit()
 
     try:
-        charge = AsyncMock()
-
-        async def publish(user):
-            return await db_client.publish_embed_token(
-                workflow.id, org.id, user.id, authorize_creation=charge
-            )
-
-        original, _ = await publish(users[0])
-        assert await db_client.deactivate_workflow_embed_tokens(workflow.id, org.id)
-        charge.reset_mock()
-        results = await asyncio.gather(publish(users[1]), publish(users[2]))
-        assert sum(created for _, created in results) == 1
-        charge.assert_awaited_once()
-        assert results[0][0].token == results[1][0].token != original.token
-        assert not await db_client.deactivate_workflow_embed_tokens(
-            workflow.id, org.id + 1
-        )
-        assert (
-            len(await db_client.get_embed_tokens_by_workflow(workflow.id, org.id)) == 1
+        original, _ = await db_client.publish_embed_token(
+            workflow.id, org.id, users[0].id, authorize_creation=AsyncMock()
         )
         assert await db_client.deactivate_workflow_embed_tokens(workflow.id, org.id)
-        assert not await db_client.get_embed_tokens_by_workflow(workflow.id, org.id)
+        yield workflow.id, org.id, users[1:], original
     finally:
         async with sessions() as session:
             await session.execute(
@@ -105,3 +86,66 @@ async def test_concurrent_owner_rotation_creates_one_secret(test_engine, monkeyp
                 delete(OrganizationModel).where(OrganizationModel.id == org.id)
             )
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_owner_rotation_creates_one_secret(disabled_embed):
+    workflow_id, org_id, users, original = disabled_embed
+    charge = AsyncMock()
+
+    async def publish(user):
+        return await db_client.publish_embed_token(
+            workflow_id, org_id, user.id, authorize_creation=charge
+        )
+
+    async with asyncio.timeout(5):
+        results = await asyncio.gather(*(publish(user) for user in users))
+    assert sum(created for _, created in results) == 1
+    charge.assert_awaited_once()
+    assert results[0][0].token == results[1][0].token != original.token
+    assert not await db_client.deactivate_workflow_embed_tokens(workflow_id, org_id + 1)
+    assert len(await db_client.get_embed_tokens_by_workflow(workflow_id, org_id)) == 1
+    assert await db_client.deactivate_workflow_embed_tokens(workflow_id, org_id)
+    assert not await db_client.get_embed_tokens_by_workflow(workflow_id, org_id)
+
+
+@pytest.mark.asyncio
+async def test_disable_waits_for_rotation_and_revokes_new_secret(disabled_embed):
+    workflow_id, org_id, users, original = disabled_embed
+    rotating = asyncio.Event()
+    async with (
+        db_client.async_session() as publisher,
+        db_client.async_session() as disabler,
+    ):
+        publisher_pid = await publisher.scalar(select(func.pg_backend_pid()))
+        disabler_pid = await disabler.scalar(select(func.pg_backend_pid()))
+
+        async def hold_rotation():
+            # Let disable start only after publish has locked the workflow. Wait
+            # for actual lock contention before allowing the new token to commit.
+            rotating.set()
+            blockers = select(func.pg_blocking_pids(disabler_pid))
+            while publisher_pid not in await publisher.scalar(blockers):
+                await asyncio.sleep(0.01)
+
+        with patch.object(
+            db_client, "async_session", side_effect=[publisher, disabler]
+        ):
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                rotation = tasks.create_task(
+                    db_client.publish_embed_token(
+                        workflow_id,
+                        org_id,
+                        users[0].id,
+                        authorize_creation=hold_rotation,
+                    )
+                )
+                await rotating.wait()
+                disable = tasks.create_task(
+                    db_client.deactivate_workflow_embed_tokens(workflow_id, org_id)
+                )
+
+    token, created = rotation.result()
+    assert created and token.token != original.token
+    assert disable.result()
+    assert not await db_client.get_embed_tokens_by_workflow(workflow_id, org_id)

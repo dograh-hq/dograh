@@ -82,13 +82,13 @@ jobs:
         run: |
           test "$(git -C cloud rev-parse HEAD)" = "$CLOUD_REVISION"
           # The base was loaded into the current Docker daemon by buildx.
-          docker build --builder "$(docker context show)" --pull=false --network=none \
+          docker build --builder "$(docker context show)" --platform linux/amd64 --pull=false --network=none \
             --label "com.dograh.cloud.revision=$CLOUD_REVISION" \
             -t "local/dograh-api-ee:$TAG" -f - cloud/dograh_cloud <<DOCKER
           FROM local/dograh-api-ee:$TAG
           COPY --chown=dograh:dograh *.py /app/dograh_cloud/
           DOCKER
-          docker run --rm --network none -e DEPLOYMENT_MODE=saas \
+          docker run --rm --platform linux/amd64 --network none -e DEPLOYMENT_MODE=saas \
             -e REDIS_URL=redis://localhost:6379/0 -e DATABASE_URL=postgresql+asyncpg://localhost/dograh \
             -e EXPECTED_EE="$(git rev-parse HEAD:ee)" \
             "local/dograh-api-ee:$TAG" python -c '

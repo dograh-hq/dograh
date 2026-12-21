@@ -166,18 +166,17 @@ async def test_campaign_download_and_sync_reject_bad_path(monkeypatch):
     fs.adownload_file.assert_not_awaited()
 
 
-async def test_minio_preserves_literal_filename_in_upload_and_download():
+async def test_minio_preserves_literal_filename_in_download():
     # Exercise URL construction without initializing an external bucket.
     fs = SimpleNamespace(public_endpoint="https://store.test", bucket_name="bucket")
     key = "recordings/7/greeting/hi #1?%20.wav"
     expected = "https://store.test/bucket/recordings/7/greeting/hi%20%231%3F%2520.wav"
-    assert await MinioFileSystem.aget_presigned_put_url(fs, key) == expected
     assert await MinioFileSystem.aget_signed_url(fs, key) == expected
 
 
 async def test_invalid_filenames_rejected_across_upload_routes(monkeypatch):
     user = SimpleNamespace(id=1, selected_organization_id=42)
-    fs = SimpleNamespace(aget_presigned_put_url=AsyncMock())
+    fs = SimpleNamespace(aget_presigned_post=AsyncMock())
     for module in (workflow_recording, workflow, s3_signed_url):
         monkeypatch.setattr(module, "storage_fs", fs)
     monkeypatch.setattr(
@@ -208,7 +207,7 @@ async def test_invalid_filenames_rejected_across_upload_routes(monkeypatch):
         with pytest.raises(HTTPException) as exc:
             await route(request, user=user)
         assert exc.value.status_code == 400
-    fs.aget_presigned_put_url.assert_not_awaited()
+    fs.aget_presigned_post.assert_not_awaited()
 
 
 async def test_signed_document_download_requires_an_active_exact_match(monkeypatch):

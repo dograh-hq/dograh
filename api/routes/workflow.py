@@ -30,6 +30,7 @@ from api.schemas.prompt_preview import (
     PromptReplayRequest,
     PromptReplayResponse,
 )
+from api.schemas.storage import UploadForm
 from api.schemas.workflow import (
     WorkflowLayoutRequest,
     WorkflowLayoutResponse,
@@ -53,10 +54,12 @@ from api.services.configuration.masking import (
     mask_workflow_definition,
     merge_workflow_api_keys,
 )
+from api.services.direct_uploads import create_upload_form
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.reports import generate_workflow_report_csv
 from api.services.storage import storage_fs
+from api.services.upload_limits import AMBIENT_NOISE
 from api.services.workflow.configuration_policy import (
     ExternalPBXConfigurationDisabledError,
     WorkflowConfigurationNotFoundError,
@@ -1942,11 +1945,12 @@ class AmbientNoiseUploadRequest(BaseModel):
     workflow_id: int
     filename: str
     mime_type: str = "audio/wav"
-    file_size: int = Field(..., gt=0, le=10_485_760, description="Max 10MB")
+    file_size: int = Field(
+        ..., gt=0, le=AMBIENT_NOISE.max_bytes, description="Max 10MB"
+    )
 
 
-class AmbientNoiseUploadResponse(BaseModel):
-    upload_url: str
+class AmbientNoiseUploadResponse(UploadForm):
     storage_key: str
     storage_backend: str
 
@@ -1954,13 +1958,13 @@ class AmbientNoiseUploadResponse(BaseModel):
 @router.post(
     "/ambient-noise/upload-url",
     response_model=AmbientNoiseUploadResponse,
-    summary="Get a presigned URL to upload a custom ambient noise audio file",
+    summary="Get a signed POST form for ambient audio",
 )
 async def get_ambient_noise_upload_url(
     request: AmbientNoiseUploadRequest,
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Generate a presigned PUT URL for uploading a custom ambient noise file."""
+    """Upload a custom ambient noise file with the returned POST form."""
     # Verify user owns this workflow
     workflow = await db_client.get_workflow(
         request.workflow_id, organization_id=user.selected_organization_id
@@ -1976,17 +1980,15 @@ async def get_ambient_noise_upload_url(
         f"/{request.workflow_id}/{uuid.uuid4()}_{sanitized}"
     )
 
-    upload_url = await storage_fs.aget_presigned_put_url(
-        file_path=storage_key,
-        expiration=1800,
+    form = await create_upload_form(
+        storage_fs,
+        organization_id=user.selected_organization_id,
+        key=storage_key,
         content_type=request.mime_type,
-        max_size=request.file_size,
+        file_size=request.file_size,
     )
-    if not upload_url:
-        raise HTTPException(status_code=500, detail="Failed to generate upload URL")
-
     return AmbientNoiseUploadResponse(
-        upload_url=upload_url,
+        **form.model_dump(),
         storage_key=storage_key,
         storage_backend=StorageBackend.get_current_backend().value,
     )

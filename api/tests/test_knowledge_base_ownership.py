@@ -57,7 +57,7 @@ def test_document_only_edits_own_upload():
 
 @pytest.mark.parametrize("name", ["a/b.txt", "a\\b.txt", ".", ".."])
 async def test_upload_filename_rejected_before_signing(name, monkeypatch):
-    fs = SimpleNamespace(aget_presigned_put_url=AsyncMock())
+    fs = SimpleNamespace(aget_presigned_post=AsyncMock())
     monkeypatch.setattr(routes, "storage_fs", fs)
     with pytest.raises(HTTPException) as exc:
         await routes.get_upload_url(
@@ -65,7 +65,7 @@ async def test_upload_filename_rejected_before_signing(name, monkeypatch):
             user=SimpleNamespace(id=1, selected_organization_id=42),
         )
     assert exc.value.status_code == 400
-    fs.aget_presigned_put_url.assert_not_awaited()
+    fs.aget_presigned_post.assert_not_awaited()
 
 
 @pytest.mark.parametrize("mode", ["full_document", "chunked"])
@@ -166,7 +166,9 @@ async def test_upload_and_processing_bind_the_same_file(monkeypatch, db_session)
     )
     user.selected_organization_id = org.id
     fs = SimpleNamespace(
-        aget_presigned_put_url=AsyncMock(return_value="https://upload.test/put"),
+        aget_presigned_post=AsyncMock(
+            return_value={"url": "https://upload.test/", "fields": {"policy": "signed"}}
+        ),
         aget_file_metadata=AsyncMock(return_value={"size": 4}),
     )
     job = AsyncMock()

@@ -5,7 +5,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from loguru import logger
 
-from .base import AsyncReadable, BaseFileSystem
+from .base import AsyncReadable, BaseFileSystem, PresignedPost
 from .errors import storage_error_details
 
 
@@ -149,31 +149,20 @@ class S3FileSystem(BaseFileSystem):
         except ClientError:
             return None
 
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration: int = 900,
-        content_type: str = "text/csv",
-        max_size: int = 10_485_760,
-    ) -> Optional[str]:
-        """Generate a presigned PUT URL for direct file upload."""
-        try:
-            async with self.session.client("s3", **self._client_kwargs()) as s3_client:
-                url = await s3_client.generate_presigned_url(
-                    "put_object",
-                    Params={
-                        "Bucket": self.bucket_name,
-                        "Key": file_path,
-                        "ContentType": content_type,
-                    },
-                    ExpiresIn=expiration,
-                )
-            return url
-        except ClientError as exc:
-            logger.error(
-                "S3 upload URL signing failed ({})", storage_error_details(exc)
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
+    ) -> PresignedPost:
+        async with self.session.client("s3", **self._client_kwargs()) as s3_client:
+            return await s3_client.generate_presigned_post(
+                Bucket=self.bucket_name,
+                Key=file_path,
+                Fields={"Content-Type": content_type},
+                Conditions=[
+                    {"Content-Type": content_type},
+                    ["content-length-range", 1, max_size],
+                ],
+                ExpiresIn=expiration,
             )
-            return None
 
     async def adownload_file(self, source_path: str, local_path: str) -> bool:
         """Download a file from S3 to local path."""

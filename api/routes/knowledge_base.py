@@ -24,6 +24,7 @@ from api.schemas.knowledge_base import (
 from api.sdk_expose import sdk_expose
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
+from api.services.direct_uploads import create_upload_form
 from api.services.knowledge_base_content import (
     DocumentContentConflictError,
     DocumentContentTooLargeError,
@@ -79,66 +80,25 @@ def _to_document_response(
 @router.post(
     "/upload-url",
     response_model=DocumentUploadResponseSchema,
-    summary="Get presigned URL for document upload",
+    summary="Get a signed POST form for a document",
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Generate a presigned PUT URL for uploading a document.
-
-    This endpoint:
-    1. Generates a unique document UUID for organizing the S3 key
-    2. Generates a presigned S3/MinIO URL for uploading the file
-    3. Returns the upload URL and document metadata
-
-    After uploading to the returned URL, call /process-document to create
-    the document record and trigger processing.
-
-    Access Control:
-    * All authenticated users can upload documents scoped to their organization.
-    """
-
+    """Upload the document with the returned form, then call /process-document."""
     if not is_plain_filename(request.filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    try:
-        # Generate unique document UUID for S3 organization
-        document_uuid = str(uuid.uuid4())
-
-        # Generate S3 key: knowledge_base/{org_id}/{document_uuid}/{filename}
-        s3_key = f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{request.filename}"
-
-        # The existing PUT API has no declared content length. Neither storage
-        # backend enforces a size range here. Check the stored object before
-        # registration and the actual bytes again during processing.
-        upload_url = await storage_fs.aget_presigned_put_url(
-            file_path=s3_key,
-            expiration=1800,  # 30 minutes
-            content_type=request.mime_type,
-        )
-
-        if not upload_url:
-            raise HTTPException(
-                status_code=500, detail="Failed to generate presigned upload URL"
-            )
-
-        logger.info(
-            f"Generated upload URL for document {document_uuid}, "
-            f"user {user.id}, org {user.selected_organization_id}"
-        )
-
-        return DocumentUploadResponseSchema(
-            upload_url=upload_url,
-            document_uuid=document_uuid,
-            s3_key=s3_key,
-        )
-
-    except Exception as exc:
-        logger.error(f"Error generating upload URL: {exc}")
-        raise HTTPException(
-            status_code=500, detail="Failed to generate upload URL"
-        ) from exc
+    document_uuid = str(uuid.uuid4())
+    org_id = user.selected_organization_id
+    key = f"knowledge_base/{org_id}/{document_uuid}/{request.filename}"
+    form = await create_upload_form(
+        storage_fs, organization_id=org_id, key=key, content_type=request.mime_type
+    )
+    return DocumentUploadResponseSchema(
+        **form.model_dump(), document_uuid=document_uuid, s3_key=key
+    )
 
 
 @router.post(
@@ -152,7 +112,7 @@ async def process_document(
 ):
     """Trigger asynchronous processing of an uploaded document.
 
-    This endpoint should be called after successfully uploading a file to the presigned URL.
+    This endpoint should be called after a successful multipart POST to storage.
     It will:
     1. Create a document record in the database with the specified UUID
     2. Enqueue a background task to process the document (chunking and embedding)
@@ -177,8 +137,7 @@ async def process_document(
         raise HTTPException(status_code=400, detail="Invalid document storage key")
 
     try:
-        # A presigned PUT does not guarantee that this object was uploaded,
-        # or that the client respected its advertised size limit.
+        # Verify the actual object independently of the signed form.
         metadata = await storage_fs.aget_file_metadata(request.s3_key)
         if not metadata or metadata.get("size") is None:
             raise HTTPException(400, "Uploaded document not found")

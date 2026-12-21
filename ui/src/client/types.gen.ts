@@ -325,8 +325,24 @@ export type AmbientNoiseUploadRequest = {
 export type AmbientNoiseUploadResponse = {
     /**
      * Upload Url
+     *
+     * POST the multipart form to this URL.
      */
     upload_url: string;
+    /**
+     * Upload Fields
+     *
+     * Submit every field unchanged, then append the file as the last field named file.
+     */
+    upload_fields: {
+        [key: string]: string;
+    };
+    /**
+     * Expires In
+     *
+     * Form lifetime in seconds.
+     */
+    expires_in: number;
     /**
      * Storage Key
      */
@@ -463,7 +479,7 @@ export type BatchRecordingCreateResponseSchema = {
 /**
  * BatchRecordingUploadRequestSchema
  *
- * Request schema for getting presigned upload URLs for one or more files.
+ * Request one signed upload form for each recording.
  */
 export type BatchRecordingUploadRequestSchema = {
     /**
@@ -477,13 +493,13 @@ export type BatchRecordingUploadRequestSchema = {
 /**
  * BatchRecordingUploadResponseSchema
  *
- * Response schema with presigned upload URLs.
+ * Signed POST forms in the same order as the requested files.
  */
 export type BatchRecordingUploadResponseSchema = {
     /**
      * Items
      *
-     * Upload URLs for each file
+     * Signed form for each file
      */
     items: Array<RecordingUploadResponseSchema>;
 };
@@ -2658,16 +2674,28 @@ export type DocumentUploadRequestSchema = {
 
 /**
  * DocumentUploadResponseSchema
- *
- * Response schema containing upload URL and document metadata.
  */
 export type DocumentUploadResponseSchema = {
     /**
      * Upload Url
      *
-     * Signed URL for uploading the file
+     * POST the multipart form to this URL.
      */
     upload_url: string;
+    /**
+     * Upload Fields
+     *
+     * Submit every field unchanged, then append the file as the last field named file.
+     */
+    upload_fields: {
+        [key: string]: string;
+    };
+    /**
+     * Expires In
+     *
+     * Form lifetime in seconds.
+     */
+    expires_in: number;
     /**
      * Document Uuid
      *
@@ -4703,16 +4731,28 @@ export type PresignedUploadUrlRequest = {
 export type PresignedUploadUrlResponse = {
     /**
      * Upload Url
+     *
+     * POST the multipart form to this URL.
      */
     upload_url: string;
+    /**
+     * Upload Fields
+     *
+     * Submit every field unchanged, then append the file as the last field named file.
+     */
+    upload_fields: {
+        [key: string]: string;
+    };
+    /**
+     * Expires In
+     *
+     * Form lifetime in seconds.
+     */
+    expires_in: number;
     /**
      * File Key
      */
     file_key: string;
-    /**
-     * Expires In
-     */
-    expires_in: number;
 };
 
 /**
@@ -5460,16 +5500,28 @@ export type RecordingUpdateRequestSchema = {
 
 /**
  * RecordingUploadResponseSchema
- *
- * Response schema with presigned upload URL.
  */
 export type RecordingUploadResponseSchema = {
     /**
      * Upload Url
      *
-     * Presigned URL for uploading the audio
+     * POST the multipart form to this URL.
      */
     upload_url: string;
+    /**
+     * Upload Fields
+     *
+     * Submit every field unchanged, then append the file as the last field named file.
+     */
+    upload_fields: {
+        [key: string]: string;
+    };
+    /**
+     * Expires In
+     *
+     * Form lifetime in seconds.
+     */
+    expires_in: number;
     /**
      * Recording Id
      *

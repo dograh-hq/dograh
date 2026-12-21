@@ -73,11 +73,7 @@ async def lifespan(app: FastAPI):
         # warmup arq pool
         await get_arq_redis()
 
-        # Pre-register all org-specific Langfuse exporters so they're ready
-        # before any pipeline runs, without per-call DB lookups.
-        await load_all_org_langfuse_credentials()
-
-        # Start cross-worker sync manager so config changes propagate to all workers
+        # Subscribe before the initial snapshot so changes during startup are heard.
         sync_manager = WorkerSyncManager(REDIS_URL)
         sync_manager.register(
             WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
@@ -86,6 +82,11 @@ async def lifespan(app: FastAPI):
             WorkerSyncEventType.RECORDINGS, handle_recording_cache_sync
         )
         await sync_manager.start()
+        try:
+            await load_all_org_langfuse_credentials()
+        except BaseException:
+            await sync_manager.stop()
+            raise
         set_worker_sync_manager(sync_manager)
 
         from api.services.observability import (

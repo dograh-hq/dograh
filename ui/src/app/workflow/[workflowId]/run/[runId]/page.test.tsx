@@ -174,13 +174,8 @@ it('aborts the previous request on navigation and keeps the current run visible'
     expect(screen.queryByText('Run Details Unavailable')).toBeNull();
 });
 
-it('does not use an unverified trace URL from a historical run', async () => {
-    mocks.getRun.mockResolvedValueOnce({
-        data: {
-            is_completed: true,
-            gathered_context: { trace_url: 'https://example.com/project/default/traces/abc' },
-        },
-    });
+it('hides View Trace when the backend omits the link', async () => {
+    mocks.getRun.mockResolvedValueOnce({ data: { is_completed: true, gathered_context: {} } });
     render(<WorkflowRunPage />);
 
     await screen.findByText('Run Metrics');
@@ -190,7 +185,7 @@ it('does not use an unverified trace URL from a historical run', async () => {
 it('opens the trace from the connected Langfuse project', async () => {
     const url = 'https://example.com/project/ours/traces/abc';
     mocks.getRun.mockResolvedValueOnce({
-        data: { is_completed: true, langfuse_trace_url: url },
+        data: { is_completed: true, gathered_context: { trace_url: url } },
     });
     render(<WorkflowRunPage />);
 

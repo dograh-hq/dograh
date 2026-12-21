@@ -13,7 +13,6 @@ from pydantic import ValidationError
 from api.constants import BACKEND_API_ENDPOINT, DEFAULT_WEBHOOK_DELIVERY_CONFIG
 from api.db import db_client
 from api.db.models import WorkflowRunModel
-from api.enums import OrganizationConfigurationKey
 from api.errors.failure import (
     DograhFailure,
     ErrorSource,
@@ -26,7 +25,7 @@ from api.services.integrations import (
     has_completion_handlers,
     run_completion_handlers,
 )
-from api.services.pipecat.tracing_config import apply_org_langfuse_credentials
+from api.services.pipecat.tracing_config import refresh_org_langfuse_credentials
 from api.services.workflow.dto import (
     QANodeData,
     QARFNode,
@@ -202,11 +201,7 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
 
         # Refresh the destination in case this worker missed a credentials change.
         set_current_org_id(organization_id)
-        langfuse_config = await db_client.get_configuration_value(
-            organization_id,
-            OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value,
-        )
-        apply_org_langfuse_credentials(organization_id, langfuse_config)
+        await refresh_org_langfuse_credentials(organization_id)
 
         # Step 2: Get workflow definition from the run's pinned version
         workflow_definition = workflow_run.definition.workflow_json

@@ -51,7 +51,6 @@ interface WorkflowRunResponse {
     recording_url: string | null;
     user_recording_url: string | null;
     bot_recording_url: string | null;
-    langfuse_trace_url: string | null;
     cost_info: {
         dograh_token_usage?: number | null;
         call_duration_seconds?: number | null;
@@ -798,7 +797,6 @@ export default function WorkflowRunPage() {
                     recording_url: runResponse.data?.recording_url ?? null,
                     user_recording_url: runResponse.data?.user_recording_url ?? null,
                     bot_recording_url: runResponse.data?.bot_recording_url ?? null,
-                    langfuse_trace_url: runResponse.data.langfuse_trace_url ?? null,
                     cost_info: runResponse.data?.cost_info ?? null,
                     initial_context: runResponse.data?.initial_context as Record<string, string> | null ?? null,
                     gathered_context: runResponse.data?.gathered_context as Record<string, string> | null ?? null,
@@ -830,6 +828,7 @@ export default function WorkflowRunPage() {
     const userSplitRecordingUrl = workflowRun?.user_recording_url ?? null;
     const botSplitRecordingUrl = workflowRun?.bot_recording_url ?? null;
     const hasSplitTracks = Boolean(userSplitRecordingUrl && botSplitRecordingUrl);
+    const traceUrl = workflowRun?.gathered_context?.trace_url;
     const workflowId = String(params.workflowId);
     const runId = String(params.runId);
 
@@ -959,7 +958,7 @@ export default function WorkflowRunPage() {
                                         </div>
                                     </>
                                 )}
-                                {workflowRun?.langfuse_trace_url && (
+                                {typeof traceUrl === 'string' && traceUrl && (
                                     <div className={`flex items-center gap-2 ${isTextChatRun ? '' : 'border-l border-border pl-4'}`}>
                                         <span className="text-sm text-muted-foreground">Trace:</span>
                                         <Button
@@ -969,7 +968,7 @@ export default function WorkflowRunPage() {
                                             className="gap-2"
                                         >
                                             <a
-                                                href={workflowRun.langfuse_trace_url}
+                                                href={traceUrl}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
                                             >

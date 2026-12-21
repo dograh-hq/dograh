@@ -960,7 +960,7 @@ async def get_campaign_runs(
     total_pages = (total_count + limit - 1) // limit
 
     return CampaignRunsResponse(
-        runs=[run.model_dump() for run in redact_runs(runs, context)],
+        runs=[run.model_dump() for run in await redact_runs(runs, context)],
         total_count=total_count,
         page=page,
         limit=limit,

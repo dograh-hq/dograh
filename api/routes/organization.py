@@ -1636,11 +1636,11 @@ async def delete_phone_number(
 
 
 class LangfuseCredentialsRequest(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True, str_min_length=1)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
-    host: str
-    public_key: str
-    secret_key: str
+    host: str = Field(min_length=1)
+    public_key: str = Field(min_length=1)
+    secret_key: str = Field(min_length=1)
     # Required: Langfuse v4 trace links are project-scoped, and the legacy
     # /trace/<id> form 404s without it.
     project_id: str = Field(min_length=1)

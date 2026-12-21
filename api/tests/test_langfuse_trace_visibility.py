@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from pydantic import ValidationError
 
+from api.enums import OrganizationConfigurationKey
 from api.routes import organization, workflow
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.authz.context import AuthContext
@@ -62,10 +63,8 @@ async def test_legacy_sharing_choice_is_ignored_on_load_sync_and_save(
         "get_all_configurations_by_key",
         AsyncMock(return_value=[{"organization_id": ORG, "value": legacy}]),
     )
-    monkeypatch.setattr(
-        db, "get_configuration", AsyncMock(return_value=SimpleNamespace(value=legacy))
-    )
-    monkeypatch.setattr(db, "get_configuration_value", AsyncMock(return_value=legacy))
+    lookup = AsyncMock(return_value=SimpleNamespace(value=legacy))
+    monkeypatch.setattr(db, "get_configuration", lookup)
     save = AsyncMock()
     monkeypatch.setattr(db, "upsert_configuration", save)
     monkeypatch.setattr(organization, "resolve_destination", AsyncMock())
@@ -73,15 +72,17 @@ async def test_legacy_sharing_choice_is_ignored_on_load_sync_and_save(
     user = SimpleNamespace(selected_organization_id=ORG)
 
     await tracing_config.load_all_org_langfuse_credentials()
-    assert tracing_config.is_org_trace_url(ORG, ORG_URL)
+    assert exporter.has_org(ORG)
+    lookup.return_value = None
     await tracing_config.handle_langfuse_sync(
         SimpleNamespace(action="delete", org_id=ORG)
     )
-    assert not tracing_config.is_org_trace_url(ORG, ORG_URL)
+    assert not exporter.has_org(ORG)
+    lookup.return_value = SimpleNamespace(value=legacy)
     await tracing_config.handle_langfuse_sync(
         SimpleNamespace(action="update", org_id=ORG)
     )
-    assert tracing_config.is_org_trace_url(ORG, ORG_URL)
+    assert exporter.has_org(ORG)
 
     response = await organization.get_langfuse_credentials(user)
     assert "traces_public" not in response.model_dump()
@@ -119,9 +120,13 @@ def test_blank_credentials_do_not_enable_traces(exporter, field):
 async def test_run_detail_and_list_filter_trace_links(
     exporter, monkeypatch, connected, role, url, visible
 ):
+    # Simulate missed sync events in both directions. The worker disagrees
+    # with the database about whether this organization is connected.
     exporter.register_org(ORG + 1, **CREDS)
-    if connected:
+    if not connected:
         exporter.register_org(ORG, **CREDS)
+    lookup = AsyncMock(return_value=SimpleNamespace(value=CREDS) if connected else None)
+    monkeypatch.setattr(workflow.db_client, "get_configuration", lookup)
     user = SimpleNamespace(selected_organization_id=ORG)
     context = AuthContext(user, ORG, role, permissions_for_role(role))
     gathered = {"call_id": "abc"}
@@ -153,22 +158,91 @@ async def test_run_detail_and_list_filter_trace_links(
     detail = WorkflowRunResponseSchema.model_validate(
         await workflow.get_workflow_run(7, 5, user, context)
     )
-    [listed] = redact_runs(
-        [WorkflowRunResponseSchema.model_validate(vars(run))], context
-    )
-    for item in (detail, listed):
-        assert item.langfuse_trace_url == (url if visible else None)
+    model = WorkflowRunResponseSchema.model_validate(vars(run))
+    listed = await redact_runs([model, model], context)
+    for item in (detail, *listed):
         assert ("trace_url" in item.gathered_context) is visible
         assert item.gathered_context["call_id"] == "abc"
     assert run.gathered_context.get("trace_url") == url
+    if role == "viewer" or url is None:
+        lookup.assert_not_awaited()
+    else:
+        assert (
+            lookup.await_count == 2
+        )  # One for the detail and one for the entire list.
+        lookup.assert_awaited_with(
+            ORG, OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value
+        )
 
 
-def test_project_change_hides_previous_run_links_even_with_the_same_keys(exporter):
+async def test_connection_change_filters_links_without_worker_sync(
+    exporter, monkeypatch
+):
     exporter.register_org(ORG, **CREDS)
-    assert tracing_config.is_org_trace_url(ORG, ORG_URL)
-    exporter.register_org(ORG, **{**CREDS, "project_id": "new"})
-    assert not tracing_config.is_org_trace_url(ORG, ORG_URL)
-    assert tracing_config.is_org_trace_url(ORG, ORG_URL.replace("/ours/", "/new/"))
+    next_url = ORG_URL.replace("/ours/", "/new/")
+    context = AuthContext(
+        SimpleNamespace(), ORG, "analyst", permissions_for_role("analyst")
+    )
+    lookup = AsyncMock(
+        return_value=SimpleNamespace(value={**CREDS, "project_id": "new"})
+    )
+    monkeypatch.setattr(workflow.db_client, "get_configuration", lookup)
+    runs = [
+        {"gathered_context": {"trace_url": url}}
+        for url in (ORG_URL, DEFAULT_URL, next_url)
+    ]
+    old, default, new = await redact_runs(runs, context)
+    assert old["gathered_context"] == default["gathered_context"] == {}
+    assert new["gathered_context"] == {"trace_url": next_url}
+    lookup.assert_awaited_once()
+
+    # A connection with the deployment project ID must not expose its links.
+    lookup.return_value = SimpleNamespace(value={**CREDS, "project_id": "default"})
+    assert all(
+        not item["gathered_context"] for item in await redact_runs(runs, context)
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid", [{}, {"host": CREDS["host"]}, {"secret_key": " "}, "invalid"]
+)
+def test_incomplete_saved_connection_blocks_default_and_previous_exporters(
+    exporter, invalid
+):
+    span = SimpleNamespace(attributes={"dograh.org_id": str(ORG)})
+    exporter.register_org(ORG, **CREDS)
+    tracing_config.apply_org_langfuse_credentials(ORG, invalid)
+    assert exporter.is_blocked(ORG)
+    assert tracing_config.get_trace_url(TRACE_ID, org_id=ORG) is None
+    exporter.export([span])
+    exporter._default_exporter.export.assert_not_called()
+    tracing_config.OTLPSpanExporter.return_value.export.assert_not_called()
+    tracing_config.apply_org_langfuse_credentials(ORG, CREDS)
+    assert not exporter.is_blocked(ORG)
+    exporter.export([span])
+    tracing_config.OTLPSpanExporter.return_value.export.assert_called_once_with([span])
+
+
+async def test_empty_saved_connection_remains_blocked_until_deleted(
+    exporter, monkeypatch
+):
+    db = workflow.db_client
+    monkeypatch.setattr(
+        db,
+        "get_all_configurations_by_key",
+        AsyncMock(return_value=[{"organization_id": ORG, "value": {}}]),
+    )
+    await tracing_config.load_all_org_langfuse_credentials()
+    assert exporter.is_blocked(ORG)
+    lookup = AsyncMock(return_value=SimpleNamespace(value={}))
+    monkeypatch.setattr(db, "get_configuration", lookup)
+    await tracing_config.handle_langfuse_sync(
+        SimpleNamespace(action="delete", org_id=ORG)
+    )
+    assert exporter.is_blocked(ORG)
+    lookup.return_value = None
+    await tracing_config.refresh_org_langfuse_credentials(ORG)
+    assert not exporter.is_blocked(ORG)
 
 
 def test_unregistered_org_keeps_internal_trace_for_post_call_analysis(exporter):
@@ -176,8 +250,6 @@ def test_unregistered_org_keeps_internal_trace_for_post_call_analysis(exporter):
     tracing_config.apply_org_langfuse_credentials(ORG, None)
 
     assert tracing_config.get_trace_url(TRACE_ID, org_id=ORG) == DEFAULT_URL
-    assert not tracing_config.is_org_trace_url(ORG, ORG_URL)
-    assert not tracing_config.is_org_trace_url(ORG, DEFAULT_URL)
 
 
 def test_blocked_org_never_inherits_default_export_or_link(exporter, monkeypatch):
@@ -190,7 +262,6 @@ def test_blocked_org_never_inherits_default_export_or_link(exporter, monkeypatch
     exporter.export([span])
     exporter._default_exporter.export.assert_not_called()
     assert tracing_config.get_trace_url(TRACE_ID, org_id=ORG) is None
-    assert not tracing_config.is_org_trace_url(ORG, ORG_URL)
     exporter.register_org(ORG, **CREDS)
     exporter.export([span])
     factory.return_value.export.assert_called_once_with([span])

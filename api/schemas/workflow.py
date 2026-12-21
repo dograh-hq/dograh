@@ -60,7 +60,3 @@ class WorkflowRunResponseSchema(BaseModel):
     call_type: CallType
     logs: Dict[str, Any] | None = None
     annotations: Dict[str, Any] | None = None
-    langfuse_trace_url: str | None = Field(
-        default=None,
-        description="Trace in the organization's connected Langfuse project.",
-    )

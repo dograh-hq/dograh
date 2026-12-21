@@ -8413,12 +8413,6 @@ export type WorkflowRunResponseSchema = {
     annotations?: {
         [key: string]: unknown;
     } | null;
-    /**
-     * Langfuse Trace Url
-     *
-     * Trace in the organization's connected Langfuse project.
-     */
-    langfuse_trace_url?: string | null;
 };
 
 /**

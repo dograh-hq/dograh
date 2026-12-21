@@ -11,12 +11,13 @@ new key added to a run is hidden from metadata-only members until someone
 decides it is safe to show.
 """
 
+import re
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from api.services.authz.context import AuthContext
-from api.services.pipecat.tracing_config import is_org_trace_url
+from api.services.pipecat.tracing_config import get_org_trace_prefix
 
 T = TypeVar("T")
 
@@ -32,7 +33,6 @@ CONTENT_FIELDS = (
     "user_recording_public_url",
     "bot_recording_public_url",
     "public_access_token",
-    "langfuse_trace_url",
     "logs",
     "annotations",
 )
@@ -74,48 +74,68 @@ def _filter(value: Any, allowed: frozenset[str]) -> Any:
     return {key: item for key, item in value.items() if key in allowed}
 
 
-def _redacted_fields(get, context: AuthContext) -> dict[str, Any]:
+def _field(run, name: str) -> Any:
+    if isinstance(run, BaseModel):
+        return getattr(run, name, None)
+    return run.get(name)
+
+
+def _redacted_fields(run) -> dict[str, Any]:
     """Replacement values for the content fields a run actually has."""
     updates: dict[str, Any] = {}
-    if context.can_read_call_content:
-        # Never use the persisted URL as a link without checking its destination.
-        gathered = get("gathered_context")
-        if get("langfuse_trace_url") is not None:
-            updates["langfuse_trace_url"] = None
-        if isinstance(gathered, dict) and "trace_url" in gathered:
-            if is_org_trace_url(context.organization_id, gathered["trace_url"]):
-                updates["langfuse_trace_url"] = gathered["trace_url"]
-            else:
-                visible = gathered.copy()
-                del visible["trace_url"]
-                updates["gathered_context"] = visible
-        return updates
-
     for field in CONTENT_FIELDS:
-        if get(field) is not None:
+        if _field(run, field) is not None:
             updates[field] = None
     for field, allowed in (
         ("gathered_context", GATHERED_CONTEXT_METADATA_KEYS),
         ("initial_context", INITIAL_CONTEXT_METADATA_KEYS),
     ):
-        value = get(field)
+        value = _field(run, field)
         if value is not None:
             updates[field] = _filter(value, allowed)
     return updates
 
 
-def redact_run(run: T, context: AuthContext) -> T:
-    """Return ``run`` as the caller may see it. Accepts a dict or a pydantic model."""
-    if run is None:
-        return run
+def _with_updates(run: T, updates: dict) -> T:
     if isinstance(run, BaseModel):
-        updates = _redacted_fields(lambda field: getattr(run, field, None), context)
-        return run.model_copy(update=updates) if updates else run
-    if isinstance(run, dict):
-        updates = _redacted_fields(run.get, context)
-        return {**run, **updates} if updates else run
-    raise TypeError(f"Cannot redact call content from {type(run).__name__}")
+        return run.model_copy(update=updates)
+    return {**run, **updates}
 
 
-def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
-    return [redact_run(run, context) for run in runs]
+async def redact_run(run: T, context: AuthContext) -> T:
+    """Return a dict or response model with only the links the caller can see."""
+    return (await redact_runs([run], context))[0]
+
+
+async def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
+    """Look up the saved destination at most once per page, only for trace readers."""
+    visible = []
+    prefix = None
+    for run in runs:
+        if run is None:
+            visible.append(run)
+            continue
+        if not isinstance(run, (BaseModel, dict)):
+            raise TypeError(f"Cannot redact call content from {type(run).__name__}")
+
+        if not context.can_read_call_content:
+            visible.append(_with_updates(run, _redacted_fields(run)))
+            continue
+
+        gathered = _field(run, "gathered_context")
+        if isinstance(gathered, dict) and "trace_url" in gathered:
+            if prefix is None:
+                # Cache a missing destination for the rest of this response too.
+                prefix = await get_org_trace_prefix(context.organization_id) or ""
+            url = gathered["trace_url"]
+            if not (
+                prefix
+                and isinstance(url, str)
+                and url.startswith(prefix)
+                and re.fullmatch(r"[a-fA-F0-9]{32}", url[len(prefix) :])
+            ):
+                filtered = gathered.copy()
+                del filtered["trace_url"]
+                run = _with_updates(run, {"gathered_context": filtered})
+        visible.append(run)
+    return visible

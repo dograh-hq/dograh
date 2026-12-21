@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import re
 
@@ -13,12 +14,15 @@ from api.constants import (
     LANGFUSE_SECRET_KEY,
 )
 from api.utils.outbound_sessions import trace_exporter_options
+from api.utils.url_security import Destination, parse_destination
 from pipecat.utils.run_context import get_current_org_id
 from pipecat.utils.tracing import langfuse_helpers
 from pipecat.utils.tracing.setup import setup_tracing
 
 _tracing_initialized = False
 _org_routing_exporter = None
+# Let changes received during startup run after the initial snapshot is installed.
+_credential_sync_lock = asyncio.Lock()
 
 
 def normalize_langfuse_host(host: str | None) -> str:
@@ -58,8 +62,8 @@ class _OrgRoutingExporter(SpanExporter):
     """Routes spans to org-specific or default Langfuse exporter.
 
     Spans with a ``dograh.org_id`` attribute whose org has registered
-    credentials are forwarded to that org's exporter.  All other spans
-    go to the default exporter (env-var credentials).
+    credentials are forwarded to that org's exporter. Invalid connections
+    drop their spans. Unconfigured organizations use the default exporter.
     """
 
     def __init__(self, default_exporter):
@@ -106,8 +110,7 @@ class _OrgRoutingExporter(SpanExporter):
         except ValueError:
             # Rejecting a configured destination must never opt an org into
             # the operator's project.
-            self._blocked_orgs.add(key)
-            self._remove_exporter(key)
+            self.block_org(org_id)
             logger.warning("Rejected Langfuse destination for org {}", org_id)
             return
         self._org_hosts[key] = normalized_host
@@ -122,6 +125,12 @@ class _OrgRoutingExporter(SpanExporter):
         if previous:
             previous.shutdown()
         logger.info(f"Registered OTEL exporter for org {org_id}")
+
+    def block_org(self, org_id):
+        """Drop spans until the saved connection is repaired or removed."""
+        key = str(org_id)
+        self._blocked_orgs.add(key)
+        self._remove_exporter(key)
 
     def unregister_org(self, org_id):
         key = str(org_id)
@@ -235,84 +244,104 @@ def ensure_tracing() -> bool:
     return True
 
 
-def apply_org_langfuse_credentials(org_id, credentials: dict | None):
-    """Keep the org's exporter in sync with its stored Langfuse credentials.
+def _connection_host(credentials: object) -> str | None:
+    """Validate the saved connection without opening a network session."""
+    if not isinstance(credentials, dict):
+        return None
+    for field in ("host", "public_key", "secret_key"):
+        value = credentials.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return None
+    host = normalize_langfuse_host(credentials["host"])
+    try:
+        parse_destination(host, Destination.HTTP)
+    except ValueError:
+        return None
+    return host
 
-    Safe to call multiple times — updates credentials if they changed. A missing
-    ``project_id`` only degrades the trace URL to the legacy form; spans still
-    export, so it is not treated as a registration failure.
-    """
+
+async def _saved_credentials(organization_id: int) -> dict | None:
+    from api.db import db_client
+    from api.enums import OrganizationConfigurationKey
+
+    config = await db_client.get_configuration(
+        organization_id, OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value
+    )
+    # Only a missing row means the organization has no connection.
+    return None if config is None else (config.value or {})
+
+
+async def get_org_trace_prefix(organization_id: int) -> str | None:
+    """Read the current link destination independently of worker sync events."""
+    credentials = await _saved_credentials(organization_id)
+    host = _connection_host(credentials)
+    if not host or not credentials:
+        return None
+    project_id = credentials.get("project_id")
+    if not isinstance(project_id, str) or not project_id.strip():
+        return None
+    if (
+        host == normalize_langfuse_host(LANGFUSE_HOST)
+        and project_id == LANGFUSE_PROJECT_ID
+    ):
+        return None
+    return f"{host}/project/{project_id}/traces/"
+
+
+def apply_org_langfuse_credentials(org_id, credentials: dict | None):
+    """Keep the org's exporter in sync with its stored Langfuse credentials."""
     if not ensure_tracing():
         return
-    if not credentials:
+    if credentials is None:
         _org_routing_exporter.unregister_org(org_id)
         return
 
-    host = credentials.get("host")
-    public_key = credentials.get("public_key")
-    secret_key = credentials.get("secret_key")
-    project_id = credentials.get("project_id")
-    if not all(
-        isinstance(v, str) and v.strip() for v in (host, public_key, secret_key)
-    ):
-        _org_routing_exporter.unregister_org(org_id)
-        logger.warning(
-            f"Incomplete Langfuse credentials for org {org_id}, skipping registration"
-        )
+    host = _connection_host(credentials)
+    if not host:
+        _org_routing_exporter.block_org(org_id)
+        logger.warning("Invalid Langfuse connection for org {}, dropping spans", org_id)
         return
-    if not project_id:
-        logger.warning(
-            f"No Langfuse project_id configured for org {org_id}; trace links will "
-            "use the legacy /trace/<id> form, which 404s on Langfuse v4"
-        )
+
+    # Legacy projects can still receive spans without a project-scoped link.
     _org_routing_exporter.register_org(
         org_id,
         host,
-        public_key,
-        secret_key,
-        project_id=project_id,
+        credentials["public_key"],
+        credentials["secret_key"],
+        project_id=credentials.get("project_id"),
     )
 
 
 async def load_all_org_langfuse_credentials():
-    """Load Langfuse credentials for all orgs at startup.
-
-    Called once during app lifespan so that org-specific exporters are ready
-    before any pipeline runs, without per-call DB lookups.
-    """
+    """Load organization exporters before any pipeline runs."""
     if not ensure_tracing():
         return
 
     from api.db import db_client
     from api.enums import OrganizationConfigurationKey
 
-    configs = await db_client.get_all_configurations_by_key(
-        OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value,
-    )
-    for config in configs:
-        apply_org_langfuse_credentials(config["organization_id"], config["value"])
+    async with _credential_sync_lock:
+        configs = await db_client.get_all_configurations_by_key(
+            OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value,
+        )
+        for config in configs:
+            apply_org_langfuse_credentials(
+                config["organization_id"], config["value"] or {}
+            )
     logger.info(f"Loaded Langfuse credentials for {len(configs)} org(s)")
 
 
+async def refresh_org_langfuse_credentials(organization_id: int):
+    """Apply the current row even if a credential change event was missed."""
+    apply_org_langfuse_credentials(
+        organization_id, await _saved_credentials(organization_id)
+    )
+
+
 async def handle_langfuse_sync(event):
-    """Worker sync handler: refresh a single org's Langfuse exporter from DB."""
-    from api.db import db_client
-    from api.enums import OrganizationConfigurationKey
-
-    org_id = event.org_id
-
-    logger.info(
-        f"handle_langfuse_sync for org_id: {event.org_id} action: {event.action}"
-    )
-
-    if event.action == "delete":
-        apply_org_langfuse_credentials(org_id, None)
-        return
-
-    credentials = await db_client.get_configuration_value(
-        org_id, OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value
-    )
-    apply_org_langfuse_credentials(org_id, credentials)
+    """Re-read saved state on every change, including a delayed delete event."""
+    async with _credential_sync_lock:
+        await refresh_org_langfuse_credentials(event.org_id)
 
 
 def build_remote_parent_context(trace_id: str | None, span_id: str | None = None):
@@ -384,18 +413,3 @@ def get_trace_url(trace_id: str, org_id=None) -> str | None:
     if project_id:
         return f"{host}/project/{project_id}/traces/{trace_id}"
     return f"{host}/trace/{trace_id}"
-
-
-def is_org_trace_url(org_id: int, url: object) -> bool:
-    """Only expose links to the organization's currently connected project.
-
-    Stored URLs can point to the deployment's project or a previous connection.
-    """
-    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
-        return False
-    if not _org_routing_exporter or not _org_routing_exporter.has_org(org_id):
-        return False
-    trace_id = url.rsplit("/", 1)[-1]
-    if not re.fullmatch(r"[a-fA-F0-9]{32}", trace_id):
-        return False
-    return url == get_trace_url(trace_id, org_id=org_id)

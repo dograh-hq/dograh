@@ -5,7 +5,7 @@ description: "Connect your organization’s Langfuse project to inspect prompts,
 
 ## Connect your Langfuse project
 
-To view traces, you need access to a [Langfuse](https://langfuse.com) project and permission to manage credentials in your Dograh organization. You can use Langfuse Cloud or a self-hosted instance.
+To connect or change a project, you need access to a [Langfuse](https://langfuse.com) project and permission to manage credentials in your Dograh organization. You can use Langfuse Cloud or a self-hosted instance.
 
 1. In Langfuse, create a public key and secret key for your project.
 2. In Dograh, open **Platform Settings** → **Telemetry**.
@@ -14,9 +14,9 @@ To view traces, you need access to a [Langfuse](https://langfuse.com) project an
 
 ## Open a trace
 
-Open the workflow run details and select **View Trace**. Sign in to Langfuse with an account that has access to the project. Traces can include the call transcript, prompts, model responses, and tool inputs and outputs.
+Once your organization connects a project, members with call-content access can select **View Trace** in workflow run details. Sign in to Langfuse with an account that has access to the project. Traces can include the call transcript, prompts, model responses, and tool inputs and outputs.
 
-The button appears only when you can read call content and the run has a trace link for your organization’s connected project. Connecting a project does not import earlier runs. If you remove the connection or switch projects, links to the previous project disappear from run details.
+The button appears only when the run has a trace link for your organization’s connected project. Connecting a project does not import earlier runs. If you remove the connection or switch projects, links to the previous project disappear from run details.
 
 <Note>
   On self-hosted deployments, [server credentials](/developer/environment-variables#tracing-langfuse) can send traces to a default project. To see **View Trace**, connect your organization’s own project in **Telemetry**.

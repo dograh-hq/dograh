@@ -1,6 +1,7 @@
 """Permission catalogue, the require() dependency, and call-content redaction."""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -256,17 +257,22 @@ RUN = {
 }
 
 
-def test_members_with_call_content_see_everything_except_unconnected_trace_links():
+async def test_members_with_call_content_see_everything_except_unconnected_trace_links(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "api.db.db_client.get_configuration", AsyncMock(return_value=None)
+    )
     for role in ("owner", "admin", "editor", "analyst"):
-        visible = redact_run(RUN, _context(role))
+        visible = await redact_run(RUN, _context(role))
         gathered = RUN["gathered_context"].copy()
         del gathered["trace_url"]
         assert visible == {**RUN, "gathered_context": gathered}
-        assert redact_run(visible, _context(role)) is visible
+        assert await redact_run(visible, _context(role)) is visible
 
 
-def test_viewer_gets_metadata_only():
-    redacted = redact_run(RUN, _context("viewer"))
+async def test_viewer_gets_metadata_only():
+    redacted = await redact_run(RUN, _context("viewer"))
 
     for field in (
         "transcript_url",
@@ -297,9 +303,9 @@ def test_viewer_gets_metadata_only():
     assert RUN["transcript_url"] == "transcripts/5.txt"
 
 
-def test_redaction_works_on_response_models():
+async def test_redaction_works_on_response_models():
     model = WorkflowRunResponseSchema.model_validate(RUN)
-    [redacted] = redact_runs([model], _context("viewer"))
+    [redacted] = await redact_runs([model], _context("viewer"))
     assert isinstance(redacted, WorkflowRunResponseSchema)
     assert redacted.transcript_url is None
     assert redacted.public_access_token is None
@@ -312,6 +318,6 @@ def test_redaction_works_on_response_models():
     assert model.transcript_url == "transcripts/5.txt"
 
 
-def test_redaction_tolerates_runs_without_content():
+async def test_redaction_tolerates_runs_without_content():
     bare = {"id": 1, "gathered_context": None, "initial_context": None}
-    assert redact_run(bare, _context("viewer")) == bare
+    assert await redact_run(bare, _context("viewer")) == bare

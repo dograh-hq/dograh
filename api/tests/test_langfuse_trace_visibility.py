@@ -12,7 +12,7 @@ from api.routes import organization, workflow
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.authz.context import AuthContext
 from api.services.authz.permissions import permissions_for_role
-from api.services.authz.redaction import redact_runs
+from api.services.authz.redaction import redact_run, redact_runs
 from api.services.pipecat import tracing_config
 
 ORG = 42
@@ -176,6 +176,23 @@ async def test_run_detail_and_list_filter_trace_links(
         )
 
 
+async def test_lookup_failure_only_hides_links_and_is_cached_per_page(
+    exporter, monkeypatch
+):
+    exporter.register_org(ORG, **CREDS)
+    context = AuthContext(
+        SimpleNamespace(), ORG, "analyst", permissions_for_role("analyst")
+    )
+    lookup = AsyncMock(side_effect=TimeoutError("configuration unavailable"))
+    monkeypatch.setattr(workflow.db_client, "get_configuration", lookup)
+    run = {"gathered_context": {"call_id": "abc", "trace_url": ORG_URL}}
+    expected = {"gathered_context": {"call_id": "abc"}}
+    assert await redact_run(run, context) == expected
+    assert await redact_runs([run, run], context) == [expected, expected]
+    assert lookup.await_count == 2
+    assert run["gathered_context"]["trace_url"] == ORG_URL
+
+
 async def test_connection_change_filters_links_without_worker_sync(
     exporter, monkeypatch
 ):
@@ -225,25 +242,27 @@ def test_incomplete_saved_connection_blocks_default_and_previous_exporters(
 
 
 async def test_empty_saved_connection_remains_blocked_until_deleted(
-    exporter, monkeypatch
+    exporter, db_session
 ):
-    db = workflow.db_client
-    monkeypatch.setattr(
-        db,
-        "get_all_configurations_by_key",
-        AsyncMock(return_value=[{"organization_id": ORG, "value": {}}]),
+    user, _ = await db_session.get_or_create_user_by_provider_id("langfuse-test-user")
+    org, _ = await db_session.get_or_create_organization_by_provider_id(
+        org_provider_id="langfuse-test-org", user_id=user.id
     )
+    key = OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value
+    await db_session.upsert_configuration(org.id, key, {})
+    rows = await db_session.get_all_configurations_by_key(key)
+    assert {"organization_id": org.id, "value": {}} in rows
+
     await tracing_config.load_all_org_langfuse_credentials()
-    assert exporter.is_blocked(ORG)
-    lookup = AsyncMock(return_value=SimpleNamespace(value={}))
-    monkeypatch.setattr(db, "get_configuration", lookup)
+    assert exporter.is_blocked(org.id)
+    # A delayed delete event must not clear the block while the row exists.
     await tracing_config.handle_langfuse_sync(
-        SimpleNamespace(action="delete", org_id=ORG)
+        SimpleNamespace(action="delete", org_id=org.id)
     )
-    assert exporter.is_blocked(ORG)
-    lookup.return_value = None
-    await tracing_config.refresh_org_langfuse_credentials(ORG)
-    assert not exporter.is_blocked(ORG)
+    assert exporter.is_blocked(org.id)
+    await db_session.delete_configuration(org.id, key)
+    await tracing_config.refresh_org_langfuse_credentials(org.id)
+    assert not exporter.is_blocked(org.id)
 
 
 async def test_removal_during_startup_wins_over_stale_snapshot(exporter, monkeypatch):

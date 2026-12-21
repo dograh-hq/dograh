@@ -23,7 +23,7 @@ from fastapi import Depends, HTTPException, WebSocket
 
 from api.db import db_client
 from api.db.models import UserModel
-from api.services.auth.blocked_email_domains import refuse_blocked_user
+from api.services.account_policy import require_creator
 from api.services.auth.depends import ORGANIZATION_ROLE_ATTR, get_user, get_user_ws
 from api.services.authz.permissions import Perm, permissions_for_role
 from api.services.entitlements import ERROR_CODE_HEADER
@@ -141,26 +141,37 @@ def require_ws(*permissions: Perm) -> Callable[..., UserModel]:
     return dependency
 
 
-async def ensure_api_key_permission(api_key, permission: Perm) -> None:
+async def ensure_api_key_permission(api_key, permission: Perm) -> UserModel | None:
     """Check an API key used outside ``get_user`` (the public agent endpoints).
 
     A key acts as the person who created it, with the role they hold in the
     key's workspace now, so removing or demoting them stops the key too. A key
-    with no recorded creator predates this rule and has nobody to check.
+    with no recorded creator is supported only outside Cloud.
     """
     if api_key.created_by is None:
+        await require_creator(None, api_key.organization_id)
         return
-    await refuse_blocked_user(api_key.created_by)
-    role = await _stored_role(
-        SimpleNamespace(id=api_key.created_by), api_key.organization_id
+    return await ensure_creator_permission(
+        api_key.created_by, api_key.organization_id, permission
     )
+
+
+async def ensure_creator_permission(
+    creator_id: int, organization_id: int, permission: Perm
+) -> UserModel | None:
+    """Validate the creator of a workspace credential against its own workspace."""
+    if not creator_id or not organization_id:
+        raise HTTPException(401, "Missing credential owner or organization")
+    creator = await require_creator(creator_id, organization_id)
+    role = await _stored_role(SimpleNamespace(id=creator_id), organization_id)
     if role is None:
         raise HTTPException(
             status_code=401,
-            detail="API key owner is no longer a member of this organization",
+            detail="Credential owner is no longer a member of this organization",
         )
     if permission not in permissions_for_role(role):
         raise permission_denied(permission)
+    return creator
 
 
 def ensure_permission(context: AuthContext, permission: Perm) -> None:

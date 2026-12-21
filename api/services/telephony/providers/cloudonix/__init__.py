@@ -713,6 +713,10 @@ async def _preprocess_credentials_on_save(
     credentials: dict[str, Any],
     existing_credentials: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if "api_key" not in credentials and (existing_credentials or {}).get("api_key"):
+        credentials = {**credentials, "api_key": existing_credentials["api_key"]}
+    elif credentials.get("api_key") is None:
+        credentials = {k: v for k, v in credentials.items() if k != "api_key"}
     credentials = await _fetch_domain_uuid(credentials)
     return await _ensure_application_name(credentials)
 
@@ -727,6 +731,14 @@ _UI_METADATA = ProviderUIMetadata(
             type="password",
             sensitive=True,
             description="Cloudonix API Bearer Token",
+        ),
+        ProviderUIField(
+            name="api_key",
+            label="Webhook API Key",
+            type="password",
+            required=False,
+            sensitive=True,
+            description="Key sent by Cloudonix on voice, transfer and status callbacks. Defaults to the bearer token.",
         ),
         ProviderUIField(
             name="domain_id",

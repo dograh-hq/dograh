@@ -22,6 +22,7 @@ from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 
 from api.db import db_client
+from api.db.workflow_run_client import DuplicateInboundCall
 from api.enums import CallType, WorkflowRunState
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
@@ -147,7 +148,7 @@ async def _find_run_for_call(call_id: str, instruction: object):
         else 1
     )
     for attempt in range(attempts):
-        run = await db_client.get_workflow_run_by_call_id(call_id)
+        run = await db_client.get_telephony_webhook_run(PROVIDER_NAME, call_id=call_id)
         if run:
             return run
         if attempt + 1 < attempts:
@@ -156,7 +157,10 @@ async def _find_run_for_call(call_id: str, instruction: object):
 
 
 async def _provider_for_run(run) -> Optional[DialProvider]:
-    if (run.initial_context or {}).get("provider") != PROVIDER_NAME:
+    if (
+        run.mode != PROVIDER_NAME
+        or (run.initial_context or {}).get("provider") != PROVIDER_NAME
+    ):
         return None
     provider = await get_telephony_provider_for_run(run, run.workflow.organization_id)
     return provider if isinstance(provider, DialProvider) else None
@@ -239,7 +243,8 @@ async def _serve_inbound(
         await _hang_up(socket, 4401, "Unauthorized")
         return
 
-    if await db_client.get_workflow_run_by_call_id(call_id):
+    # Call IDs are unique within Dial. Do not load another workspace's run.
+    if await db_client.telephony_call_exists(PROVIDER_NAME, call_id=call_id):
         logger.warning(f"[Dial] inbound call {call_id} already has a workflow run")
         await _hang_up(socket, 4409, "Call already handled")
         return
@@ -314,6 +319,10 @@ async def _serve_inbound(
             await call_concurrency.release_workflow_run_slot(workflow_run_id)
             await _hang_up(socket, 4402, "Quota exceeded")
             return
+    except DuplicateInboundCall:
+        await call_concurrency.release_slot(slot)
+        await _hang_up(socket, 4409, "Call already handled")
+        return
     except Exception as e:
         if workflow_run_id:
             await mark_workflow_run_failed(
@@ -392,17 +401,14 @@ async def dial_events(account_id: str, request: Request):
 
     signature = request.headers.get(SIGNATURE_HEADER)
     configs = await _configs_for_account(account_id)
-    config = next(
-        (
-            c
-            for c in configs
-            if verify_dial_signature(
-                (c.credentials or {}).get("webhook_secret"), signature, raw_body
-            )
-        ),
-        None,
-    )
-    if config is None:
+    verified_configs = [
+        config
+        for config in configs
+        if verify_dial_signature(
+            (config.credentials or {}).get("webhook_secret"), signature, raw_body
+        )
+    ]
+    if not verified_configs:
         logger.warning(f"[Dial] rejected unsigned or mis-signed event for {account_id}")
         raise HTTPException(status_code=404, detail="Not found")
 
@@ -421,11 +427,11 @@ async def dial_events(account_id: str, request: Request):
     if not call_id:
         return {"status": "ignored"}
 
-    run = await db_client.get_workflow_run_by_call_id(call_id)
+    run = await db_client.get_telephony_webhook_run(PROVIDER_NAME, call_id=call_id)
     if not run and data.get("direction") == "outbound":
         # The signed event omits the instruction. The provider's call record
         # carries our run marker even before the initiating worker stores the ID.
-        client = DialClient(config.credentials["api_key"])
+        client = DialClient(verified_configs[0].credentials["api_key"])
         try:
             record = await client.get_call(call_id)
         except DialAPIError as exc:
@@ -438,9 +444,9 @@ async def dial_events(account_id: str, request: Request):
         # Configs can share a Dial account. Match against a configuration in
         # the authenticated account before asking the carrier to redeliver.
         recovery_pending = False
-        for candidate in configs:
-            pending = await db_client.get_workflow_run(
-                run_id, organization_id=candidate.organization_id
+        for candidate in verified_configs:
+            pending = await db_client.get_telephony_webhook_run(
+                PROVIDER_NAME, run_id=run_id, organization_id=candidate.organization_id
             )
             if (
                 pending
@@ -466,15 +472,21 @@ async def dial_events(account_id: str, request: Request):
                     )
                 break
         # The call ID may have been committed during the remote lookup.
-        run = await db_client.get_workflow_run_by_call_id(call_id)
+        run = await db_client.get_telephony_webhook_run(PROVIDER_NAME, call_id=call_id)
         if recovery_pending and run is None:
             raise HTTPException(status_code=503, detail="Call recovery pending")
-    if not run or (run.initial_context or {}).get("provider") != PROVIDER_NAME:
+    if not run:
         return {"status": "ignored"}
 
     set_current_run_id(run.id)
     provider = await _provider_for_run(run)
-    if provider is None or provider.account_id != account_id:
+    if (
+        provider is None
+        or provider.account_id != account_id
+        or not await provider.verify_inbound_signature(
+            str(request.url), event, dict(request.headers), raw_body
+        )
+    ):
         return {"status": "ignored"}
 
     parsed = provider.parse_status_callback(event)

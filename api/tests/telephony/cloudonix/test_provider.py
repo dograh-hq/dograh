@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from api.routes.organization import (
     _credentials_for_display,
+    _credentials_from_payload,
     _run_preprocess_hook,
     create_telephony_configuration,
 )
@@ -36,6 +37,38 @@ from api.services.telephony.registry import TrunkDesiredState
 
 DOMAIN_UUID = "24f9423e-6902-4a48-b1f2-d5953106d4ae"
 TRUNK_UUID = "c8d11212-8ec0-49b8-b4e2-083de6e4b74a"
+
+
+@pytest.mark.parametrize(
+    "changes,expected",
+    [({}, "stored"), ({"api_key": " new "}, "new"), ({"api_key": None}, None)],
+)
+async def test_cloudonix_webhook_key_update(changes, expected):
+    existing = {
+        "domain_id": "acme.cloudonix.net",
+        "domain_uuid": DOMAIN_UUID,
+        "api_key": "stored",
+    }
+    request = CloudonixConfigurationRequest(
+        domain_id=existing["domain_id"],
+        bearer_token="token",
+        application_name="voice",
+        **changes,
+    )
+    saved = await _run_preprocess_hook(
+        request.provider, _credentials_from_payload(request), existing
+    )
+    if expected is None:
+        assert "api_key" not in saved
+    else:
+        assert saved["api_key"] == expected
+
+
+def test_cloudonix_rejects_whitespace_webhook_key():
+    with pytest.raises(ValidationError, match="api_key"):
+        CloudonixConfigurationRequest(
+            domain_id="acme.cloudonix.net", bearer_token="token", api_key="   "
+        )
 
 
 class _FakeResponse:
@@ -601,7 +634,9 @@ def test_cloudonix_metadata_leaves_outbound_trunks_to_the_dedicated_form():
     # cannot address; SipConnectivityCard owns that UI because it also supplies
     # the region the trunk's remote peer is derived from.
     assert not [name for name in fields if name.startswith("outbound_trunk")]
+    assert fields["api_key"].sensitive
     assert set(fields) == {
+        "api_key",
         "bearer_token",
         "domain_id",
         "application_name",

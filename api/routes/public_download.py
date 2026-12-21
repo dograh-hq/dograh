@@ -11,13 +11,15 @@ from fastapi.responses import RedirectResponse
 from loguru import logger
 
 from api.db import db_client
-from api.services.filesystem.errors import storage_error_details
+from api.services import account_policy
+from api.services.content_access import audit_fields
 from api.services.storage import get_storage_for_backend
 from api.utils.recording_artifacts import (
     get_recording_storage_backend,
     get_recording_storage_key,
 )
 from api.utils.run_artifact_keys import parse_run_artifact_key
+from api.utils.storage_keys import download_expiration
 
 router = APIRouter(prefix="/public/download")
 
@@ -54,7 +56,9 @@ async def download_workflow_artifact(
     # 1. Lookup workflow run by token
     workflow_run = await db_client.get_workflow_run_by_public_token(token)
     if not workflow_run:
-        logger.warning("Invalid public download token")
+        logger.bind(security_event="public_download_refused").warning(
+            "Invalid download token"
+        )
         raise HTTPException(status_code=404, detail="Invalid or expired token")
 
     # 2. Get file path based on artifact type
@@ -74,9 +78,9 @@ async def download_workflow_artifact(
             workflow_run.extra, "bot"
         )
     else:
-        logger.warning(
-            f"Unsupported artifact type: type={artifact_type}, workflow_run_id={workflow_run.id}"
-        )
+        logger.bind(
+            security_event="public_download_refused", workflow_run_id=workflow_run.id
+        ).warning("Unsupported artifact type")
         raise HTTPException(status_code=400, detail="Unsupported artifact type")
 
     if not file_path:
@@ -88,6 +92,12 @@ async def download_workflow_artifact(
             detail=f"No {artifact_type} available for this workflow run",
         )
 
+    audit = logger.bind(
+        **audit_fields(),
+        workflow_run_id=workflow_run.id,
+        object_organization_id=workflow_run.workflow.organization_id,
+        artifact_type=artifact_type,
+    )
     expected_filename = {
         "recording": "mixed.wav",
         "user_recording": "user.wav",
@@ -98,9 +108,14 @@ async def download_workflow_artifact(
     if not artifact or not artifact.matches(
         workflow_run.id, workflow_run.workflow.organization_id, expected_filename
     ):
-        logger.warning("Unexpected artifact reference for run {}", workflow_run.id)
+        audit.bind(security_event="storage_key_refused").warning(
+            "Unexpected call artifact key"
+        )
         raise HTTPException(404, "Artifact not found")
 
+    await account_policy.consume(
+        "public_download", workflow_run.workflow.organization_id
+    )
     # 3. Get storage backend for this workflow run
     try:
         storage = get_storage_for_backend(
@@ -110,28 +125,27 @@ async def download_workflow_artifact(
         logger.error(f"Invalid storage backend: {workflow_run.storage_backend}")
         raise HTTPException(status_code=500, detail="Storage configuration error")
 
-    # 4. Generate signed URL (1 hour expiration)
+    # 4. Generate signed URL
+    expires_in = download_expiration()
     try:
         signed_url = await storage.aget_signed_url(
             file_path=file_path,
-            expiration=3600,  # 1 hour
+            expiration=expires_in,
             force_inline=inline,
         )
-    except Exception as exc:
-        logger.error(
-            "Failed to sign public download for run {} ({})",
-            workflow_run.id,
-            storage_error_details(exc),
-        )
+    except Exception:
+        audit.error("Failed to generate signed URL")
         raise HTTPException(
             status_code=500, detail="Failed to generate download URL"
         ) from None
 
     if not signed_url:
-        logger.error("Storage returned no signed URL")
+        audit.error("Storage returned no signed URL")
         raise HTTPException(status_code=500, detail="Failed to generate download URL")
 
-    logger.info("Signed public {} download for run {}", artifact_type, workflow_run.id)
+    audit.bind(security_event="public_download_issued", expires_in=expires_in).info(
+        "Issued call artifact download URL"
+    )
     return RedirectResponse(
         url=signed_url,
         status_code=302,

@@ -17,6 +17,7 @@ from api.mcp_server.tools._call_views import (
 )
 from api.mcp_server.tracing import traced_tool
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
 from api.services.workflow_run_artifacts import (
     InvalidTranscriptReference,
     TranscriptDownloadError,
@@ -119,6 +120,7 @@ async def get_call_transcript(call_id: int, workflow_id: int | None = None) -> s
             status_code=404, detail=f"Call {call_id} not found for this agent"
         )
 
+    await record_access(user, "call_transcript", [call_id])
     try:
         return await download_run_transcript_text(
             workflow_run_id=call_id,

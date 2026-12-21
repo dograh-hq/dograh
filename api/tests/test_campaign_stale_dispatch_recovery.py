@@ -311,7 +311,7 @@ async def test_dial_end_event_recovers_lost_placement_responses(
             )
     assert response.json() == {"status": "success"}
     release.assert_awaited_once_with(s.run.id)
-    recovered = await db_client.get_workflow_run_by_call_id(CALL_ID)
+    recovered = await db_client.get_telephony_webhook_run("dial", call_id=CALL_ID)
     assert recovered.id == s.run.id and recovered.is_completed
     assert "call_recovery_token" not in recovered.gathered_context
 

@@ -31,6 +31,7 @@ from api.enums import PostHogEvent
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
+from api.services import account_policy
 from api.services.authz.permissions import Perm
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.workflow.destinations import validate_workflow_destinations
@@ -167,6 +168,9 @@ async def create_workflow(code: str) -> dict[str, Any]:
             )
 
     # 5. Persist as a new workflow with v1 published.
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     workflow = await db_client.create_workflow(
         name,
         payload,

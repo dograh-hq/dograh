@@ -323,6 +323,9 @@ async def _normalize_with_phone_numbers(
     raw = dict(row.credentials or {})
     raw["provider"] = row.provider
     base = spec.config_loader(raw)
+    if row.provider == "ari":
+        # The PBX channel namespace belongs to this row, never to user input.
+        base["telephony_configuration_id"] = row.id
 
     addresses = await db_client.list_active_normalized_addresses_for_config(row.id)
     base["from_numbers"] = addresses

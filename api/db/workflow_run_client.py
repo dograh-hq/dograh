@@ -15,6 +15,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
+from api.db.tenant_session import tenant_read
 from api.enums import CallType, StorageBackend, WorkflowRunMode, WorkflowRunState
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
@@ -156,13 +157,17 @@ def _duration_value(value: object) -> float | None:
         return None
 
 
+class DuplicateInboundCall(Exception):
+    """Another worker already persisted this provider call."""
+
+
 class WorkflowRunClient(BaseDBClient):
     async def create_workflow_run(
         self,
         name: str,
         workflow_id: int,
         mode: str,
-        user_id: int,
+        user_id: int | None,
         call_type: CallType = CallType.OUTBOUND,
         initial_context: dict = None,
         gathered_context: dict = None,
@@ -175,7 +180,9 @@ class WorkflowRunClient(BaseDBClient):
         campaign_traffic_split: dict | None = None,
         model_configuration_overrides: dict | None = None,
     ) -> WorkflowRunModel:
-        """Create a run."""
+        """Create a run scoped to a workspace or an explicitly supplied legacy user."""
+        if organization_id is None and user_id is None:
+            raise ValueError("Missing workflow scope")
         async with self.async_session() as session:
             workflow_query = (
                 select(WorkflowModel)
@@ -196,6 +203,32 @@ class WorkflowRunClient(BaseDBClient):
             workflow = workflow.scalars().first()
             if not workflow:
                 raise ValueError(f"Workflow with ID {workflow_id} not found")
+
+            if mode == "dial" and call_type == CallType.INBOUND:
+                call_id = (gathered_context or {}).get("call_id")
+                if not call_id:
+                    raise ValueError("Missing inbound call ID")
+                # Serialize the final check with insert even across workers.
+                await session.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended(f"dial:{call_id}", 0)
+                        )
+                    )
+                )
+                if (
+                    await session.scalar(
+                        select(WorkflowRunModel.id)
+                        .where(
+                            WorkflowRunModel.mode == mode,
+                            WorkflowRunModel.gathered_context.op("->>")("call_id")
+                            == call_id,
+                        )
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    raise DuplicateInboundCall()
 
             if definition_id is not None:
                 definition_result = await session.execute(
@@ -384,10 +417,10 @@ class WorkflowRunClient(BaseDBClient):
             base_query = (
                 select(WorkflowRunModel)
                 .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
-                .join(UserModel, WorkflowModel.user_id == UserModel.id)
+                .outerjoin(UserModel, WorkflowModel.user_id == UserModel.id)
                 .outerjoin(
                     OrganizationModel,
-                    UserModel.selected_organization_id == OrganizationModel.id,
+                    WorkflowModel.organization_id == OrganizationModel.id,
                 )
             )
 
@@ -403,12 +436,9 @@ class WorkflowRunClient(BaseDBClient):
             order_clause = get_workflow_run_order_clause(sort_by, sort_order)
             result = await session.execute(
                 base_query.options(
-                    joinedload(WorkflowRunModel.workflow).joinedload(
-                        WorkflowModel.user
+                    contains_eager(WorkflowRunModel.workflow).contains_eager(
+                        WorkflowModel.organization
                     ),
-                    joinedload(WorkflowRunModel.workflow)
-                    .joinedload(WorkflowModel.user)
-                    .joinedload(UserModel.selected_organization),
                 )
                 .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
@@ -419,11 +449,7 @@ class WorkflowRunClient(BaseDBClient):
             # Format the response
             formatted_runs = []
             for run in workflow_runs:
-                organization = (
-                    run.workflow.user.selected_organization
-                    if run.workflow.user
-                    else None
-                )
+                organization = run.workflow.organization
                 formatted_runs.append(
                     {
                         "id": run.id,
@@ -477,10 +503,15 @@ class WorkflowRunClient(BaseDBClient):
     async def get_workflow_run(
         self, run_id: int, user_id: int = None, organization_id: int = None
     ) -> WorkflowRunModel | None:
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(WorkflowRunModel)
-                .options(selectinload(WorkflowRunModel.definition))
+                .options(
+                    selectinload(WorkflowRunModel.definition),
+                    contains_eager(WorkflowRunModel.workflow).load_only(
+                        WorkflowModel.organization_id
+                    ),
+                )
                 .join(WorkflowRunModel.workflow)
             )
 
@@ -561,7 +592,7 @@ class WorkflowRunClient(BaseDBClient):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = "desc",
     ) -> tuple[list[WorkflowRunResponseSchema], int]:
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             # Build base query
             base_query = (
                 select(WorkflowRunModel)
@@ -589,7 +620,12 @@ class WorkflowRunClient(BaseDBClient):
             # Get paginated results with filters and sorting
             order_clause = get_workflow_run_order_clause(sort_by, sort_order)
             result = await session.execute(
-                base_query.order_by(order_clause, WorkflowRunModel.id.desc())
+                base_query.options(
+                    contains_eager(WorkflowRunModel.workflow).load_only(
+                        WorkflowModel.organization_id
+                    )
+                )
+                .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -641,6 +677,7 @@ class WorkflowRunClient(BaseDBClient):
         model_configuration_snapshot: dict | None = None,
         only_if_unfinished: bool = False,
         expected_recovery_token: str | None = None,
+        organization_id: int | None = None,
     ) -> WorkflowRunModel | None:
         """Merge supplied fields under a row lock.
 
@@ -649,11 +686,14 @@ class WorkflowRunClient(BaseDBClient):
         """
         async with self.async_session() as session:
             # Use SELECT FOR UPDATE to lock the row during the update
-            result = await session.execute(
-                select(WorkflowRunModel)
-                .where(WorkflowRunModel.id == run_id)
-                .with_for_update()
-            )
+            query = select(WorkflowRunModel).where(WorkflowRunModel.id == run_id)
+            if organization_id is not None:
+                query = query.where(
+                    WorkflowRunModel.workflow.has(
+                        WorkflowModel.organization_id == organization_id
+                    )
+                )
+            result = await session.execute(query.with_for_update())
             run = result.scalars().first()
             if not run:
                 raise ValueError(f"Workflow run with ID {run_id} not found")
@@ -688,6 +728,18 @@ class WorkflowRunClient(BaseDBClient):
                     **initial_context,
                 }
             if gathered_context:
+                # A request-only status may race the first real CallUUID.
+                # Never downgrade an established call to its provisional UUID.
+                if (
+                    run.mode in {"plivo", "vobiz"}
+                    and run.gathered_context.get("call_id")
+                    and gathered_context.get("call_id")
+                    and gathered_context["call_id"]
+                    == run.gathered_context.get(f"{run.mode}_request_uuid")
+                ):
+                    gathered_context = {
+                        k: v for k, v in gathered_context.items() if k != "call_id"
+                    }
                 # Lets merge the incoming gathered context keys with the existing ones
                 merged = {
                     **run.gathered_context,
@@ -914,32 +966,120 @@ class WorkflowRunClient(BaseDBClient):
                 for rid, wid, cid, mode in result
             ]
 
-    async def get_workflow_run_by_call_id(
-        self, call_id: str
-    ) -> Optional[WorkflowRunModel]:
-        """Find workflow run by call_id stored in gathered_context.
-
-        Args:
-            call_id: The telephony call ID to search for
-
-        Returns:
-            The WorkflowRunModel if found, None otherwise
-        """
-        async with self.async_session() as session:
-            # Use JSON text extraction to find matching call_id
-            # This leverages the idx_workflow_runs_call_id index
-            result = await session.execute(
-                select(WorkflowRunModel)
-                .options(
-                    joinedload(WorkflowRunModel.workflow).joinedload(WorkflowModel.user)
-                )
-                .where(
-                    WorkflowRunModel.gathered_context.op("->>")("call_id") == call_id
-                )
-                .order_by(WorkflowRunModel.created_at.desc())
-                .limit(1)
+    async def telephony_call_exists(
+        self, provider: str, call_id: str, *, organization_id: int | None = None
+    ) -> bool:
+        """Deduplicate even ambiguous call IDs without returning a foreign run."""
+        if not isinstance(call_id, str) or not call_id:
+            return True
+        query = select(WorkflowRunModel.id).where(
+            WorkflowRunModel.mode == provider,
+            WorkflowRunModel.gathered_context.op("->>")("call_id") == call_id,
+        )
+        if organization_id is not None:
+            query = query.join(WorkflowRunModel.workflow).where(
+                WorkflowModel.organization_id == organization_id
             )
-            return result.scalars().first()
+        async with self.async_session() as session:
+            return await session.scalar(query.limit(1)) is not None
+
+    async def promote_telephony_call(
+        self,
+        *,
+        run_id: int,
+        organization_id: int,
+        provider: str,
+        request_id: str,
+        call_id: str,
+        legacy_plivo_config_id: int | None = None,
+    ) -> bool:
+        """Replace the provisional request UUID exactly once, under the run lock."""
+        if provider not in {"vobiz", "plivo"} or not request_id or not call_id:
+            return False
+        async with self.async_session() as session:
+            run = await session.scalar(
+                select(WorkflowRunModel)
+                .where(
+                    WorkflowRunModel.id == run_id,
+                    WorkflowRunModel.mode == provider,
+                    WorkflowRunModel.workflow.has(
+                        WorkflowModel.organization_id == organization_id
+                    ),
+                )
+                .with_for_update()
+            )
+            if not run:
+                return False
+            context = run.gathered_context or {}
+            if (
+                legacy_plivo_config_id is not None
+                and provider == "plivo"
+                and "plivo_request_uuid" not in context
+            ):
+                # Recheck eligibility under the same lock as promotion. A new
+                # dialer sets the field even when it gets a final UUID directly.
+                initial = run.initial_context or {}
+                if (
+                    run.is_completed
+                    or run.state != WorkflowRunState.INITIALIZED.value
+                    or run.call_type != CallType.OUTBOUND.value
+                    or initial.get("direction") != "outbound"
+                    or initial.get("telephony_configuration_id")
+                    != legacy_plivo_config_id
+                    or context.get("provider") != "plivo"
+                    or context.get("call_id") != request_id
+                ):
+                    return False
+                context = {**context, "plivo_request_uuid": request_id}
+            if context.get(f"{provider}_request_uuid") != request_id:
+                return False
+            if context.get("call_id") != request_id:
+                return context.get("call_id") == call_id
+            run.gathered_context = {**context, "call_id": call_id}
+            await session.commit()
+            return True
+
+    async def get_telephony_webhook_run(
+        self,
+        provider: str,
+        *,
+        run_id: int | None = None,
+        call_id: str | None = None,
+        organization_id: int | None = None,
+        workflow_id: int | None = None,
+    ) -> WorkflowRunModel | None:
+        """Resolve a callback within its provider before selecting a run.
+
+        Call IDs can overlap across providers. Load the owning workflow so
+        credentials always use its organization. Ambiguous IDs cannot authorize
+        a callback even when both runs used the same provider.
+        """
+        if run_id is None and not call_id:
+            return None
+        if call_id is not None and (not isinstance(call_id, str) or not call_id):
+            return None
+        query = (
+            select(WorkflowRunModel)
+            .join(WorkflowRunModel.workflow)
+            .options(contains_eager(WorkflowRunModel.workflow))
+            .where(
+                WorkflowRunModel.mode == provider,
+                WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+            )
+        )
+        if run_id is not None:
+            query = query.where(WorkflowRunModel.id == run_id)
+        if call_id is not None:
+            query = query.where(
+                WorkflowRunModel.gathered_context.op("->>")("call_id") == call_id
+            )
+        if workflow_id is not None:
+            query = query.where(WorkflowRunModel.workflow_id == workflow_id)
+        if organization_id is not None:
+            query = query.where(WorkflowModel.organization_id == organization_id)
+        async with self.async_session() as session:
+            matches = (await session.scalars(query.limit(2))).all()
+            return matches[0] if len(matches) == 1 else None
 
     async def list_voice_runs_for_workflow(
         self,

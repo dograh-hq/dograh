@@ -662,3 +662,31 @@ async def test_stack_member_seen_for_the_first_time_gets_a_membership(monkeypatc
     auth_depends.db_client.set_organization_name_if_changed.assert_awaited_once_with(
         42, "Acme"
     )
+
+
+@pytest.mark.parametrize("status", [401, 429, 503, 200])
+async def test_stack_rejects_failed_or_incomplete_responses(monkeypatch, status):
+    from unittest.mock import MagicMock
+
+    import aiohttp
+
+    from api.services.auth import stack_auth
+
+    monkeypatch.setenv("STACK_AUTH_API_URL", "https://auth.example")
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    response = session.get.return_value.__aenter__.return_value
+    response.status = status
+    if status >= 400:
+        response.raise_for_status.side_effect = aiohttp.ClientResponseError(
+            None, (), status=status
+        )
+    response.json = AsyncMock(return_value={})
+    monkeypatch.setattr(stack_auth.aiohttp, "ClientSession", lambda: session)
+    if status == 401:
+        assert await stack_auth.StackAuth().get_user("Bearer test") is None
+    else:
+        with pytest.raises(HTTPException) as error:
+            await stack_auth.StackAuth().get_user("Bearer test")
+        assert error.value.status_code == 503
+    assert session.get.call_args.kwargs["timeout"].total == 3

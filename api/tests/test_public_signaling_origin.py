@@ -27,6 +27,8 @@ def _embed_session():
 
 def _embed_token(allowed_domains):
     return SimpleNamespace(
+        is_active=True,
+        expires_at=None,
         allowed_domains=allowed_domains,
         created_by=7,
         workflow_id=3,
@@ -37,6 +39,7 @@ def _embed_token(allowed_domains):
 def _patch_deps():
     """Patch db_client + signaling_manager for a valid, non-expired session."""
     db = patch("api.routes.webrtc_signaling.db_client").start()
+    patch("api.services.workflow.embed_session_service.db_client", db).start()
     mgr = patch("api.routes.webrtc_signaling.signaling_manager").start()
     db.get_embed_session_by_token = AsyncMock(return_value=_embed_session())
     db.get_embed_token_by_id = AsyncMock(return_value=_embed_token(["example.com"]))
@@ -101,3 +104,30 @@ async def test_public_signaling_rejects_non_voice_run():
     ws.close.assert_awaited_once()
     assert ws.close.await_args.kwargs.get("code") == 1008
     mgr.handle_websocket.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["inactive", "expired", "removed", "demoted"])
+async def test_signaling_rechecks_token_and_creator(monkeypatch, reason):
+    from datetime import UTC, datetime, timedelta
+
+    from api.routes.webrtc_signaling import public_signaling_websocket
+    from api.services.authz import context
+
+    ws = _FakeWebSocket("https://example.com")
+    db, mgr = _patch_deps()
+    try:
+        token = db.get_embed_token_by_id.return_value
+        if reason == "inactive":
+            token.is_active = False
+        elif reason == "expired":
+            token.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        else:
+            role = AsyncMock(return_value=None if reason == "removed" else "viewer")
+            monkeypatch.setattr(context, "_stored_role", role)
+        await public_signaling_websocket(ws, "emb_session_tok")
+    finally:
+        patch.stopall()
+    ws.close.assert_awaited_once()
+    db.get_workflow_run.assert_not_awaited()
+    mgr.handle_websocket.assert_not_awaited()

@@ -25,6 +25,7 @@ from api.services.telephony.base import (
     TelephonyProvider,
 )
 from api.services.telephony.providers.ari.channel_registry import (
+    new_outbound_channel_id,
     register_channel,
     unregister_channel,
 )
@@ -69,6 +70,7 @@ class ARIProvider(TelephonyProvider):
         configurations can never claim the same application. Configurations
         written before the split have only ``app_name`` and use it for both.
         """
+        self.configuration_id = config.get("telephony_configuration_id")
         self.ari_endpoint = config.get("ari_endpoint", "").rstrip("/")
         self.app_name = config.get("app_name", "")
         self.app_password = config.get("app_password", "")
@@ -115,7 +117,7 @@ class ARIProvider(TelephonyProvider):
         dial_string = build_dial_string(to_number, self.dial_string_template)
 
         # Prepare channel creation data
-        channel_id = f"dograh-call-{uuid.uuid4()}"
+        channel_id = new_outbound_channel_id(self.configuration_id)
         params = {
             "channelId": channel_id,
             "endpoint": dial_string,
@@ -146,7 +148,7 @@ class ARIProvider(TelephonyProvider):
             # Asterisk can destroy a rejected/busy channel before this POST
             # returns, without ever entering Stasis. Publish our chosen ID
             # first so the manager can resolve even that earliest event.
-            await register_channel(channel_id, workflow_run_id)
+            await register_channel(channel_id, workflow_run_id, self.configuration_id)
             try:
                 async with session.post(
                     endpoint,
@@ -156,7 +158,7 @@ class ARIProvider(TelephonyProvider):
                     response_text = await response.text()
 
                     if response.status != 200:
-                        await unregister_channel(channel_id)
+                        await unregister_channel(channel_id, self.configuration_id)
                         raise HTTPException(
                             status_code=response.status,
                             detail=f"Failed to create ARI channel: {response_text}",
@@ -180,7 +182,7 @@ class ARIProvider(TelephonyProvider):
                         raw_response=response_data,
                     )
             except BlockedOutboundDestination:
-                await unregister_channel(channel_id)
+                await unregister_channel(channel_id, self.configuration_id)
                 raise
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
@@ -333,7 +335,6 @@ class ARIProvider(TelephonyProvider):
         """Parse ARI event data into normalized inbound format."""
         channel = webhook_data.get("channel", {})
         caller = channel.get("caller", {})
-        connected = channel.get("connected", {})
 
         return NormalizedInboundData(
             provider=ARIProvider.PROVIDER_NAME,
@@ -515,12 +516,27 @@ class ARIProvider(TelephonyProvider):
         # outbound call, so it is built from the same template.
         dial_string = build_dial_string(destination, self.dial_string_template)
 
+        # Choose and publish the destination before Asterisk can send an event.
+        context = await call_transfer_manager.get_transfer_context(transfer_id)
+        if not context or not self.configuration_id or not context.workflow_run_id:
+            raise ValueError("Missing ARI transfer binding")
+        destination_channel_id = f"dograh-transfer-{uuid.uuid4()}"
+        context.call_sid = destination_channel_id
+        await call_transfer_manager.store_transfer_context(context)
+        await call_transfer_manager.store_ari_caller_mapping(
+            self.configuration_id, context.original_call_sid, transfer_id
+        )
+        await call_transfer_manager.store_transfer_channel_mapping(
+            destination_channel_id, transfer_id, self.configuration_id
+        )
+
         # Build transfer appArgs for event correlation
         app_args = f"transfer,{transfer_id}"
 
         try:
             endpoint = f"{self.base_url}/channels"
             params = {
+                "channelId": destination_channel_id,
                 "endpoint": dial_string,
                 "app": self.stasis_app_name,
                 "appArgs": app_args,
@@ -543,18 +559,12 @@ class ARIProvider(TelephonyProvider):
 
                     result = json.loads(response_text)
 
-            destination_channel_id = result.get("id", "")
-            if not destination_channel_id:
+            if result.get("id") != destination_channel_id:
                 logger.error(
                     f"[ARI Transfer] Failed to get channel ID from response: {result}"
                 )
                 await call_transfer_manager.remove_transfer_context(transfer_id)
                 raise Exception("Failed to create destination channel")
-
-            # Store transfer channel mapping for event correlation
-            await call_transfer_manager.store_transfer_channel_mapping(
-                destination_channel_id, transfer_id
-            )
 
             logger.info(
                 f"[ARI Transfer] Originated destination channel {destination_channel_id} "

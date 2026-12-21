@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.base_client import BaseDBClient
 from api.db.models import WorkflowRecordingModel
+from api.db.tenant_session import tenant_read
 
 
 def generate_short_id(length: int = 8) -> str:
@@ -95,10 +96,10 @@ class WorkflowRecordingClient(BaseDBClient):
         Returns:
             List of WorkflowRecordingModel instances
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(WorkflowRecordingModel).where(
                 WorkflowRecordingModel.organization_id == organization_id,
-                WorkflowRecordingModel.is_active == True,
+                WorkflowRecordingModel.is_active.is_(True),
             )
 
             if workflow_id is not None:
@@ -129,11 +130,11 @@ class WorkflowRecordingClient(BaseDBClient):
         Returns:
             WorkflowRecordingModel if found, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(WorkflowRecordingModel).where(
                 WorkflowRecordingModel.recording_id == recording_id,
                 WorkflowRecordingModel.organization_id == organization_id,
-                WorkflowRecordingModel.is_active == True,
+                WorkflowRecordingModel.is_active.is_(True),
             )
 
             result = await session.execute(query)
@@ -153,11 +154,11 @@ class WorkflowRecordingClient(BaseDBClient):
         Returns:
             WorkflowRecordingModel if found, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(WorkflowRecordingModel).where(
                 WorkflowRecordingModel.id == id,
                 WorkflowRecordingModel.organization_id == organization_id,
-                WorkflowRecordingModel.is_active == True,
+                WorkflowRecordingModel.is_active.is_(True),
             )
 
             result = await session.execute(query)
@@ -169,7 +170,7 @@ class WorkflowRecordingClient(BaseDBClient):
         """Find accessible recording references in one organization-scoped query."""
         if not recording_ids:
             return set()
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             result = await session.execute(
                 select(WorkflowRecordingModel.id).where(
                     WorkflowRecordingModel.id.in_(recording_ids),
@@ -191,13 +192,13 @@ class WorkflowRecordingClient(BaseDBClient):
         Returns:
             True if at least one active recording exists, False otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(func.count())
                 .select_from(WorkflowRecordingModel)
                 .where(
                     WorkflowRecordingModel.organization_id == organization_id,
-                    WorkflowRecordingModel.is_active == True,
+                    WorkflowRecordingModel.is_active.is_(True),
                 )
             )
             result = await session.execute(query)
@@ -215,11 +216,11 @@ class WorkflowRecordingClient(BaseDBClient):
         Returns:
             True if exists, False otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(WorkflowRecordingModel.id).where(
                 WorkflowRecordingModel.recording_id == recording_id,
                 WorkflowRecordingModel.organization_id == organization_id,
-                WorkflowRecordingModel.is_active == True,
+                WorkflowRecordingModel.is_active.is_(True),
             )
             result = await session.execute(query)
             return result.scalar_one_or_none() is not None
@@ -246,7 +247,7 @@ class WorkflowRecordingClient(BaseDBClient):
                 .where(
                     WorkflowRecordingModel.id == id,
                     WorkflowRecordingModel.organization_id == organization_id,
-                    WorkflowRecordingModel.is_active == True,
+                    WorkflowRecordingModel.is_active.is_(True),
                 )
                 .with_for_update()
             )

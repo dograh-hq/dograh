@@ -125,7 +125,7 @@ def test_initiate_call_rejects_incomplete_setup_before_run_creation():
 
 
 @pytest.mark.parametrize("uncertain", [False, True])
-def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow(uncertain):
+def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(uncertain):
     from api.services.telephony.base import CallInitiationUncertainError
 
     app = _make_test_app()
@@ -215,7 +215,7 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow(uncert
     create_args = create_call.args
     create_kwargs = create_call.kwargs
     assert create_args[1] == workflow.id
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 7
     assert create_kwargs["organization_id"] == workflow.organization_id
     assert create_kwargs["definition_id"] == 77
     assert create_kwargs["initial_context"]["template_key"] == "template-value"
@@ -374,12 +374,15 @@ def test_initiate_call_uses_organization_preference_phone_number():
     mock_db.get_user_configurations.assert_not_called()
 
 
-def test_initiate_call_rejects_existing_run_for_different_workflow():
+@pytest.mark.parametrize("ari", [True, False])
+def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
     app = _make_test_app()
     client = TestClient(app)
 
     workflow = _workflow()
     provider = _provider()
+    if ari:
+        provider.PROVIDER_NAME = "ari"
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(has_quota=True, error_message="")
     )
@@ -412,7 +415,11 @@ def test_initiate_call_rejects_existing_run_for_different_workflow():
         mock_db.get_workflow_run = AsyncMock(
             return_value=SimpleNamespace(
                 id=501,
-                workflow_id=44,
+                workflow_id=workflow.id if ari else 44,
+                mode="ari",
+                call_type="outbound",
+                is_completed=False,
+                gathered_context={},
                 name="WR-TEL-OUT-00000044",
                 initial_context={},
             )
@@ -427,8 +434,11 @@ def test_initiate_call_rejects_existing_run_for_different_workflow():
             },
         )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "workflow_run_workflow_mismatch"
+    if ari:
+        assert response.status_code == 409
+    else:
+        assert response.status_code == 400
+        assert response.json()["detail"] == "workflow_run_workflow_mismatch"
     mock_db.get_workflow_run.assert_awaited_once_with(501, organization_id=11)
     mock_concurrency.release_slot.assert_awaited_once()
     assert not mock_db.create_workflow_run.called

@@ -2,7 +2,6 @@ import asyncio
 import base64
 import json
 import time
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -16,6 +15,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.providers.telnyx import _ensure_connection_id
 from api.services.telephony.providers.telnyx.provider import TelnyxProvider
 from api.services.telephony.providers.telnyx.routes import handle_telnyx_events
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 
 def _event_body(event_type: str) -> str:
@@ -212,24 +212,12 @@ async def test_telnyx_events_route_verifies_signature_before_status_update():
     provider = _provider(public_key)
 
     with (
-        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.telnyx.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="call-control-id"),
         patch(
             "api.services.telephony.providers.telnyx.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         result = await handle_telnyx_events(
             _request(body, headers), workflow_run_id=123
         )
@@ -330,12 +318,7 @@ async def test_telnyx_events_route_rejects_invalid_signature_with_404():
     provider = _provider(public_key)
 
     with (
-        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.telnyx.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="call-control-id"),
         patch(
             "api.services.telephony.providers.telnyx.routes._process_status_update",
             new_callable=AsyncMock,
@@ -347,13 +330,6 @@ async def test_telnyx_events_route_rejects_invalid_signature_with_404():
             return_value=False,
         ),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         with pytest.raises(HTTPException) as exc_info:
             await handle_telnyx_events(_request(body, headers), workflow_run_id=123)
 
@@ -406,24 +382,12 @@ async def test_telnyx_events_route_skips_informational_events_after_verification
     provider = _provider(public_key)
 
     with (
-        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.telnyx.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="call-control-id"),
         patch(
             "api.services.telephony.providers.telnyx.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         result = await handle_telnyx_events(
             _request(body, headers), workflow_run_id=123
         )
@@ -738,3 +702,92 @@ def test_hangup_cause_maps_to_call_status(hangup_cause, expected):
     )
 
     assert parsed["status"] == expected
+
+
+async def test_signed_telnyx_event_for_another_call_cannot_update_run():
+    body = _event_body("call.hangup")
+    public_key, headers = _signed_headers(body)
+    with (
+        mock_webhook_run(_provider(public_key), call_id="different-call"),
+        patch(
+            "api.services.telephony.providers.telnyx.routes._process_status_update",
+            new_callable=AsyncMock,
+        ) as process,
+        pytest.raises(HTTPException) as exc,
+    ):
+        await handle_telnyx_events(_request(body, headers), workflow_run_id=123)
+    assert exc.value.status_code == 404
+    process.assert_not_awaited()
+
+
+async def test_legacy_transfer_waits_for_the_dial_response_before_accepting_an_event():
+    from api.services.telephony.providers.telnyx import routes
+
+    body = _event_body("call.hangup")
+    public_key, headers = _signed_headers(body)
+    manager = AsyncMock()
+    context = MagicMock(workflow_run_id=123, call_sid=None, conference_id=None)
+    manager.get_transfer_context.return_value = context
+    with (
+        mock_webhook_run(_provider(public_key)),
+        patch.object(
+            routes, "get_call_transfer_manager", AsyncMock(return_value=manager)
+        ),
+    ):
+        for binding, code in [(None, 503), ("another-call", 404)]:
+            context.call_sid = binding
+            with pytest.raises(HTTPException) as exc:
+                await routes.handle_telnyx_transfer_result(
+                    "transfer", _request(body, headers)
+                )
+            assert exc.value.status_code == code
+            if code == 503:
+                assert exc.value.headers["Retry-After"] == "1"
+            manager.publish_transfer_event.assert_not_awaited()
+        context.call_sid = "call-control-id"
+        await routes.handle_telnyx_transfer_result("transfer", _request(body, headers))
+        manager.publish_transfer_event.assert_awaited_once()
+
+
+@pytest.mark.parametrize("callback_transfer", ["the-transfer", "different-transfer"])
+async def test_transfer_requires_the_id_in_the_signed_event(callback_transfer):
+    from api.services.telephony.providers.telnyx import routes
+
+    # Capture the client_state actually sent on the dial request.
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    response = session.post.return_value.__aenter__.return_value
+    response.status = 200
+    response.text = AsyncMock(return_value='{"data":{"call_control_id":"dial-id"}}')
+    with (
+        patch(
+            "api.services.telephony.providers.telnyx.provider.get_backend_endpoints",
+            return_value=("https://example.test", ""),
+        ),
+        patch.object(aiohttp, "ClientSession", return_value=session),
+    ):
+        await _provider().transfer_call("+15551230001", "the-transfer", "conference")
+    payload = session.post.call_args.kwargs["json"]
+    event = json.loads(_event_body("call.hangup"))
+    event["data"]["payload"]["client_state"] = payload["client_state"]
+    body = json.dumps(event)
+    public_key, headers = _signed_headers(body)
+    manager = AsyncMock()
+    manager.get_transfer_context.return_value = MagicMock(
+        workflow_run_id=123, call_sid="dial-id", conference_id=None
+    )
+    with (
+        mock_webhook_run(_provider(public_key)),
+        patch.object(
+            routes, "get_call_transfer_manager", AsyncMock(return_value=manager)
+        ),
+    ):
+        request = _request(body, headers)
+        if callback_transfer == "the-transfer":
+            await routes.handle_telnyx_transfer_result(callback_transfer, request)
+            manager.publish_transfer_event.assert_awaited_once()
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await routes.handle_telnyx_transfer_result(callback_transfer, request)
+            assert exc.value.status_code == 404
+            manager.publish_transfer_event.assert_not_awaited()

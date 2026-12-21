@@ -40,6 +40,7 @@ from api.services.workflow.embed_session_service import (
     EmbedSessionValidationError,
     EmbedTokenNotFoundError,
     authorize_embed_workflow_run_start,
+    require_embed_creator,
     resolve_embed_session,
     validate_embed_origin,
 )
@@ -325,7 +326,7 @@ async def _initialize_embed_session(
         raise HTTPException(status_code=403, detail="Embed token is inactive")
 
     # Check expiration
-    if embed_token.expires_at and embed_token.expires_at < datetime.now(UTC):
+    if embed_token.expires_at and embed_token.expires_at <= datetime.now(UTC):
         raise HTTPException(status_code=403, detail="Embed token has expired")
 
     # Validate domain
@@ -354,6 +355,8 @@ async def _initialize_embed_session(
         raise HTTPException(
             status_code=429, detail="Too many chat sessions. Please try again shortly"
         )
+
+    await require_embed_creator(embed_token)
 
     # This conditional update is the authoritative usage-limit check. Keeping
     # the comparison and increment in one statement prevents parallel public
@@ -516,6 +519,10 @@ async def get_embed_config(token: str, request: Request, response: Response):
     # Validate domain
     if not validate_embed_origin(origin, embed_token.allowed_domains or []):
         raise HTTPException(status_code=403, detail=f"Domain not allowed: {origin}")
+
+    if embed_token.expires_at and embed_token.expires_at <= datetime.now(UTC):
+        raise HTTPException(status_code=403, detail="Embed token has expired")
+    await require_embed_creator(embed_token)
 
     # Set CORS header explicitly; the global CORSMiddleware covers only
     # first-party origins; this endpoint is fetched by external embed sites.

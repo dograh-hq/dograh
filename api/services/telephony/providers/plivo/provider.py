@@ -115,7 +115,10 @@ class PlivoProvider(TelephonyProvider):
                     call_id=call_id,
                     status=response_data.get("message", "queued"),
                     caller_number=from_number,
-                    provider_metadata={"call_id": call_id},
+                    provider_metadata={
+                        "call_id": call_id,
+                        "plivo_request_uuid": response_data.get("request_uuid"),
+                    },
                     raw_response=response_data,
                 )
 

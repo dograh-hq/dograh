@@ -128,7 +128,7 @@ async def test_run_detail_and_list_filter_trace_links(
         exporter.register_org(ORG, **CREDS)
     lookup = AsyncMock(return_value=SimpleNamespace(value=CREDS) if connected else None)
     monkeypatch.setattr(workflow.db_client, "get_configuration", lookup)
-    user = SimpleNamespace(selected_organization_id=ORG)
+    user = SimpleNamespace(id=17, selected_organization_id=ORG)
     context = AuthContext(user, ORG, role, permissions_for_role(role))
     gathered = {"call_id": "abc"}
     if url:

@@ -9,6 +9,18 @@ overwritten.
 import re
 from typing import NamedTuple
 
+from api.constants import DEPLOYMENT_MODE
+
+# Keep redirects and user-issued downloads on the same lifetime.
+CLOUD_DOWNLOAD_TTL = 45
+
+
+def download_expiration(requested: int = 3600) -> int:
+    if DEPLOYMENT_MODE == "saas":
+        return min(requested, CLOUD_DOWNLOAD_TTL)
+    return requested
+
+
 AMBIENT_NOISE_PREFIX = "ambient-noise"
 CAMPAIGNS_PREFIX = "campaigns"
 KNOWLEDGE_BASE_PREFIX = "knowledge_base"

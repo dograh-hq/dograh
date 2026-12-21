@@ -35,6 +35,7 @@ from api.mcp_server.tools._call_views import (
 )
 from api.mcp_server.tracing import traced_tool
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
 from api.services.workflow.agent_settings import describe_call_settings
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import has_recording_track
@@ -283,6 +284,7 @@ async def get_call(
             status_code=404, detail=f"Call {call_id} not found for this agent"
         )
 
+    await record_access(user, "workflow_run", [call_id])
     builders = {
         "summary": lambda: _summary(run),
         "timeline": lambda: _timeline_page(run, offset, limit),

@@ -27,6 +27,7 @@ from api.services.telephony.providers.plivo.routes import (
     handle_plivo_xml_webhook,
 )
 from api.services.telephony.transfer_event_protocol import TransferContext
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 
 def _provider() -> PlivoProvider:
@@ -311,10 +312,6 @@ async def test_legacy_inbound_cannot_use_signature_from_another_org(
 @pytest.mark.asyncio
 async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
     provider = _provider()
-    stored_context = {"name": "Ada"}
-
-    async def save_patch(*, run_id, gathered_context):
-        stored_context.update(gathered_context)
 
     query = {
         "workflow_id": 7,
@@ -346,12 +343,15 @@ async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
     )
 
     with (
-        patch("api.services.telephony.providers.plivo.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.plivo.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider,
+            required_scope=("run_id", "workflow_id", "organization_id"),
+            gathered_context={"call_id": "req", "plivo_request_uuid": "req"},
         ),
+        patch(
+            "api.services.telephony.webhooks.db_client.promote_telephony_call",
+            new=AsyncMock(return_value=True),
+        ) as update_run,
         patch.object(
             provider,
             "get_webhook_response",
@@ -359,14 +359,6 @@ async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
             return_value="<Response/>",
         ) as get_webhook_response,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            # A detached read made before another writer saved the latest name.
-            return_value=SimpleNamespace(
-                gathered_context={"name": "old"}, workflow_id=7
-            )
-        )
-        db_client.update_workflow_run = AsyncMock(side_effect=save_patch)
-
         response = await handle_plivo_xml_webhook(
             workflow_id=7,
             workflow_run_id=123,
@@ -376,8 +368,13 @@ async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
 
     assert response.body == b"<Response/>"
     get_webhook_response.assert_awaited_once_with(7, 11, 123)
-    db_client.update_workflow_run.assert_awaited_once()
-    assert stored_context == {"name": "Ada", "call_id": "call-123"}
+    update_run.assert_awaited_once_with(
+        run_id=123,
+        organization_id=11,
+        provider="plivo",
+        request_id="req",
+        call_id="call-123",
+    )
 
 
 @pytest.mark.asyncio
@@ -390,24 +387,12 @@ async def test_plivo_status_callback_rejects_missing_signature():
     )
 
     with (
-        patch("api.services.telephony.providers.plivo.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.plivo.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider),
         patch(
             "api.services.telephony.providers.plivo.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         result = await handle_plivo_hangup_callback(
             workflow_run_id=123, request=request
         )
@@ -447,19 +432,8 @@ async def test_destination_answer_is_published_once_for_duplicate_callbacks():
             "api.services.telephony.providers.plivo.routes.get_call_transfer_manager",
             new=AsyncMock(return_value=manager),
         ),
-        patch("api.services.telephony.providers.plivo.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.plivo.routes.get_telephony_provider_for_run",
-            new=AsyncMock(return_value=provider),
-        ),
+        mock_webhook_run(provider),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         first_response = await handle_plivo_transfer_xml(
             "conference-1", "transfer-1", request
         )
@@ -510,19 +484,8 @@ async def test_original_leg_xml_does_not_publish_destination_answered():
             "api.services.telephony.providers.plivo.routes.get_call_transfer_manager",
             new=AsyncMock(return_value=manager),
         ),
-        patch("api.services.telephony.providers.plivo.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.plivo.routes.get_telephony_provider_for_run",
-            new=AsyncMock(return_value=provider),
-        ),
+        mock_webhook_run(provider),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         response = await handle_plivo_transfer_xml(
             "conference-1", "transfer-1", request
         )
@@ -572,18 +535,8 @@ async def _invoke_transfer_result(
             "api.services.telephony.providers.plivo.routes.get_call_transfer_manager",
             new=AsyncMock(return_value=manager),
         ),
-        patch("api.services.telephony.providers.plivo.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.plivo.routes.get_telephony_provider_for_run",
-            new=AsyncMock(return_value=provider),
-        ),
+        mock_webhook_run(provider),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
         response = await handle_plivo_transfer_result("transfer-1", request)
 
     return response, manager
@@ -688,18 +641,8 @@ async def test_transfer_result_rejects_invalid_signature():
             "api.services.telephony.providers.plivo.routes.get_call_transfer_manager",
             new=AsyncMock(return_value=manager),
         ),
-        patch("api.services.telephony.providers.plivo.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.plivo.routes.get_telephony_provider_for_run",
-            new=AsyncMock(return_value=provider),
-        ),
+        mock_webhook_run(provider),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
         response = await handle_plivo_transfer_result("transfer-1", request)
 
     assert response == {"status": "error", "reason": "invalid_signature"}
@@ -735,21 +678,8 @@ async def test_managed_plivo_settlement(
     )
     provider.verify_inbound_signature = AsyncMock(return_value=failure != "signature")
     monkeypatch.setattr(billing, "DEPLOYMENT_MODE", mode)
-    monkeypatch.setattr(
-        routes, "get_telephony_provider_for_run", AsyncMock(return_value=provider)
-    )
     monkeypatch.setattr(routes, "_process_status_update", AsyncMock())
     monkeypatch.setattr(arq, "enqueue_job", AsyncMock())
-    monkeypatch.setattr(
-        routes.db_client,
-        "get_workflow_run_by_id",
-        AsyncMock(return_value=SimpleNamespace(workflow_id=7)),
-    )
-    monkeypatch.setattr(
-        routes.db_client,
-        "get_workflow_by_id",
-        AsyncMock(return_value=SimpleNamespace(organization_id=11)),
-    )
     call_id = str(uuid4())
     request = _request(
         path="/hangup", query={}, form_data={"Event": event, "CallUUID": call_id}
@@ -766,9 +696,10 @@ async def test_managed_plivo_settlement(
             delivered.set()
 
         arq.enqueue_job.side_effect = blocked
-    response = await asyncio.wait_for(
-        handle_plivo_hangup_callback(123, request), timeout=1
-    )
+    with mock_webhook_run(provider, call_id=call_id):
+        response = await asyncio.wait_for(
+            handle_plivo_hangup_callback(123, request), timeout=1
+        )
     if failure == "signature":
         assert response["reason"] == "invalid_signature"
         routes._process_status_update.assert_not_awaited()
@@ -823,19 +754,7 @@ async def test_expired_transfer_uses_signed_run_id(monkeypatch, tampered):
     monkeypatch.setattr(
         routes, "get_call_transfer_manager", AsyncMock(return_value=manager)
     )
-    monkeypatch.setattr(
-        routes, "get_telephony_provider_for_run", AsyncMock(return_value=provider)
-    )
     monkeypatch.setattr(routes, "notify_managed_call", AsyncMock())
-    run = SimpleNamespace(workflow_id=7, gathered_context={"call_id": original})
-    monkeypatch.setattr(
-        routes.db_client, "get_workflow_run_by_id", AsyncMock(return_value=run)
-    )
-    monkeypatch.setattr(
-        routes.db_client,
-        "get_workflow_by_id",
-        AsyncMock(return_value=SimpleNamespace(organization_id=11)),
-    )
     path = "/api/v1/telephony/plivo/transfer-result/transfer-1"
     form = {
         "Event": "Hangup",
@@ -859,7 +778,8 @@ async def test_expired_transfer_uses_signed_run_id(monkeypatch, tampered):
             "X-Plivo-Signature-V3-Nonce": "1234",
         },
     )
-    response = await handle_plivo_transfer_result("transfer-1", request, run_id)
+    with mock_webhook_run(provider, run_id=run_id, call_id=original):
+        response = await handle_plivo_transfer_result("transfer-1", request, run_id)
     if tampered:
         assert response["reason"] == "invalid_signature"
         routes.notify_managed_call.assert_not_awaited()
@@ -888,3 +808,35 @@ async def test_exhausted_submission_allows_a_later_callback(monkeypatch):
     await managed_calls.enqueue_managed_call("plivo", 11, call_id, 123)
     await asyncio.wait_for(managed_calls.drain_managed_call_enqueues(), timeout=1)
     assert enqueue.await_count == 3
+
+
+@pytest.mark.parametrize(
+    "stored,accepted", [("initial-request", True), ("answered-call", False)]
+)
+async def test_signed_plivo_hangup_binds_to_the_correct_leg(stored, accepted):
+    from api.services.telephony.providers.plivo import routes
+
+    provider = _provider()
+    provider.verify_inbound_signature = AsyncMock(return_value=True)
+    context = {"plivo_request_uuid": "initial-request", "call_id": stored}
+    request = _request(
+        path="/hangup",
+        query={},
+        form_data={
+            "Event": "hangup",
+            "RequestUUID": "initial-request",
+            "CallUUID": "new-call",
+        },
+    )
+    with (
+        mock_webhook_run(provider, gathered_context=context),
+        patch(
+            "api.services.telephony.webhooks.db_client.promote_telephony_call",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(routes, "_process_status_update") as process,
+        patch.object(routes, "notify_managed_call") as settle,
+    ):
+        await handle_plivo_hangup_callback(123, request)
+        assert process.await_count == int(accepted)
+        assert settle.await_count == int(accepted)

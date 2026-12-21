@@ -66,6 +66,22 @@ def _build_context(transfer_id: str, original_call_sid: str):
 class TestFindTransferContextByCallSid:
     """Lookup must use the call-sid index, not a KEYS scan (issue #328)."""
 
+    async def test_ari_prefers_scoped_index_and_can_drain_legacy_transfers(self):
+        from api.services.telephony.call_transfer_manager import CallTransferManager
+
+        manager = CallTransferManager(redis_client=_FakeRedis())
+        await manager.store_transfer_context(_build_context("scoped", "caller"))
+        await manager.store_transfer_context(_build_context("legacy", "caller"))
+        found = await manager.find_transfer_context_for_call(
+            "caller", ari_configuration_id=42
+        )
+        assert found.transfer_id == "legacy"
+        await manager.store_ari_caller_mapping(42, "caller", "scoped")
+        found = await manager.find_transfer_context_for_call(
+            "caller", ari_configuration_id=42
+        )
+        assert found.transfer_id == "scoped"
+
     @pytest.mark.asyncio
     async def test_lookup_uses_index_and_not_keys_scan(self):
         from api.services.telephony.call_transfer_manager import CallTransferManager

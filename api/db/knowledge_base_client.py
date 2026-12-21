@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from api.db.base_client import BaseDBClient
 from api.db.models import KnowledgeBaseChunkModel, KnowledgeBaseDocumentModel
+from api.db.tenant_session import tenant_read
 
 
 def _active_document(document_id: int, organization_id: int):
@@ -119,7 +120,7 @@ class KnowledgeBaseClient(BaseDBClient):
         Returns:
             KnowledgeBaseDocumentModel if found, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(KnowledgeBaseDocumentModel)
                 .where(
@@ -149,7 +150,7 @@ class KnowledgeBaseClient(BaseDBClient):
         Returns:
             KnowledgeBaseDocumentModel if found, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(KnowledgeBaseDocumentModel)
                 .where(
@@ -182,7 +183,7 @@ class KnowledgeBaseClient(BaseDBClient):
         Returns:
             List of KnowledgeBaseDocumentModel instances
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(KnowledgeBaseDocumentModel).where(
                 KnowledgeBaseDocumentModel.organization_id == organization_id,
                 KnowledgeBaseDocumentModel.is_active.is_(True),

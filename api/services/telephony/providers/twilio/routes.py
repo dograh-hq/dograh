@@ -8,12 +8,9 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse, Response
 
-from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
-from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.providers.twilio.introduction import (
     caller_left,
     introduction_twiml,
@@ -25,6 +22,7 @@ from api.services.telephony.status_processor import (
 )
 from api.services.telephony.transfer_audio import get_transfer_audio
 from api.services.telephony.transfer_event_protocol import TransferEventType
+from api.services.telephony.webhooks import resolve_webhook_run
 
 router = APIRouter()
 
@@ -41,8 +39,15 @@ async def handle_twiml_webhook(
     Returns provider-specific response (e.g., TwiML for Twilio).
     """
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    provider = await get_telephony_provider_for_run(workflow_run, organization_id)
+    webhook = await resolve_webhook_run(
+        "twilio",
+        run_id=workflow_run_id,
+        workflow_id=workflow_id,
+        organization_id=organization_id,
+    )
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    provider = webhook.provider
     callback_data = dict(await request.form())
 
     is_valid = await provider.verify_inbound_signature(
@@ -56,6 +61,8 @@ async def handle_twiml_webhook(
         )
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
+    if not await webhook.verify_call(callback_data.get("CallSid")):
+        raise HTTPException(status_code=404, detail="Workflow run not found")
     response_content = await provider.get_webhook_response(
         workflow_id, organization_id, workflow_run_id
     )
@@ -69,7 +76,6 @@ async def handle_twilio_status_callback(
     request: Request,
 ):
     """Handle Twilio-specific status callbacks."""
-    set_current_run_id(workflow_run_id)
 
     # Parse form data
     form_data = await request.form()
@@ -79,21 +85,10 @@ async def handle_twilio_status_callback(
         f"[run {workflow_run_id}] Received status callback: {json.dumps(callback_data)}"
     )
 
-    # Get workflow run to find organization
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.warning(f"Workflow run {workflow_run_id} not found for status callback")
+    webhook = await resolve_webhook_run("twilio", run_id=workflow_run_id)
+    if not webhook:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
-
-    # Get workflow and provider
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.warning(f"Workflow {workflow_run.workflow_id} not found")
-        return {"status": "ignored", "reason": "workflow_not_found"}
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    provider = webhook.provider
 
     is_valid = await provider.verify_inbound_signature(
         str(request.url),
@@ -103,6 +98,9 @@ async def handle_twilio_status_callback(
     if not is_valid:
         logger.warning(f"Invalid webhook signature for workflow run {workflow_run_id}")
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    if not await webhook.verify_call(callback_data.get("CallSid")):
+        return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     if callback_data.get("CallStatus") == "completed":
         manager = await get_call_transfer_manager()
@@ -153,19 +151,13 @@ async def _verified_introduction_transfer(transfer_id: str, request: Request):
     transfer = await manager.get_transfer_context(transfer_id)
     if not transfer or not transfer.introduction_audio_url:
         raise HTTPException(status_code=404, detail="Transfer unavailable")
-    run = await db_client.get_workflow_run_by_id(transfer.workflow_run_id)
-    if not run:
+    webhook = await resolve_webhook_run("twilio", run_id=transfer.workflow_run_id)
+    if not webhook:
         raise HTTPException(status_code=404, detail="Transfer unavailable")
-    workflow = await db_client.get_workflow_by_id(run.workflow_id)
-    if not workflow:
-        raise HTTPException(status_code=404, detail="Transfer unavailable")
-    provider = await get_telephony_provider_for_run(run, workflow.organization_id)
+    provider = webhook.provider
     data = dict(await request.form())
-    if (
-        provider.PROVIDER_NAME != "twilio"
-        or not await provider.verify_inbound_signature(
-            str(request.url), data, dict(request.headers)
-        )
+    if not await provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
     ):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
     # Twilio may request the destination TwiML before Calls.json returns its SID.

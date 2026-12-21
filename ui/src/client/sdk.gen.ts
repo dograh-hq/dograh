@@ -116,9 +116,7 @@ export const handleCloudonixTransferResultApiV1TelephonyCloudonixTransferResultT
 /**
  * Handle Cloudonix Status Callback
  *
- * Handle Cloudonix-specific status callbacks.
- *
- * Cloudonix sends call status updates to the callback URL specified during call initiation.
+ * Accept updates for an existing Cloudonix session with a configured key.
  */
 export const handleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPost = <ThrowOnError extends boolean = false>(options: Options<HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostData, ThrowOnError>): RequestResult<HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostResponses, HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostErrors, ThrowOnError> => (options.client ?? client).post<HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostResponses, HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostErrors, ThrowOnError>({ url: '/api/v1/telephony/cloudonix/status-callback/{workflow_run_id}', ...options });
 

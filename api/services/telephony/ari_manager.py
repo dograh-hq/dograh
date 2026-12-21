@@ -175,7 +175,7 @@ class ARIConnection:
         """Store channel_id -> workflow_run_id mapping in Redis."""
         r = await self._get_redis()
         await r.set(
-            f"{_CHANNEL_KEY_PREFIX}{channel_id}",
+            channel_registry.channel_key(self.telephony_configuration_id, channel_id),
             workflow_run_id,
             ex=_CHANNEL_KEY_TTL,
         )
@@ -183,14 +183,31 @@ class ARIConnection:
     async def _get_channel_run(self, channel_id: str) -> Optional[str]:
         """Look up workflow_run_id for a channel_id from Redis."""
         r = await self._get_redis()
-        return await r.get(f"{_CHANNEL_KEY_PREFIX}{channel_id}")
+        run_id = await r.get(
+            channel_registry.channel_key(self.telephony_configuration_id, channel_id)
+        )
+        if run_id:
+            return run_id
+        # Before this release mappings were PBX-local channel IDs. Read only
+        # after checking the run belongs to this connection, and let them expire.
+        legacy = await r.get(f"{_CHANNEL_KEY_PREFIX}{channel_id}")
+        if (
+            legacy
+            and str(legacy).isdigit()
+            and await self._connection_run(legacy, channel_id=channel_id)
+        ):
+            return legacy
+        return None
 
     async def _delete_channel_run(self, *channel_ids: str):
         """Delete channel-to-run mapping(s) from Redis."""
         if not channel_ids:
             return
         r = await self._get_redis()
-        keys = [f"{_CHANNEL_KEY_PREFIX}{cid}" for cid in channel_ids]
+        keys = [
+            channel_registry.channel_key(self.telephony_configuration_id, cid)
+            for cid in channel_ids
+        ]
         await r.delete(*keys)
 
     async def _mark_ext_channel(self, channel_id: str):
@@ -215,7 +232,9 @@ class ARIConnection:
         if not channel_id:
             return
         r = await self._get_redis()
-        await r.delete(f"ari:transfer_channel:{channel_id}")
+        await r.delete(
+            f"ari:transfer_channel:{self.telephony_configuration_id}:{channel_id}"
+        )
 
     async def _set_pending_bridge(
         self,
@@ -226,7 +245,7 @@ class ARIConnection:
         """Store the bridge context to be consumed when ext media enters Stasis."""
         r = await self._get_redis()
         await r.set(
-            f"{_PENDING_BRIDGE_PREFIX}{ext_channel_id}",
+            f"{_PENDING_BRIDGE_PREFIX}{self.telephony_configuration_id}:{ext_channel_id}",
             json.dumps(
                 {
                     "caller_channel_id": caller_channel_id,
@@ -239,10 +258,37 @@ class ARIConnection:
     async def _pop_pending_bridge(self, ext_channel_id: str) -> Optional[dict]:
         """Read and delete the pending bridge context. Returns None if absent."""
         r = await self._get_redis()
-        val = await r.getdel(f"{_PENDING_BRIDGE_PREFIX}{ext_channel_id}")
-        if val is None:
+        val = await r.getdel(
+            f"{_PENDING_BRIDGE_PREFIX}{self.telephony_configuration_id}:{ext_channel_id}"
+        )
+        if val is not None:
+            return json.loads(val)
+        # Drain old keys only after proving ownership, without consuming
+        # another connection's entry or a concurrently replaced value.
+        legacy = f"{_PENDING_BRIDGE_PREFIX}{ext_channel_id}"
+        raw = await r.get(legacy)
+        if not raw:
             return None
-        return json.loads(val)
+        pending = json.loads(raw)
+        run_id = pending.get("workflow_run_id")
+        if not run_id or not str(run_id).isdigit():
+            return None
+        run = await self._connection_run(run_id)
+        if not run or run.is_completed:
+            return None
+        context = run.gathered_context or {}
+        if (
+            context.get("call_id") != pending.get("caller_channel_id")
+            or context.get("ext_channel_id") != ext_channel_id
+        ):
+            return None
+        claimed = await r.eval(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+            1,
+            legacy,
+            raw,
+        )
+        return pending if claimed else None
 
     @property
     def ws_url(self) -> str:
@@ -650,18 +696,8 @@ class ARIConnection:
                     return
 
                 run_id = int(workflow_run_id)
-                run = await db_client.get_workflow_run(
-                    run_id, organization_id=self.organization_id
-                )
+                run = await self._connection_run(workflow_run_id, channel_id=channel_id)
                 if not run:
-                    return
-                config_id = (run.initial_context or {}).get(
-                    "telephony_configuration_id"
-                )
-                if run.mode != WorkflowRunMode.ARI.value or config_id not in (
-                    None,
-                    self.telephony_configuration_id,
-                ):
                     return
 
                 context = run.gathered_context or {}
@@ -1054,6 +1090,39 @@ class ARIConnection:
             except Exception:
                 pass
 
+    async def _connection_run(
+        self, workflow_run_id: str, *, channel_id: str | None = None
+    ):
+        """Validate an event's run against the connection before taking action."""
+        if not self.organization_id or not self.telephony_configuration_id:
+            return None
+        run = await db_client.get_workflow_run(
+            int(workflow_run_id), organization_id=self.organization_id
+        )
+        if run is not None and run.mode == WorkflowRunMode.ARI.value:
+            stored = (run.initial_context or {}).get("telephony_configuration_id")
+            if stored == self.telephony_configuration_id:
+                return run
+            if stored is None and channel_id:
+                mapped = await channel_registry.mapped_run_id(
+                    await self._get_redis(), self.telephony_configuration_id, channel_id
+                )
+                if mapped == str(
+                    workflow_run_id
+                ) and await channel_registry.legacy_channel_matches(
+                    run,
+                    self.organization_id,
+                    self.telephony_configuration_id,
+                    channel_id,
+                ):
+                    return run
+        logger.bind(
+            security_event="ari_run_refused",
+            organization_id=self.organization_id,
+            telephony_configuration_id=self.telephony_configuration_id,
+        ).warning("ARI event does not match the connection")
+        return None
+
     async def _handle_stasis_start(
         self,
         channel_id: str,
@@ -1068,8 +1137,25 @@ class ARIConnection:
         created in :meth:`_complete_bridge_after_ext_ready` once the external
         media channel has entered Stasis (its own StasisStart event).
         """
-        ext_channel_id = f"dograh-ext-{uuid.uuid4()}"
+        ext_channel_id = None
         try:
+            run = await self._connection_run(workflow_run_id)
+            if not run or run.is_completed or str(run.workflow_id) != workflow_id:
+                return
+            context = run.gathered_context or {}
+            # Inbound runs already have their caller. Outbound origination
+            # registers the channel before sending the request to Asterisk.
+            if not channel_id or context.get("ext_channel_id"):
+                return
+            if context.get("call_id") != channel_id:
+                if (
+                    context.get("call_id")
+                    or run.call_type != CallType.OUTBOUND.value
+                    or await self._get_channel_run(channel_id) != workflow_run_id
+                ):
+                    return
+
+            ext_channel_id = f"dograh-ext-{uuid.uuid4()}"
             logger.info(
                 f"[ARI org={self.organization_id}] Setting up external media for "
                 f"channel {channel_id} via ws_client={self.ws_client_name} "
@@ -1094,6 +1180,7 @@ class ARIConnection:
             # an empty channel id and fail to hang up the live caller channel.
             await db_client.update_workflow_run(
                 run_id=int(workflow_run_id),
+                organization_id=self.organization_id,
                 gathered_context={
                     "ext_channel_id": ext_channel_id,
                     "call_id": channel_id,
@@ -1130,7 +1217,8 @@ class ARIConnection:
                 f"waiting for ext channel StasisStart"
             )
         except Exception as e:
-            await self._pop_pending_bridge(ext_channel_id)
+            if ext_channel_id:
+                await self._pop_pending_bridge(ext_channel_id)
             logger.error(
                 f"[ARI org={self.organization_id}] Error handling StasisStart "
                 f"for channel {channel_id}: {e}"
@@ -1149,6 +1237,15 @@ class ARIConnection:
         caller_channel_id = pending["caller_channel_id"]
         workflow_run_id = pending["workflow_run_id"]
         try:
+            run = await self._connection_run(workflow_run_id)
+            if not run or run.is_completed:
+                return
+            context = run.gathered_context or {}
+            if (
+                context.get("call_id") != caller_channel_id
+                or context.get("ext_channel_id") != ext_channel_id
+            ):
+                return
             bridge_id = await self._create_bridge_and_add_channels(
                 [caller_channel_id, ext_channel_id]
             )
@@ -1160,6 +1257,7 @@ class ARIConnection:
                 return
             await db_client.update_workflow_run(
                 run_id=int(workflow_run_id),
+                organization_id=self.organization_id,
                 gathered_context={
                     "ext_channel_id": ext_channel_id,
                     "bridge_id": bridge_id,
@@ -1178,25 +1276,31 @@ class ARIConnection:
         the bridge and both channels — like endConferenceOnExit.
         """
         try:
-            # Release the org concurrency slot. Normally the pipeline's own
-            # teardown does this when the ext media websocket closes, but if
-            # the pipeline never started (caller hung up before external
-            # media connected, ext media creation failed, ...) this is the
-            # only cleanup that runs before the Redis stale timeout. No-op
-            # when the slot was already released.
-            await call_concurrency.unregister_active_call(int(workflow_run_id))
-
-            workflow_run = await db_client.get_workflow_run_by_id(int(workflow_run_id))
-            if not workflow_run or not workflow_run.gathered_context:
-                logger.warning(
-                    f"[ARI org={self.organization_id}] StasisEnd: no gathered_context "
-                    f"for workflow_run {workflow_run_id}"
-                )
-                # Still clean up the Redis key for the channel that ended
-                await self._delete_channel_run(channel_id)
+            workflow_run = await self._connection_run(
+                workflow_run_id, channel_id=channel_id
+            )
+            if not workflow_run:
+                return
+            ctx = workflow_run.gathered_context or {}
+            if not channel_id:
+                return
+            channels = channel_registry.channel_legs(ctx)
+            if channel_id not in channels:
+                # An outbound caller can leave Stasis before StasisStart saves
+                # either leg. Only the original registration can bind it then.
+                if (
+                    not any(channels)
+                    and workflow_run.call_type == CallType.OUTBOUND.value
+                    and await self._get_channel_run(channel_id) == workflow_run_id
+                ):
+                    await call_concurrency.unregister_active_call(int(workflow_run_id))
+                    await self._delete_channel_run(channel_id)
                 return
 
-            ctx = workflow_run.gathered_context
+            # Release only after checking ownership, even when the pipeline
+            # never started and this is the only cleanup path.
+            await call_concurrency.unregister_active_call(int(workflow_run_id))
+
             call_id = ctx.get("call_id")
             ext_channel_id = ctx.get("ext_channel_id")
             bridge_id = ctx.get("bridge_id")
@@ -1223,6 +1327,7 @@ class ARIConnection:
                 # Update transfer state to complete
                 await db_client.update_workflow_run(
                     run_id=int(workflow_run_id),
+                    organization_id=self.organization_id,
                     gathered_context={"transfer_state": "complete"},
                 )
 
@@ -1262,6 +1367,7 @@ class ARIConnection:
                 # StasisEnd events run through the idempotent normal cleanup path.
                 await db_client.update_workflow_run(
                     run_id=int(workflow_run_id),
+                    organization_id=self.organization_id,
                     gathered_context={"transfer_state": "terminated"},
                 )
 
@@ -1399,7 +1505,19 @@ class ARIConnection:
         """Get transfer_id for a channel by checking Redis mapping."""
         try:
             r = await self._get_redis()
-            transfer_id = await r.get(f"ari:transfer_channel:{channel_id}")
+            transfer_id = await r.get(
+                f"ari:transfer_channel:{self.telephony_configuration_id}:{channel_id}"
+            )
+            if not transfer_id:
+                # Pre-upgrade dialers wrote a channel-only key for five minutes.
+                # Never use that hint to suppress another PBX's normal cleanup.
+                legacy_id = await r.get(f"ari:transfer_channel:{channel_id}")
+                if legacy_id:
+                    manager = await self._get_transfer_manager()
+                    context = await manager.get_transfer_context(legacy_id)
+                    if await self._owns_transfer(context, channel_id):
+                        return legacy_id
+                return None
             logger.debug(
                 f"[ARI Transfer] Looking up transfer_id for channel {channel_id}: {transfer_id}"
             )
@@ -1409,6 +1527,17 @@ class ARIConnection:
                 f"[ARI org={self.organization_id}] Error getting transfer ID for channel {channel_id}: {e}"
             )
             return None
+
+    async def _owns_transfer(self, context, channel_id: str) -> bool:
+        if not context or not context.workflow_run_id or context.call_sid != channel_id:
+            return False
+        run = await self._connection_run(context.workflow_run_id)
+        return bool(
+            run
+            and not run.is_completed
+            and context.original_call_sid
+            and (run.gathered_context or {}).get("call_id") == context.original_call_sid
+        )
 
     async def _handle_destination_answered(
         self, transfer_id: str, destination_channel_id: str
@@ -1420,16 +1549,9 @@ class ARIConnection:
                 f"answered for transfer {transfer_id}"
             )
 
-            # Store channel mapping for potential future events and get transfer context
             transfer_manager = await self._get_transfer_manager()
-            await transfer_manager.store_transfer_channel_mapping(
-                destination_channel_id, transfer_id
-            )
             context = await transfer_manager.get_transfer_context(transfer_id)
-            if not context:
-                logger.error(
-                    f"[ARI Transfer org={self.organization_id}] No transfer context found for {transfer_id}"
-                )
+            if not await self._owns_transfer(context, destination_channel_id):
                 return
 
             logger.info(
@@ -1469,6 +1591,8 @@ class ARIConnection:
             transfer_manager = await self._get_transfer_manager()
             context = await transfer_manager.get_transfer_context(transfer_id)
 
+            if not await self._owns_transfer(context, channel_id):
+                return
             # Publish failure event
             failure_event = TransferEvent(
                 type=TransferEventType.TRANSFER_FAILED,

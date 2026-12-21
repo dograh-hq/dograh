@@ -87,8 +87,18 @@ class CloudonixConfigurationRequest(BaseModel):
     """Request schema for Cloudonix configuration."""
 
     provider: Literal["cloudonix"] = Field(default="cloudonix")
+    api_key: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Application webhook key when different from the bearer token",
+    )
     bearer_token: str = Field(..., description="Cloudonix API Bearer Token")
     domain_id: str = Field(..., description="Cloudonix domain name")
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _strip_api_key(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("domain_id")
     @classmethod

@@ -8,15 +8,13 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 
-from api.db import db_client
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
-from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.providers.telnyx.provider import (
     TelnyxProvider,
     normalize_event_type,
+    transfer_client_state,
 )
 from api.services.telephony.providers.telnyx.strategies import TelnyxHangupStrategy
 from api.services.telephony.status_processor import (
@@ -28,6 +26,7 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.webhooks import resolve_webhook_run
 
 router = APIRouter()
 
@@ -92,7 +91,6 @@ async def handle_telnyx_events(
     distinction is closed for both status code and timing. With no secret
     configured, the flow falls back to the lookup-then-verify order above.
     """
-    set_current_run_id(workflow_run_id)
 
     if ws_auth.token_configured():
         presented = request.query_params.get("token")
@@ -136,23 +134,10 @@ async def handle_telnyx_events(
     )
     logger.debug(f"[run {workflow_run_id}] Telnyx event body: {json.dumps(event_data)}")
 
-    # Get workflow run and provider
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.warning(f"Workflow run {workflow_run_id} not found for Telnyx event")
+    webhook = await resolve_webhook_run("telnyx", run_id=workflow_run_id)
+    if not webhook:
         raise HTTPException(status_code=404, detail="Workflow run not found")
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.warning(f"Workflow {workflow_run.workflow_id} not found")
-        # Same body as the unknown-run 404 above: a run whose workflow row was
-        # deleted would otherwise be distinguishable from a run that never
-        # existed, re-opening the enumeration channel for that class of run.
-        raise HTTPException(status_code=404, detail="Workflow run not found")
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    provider = webhook.provider
 
     signature_valid = await provider.verify_inbound_signature(
         "", event_data, dict(request.headers), raw_body
@@ -195,6 +180,8 @@ async def handle_telnyx_events(
 
     # Parse the callback data into generic format
     parsed_data = provider.parse_status_callback(event_data)
+    if not await webhook.verify_call(parsed_data["call_id"]):
+        raise HTTPException(status_code=404, detail="Workflow run not found")
 
     status_update = StatusCallbackRequest(
         call_id=parsed_data["call_id"],
@@ -236,10 +223,7 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
         - call.hangup:   https://developers.telnyx.com/api-reference/callbacks/call-hangup
     """
     event_data = await request.json()
-    logger.info(
-        f"Telnyx transfer-result webhook (transfer_id={transfer_id}): "
-        f"{json.dumps(event_data)}"
-    )
+    logger.info(f"Received Telnyx transfer-result webhook (transfer_id={transfer_id})")
 
     data = event_data.get("data", {})
     event_type = normalize_event_type(data.get("event_type", ""))
@@ -252,19 +236,47 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
 
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
-    original_call_sid = transfer_context.original_call_sid if transfer_context else ""
-    conference_name = transfer_context.conference_name if transfer_context else None
+    if not transfer_context:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    webhook = await resolve_webhook_run(
+        "telnyx", run_id=transfer_context.workflow_run_id
+    )
+    if not webhook:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    provider = webhook.provider
+    if not await provider.verify_inbound_signature(
+        "", event_data, dict(request.headers), (await request.body()).decode("utf-8")
+    ):
+        raise HTTPException(status_code=404, detail="Transfer unavailable")
+    # The signature covers the body, not the transfer ID in the URL. The
+    # control ID alone can change when the call moves to a different POP.
+    state = payload.get("client_state")
+    if state:
+        matches_transfer = state == transfer_client_state(transfer_id)
+    else:
+        # Calls placed before client_state was added must match the saved leg.
+        if call_control_id and not transfer_context.call_sid:
+            raise HTTPException(
+                503, "Transfer binding pending", headers={"Retry-After": "1"}
+            )
+        matches_transfer = (
+            bool(call_control_id) and call_control_id == transfer_context.call_sid
+        )
+    if not matches_transfer:
+        raise HTTPException(status_code=404, detail="Transfer unavailable")
+    original_call_sid = transfer_context.original_call_sid
+    conference_name = transfer_context.conference_name
 
     if event_type == "call.answered":
         # Seed the conference now with the destination's live call_control_id
         # from the webhook payload. The strategy at pipeline-end then only has
         # to join the caller into this conference. Idempotent on duplicate
         # webhooks: if conference_id is already stamped on the context, skip.
-        conference_id = transfer_context.conference_id if transfer_context else None
-        if transfer_context and not conference_id:
-            conference_id = await _seed_destination_conference(
-                transfer_context=transfer_context,
-                destination_call_control_id=call_control_id,
+        conference_id = transfer_context.conference_id
+        if not conference_id:
+            conference_id = await provider.create_conference(
+                seed_call_control_id=call_control_id,
+                name=conference_name,
             )
             if conference_id:
                 transfer_context.conference_id = conference_id
@@ -307,13 +319,13 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
         # auto-teardown on exit. Hang up the caller explicitly so they
         # aren't left in an empty conference. No event to publish — the
         # pipeline already tore down on DESTINATION_ANSWERED.
-        if transfer_context and transfer_context.conference_id:
+        if transfer_context.conference_id:
             logger.info(
                 f"Destination left conference {transfer_context.conference_id} "
                 f"(transfer={transfer_id}, hangup_cause={hangup_cause}); "
                 f"hanging up caller to tear down the bridge."
             )
-            await _hangup_caller_leg(transfer_context)
+            await _hangup_caller_leg(transfer_context, provider)
             await call_transfer_manager.remove_transfer_context(transfer_id)
             return {"status": "success"}
 
@@ -348,68 +360,9 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
     return {"status": "success"}
 
 
-async def _resolve_telnyx_provider(
-    transfer_context: TransferContext,
-) -> TelnyxProvider | None:
-    """Resolve the TelnyxProvider for this transfer via its workflow_run.
-
-    Routes the lookup through ``get_telephony_provider_for_run`` so the
-    right credentials are used in multi-config orgs.
-    """
-    workflow_run_id = transfer_context.workflow_run_id
-    if not workflow_run_id:
-        logger.error(
-            f"TransferContext {transfer_context.transfer_id} missing "
-            f"workflow_run_id; cannot resolve Telnyx provider"
-        )
-        return None
-
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.error(
-            f"Workflow run {workflow_run_id} not found for transfer "
-            f"{transfer_context.transfer_id}"
-        )
-        return None
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.error(
-            f"Workflow {workflow_run.workflow_id} not found for transfer "
-            f"{transfer_context.transfer_id}"
-        )
-        return None
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
-    if not isinstance(provider, TelnyxProvider):
-        logger.error(
-            f"Transfer {transfer_context.transfer_id} resolved to non-Telnyx "
-            f"provider ({type(provider).__name__})"
-        )
-        return None
-
-    return provider
-
-
-async def _seed_destination_conference(
-    *,
-    transfer_context: TransferContext,
-    destination_call_control_id: str,
-) -> str | None:
-    """Create a Telnyx conference seeded with the destination leg."""
-    provider = await _resolve_telnyx_provider(transfer_context)
-    if not provider:
-        return None
-
-    return await provider.create_conference(
-        seed_call_control_id=destination_call_control_id,
-        name=transfer_context.conference_name,
-    )
-
-
-async def _hangup_caller_leg(transfer_context: TransferContext) -> None:
+async def _hangup_caller_leg(
+    transfer_context: TransferContext, provider: TelnyxProvider
+) -> None:
     """Hang up the caller's leg after the destination left the conference.
 
     Used when ``call.hangup`` arrives on the transfer-result webhook after
@@ -419,10 +372,6 @@ async def _hangup_caller_leg(transfer_context: TransferContext) -> None:
 
     https://developers.telnyx.com/api-reference/call-commands/hangup
     """
-    provider = await _resolve_telnyx_provider(transfer_context)
-    if not provider:
-        return
-
     await TelnyxHangupStrategy().execute_hangup(
         {
             "call_control_id": transfer_context.original_call_sid,

@@ -1,7 +1,6 @@
 """Status callback route tests for Exotel."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
@@ -11,6 +10,7 @@ from starlette.requests import Request
 
 from api.services.telephony.providers.exotel.provider import ExotelProvider
 from api.services.telephony.providers.exotel.routes import handle_exotel_status_callback
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 
 def _provider() -> ExotelProvider:
@@ -92,10 +92,7 @@ def _authed_form_request(
 @pytest.mark.asyncio
 async def test_status_callback_happy_path():
     provider = _provider()
-    workflow_run = SimpleNamespace(
-        id=42, workflow_id=7, gathered_context={"call_id": "call-1"}
-    )
-    workflow = SimpleNamespace(id=7, organization_id=9)
+    gathered_context = {"call_id": "call-1"}
     request = _authed_form_request(
         provider,
         {
@@ -109,20 +106,14 @@ async def test_status_callback_happy_path():
     )
 
     with (
-        patch("api.services.telephony.providers.exotel.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.exotel.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider, run_id=42, organization_id=9, gathered_context=gathered_context
         ),
         patch(
             "api.services.telephony.providers.exotel.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
-        db_client.get_workflow_by_id = AsyncMock(return_value=workflow)
-
         result = await handle_exotel_status_callback(42, request)
 
     assert result == {"status": "success"}
@@ -140,21 +131,15 @@ async def test_status_callback_happy_path():
 @pytest.mark.asyncio
 async def test_status_callback_rejects_missing_auth():
     provider = _provider()
-    workflow_run = SimpleNamespace(
-        id=42, workflow_id=7, gathered_context={"call_id": "call-1"}
-    )
-    workflow = SimpleNamespace(id=7, organization_id=9)
+    gathered_context = {"call_id": "call-1"}
     request = _form_request(
         "/api/v1/telephony/exotel/status-callback/42",
         {"CallSid": "call-1", "Status": "completed"},
     )
 
     with (
-        patch("api.services.telephony.providers.exotel.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.exotel.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider, run_id=42, organization_id=9, gathered_context=gathered_context
         ),
         patch(
             "api.services.telephony.providers.exotel.routes._process_status_update",
@@ -162,8 +147,6 @@ async def test_status_callback_rejects_missing_auth():
         ) as process_status,
         pytest.raises(HTTPException) as exc,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
-        db_client.get_workflow_by_id = AsyncMock(return_value=workflow)
         await handle_exotel_status_callback(42, request)
 
     assert exc.value.status_code == 401
@@ -171,23 +154,21 @@ async def test_status_callback_rejects_missing_auth():
 
 
 @pytest.mark.asyncio
-async def test_status_callback_rejects_call_sid_mismatch():
+@pytest.mark.parametrize("call_sid", ["attacker-call-id", "\ud800"])
+async def test_status_callback_rejects_call_sid_mismatch(call_sid):
     provider = _provider()
-    workflow_run = SimpleNamespace(
-        id=42, workflow_id=7, gathered_context={"call_id": "expected-exotel-call"}
+    gathered_context = {"call_id": "expected-exotel-call"}
+    request = _json_request(
+        "/api/v1/telephony/exotel/status-callback/42",
+        {"CallSid": call_sid, "Status": "completed"},
     )
-    workflow = SimpleNamespace(id=7, organization_id=9)
-    request = _authed_form_request(
-        provider,
-        {"CallSid": "attacker-call-id", "Status": "completed"},
+    request.scope["query_string"] = (
+        f"exotel_auth={provider._status_callback_token(42)}".encode()
     )
 
     with (
-        patch("api.services.telephony.providers.exotel.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.exotel.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider, run_id=42, organization_id=9, gathered_context=gathered_context
         ),
         patch(
             "api.services.telephony.providers.exotel.routes._process_status_update",
@@ -195,8 +176,6 @@ async def test_status_callback_rejects_call_sid_mismatch():
         ) as process_status,
         pytest.raises(HTTPException) as exc,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
-        db_client.get_workflow_by_id = AsyncMock(return_value=workflow)
         await handle_exotel_status_callback(42, request)
 
     assert exc.value.status_code == 403
@@ -206,19 +185,20 @@ async def test_status_callback_rejects_call_sid_mismatch():
 @pytest.mark.asyncio
 async def test_status_callback_rejects_missing_bound_call_id():
     provider = _provider()
-    workflow_run = SimpleNamespace(id=42, workflow_id=7, gathered_context={})
-    workflow = SimpleNamespace(id=7, organization_id=9)
+    gathered_context = {}
     request = _authed_form_request(
         provider,
         {"CallSid": "call-1", "Status": "completed"},
     )
 
     with (
-        patch("api.services.telephony.providers.exotel.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.exotel.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        patch("api.services.telephony.webhooks.asyncio.sleep", AsyncMock()),
+        mock_webhook_run(
+            provider,
+            run_id=42,
+            organization_id=9,
+            call_id="call-1",
+            gathered_context=gathered_context,
         ),
         patch(
             "api.services.telephony.providers.exotel.routes._process_status_update",
@@ -226,11 +206,9 @@ async def test_status_callback_rejects_missing_bound_call_id():
         ) as process_status,
         pytest.raises(HTTPException) as exc,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
-        db_client.get_workflow_by_id = AsyncMock(return_value=workflow)
         await handle_exotel_status_callback(42, request)
 
-    assert exc.value.status_code == 403
+    assert exc.value.status_code == 503
     process_status.assert_not_awaited()
 
 
@@ -253,8 +231,10 @@ async def test_status_callback_missing_run_ignored():
         {"CallSid": "call-1", "Status": "completed"},
     )
 
-    with patch("api.services.telephony.providers.exotel.routes.db_client") as db_client:
-        db_client.get_workflow_run_by_id = AsyncMock(return_value=None)
+    with patch(
+        "api.services.telephony.webhooks.db_client.get_telephony_webhook_run",
+        return_value=None,
+    ):
         result = await handle_exotel_status_callback(99, request)
 
     assert result == {"status": "ignored", "reason": "workflow_run_not_found"}

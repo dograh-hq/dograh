@@ -38,6 +38,7 @@ from api.schemas.workflow import (
 )
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.sdk_expose import sdk_expose
+from api.services import account_policy
 from api.services.authz.context import (
     AuthContext,
     ensure_permission,
@@ -54,6 +55,7 @@ from api.services.configuration.masking import (
     mask_workflow_definition,
     merge_workflow_api_keys,
 )
+from api.services.content_access import record_access, record_runs
 from api.services.direct_uploads import create_upload_form
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.posthog_tenant import capture_tenant_event
@@ -588,6 +590,9 @@ async def create_workflow(
         except TriggerPathConflictError as e:
             raise _trigger_conflict_http_exception(workflow_definition, e.trigger_paths)
 
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     workflow = await db_client.create_workflow(
         request.name,
         workflow_definition,
@@ -651,6 +656,9 @@ async def create_workflow_from_template(
     Raises:
         HTTPException: If MPS API call fails
     """
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     try:
         # Call MPS API to generate workflow using the client
         if DEPLOYMENT_MODE == "oss":
@@ -1564,6 +1572,7 @@ async def duplicate_workflow_endpoint(
     """Duplicate a workflow including its definition, configuration, recordings, and triggers."""
     try:
         workflow = await duplicate_workflow(
+            actor=user,
             workflow_id=workflow_id,
             organization_id=user.selected_organization_id,
             user_id=user.id,
@@ -1598,6 +1607,8 @@ async def duplicate_workflow_endpoint(
         raise _validation_errors_http_exception(e.errors) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error duplicating workflow {workflow_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1681,9 +1692,10 @@ async def get_workflow_run(
     run = await db_client.get_workflow_run(
         run_id, organization_id=user.selected_organization_id
     )
-    if not run:
+    if not run or run.workflow_id != workflow_id:
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
+    await record_runs(user, context, [run])
     public_access_token = run.public_access_token
     user_recording_url = get_recording_storage_key(run.extra, "user")
     bot_recording_url = get_recording_storage_key(run.extra, "bot")
@@ -1802,6 +1814,7 @@ async def get_workflow_runs(
 
     total_pages = (total_count + limit - 1) // limit
 
+    await record_runs(user, context, runs)
     return WorkflowRunsResponse(
         runs=await redact_runs(runs, context),
         total_count=total_count,
@@ -1832,6 +1845,7 @@ async def download_workflow_report(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
 
+    await record_access(user, "workflow", [workflow_id], action="export")
     output, filename = await generate_workflow_report_csv(
         workflow_id, start_date=start_date, end_date=end_date
     )
@@ -1906,6 +1920,9 @@ async def duplicate_workflow_template(
         except TriggerPathConflictError as e:
             raise HTTPException(status_code=409, detail=str(e))
 
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     workflow = await db_client.create_workflow(
         request.workflow_name,
         workflow_def,

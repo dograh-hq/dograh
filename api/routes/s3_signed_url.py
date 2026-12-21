@@ -1,3 +1,4 @@
+import hashlib
 import re
 import uuid
 from typing import Annotated, Any, Dict, Optional, TypedDict
@@ -9,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from api.db import db_client
 from api.schemas.storage import UploadForm
+from api.services import account_policy
 from api.services.authz.context import (
     AuthContext,
     ensure_permission,
@@ -16,15 +18,18 @@ from api.services.authz.context import (
     require,
 )
 from api.services.authz.permissions import Perm
+from api.services.content_access import audit_fields
 from api.services.direct_uploads import create_upload_form
 from api.services.filesystem.errors import storage_error_details
 from api.services.storage import get_storage_for_backend, storage_fs
 from api.services.upload_limits import CAMPAIGN_CSV
+from api.utils.document_keys import is_document_key
 from api.utils.recording_artifacts import get_recording_storage_backend
 from api.utils.run_artifact_keys import RunArtifactKey, parse_run_artifact_key
 from api.utils.storage_keys import (
     CAMPAIGNS_PREFIX,
     KNOWLEDGE_BASE_PREFIX,
+    download_expiration,
     is_plain_filename,
     parse_upload_key,
 )
@@ -78,7 +83,9 @@ def _extract_legacy_workflow_run_id(key: str) -> Optional[int]:
     return artifact.run_id if artifact and artifact.organization_id is None else None
 
 
-async def _authorize_run_artifact(artifact: RunArtifactKey, user) -> str | None:
+async def _authorize_run_artifact(
+    artifact: RunArtifactKey, user
+) -> tuple[int, str | None]:
     """Resolve ownership from the run even for keys with an embedded org ID."""
     if user.is_superuser:
         run = await db_client.get_workflow_run_by_id(artifact.run_id)
@@ -98,7 +105,7 @@ async def _authorize_run_artifact(artifact: RunArtifactKey, user) -> str | None:
     if artifact.filename in ("user.wav", "bot.wav"):
         track = "user" if artifact.filename == "user.wav" else "bot"
         backend = get_recording_storage_backend(run.extra, track) or backend
-    return backend
+    return owner, backend
 
 
 @router.get(
@@ -124,30 +131,59 @@ async def get_signed_url(
 
     Call content in both layouts requires access to the owning workflow run.
     """
+    audit = logger.bind(
+        **audit_fields(),
+        actor_user_id=user.id,
+        api_key_id=getattr(user, "api_key_id", None),
+        organization_id=user.selected_organization_id,
+        superuser=user.is_superuser,
+        object_digest=hashlib.sha256(key.encode()).hexdigest(),
+    )
     upload = parse_upload_key(key)
     artifact = parse_run_artifact_key(key)
-    if not upload and not artifact:
-        raise HTTPException(400, "Invalid key format")
-    if not user.is_superuser:
-        ensure_permission(context, _permission_for_key(key))
-    if artifact:
-        storage_backend = await _authorize_run_artifact(artifact, user)
-    elif upload:
-        org_id = upload.organization_id
-        if not user.is_superuser and org_id != user.selected_organization_id:
-            raise HTTPException(403, "Access denied")
-        if upload.prefix in (CAMPAIGNS_PREFIX, KNOWLEDGE_BASE_PREFIX):
-            storage_backend = None
-        if upload.prefix == KNOWLEDGE_BASE_PREFIX:
-            document_uuid, filename = upload.parts
-            document = await db_client.get_document_by_uuid(document_uuid, org_id)
-            if (
-                not document
-                or document.filename != filename
-                or (document.custom_metadata or {}).get("s3_key") != key
-            ):
-                raise HTTPException(404, "Document not found")
+    run_id = artifact.run_id if artifact else None
+    org_id = (
+        artifact.organization_id
+        if artifact
+        else (upload.organization_id if upload else None)
+    )
+    try:
+        if not upload and not artifact:
+            raise HTTPException(400, "Invalid key format")
+        if not user.is_superuser:
+            ensure_permission(context, _permission_for_key(key))
+        if artifact:
+            org_id, storage_backend = await _authorize_run_artifact(artifact, user)
+        elif upload:
+            if not user.is_superuser and org_id != user.selected_organization_id:
+                raise HTTPException(403, "Access denied")
+            if upload.prefix in (CAMPAIGNS_PREFIX, KNOWLEDGE_BASE_PREFIX):
+                # These uploads always use the configured bucket, including
+                # the original object verification and background reads.
+                storage_backend = None
+            if upload.prefix == KNOWLEDGE_BASE_PREFIX:
+                document_uuid, filename = upload.parts
+                if not is_document_key(key, org_id, document_uuid, filename):
+                    raise HTTPException(400, "Invalid document key")
+                document = await db_client.get_document_by_uuid(document_uuid, org_id)
+                if (
+                    not document
+                    or document.filename != filename
+                    or (document.custom_metadata or {}).get("s3_key") != key
+                ):
+                    raise HTTPException(404, "Document not found")
+    except HTTPException as exc:
+        audit.bind(
+            security_event="storage_key_refused",
+            workflow_run_id=run_id,
+            requested_organization_id=org_id,
+            status_code=exc.status_code,
+        ).warning("Storage key refused")
+        raise
 
+    if not user.is_superuser:
+        await account_policy.consume("signed_download", org_id, user=user)
+    expires_in = download_expiration(expires_in)
     try:
         storage = (
             get_storage_for_backend(storage_backend) if storage_backend else storage_fs
@@ -158,25 +194,15 @@ async def get_signed_url(
         if not url:
             raise HTTPException(status_code=500, detail="Failed to generate signed URL")
 
-        if artifact:
-            logger.info(
-                "Signed call artifact for user {} run {} type {} expires in {}s",
-                user.id,
-                artifact.run_id,
-                artifact.filename.split("/", 1)[0],
-                expires_in,
-            )
-        elif upload:
-            logger.info(
-                "Signed {} download for user {} organization {} expires in {}s",
-                upload.prefix,
-                user.id,
-                upload.organization_id,
-                expires_in,
-            )
+        audit.bind(
+            security_event="signed_url_issued",
+            workflow_run_id=run_id,
+            object_organization_id=org_id,
+            expires_in=expires_in,
+        ).info("Issued storage download URL")
         return {"url": url, "expires_in": expires_in}
-    except (ClientError, ValueError) as exc:
-        logger.error("Error generating signed URL ({})", storage_error_details(exc))
+    except (ClientError, ValueError):
+        audit.error("Error generating signed URL")
         raise HTTPException(
             status_code=500, detail="Failed to generate signed URL"
         ) from None
@@ -195,7 +221,7 @@ async def get_file_metadata(
     artifact = parse_run_artifact_key(key)
     if artifact is None:
         raise HTTPException(400, "Invalid key format")
-    backend = await _authorize_run_artifact(artifact, user)
+    _, backend = await _authorize_run_artifact(artifact, user)
     try:
         storage = get_storage_for_backend(backend) if backend else storage_fs
         metadata = await storage.aget_file_metadata(key)

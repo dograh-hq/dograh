@@ -340,6 +340,11 @@ async def test_transcription_uses_configured_key_and_server_correlation(
 
 
 async def test_signup_grant_passes_trusted_team_and_actor(monkeypatch):
+    from api.services import content_access
+
+    monkeypatch.setattr(
+        content_access, "audit_fields", lambda: {"peer_address": "2001:db8::7"}
+    )
     monkeypatch.setattr(client_module, "DEPLOYMENT_MODE", "saas")
     monkeypatch.setattr(client_module, "DOGRAH_MPS_SECRET_KEY", "secret")
     monkeypatch.setattr(
@@ -359,13 +364,22 @@ async def test_signup_grant_passes_trusted_team_and_actor(monkeypatch):
         "AsyncClient",
         lambda **kw: original(transport=httpx.MockTransport(handle), **kw),
     )
-    assert await MPSServiceKeyClient().claim_signup_grant(
-        organization_id=42, created_by=USER
-    ) == {"granted": True}
+    token = depends.workspace_session.set(
+        depends.StackWorkspaceSession(USER, "session", "verified@example.com")
+    )
+    try:
+        assert await MPSServiceKeyClient().claim_signup_grant(
+            organization_id=42, created_by=USER
+        ) == {"granted": True}
+    finally:
+        depends.workspace_session.reset(token)
     assert requests[0].url.path == f"/api/v1/billing/teams/{TEAM}/signup-grant"
-    assert requests[0].headers["X-Secret-Key"] == "secret"
-    assert requests[0].headers["X-Stack-Team-Id"] == TEAM
-    assert requests[0].headers["X-Created-By"] == USER
+    assert {
+        name: value
+        for name, value in requests[0].headers.items()
+        if name.startswith("x-")
+    } == {"x-secret-key": "secret", "x-stack-team-id": TEAM, "x-created-by": USER}
+    assert not requests[0].content
 
 
 @pytest.mark.parametrize(

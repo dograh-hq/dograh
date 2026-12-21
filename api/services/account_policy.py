@@ -4,8 +4,6 @@ Local installs authenticate with their own provider. Workspace permissions
 and resource ownership are enforced by core in every deployment.
 """
 
-import hashlib
-import ipaddress
 from functools import lru_cache
 from importlib import import_module
 from typing import Protocol
@@ -67,33 +65,6 @@ async def require_session(identity: dict, team_id: str | None) -> None:
             team_id=team_id,
             identity=identity,
         )
-
-
-def signup_signals(user_id: str) -> dict[str, str]:
-    """Match Connect's source and mailbox digests, using authenticated context only."""
-    from api.services.auth.depends import workspace_session
-    from api.services.content_access import audit_fields
-
-    session = workspace_session.get()
-    if not session or session.provider_id != user_id or not session.verified_email:
-        return {}
-    try:
-        address = ipaddress.ip_address(audit_fields().get("peer_address"))
-    except ValueError:
-        return {}
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    source = (
-        str(ipaddress.ip_network(f"{address}/64", strict=False))
-        if address.version == 6
-        else str(address)
-    )
-    return {
-        "source": hashlib.sha256(source.encode()).hexdigest(),
-        "mailbox": hashlib.sha256(
-            session.verified_email.strip().casefold().encode()
-        ).hexdigest(),
-    }
 
 
 async def require_provisioning(user_id: str | None, team_id: str | None = None) -> None:

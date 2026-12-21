@@ -208,28 +208,6 @@ async def test_embed_update_or_owner_rotation(
         assert token.token == old.token
 
 
-async def test_signup_signals_use_verified_identity_and_trusted_peer(monkeypatch):
-    import hashlib
-
-    from api.services import content_access
-    from api.services.auth.depends import StackWorkspaceSession, workspace_session
-
-    token = workspace_session.set(
-        StackWorkspaceSession("user", "secret", "Test@Example.com")
-    )
-    try:
-        monkeypatch.setattr(
-            content_access, "audit_fields", lambda: {"peer_address": "2001:db8:3::77"}
-        )
-        assert not policy.signup_signals("other")
-        assert policy.signup_signals("user") == {
-            "source": hashlib.sha256(b"2001:db8:3::/64").hexdigest(),
-            "mailbox": hashlib.sha256(b"test@example.com").hexdigest(),
-        }
-    finally:
-        workspace_session.reset(token)
-
-
 async def test_registration_charges_only_the_insert_winner(db_session, async_session):
     from uuid import uuid4
 

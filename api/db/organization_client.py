@@ -110,8 +110,8 @@ class OrganizationClient(BaseDBClient):
                     session.add(api_key)
                     # Flush constraints before reserving capacity. Only the insert
                     # winner reserves, and a denial still rolls back both rows.
-                    # On an ambiguous commit the same user/team and source/mailbox
-                    # reservations are idempotent. Grants follow a durable commit.
+                    # Retries for the same user and team reuse the reservation.
+                    # Grants follow a durable commit.
                     if authorize_registration is not None:
                         await session.flush()
                         await authorize_registration()

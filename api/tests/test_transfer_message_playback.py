@@ -29,6 +29,9 @@ from api.services.telephony.transfer_event_protocol import (
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.tools.transfer_resolver import ResolvedTransferConfig
+from api.services.workflow.transfer_dispositions import (
+    CALLER_ABANDONED_DURING_TRANSFER,
+)
 from api.tests.pipecat_test_utils import stub_agent_runtime
 
 
@@ -182,6 +185,7 @@ async def test_external_pbx_transfer_waits_for_message_playback():
     provider = SimpleNamespace(
         transfer_external_pbx_call=fake_transfer_external_pbx_call,
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
     )
 
@@ -250,6 +254,7 @@ async def test_external_pbx_success_records_transfer_result():
             return_value={"status": "success", "action": "external_pbx_transfer"}
         ),
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
     )
     update_run = AsyncMock()
@@ -320,6 +325,7 @@ async def test_external_pbx_transfer_without_message_does_not_wait():
     provider = SimpleNamespace(
         transfer_external_pbx_call=fake_transfer_external_pbx_call,
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
     )
 
@@ -462,6 +468,29 @@ class TestTransferDispositionRace:
         )
 
     @pytest.mark.asyncio
+    async def test_caller_hangup_failure_stamps_abandonment_disposition(self):
+        # The caller dropped mid-transfer. The handler must record the
+        # abandonment here (the transfer context is gone by the time the
+        # websocket-close handler runs), but must not end the call itself --
+        # teardown still comes from the disconnect.
+        engine = RecordingEngine()
+        manager = CustomToolManager(engine)
+        params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
+
+        await manager._handle_transfer_result(
+            {"action": "transfer_failed", "reason": "caller_hangup"},
+            params,
+            properties=None,
+            success_disposition="transferred_to_sales",
+        )
+
+        assert ("disposition", CALLER_ABANDONED_DURING_TRANSFER) in engine.events
+        assert not any(
+            isinstance(event, tuple) and event[0] == "end_call"
+            for event in engine.events
+        )
+
+    @pytest.mark.asyncio
     async def test_transfer_stamps_disposition_before_the_settle_delay(self):
         """Stamping after the delay loses the race with the disconnect."""
         engine = RecordingEngine()
@@ -484,6 +513,7 @@ class TestTransferDispositionRace:
         provider = SimpleNamespace(
             transfer_external_pbx_call=fake_transfer_external_pbx_call,
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
@@ -553,6 +583,7 @@ class TestTransferDispositionRace:
                 return_value={"status": "success", "action": "external_pbx_transfer"}
             ),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         params = SimpleNamespace(
@@ -617,6 +648,7 @@ class TestTransferDispositionRace:
             PROVIDER_NAME="twilio",
             transfer_call=AsyncMock(return_value={"call_sid": "transfer-call-sid"}),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         transfer_event = SimpleNamespace(
@@ -630,6 +662,7 @@ class TestTransferDispositionRace:
         )
         transfer_manager = SimpleNamespace(
             store_transfer_context=AsyncMock(),
+            get_transfer_result=AsyncMock(return_value=None),
             wait_for_transfer_completion=AsyncMock(return_value=transfer_event),
         )
         params = SimpleNamespace(
@@ -699,11 +732,13 @@ class TestTransferDispositionRace:
             PROVIDER_NAME="twilio",
             transfer_call=AsyncMock(return_value={"call_sid": "transfer-call-sid"}),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
         )
         # No completion event arrives -> the waiter returns None (timeout).
         transfer_manager = SimpleNamespace(
             store_transfer_context=AsyncMock(),
+            get_transfer_result=AsyncMock(return_value=None),
             wait_for_transfer_completion=AsyncMock(return_value=None),
         )
         params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
@@ -770,6 +805,7 @@ class TestTransferDispositionRace:
             PROVIDER_NAME="twilio",
             transfer_call=AsyncMock(return_value={"call_sid": "transfer-call-sid"}),
             supports_transfers=lambda: True,
+            supports_transfer_cleanup=lambda: True,
             validate_config=lambda: True,
             end_transfer_leg=AsyncMock(),
         )
@@ -786,6 +822,7 @@ class TestTransferDispositionRace:
         )
         transfer_manager = SimpleNamespace(
             store_transfer_context=AsyncMock(),
+            get_transfer_result=AsyncMock(return_value=None),
             wait_for_transfer_completion=AsyncMock(return_value=failed_event),
         )
         params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
@@ -850,6 +887,7 @@ async def test_transfer_wait_is_extended_for_an_introduction():
         supports_transfer_introduction=lambda: True,
         transfer_call=AsyncMock(return_value={"call_sid": "dest-token"}),
         supports_transfers=lambda: True,
+        supports_transfer_cleanup=lambda: True,
         validate_config=lambda: True,
         end_transfer_leg=AsyncMock(),
     )
@@ -863,6 +901,7 @@ async def test_transfer_wait_is_extended_for_an_introduction():
     )
     transfer_manager = SimpleNamespace(
         store_transfer_context=AsyncMock(),
+        get_transfer_result=AsyncMock(return_value=None),
         wait_for_transfer_completion=AsyncMock(return_value=answered),
     )
     params = SimpleNamespace(arguments={}, result_callback=AsyncMock())

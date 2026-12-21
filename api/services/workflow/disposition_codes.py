@@ -27,6 +27,9 @@ from pipecat.utils.enums import EndTaskReason
 from api.enums import TelephonyCallStatus
 from api.services.workflow.answer_handling import ANSWER_TERMINAL_REASONS
 from api.services.workflow.disposition_extraction import DEFAULT_DISPOSITION_CODES
+from api.services.workflow.transfer_dispositions import (
+    TRANSFER_CLEANUP_DISPOSITIONS as _TRANSFER_CLEANUP_DISPOSITIONS,
+)
 
 # Keep this derived directly from the enum so every pipeline disposition is
 # available to clients without maintaining a second list.
@@ -49,6 +52,7 @@ SYSTEM_DISPOSITION_CODES: tuple[str, ...] = tuple(
     dict.fromkeys(
         END_TASK_REASON_DISPOSITION_CODES
         + ANSWER_TERMINAL_REASONS
+        + _TRANSFER_CLEANUP_DISPOSITIONS
         + _TELEPHONY_DISPOSITIONS
         + DEFAULT_DISPOSITION_CODES
     )

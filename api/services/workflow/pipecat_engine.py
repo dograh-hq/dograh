@@ -68,6 +68,7 @@ from loguru import logger
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
 from api.services.workflow import pipecat_engine_callbacks as engine_callbacks
 from api.services.workflow.answer_handling import ANSWER_TERMINAL_REASONS, handle_answer
+from api.services.workflow.transfer_dispositions import TRANSFER_CLEANUP_DISPOSITIONS
 from api.services.workflow.conversation_history import (
     build_conversation_history,
     normalize_conversation,
@@ -1709,7 +1710,14 @@ class PipecatEngine:
         recorded_disposition = self._gathered_context.get(
             CALL_DISPOSITION_CONTEXT_KEY, ""
         )
-        should_extract_disposition = not bool(recorded_disposition)
+        # Transfer-cleanup statuses carry their own system disposition and must
+        # not be reclassified; variable extraction still runs for them (the call
+        # had a real conversation before the transfer), so they are kept out of
+        # the extraction skip set above and suppressed only here.
+        should_extract_disposition = (
+            not bool(recorded_disposition)
+            and call_status not in TRANSFER_CLEANUP_DISPOSITIONS
+        )
         call_disposition = (
             recorded_disposition or self._gathered_context[CALL_STATUS_CONTEXT_KEY]
         )

@@ -269,6 +269,53 @@ class CallTransferManager:
             logger.error(f"[ARI Transfer] Error finding transfer context: {e}")
             return None
 
+    async def handle_destination_completed(
+        self, context: TransferContext, provider, destination_call_sid: str
+    ) -> None:
+        """Destination leg of a transfer reported ``completed``.
+
+        Acts only on the destination leg we dialed. If the destination had
+        answered, the caller was redirected into the conference, so a completed
+        now may leave the caller alone -- hang it up (idempotent: after a normal
+        bridge ``endConferenceOnExit`` already evicted the caller, so this is a
+        harmless 404). If the destination completed before any answer was
+        recorded (out-of-order delivery, or answered-then-instantly-dropped),
+        record a terminal failure so a late answer callback cannot revive the
+        transfer and send the caller into a dead conference.
+        """
+        # Act only on the destination leg we dialed. When its SID is not yet
+        # stored -- the destination raced transfer_call's return, or the context
+        # write failed -- trust the transfer_id-routed, signature-verified
+        # callback instead of discarding it (which would leave a stranded caller).
+        if context.call_sid and destination_call_sid != context.call_sid:
+            return
+
+        previous = await self.get_transfer_result(context.transfer_id)
+        if previous is not None and previous.type == TransferEventType.DESTINATION_ANSWERED:
+            if context.original_call_sid:
+                try:
+                    await provider.end_transfer_leg(context.original_call_sid)
+                except Exception as error:
+                    logger.warning(
+                        "Stranded-caller cleanup failed error={}",
+                        type(error).__name__,
+                    )
+        elif previous is None:
+            # Block a late answer from reviving a transfer whose destination has
+            # already gone. only_if_pending keeps a concurrent real answer safe.
+            await self.publish_transfer_event(
+                TransferEvent(
+                    type=TransferEventType.TRANSFER_FAILED,
+                    transfer_id=context.transfer_id,
+                    original_call_sid=context.original_call_sid,
+                    transfer_call_sid=context.call_sid,
+                    status="failed",
+                    action="transfer_failed",
+                    reason="destination_completed",
+                ),
+                only_if_pending=True,
+            )
+
     async def cleanup(self):
         """Clean up Redis connections."""
         try:

@@ -1,27 +1,26 @@
 ---
 title: "Tracing"
-description: "Trace your agent runs to debug issues, understand LLM behavior, and refine your prompts."
+description: "Connect your organization’s Langfuse project to inspect prompts, transcripts, and tool calls for a workflow run."
 ---
 
-## Overview
+## Connect your Langfuse project
 
-Tracing gives you full visibility into what happened during a test call or live call. It's one of the most powerful features for making your voice agents production-ready.
+To connect or change a project, you need access to a [Langfuse](https://langfuse.com) project and permission to manage credentials in your Dograh organization. You can use Langfuse Cloud or a self-hosted instance.
 
-With traces, you can see:
+1. In Langfuse, create a public key and secret key for your project.
+2. In Dograh, open **Platform Settings** → **Telemetry**.
+3. Enter your Langfuse **Host**, **Public Key**, **Secret Key**, and **Project ID**. For a project URL of `https://cloud.langfuse.com/project/abc123/traces`, the host is `https://cloud.langfuse.com` and the project ID is `abc123`.
+4. Click **Save** and start a new test call or text chat.
 
-- The exact conversation that occurred
-- What prompts were sent to the LLM
-- Which tools the LLM had access to (and which it called)
-- Speech-to-text transcriptions of user input and Transcription errors
-- Tool call requests and responses
+## Open a trace
 
-<iframe width="560" height="315" src="https://www.youtube.com/embed/Pnw4Yt155yw?si=ThcNQT_z5StNXzuF" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+Once your organization connects a project, members with call-content access can select **View Trace** in workflow run details. Sign in to Langfuse with an account that has access to the project. Traces can include the call transcript, prompts, model responses, and tool inputs and outputs.
 
-## Accessing Traces
+The button appears only when the run has a trace link for your organization’s connected project. Connecting a project does not import earlier runs. If you remove the connection or switch projects, links to the previous project disappear from run details.
 
-After a call ends, you'll see a call summary screen. Click the **Traces** tab to view the detailed trace log for that call.
-
-![Accessing Traces](../images/accessing-traces.png)
+<Note>
+  On self-hosted deployments, [server credentials](/developer/environment-variables#tracing-langfuse) can send traces to a default project. To see **View Trace**, connect your organization’s own project in **Telemetry**.
+</Note>
 
 ## Understanding Trace Sections
 
@@ -105,34 +104,6 @@ Every time an LLM call is made, the **entire conversation history up to that poi
 - The LLM always has full context
 - You can see exactly what context the LLM had when it made a decision
 - Useful for debugging unexpected responses
-
-## Setting Up Langfuse Tracing
-
-[Langfuse](https://langfuse.com/docs) is an open-source LLM observability platform — it stores and visualizes traces (prompts, responses, tool calls) so you can debug and iterate on LLM-powered applications outside of Dograh's own trace viewer.
-
-We provide seamless integration with Langfuse for tracing if you want to use your own account. This enables you to use the [playground feature of Langfuse](https://langfuse.com/docs/prompt-management/features/playground). This works on both managed and self-hosted Dograh deployments.
-
-**Setup steps:**
-
-1. Sign up at [Langfuse](https://langfuse.com) and create API credentials
-2. In the Dograh UI, go to **Platform Settings** (`/settings`) and enter your Langfuse host, public key, and secret key
-3. Click **Save**
-
-Once enabled, traces will be available for every completed call in Dograh.
-
-### Trace visibility
-
-Traces sent to your own Langfuse project are private by default — opening a trace link requires access to that project. **Make traces publicly viewable** in **Platform Settings** turns that off for your project only.
-
-<Warning>
-A public trace is readable by anyone holding its URL, with no Langfuse login, and it exposes the full call transcript, prompts, and tool payloads. Only enable it if you intend to share trace links outside your Langfuse project.
-</Warning>
-
-`LANGFUSE_TRACES_PUBLIC` is the equivalent switch for the Langfuse project configured by environment variables. It has no effect on organizations that have connected their own Langfuse project — those follow the setting above.
-
-<Note>
-For self-hosted deployments, you can also configure Langfuse via [environment variables](/developer/environment-variables#tracing-langfuse) (`LANGFUSE_SECRET_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_HOST`, `LANGFUSE_PROJECT_ID`) as a default for all organizations. Tracing activates automatically once credentials are available — no separate enable flag is required. Per-organization credentials set in the UI take precedence over environment variables.
-</Note>
 
 ## Quick Reference
 

@@ -12,6 +12,7 @@ from api.db.models import UserModel, WorkflowRunTextSessionModel
 from api.enums import WorkflowRunMode
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
+from api.services.pipecat.tracing_config import filter_trace_url
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
@@ -97,7 +98,8 @@ def _build_response(
         is_completed=workflow_run.is_completed,
         revision=text_session.revision,
         initial_context=workflow_run.initial_context,
-        gathered_context=workflow_run.gathered_context,
+        # Trace links are available through the permission-checked run details.
+        gathered_context=filter_trace_url(workflow_run.gathered_context),
         annotations=workflow_run.annotations,
         session_data=normalize_text_chat_session_data(text_session.session_data),
         checkpoint=normalize_text_chat_checkpoint(text_session.checkpoint),

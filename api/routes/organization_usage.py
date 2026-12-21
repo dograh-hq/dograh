@@ -750,7 +750,7 @@ async def get_usage_history(
             )
             run.pop("extra", None)
 
-        runs = redact_runs(runs, context)
+        runs = await redact_runs(runs, context)
 
         return {
             "runs": runs,

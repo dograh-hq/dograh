@@ -226,6 +226,14 @@ async def validate_tool_destination(definition: dict[str, Any]) -> None:
         validate_outbound_headers(config.get("headers"))
     except ValueError as exc:
         raise ToolManagementError("invalid_tool_headers", str(exc)) from exc
+    if (
+        category == ToolCategory.HTTP_API.value
+        and not (config.get("url") or "").strip()
+    ):
+        # The UI creates an HTTP tool before its URL is set (the URL is added on
+        # the tool's edit page). Nothing to resolve yet; a URL is checked as soon
+        # as it is saved, and again when the tool is called.
+        return
     try:
         await resolve_destination(config.get("url"), purpose)
     except DestinationResolutionError as exc:

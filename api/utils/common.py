@@ -35,6 +35,9 @@ def is_local_or_private_url(url: str) -> bool:
     if "://" in host:
         host = host.split("://", 1)[1]
     host = host.split("/", 1)[0]
+    # Drop any userinfo; only the host and port decide reachability.
+    if "@" in host:
+        host = host.rsplit("@", 1)[1]
     # Strip a :port suffix (skip bare IPv6, which contains multiple colons).
     if host.startswith("["):
         # Bracketed IPv6 literal: the address is what sits inside the brackets.
@@ -120,8 +123,16 @@ def _validate_url(url: str) -> None:
             f"Invalid BACKEND_API_ENDPOINT: invalid characters in hostname '{url}'"
         )
 
-    # Split the authority (host[:port]) from any path, query or fragment; only
-    # the authority carries the host and port.
+    # A backend endpoint is an origin, optionally with a path prefix. Callers
+    # append their callback paths to it, so a query or fragment would swallow
+    # everything appended after it.
+    if re.search(r"[?#]", host_part):
+        raise ValueError(
+            f"Invalid BACKEND_API_ENDPOINT: query or fragment not allowed in '{url}'"
+        )
+
+    # Split the authority (host[:port]) from any path; only the authority
+    # carries the host and port.
     authority = re.split(r"[/?#]", host_part, maxsplit=1)[0]
 
     # Drop any userinfo; only the host and port are validated here.
@@ -143,6 +154,13 @@ def _validate_url(url: str) -> None:
                 f"Invalid BACKEND_API_ENDPOINT: invalid characters after host in '{url}'"
             )
         port_str = remainder[1:] if remainder else None
+        # A bracketed host has to be an IPv6 address, not just any text.
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise ValueError(
+                f"Invalid BACKEND_API_ENDPOINT: invalid IPv6 address in '{url}'"
+            ) from None
     else:
         # More than one colon without brackets means an unbracketed IPv6
         # literal, which is ambiguous and not a valid URL authority.

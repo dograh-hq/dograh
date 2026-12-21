@@ -157,6 +157,10 @@ def _duration_value(value: object) -> float | None:
         return None
 
 
+class DuplicateInboundCall(Exception):
+    """Another worker already persisted this provider call."""
+
+
 class WorkflowRunClient(BaseDBClient):
     async def create_workflow_run(
         self,
@@ -199,6 +203,32 @@ class WorkflowRunClient(BaseDBClient):
             workflow = workflow.scalars().first()
             if not workflow:
                 raise ValueError(f"Workflow with ID {workflow_id} not found")
+
+            if mode == "dial" and call_type == CallType.INBOUND:
+                call_id = (gathered_context or {}).get("call_id")
+                if not call_id:
+                    raise ValueError("Missing inbound call ID")
+                # Serialize the final check with insert even across workers.
+                await session.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended(f"dial:{call_id}", 0)
+                        )
+                    )
+                )
+                if (
+                    await session.scalar(
+                        select(WorkflowRunModel.id)
+                        .where(
+                            WorkflowRunModel.mode == mode,
+                            WorkflowRunModel.gathered_context.op("->>")("call_id")
+                            == call_id,
+                        )
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    raise DuplicateInboundCall()
 
             if definition_id is not None:
                 definition_result = await session.execute(
@@ -476,7 +506,12 @@ class WorkflowRunClient(BaseDBClient):
         async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(WorkflowRunModel)
-                .options(selectinload(WorkflowRunModel.definition))
+                .options(
+                    selectinload(WorkflowRunModel.definition),
+                    contains_eager(WorkflowRunModel.workflow).load_only(
+                        WorkflowModel.organization_id
+                    ),
+                )
                 .join(WorkflowRunModel.workflow)
             )
 
@@ -585,7 +620,12 @@ class WorkflowRunClient(BaseDBClient):
             # Get paginated results with filters and sorting
             order_clause = get_workflow_run_order_clause(sort_by, sort_order)
             result = await session.execute(
-                base_query.order_by(order_clause, WorkflowRunModel.id.desc())
+                base_query.options(
+                    contains_eager(WorkflowRunModel.workflow).load_only(
+                        WorkflowModel.organization_id
+                    )
+                )
+                .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -688,6 +728,18 @@ class WorkflowRunClient(BaseDBClient):
                     **initial_context,
                 }
             if gathered_context:
+                # A request-only status may race the first real CallUUID.
+                # Never downgrade an established call to its provisional UUID.
+                if (
+                    run.mode in {"plivo", "vobiz"}
+                    and run.gathered_context.get("call_id")
+                    and gathered_context.get("call_id")
+                    and gathered_context["call_id"]
+                    == run.gathered_context.get(f"{run.mode}_request_uuid")
+                ):
+                    gathered_context = {
+                        k: v for k, v in gathered_context.items() if k != "call_id"
+                    }
                 # Lets merge the incoming gathered context keys with the existing ones
                 merged = {
                     **run.gathered_context,
@@ -913,6 +965,58 @@ class WorkflowRunClient(BaseDBClient):
                 (rid, wid, cid if mode == WorkflowRunMode.PLIVO.value else None)
                 for rid, wid, cid, mode in result
             ]
+
+    async def telephony_call_exists(
+        self, provider: str, call_id: str, *, organization_id: int | None = None
+    ) -> bool:
+        """Deduplicate even ambiguous call IDs without returning a foreign run."""
+        if not isinstance(call_id, str) or not call_id:
+            return True
+        query = select(WorkflowRunModel.id).where(
+            WorkflowRunModel.mode == provider,
+            WorkflowRunModel.gathered_context.op("->>")("call_id") == call_id,
+        )
+        if organization_id is not None:
+            query = query.join(WorkflowRunModel.workflow).where(
+                WorkflowModel.organization_id == organization_id
+            )
+        async with self.async_session() as session:
+            return await session.scalar(query.limit(1)) is not None
+
+    async def promote_telephony_call(
+        self,
+        *,
+        run_id: int,
+        organization_id: int,
+        provider: str,
+        request_id: str,
+        call_id: str,
+    ) -> bool:
+        """Replace the provisional request UUID exactly once, under the run lock."""
+        if provider not in {"vobiz", "plivo"} or not request_id or not call_id:
+            return False
+        async with self.async_session() as session:
+            run = await session.scalar(
+                select(WorkflowRunModel)
+                .where(
+                    WorkflowRunModel.id == run_id,
+                    WorkflowRunModel.mode == provider,
+                    WorkflowRunModel.workflow.has(
+                        WorkflowModel.organization_id == organization_id
+                    ),
+                )
+                .with_for_update()
+            )
+            if not run:
+                return False
+            context = run.gathered_context or {}
+            if context.get(f"{provider}_request_uuid") != request_id:
+                return False
+            if context.get("call_id") != request_id:
+                return context.get("call_id") == call_id
+            run.gathered_context = {**context, "call_id": call_id}
+            await session.commit()
+            return True
 
     async def get_telephony_webhook_run(
         self,

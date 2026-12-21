@@ -1720,6 +1720,12 @@ export type CloudonixConfigurationRequest = {
      */
     provider?: 'cloudonix';
     /**
+     * Api Key
+     *
+     * Application webhook key when different from the bearer token
+     */
+    api_key?: string | null;
+    /**
      * Bearer Token
      *
      * Cloudonix API Bearer Token

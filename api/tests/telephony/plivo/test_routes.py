@@ -312,10 +312,6 @@ async def test_legacy_inbound_cannot_use_signature_from_another_org(
 @pytest.mark.asyncio
 async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
     provider = _provider()
-    stored_context = {"name": "Ada"}
-
-    async def save_patch(*, run_id, gathered_context):
-        stored_context.update(gathered_context)
 
     query = {
         "workflow_id": 7,
@@ -347,11 +343,12 @@ async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
     )
 
     with (
-        # Simulate a detached read made before another writer saved the latest name.
-        mock_webhook_run(provider, gathered_context={"name": "old"}),
+        mock_webhook_run(
+            provider, gathered_context={"call_id": "req", "plivo_request_uuid": "req"}
+        ),
         patch(
-            "api.services.telephony.providers.plivo.routes.db_client.update_workflow_run",
-            new=AsyncMock(side_effect=save_patch),
+            "api.services.telephony.webhooks.db_client.promote_telephony_call",
+            new=AsyncMock(return_value=True),
         ) as update_run,
         patch.object(
             provider,
@@ -369,8 +366,13 @@ async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
 
     assert response.body == b"<Response/>"
     get_webhook_response.assert_awaited_once_with(7, 11, 123)
-    update_run.assert_awaited_once()
-    assert stored_context == {"name": "Ada", "call_id": "call-123"}
+    update_run.assert_awaited_once_with(
+        run_id=123,
+        organization_id=11,
+        provider="plivo",
+        request_id="req",
+        call_id="call-123",
+    )
 
 
 @pytest.mark.asyncio
@@ -826,6 +828,10 @@ async def test_signed_plivo_hangup_binds_to_the_correct_leg(stored, accepted):
     )
     with (
         mock_webhook_run(provider, gathered_context=context),
+        patch(
+            "api.services.telephony.webhooks.db_client.promote_telephony_call",
+            AsyncMock(return_value=True),
+        ),
         patch.object(routes, "_process_status_update") as process,
         patch.object(routes, "notify_managed_call") as settle,
     ):

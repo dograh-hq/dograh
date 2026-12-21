@@ -15,7 +15,6 @@ from fastapi import (
     WebSocket,
 )
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
@@ -67,6 +66,7 @@ from api.utils.telephony_helper import (
     numbers_match,
     parse_webhook_request,
 )
+from pipecat.utils.run_context import set_current_run_id
 
 router = APIRouter(prefix="/telephony")
 
@@ -225,6 +225,20 @@ async def initiate_call(
                 raise HTTPException(
                     status_code=400,
                     detail="workflow_run_workflow_mismatch",
+                )
+            if workflow_run_mode == WorkflowRunMode.ARI.value and (
+                not telephony_configuration_id
+                or workflow_run.mode != workflow_run_mode
+                or workflow_run.is_completed
+                or workflow_run.call_type != CallType.OUTBOUND.value
+                or (workflow_run.initial_context or {}).get(
+                    "telephony_configuration_id"
+                )
+                != telephony_configuration_id
+                or (workflow_run.gathered_context or {}).get("call_id")
+            ):
+                raise HTTPException(
+                    409, "ARI run does not match the outbound configuration"
                 )
             workflow_run_name = workflow_run.name
 

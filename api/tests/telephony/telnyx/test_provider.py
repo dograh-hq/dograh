@@ -748,7 +748,9 @@ async def test_transfer_requires_the_id_in_the_signed_event(callback_transfer):
     )
     with (
         mock_webhook_run(_provider(public_key)),
-        patch.object(routes, "get_call_transfer_manager", return_value=manager),
+        patch.object(
+            routes, "get_call_transfer_manager", AsyncMock(return_value=manager)
+        ),
     ):
         request = _request(body, headers)
         if callback_transfer == "the-transfer":

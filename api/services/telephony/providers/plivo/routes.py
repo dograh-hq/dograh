@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
 from starlette.responses import HTMLResponse
 
-from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.providers.plivo.billing import notify_managed_call
 from api.services.telephony.status_processor import (
@@ -48,24 +47,10 @@ def _conference_xml_response(conference_name: str) -> HTMLResponse:
     return HTMLResponse(content=xml, media_type="application/xml")
 
 
-def _matches_plivo_call(webhook: WebhookRun, data: dict) -> bool:
-    """Check the signed URL and form's call identity across the answer transition.
-
-    Make Call returns a RequestUUID. The signed answer supplies the CallUUID
-    that replaces it, and may arrive before Make Call returns. Once a CallUUID
-    is stored, a different call cannot replace it.
-    """
-    context = webhook.run.gathered_context or {}
-    call_id = data.get("CallUUID") or data.get("RequestUUID")
-    if not call_id:
-        return False
-    if not context.get("call_id") or webhook.matches_call(call_id):
-        return True
-    request_id = context.get("plivo_request_uuid")
-    return (
-        webhook.matches_call(request_id)
-        and data.get("RequestUUID", request_id) == request_id
-    )
+async def _matches_plivo_call(webhook: WebhookRun, data: dict) -> bool:
+    request_id = data.get("RequestUUID") or data.get("request_uuid")
+    call_id = data.get("CallUUID") or data.get("call_uuid") or request_id
+    return await webhook.verify_call(call_id, request_id)
 
 
 async def _handle_plivo_status_callback(
@@ -94,7 +79,7 @@ async def _handle_plivo_status_callback(
         logger.warning(f"[run {workflow_run_id}] Invalid Plivo webhook signature")
         return {"status": "error", "reason": "invalid_signature"}
 
-    if not _matches_plivo_call(webhook, callback_data):
+    if not await _matches_plivo_call(webhook, callback_data):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     # Inbound streams also post start events to the hangup URL.
@@ -162,12 +147,8 @@ async def handle_plivo_xml_webhook(
             "invalid_signature", "Invalid webhook signature."
         )
 
-    if not _matches_plivo_call(webhook, callback_data):
+    if not await _matches_plivo_call(webhook, callback_data):
         raise HTTPException(status_code=404, detail="Workflow run not found")
-    call_id = callback_data.get("CallUUID") or callback_data.get("RequestUUID")
-    await db_client.update_workflow_run(
-        run_id=workflow_run_id, gathered_context={"call_id": call_id}
-    )
 
     response_content = await provider.get_webhook_response(
         workflow_id, organization_id, workflow_run_id

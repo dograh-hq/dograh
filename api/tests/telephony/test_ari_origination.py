@@ -42,6 +42,7 @@ def ari_call(monkeypatch):
             "app_name": "dograh",
             "app_password": "secret",
             "stasis_app_name": "dograh-config-10",
+            "telephony_configuration_id": 10,
         }
     )
     session = MagicMock()
@@ -141,7 +142,7 @@ async def test_origination_uses_a_unique_registered_id(ari_call, workflow_run_id
         assert params["app"] == "dograh-config-10"
         assert params["callerId"] == "1002"
         channel_id = params["channelId"]
-        key = f"{channel_registry.CHANNEL_KEY_PREFIX}{channel_id}"
+        key = channel_registry.channel_key(10, channel_id)
         if workflow_run_id is not None:
             assert ari_call.mappings[key] == str(workflow_run_id)
         else:
@@ -185,7 +186,7 @@ async def test_rejected_origination_removes_mapping_without_masking_error(
 
     @asynccontextmanager
     async def originate(url, *, params, auth):
-        key = f"{channel_registry.CHANNEL_KEY_PREFIX}{params['channelId']}"
+        key = channel_registry.channel_key(10, params["channelId"])
         assert ari_call.mappings[key] == str(RUN_ID)
         yield SimpleNamespace(status=status, text=AsyncMock(return_value="Rejected"))
 

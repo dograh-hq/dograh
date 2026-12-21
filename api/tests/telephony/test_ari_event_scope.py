@@ -119,3 +119,47 @@ async def test_current_channel_can_start_and_bridge(call, direction):
         organization_id=3,
         gathered_context={"ext_channel_id": ext, "bridge_id": "bridge"},
     )
+
+
+@pytest.mark.parametrize(
+    "configuration,destination,accepted",
+    [(43, "dest", False), (42, "other", False), (42, "dest", True)],
+)
+async def test_transfer_events_require_connection_and_both_legs(
+    call, configuration, destination, accepted, monkeypatch
+):
+    context = SimpleNamespace(
+        workflow_run_id=8,
+        call_sid=destination,
+        original_call_sid="caller",
+        conference_name="c",
+    )
+    call.run.initial_context["telephony_configuration_id"] = configuration
+    call.run.gathered_context = {"call_id": "caller"}
+    manager = AsyncMock()
+    manager.get_transfer_context.return_value = context
+    monkeypatch.setattr(
+        call.conn, "_get_transfer_manager", AsyncMock(return_value=manager)
+    )
+    await call.conn._handle_destination_answered("t", "dest")
+    await call.conn._handle_transfer_failed("t", "dest", "busy")
+    assert manager.publish_transfer_event.await_count == (2 if accepted else 0)
+
+
+async def test_legacy_pending_bridge_is_only_consumed_by_owner(call, monkeypatch):
+    import json
+
+    redis = AsyncMock()
+    pending = {"workflow_run_id": "8", "caller_channel_id": "caller"}
+    redis.getdel.return_value = None
+    redis.get.return_value = json.dumps(pending)
+    redis.eval.return_value = 1
+    monkeypatch.setattr(call.conn, "_get_redis", AsyncMock(return_value=redis))
+    call.run.gathered_context = {"call_id": "caller", "ext_channel_id": "ext"}
+    call.run.initial_context["telephony_configuration_id"] = 43
+    pop = ari_manager.ARIConnection._pop_pending_bridge
+    assert await pop(call.conn, "ext") is None
+    redis.eval.assert_not_awaited()
+    call.run.initial_context["telephony_configuration_id"] = 42
+    assert await pop(call.conn, "ext") == pending
+    redis.eval.assert_awaited_once()

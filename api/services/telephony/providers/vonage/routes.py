@@ -39,7 +39,7 @@ async def handle_ncco_webhook(
         str(request.url), dict(request.query_params), dict(request.headers)
     ):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
-    if not webhook.matches_call(request.query_params.get("uuid")):
+    if not await webhook.verify_call(request.query_params.get("uuid")):
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
     response_content = await provider.get_webhook_response(
@@ -69,7 +69,9 @@ async def _handle_vonage_event_request(request: Request, workflow_run_id: int | 
     if not isinstance(call_id, str) or not call_id:
         return {"status": "ok"}
     webhook = await resolve_webhook_run(
-        "vonage", run_id=workflow_run_id, call_id=call_id
+        "vonage",
+        run_id=workflow_run_id,
+        call_id=call_id if workflow_run_id is None else None,
     )
     if not webhook:
         return {"status": "ok"}
@@ -80,6 +82,9 @@ async def _handle_vonage_event_request(request: Request, workflow_run_id: int | 
     )
     if not signature_valid:
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    if not await webhook.verify_call(call_id):
+        return {"status": "ok"}
 
     from api.services.telephony.status_processor import (
         StatusCallbackRequest,

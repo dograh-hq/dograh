@@ -36,7 +36,13 @@ async def _get_redis() -> aioredis.Redis:
     return _redis_client
 
 
-async def register_channel(channel_id: str, workflow_run_id: int | str | None) -> None:
+def channel_key(configuration_id: int, channel_id: str) -> str:
+    return f"{CHANNEL_KEY_PREFIX}{configuration_id}:{channel_id}"
+
+
+async def register_channel(
+    channel_id: str, workflow_run_id: int | str | None, configuration_id: int
+) -> None:
     """Record that ``channel_id`` belongs to ``workflow_run_id``.
 
     Failure is logged rather than raised: losing the mapping costs a delayed
@@ -47,7 +53,7 @@ async def register_channel(channel_id: str, workflow_run_id: int | str | None) -
     try:
         client = await _get_redis()
         await client.set(
-            f"{CHANNEL_KEY_PREFIX}{channel_id}",
+            channel_key(configuration_id, channel_id),
             str(workflow_run_id),
             ex=CHANNEL_KEY_TTL,
         )
@@ -58,11 +64,11 @@ async def register_channel(channel_id: str, workflow_run_id: int | str | None) -
         )
 
 
-async def unregister_channel(channel_id: str) -> None:
+async def unregister_channel(channel_id: str, configuration_id: int) -> None:
     """Remove a rejected origination's mapping without masking its error."""
     try:
         client = await _get_redis()
-        await client.delete(f"{CHANNEL_KEY_PREFIX}{channel_id}")
+        await client.delete(channel_key(configuration_id, channel_id))
     except Exception as e:
         logger.warning(
             f"[ARI] Could not unregister channel {channel_id}: {e}. "

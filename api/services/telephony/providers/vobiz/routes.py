@@ -25,15 +25,10 @@ from api.utils.telephony_helper import (
 router = APIRouter()
 
 
-def _matches_vobiz_call(webhook: WebhookRun, data: dict) -> bool:
-    # Dial may return only a request UUID. In that case the callback must
-    # carry that same request UUID to associate it with the new call UUID.
-    call_id = data.get("CallUUID") or data.get("call_uuid")
+async def _matches_vobiz_call(webhook: WebhookRun, data: dict) -> bool:
     request_id = data.get("RequestUUID") or data.get("request_uuid")
-    return webhook.matches_call(call_id) or (
-        webhook.matches_call(request_id)
-        and request_id == (webhook.run.gathered_context or {}).get("vobiz_request_uuid")
-    )
+    call_id = data.get("CallUUID") or data.get("call_uuid") or request_id
+    return await webhook.verify_call(call_id, request_id)
 
 
 async def _verify_vobiz_callback(
@@ -94,7 +89,7 @@ async def handle_vobiz_xml_webhook(
         raw_body,
         log_prefix=f"[run {workflow_run_id}]",
     )
-    if not _matches_vobiz_call(webhook, callback_data):
+    if not await _matches_vobiz_call(webhook, callback_data):
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
     response_content = await provider.get_webhook_response(
@@ -149,7 +144,7 @@ async def handle_vobiz_hangup_callback(
         log_prefix=f"[run {workflow_run_id}]",
     )
 
-    if not _matches_vobiz_call(webhook, callback_data):
+    if not await _matches_vobiz_call(webhook, callback_data):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     logger.debug(
@@ -218,7 +213,7 @@ async def handle_vobiz_ring_callback(
         log_prefix=f"[run {workflow_run_id}]",
     )
 
-    if not _matches_vobiz_call(webhook, callback_data):
+    if not await _matches_vobiz_call(webhook, callback_data):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     # Log the ringing event
@@ -227,7 +222,10 @@ async def handle_vobiz_ring_callback(
     ring_log = {
         "status": "ringing",
         "timestamp": datetime.now(UTC).isoformat(),
-        "call_id": callback_data.get("CallUUID") or callback_data.get("call_uuid", ""),
+        "call_id": callback_data.get("CallUUID")
+        or callback_data.get("call_uuid")
+        or callback_data.get("RequestUUID")
+        or callback_data.get("request_uuid", ""),
         "event_type": "ring",
         "raw_data": callback_data,
     }

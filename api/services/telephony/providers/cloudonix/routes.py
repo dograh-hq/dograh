@@ -74,11 +74,17 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
     webhook = await resolve_webhook_run(
         "cloudonix", run_id=transfer_context.workflow_run_id
     )
-    if (
-        not webhook
-        or not destination_token
-        or destination_token != transfer_context.call_sid
+    if not webhook or not destination_token:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    if not webhook.provider.verify_status_callback_key(
+        request.headers.get("x-cx-apikey")
     ):
+        raise HTTPException(401, "Invalid callback credentials")
+    if not transfer_context.call_sid:
+        raise HTTPException(
+            503, "Transfer binding pending", headers={"Retry-After": "1"}
+        )
+    if destination_token != transfer_context.call_sid:
         return {"status": "ignored", "reason": "unknown_transfer"}
     original_call_sid = transfer_context.original_call_sid
     conference_name = transfer_context.conference_name
@@ -200,6 +206,10 @@ async def handle_cloudonix_cdr(request: Request):
     ):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
+    if not webhook.provider.verify_status_callback_key(
+        request.headers.get("x-cx-apikey")
+    ):
+        raise HTTPException(401, "Invalid callback credentials")
     workflow_run_id = webhook.run.id
 
     parsed_data = CloudonixProvider.parse_cdr_status_callback(cdr_data)

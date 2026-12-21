@@ -87,6 +87,11 @@ class CloudonixConfigurationRequest(BaseModel):
     """Request schema for Cloudonix configuration."""
 
     provider: Literal["cloudonix"] = Field(default="cloudonix")
+    api_key: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Application webhook key when different from the bearer token",
+    )
     bearer_token: str = Field(..., description="Cloudonix API Bearer Token")
     domain_id: str = Field(..., description="Cloudonix domain name")
 

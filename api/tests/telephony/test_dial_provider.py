@@ -10,15 +10,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from pipecat.audio import g711
-from pipecat.frames.frames import (
-    CancelFrame,
-    EndFrame,
-    InputAudioRawFrame,
-    InputDTMFFrame,
-    InterruptionFrame,
-    OutputAudioRawFrame,
-)
 from starlette.websockets import WebSocketDisconnect
 
 import api.services.telephony.providers.dial as dial_package
@@ -32,6 +23,15 @@ from api.services.telephony.providers.dial.signatures import (
     verify_dial_signature,
 )
 from api.services.telephony.providers.dial.websocket import DialWebSocket
+from pipecat.audio import g711
+from pipecat.frames.frames import (
+    CancelFrame,
+    EndFrame,
+    InputAudioRawFrame,
+    InputDTMFFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+)
 
 ACCOUNT_ID = "acct_123"
 AUDIO_SECRET = "audio-secret"
@@ -616,7 +616,7 @@ def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
         db.find_inbound_route_by_account = AsyncMock(
             return_value=(_config(), phone_row)
         )
-        db.get_telephony_webhook_run = AsyncMock(return_value=None)
+        db.telephony_call_exists = AsyncMock(return_value=False)
         db.get_workflow = AsyncMock(return_value=workflow)
         db.create_workflow_run = AsyncMock(return_value=SimpleNamespace(id=902))
         concurrency.acquire_org_slot = AsyncMock(return_value="slot")
@@ -632,6 +632,10 @@ def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
     assert route_kwargs["account_id"] == ACCOUNT_ID
     assert route_kwargs["to_number"] == "+14155559876"
 
+    db.telephony_call_exists.assert_awaited_once_with("dial", call_id=CALL_ID)
+    db.get_workflow.assert_awaited_once_with(
+        phone_row.inbound_workflow_id, organization_id=11
+    )
     create = db.create_workflow_run.await_args
     assert create.args[2] == "dial"
     assert create.kwargs["gathered_context"] == {"call_id": CALL_ID}
@@ -655,7 +659,7 @@ def test_inbound_call_to_a_number_without_a_workflow_is_hung_up():
         db.find_inbound_route_by_account = AsyncMock(
             return_value=(_config(), SimpleNamespace(id=7, inbound_workflow_id=None))
         )
-        db.get_telephony_webhook_run = AsyncMock(return_value=None)
+        db.telephony_call_exists = AsyncMock(return_value=False)
 
         with TestClient(_app()).websocket_connect(
             f"/api/v1/telephony/dial/ws/{ACCOUNT_ID}/{CALL_ID}",

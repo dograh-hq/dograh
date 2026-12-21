@@ -175,7 +175,7 @@ class ARIConnection:
         """Store channel_id -> workflow_run_id mapping in Redis."""
         r = await self._get_redis()
         await r.set(
-            f"{_CHANNEL_KEY_PREFIX}{channel_id}",
+            channel_registry.channel_key(self.telephony_configuration_id, channel_id),
             workflow_run_id,
             ex=_CHANNEL_KEY_TTL,
         )
@@ -183,14 +183,27 @@ class ARIConnection:
     async def _get_channel_run(self, channel_id: str) -> Optional[str]:
         """Look up workflow_run_id for a channel_id from Redis."""
         r = await self._get_redis()
-        return await r.get(f"{_CHANNEL_KEY_PREFIX}{channel_id}")
+        run_id = await r.get(
+            channel_registry.channel_key(self.telephony_configuration_id, channel_id)
+        )
+        if run_id:
+            return run_id
+        # Before this release mappings were PBX-local channel IDs. Read only
+        # after checking the run belongs to this connection, and let them expire.
+        legacy = await r.get(f"{_CHANNEL_KEY_PREFIX}{channel_id}")
+        if legacy and str(legacy).isdigit() and await self._connection_run(legacy):
+            return legacy
+        return None
 
     async def _delete_channel_run(self, *channel_ids: str):
         """Delete channel-to-run mapping(s) from Redis."""
         if not channel_ids:
             return
         r = await self._get_redis()
-        keys = [f"{_CHANNEL_KEY_PREFIX}{cid}" for cid in channel_ids]
+        keys = [
+            channel_registry.channel_key(self.telephony_configuration_id, cid)
+            for cid in channel_ids
+        ]
         await r.delete(*keys)
 
     async def _mark_ext_channel(self, channel_id: str):
@@ -215,7 +228,9 @@ class ARIConnection:
         if not channel_id:
             return
         r = await self._get_redis()
-        await r.delete(f"ari:transfer_channel:{channel_id}")
+        await r.delete(
+            f"ari:transfer_channel:{self.telephony_configuration_id}:{channel_id}"
+        )
 
     async def _set_pending_bridge(
         self,
@@ -242,9 +257,34 @@ class ARIConnection:
         val = await r.getdel(
             f"{_PENDING_BRIDGE_PREFIX}{self.telephony_configuration_id}:{ext_channel_id}"
         )
-        if val is None:
+        if val is not None:
+            return json.loads(val)
+        # Drain old keys only after proving ownership, without consuming
+        # another connection's entry or a concurrently replaced value.
+        legacy = f"{_PENDING_BRIDGE_PREFIX}{ext_channel_id}"
+        raw = await r.get(legacy)
+        if not raw:
             return None
-        return json.loads(val)
+        pending = json.loads(raw)
+        run_id = pending.get("workflow_run_id")
+        if not run_id or not str(run_id).isdigit():
+            return None
+        run = await self._connection_run(run_id)
+        if not run or run.is_completed:
+            return None
+        context = run.gathered_context or {}
+        if (
+            context.get("call_id") != pending.get("caller_channel_id")
+            or context.get("ext_channel_id") != ext_channel_id
+        ):
+            return None
+        claimed = await r.eval(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+            1,
+            legacy,
+            raw,
+        )
+        return pending if claimed else None
 
     @property
     def ws_url(self) -> str:
@@ -1440,7 +1480,9 @@ class ARIConnection:
         """Get transfer_id for a channel by checking Redis mapping."""
         try:
             r = await self._get_redis()
-            transfer_id = await r.get(f"ari:transfer_channel:{channel_id}")
+            transfer_id = await r.get(
+                f"ari:transfer_channel:{self.telephony_configuration_id}:{channel_id}"
+            )
             logger.debug(
                 f"[ARI Transfer] Looking up transfer_id for channel {channel_id}: {transfer_id}"
             )
@@ -1450,6 +1492,17 @@ class ARIConnection:
                 f"[ARI org={self.organization_id}] Error getting transfer ID for channel {channel_id}: {e}"
             )
             return None
+
+    async def _owns_transfer(self, context, channel_id: str) -> bool:
+        if not context or not context.workflow_run_id or context.call_sid != channel_id:
+            return False
+        run = await self._connection_run(context.workflow_run_id)
+        return bool(
+            run
+            and not run.is_completed
+            and context.original_call_sid
+            and (run.gathered_context or {}).get("call_id") == context.original_call_sid
+        )
 
     async def _handle_destination_answered(
         self, transfer_id: str, destination_channel_id: str
@@ -1461,16 +1514,9 @@ class ARIConnection:
                 f"answered for transfer {transfer_id}"
             )
 
-            # Store channel mapping for potential future events and get transfer context
             transfer_manager = await self._get_transfer_manager()
-            await transfer_manager.store_transfer_channel_mapping(
-                destination_channel_id, transfer_id
-            )
             context = await transfer_manager.get_transfer_context(transfer_id)
-            if not context:
-                logger.error(
-                    f"[ARI Transfer org={self.organization_id}] No transfer context found for {transfer_id}"
-                )
+            if not await self._owns_transfer(context, destination_channel_id):
                 return
 
             logger.info(
@@ -1510,6 +1556,8 @@ class ARIConnection:
             transfer_manager = await self._get_transfer_manager()
             context = await transfer_manager.get_transfer_context(transfer_id)
 
+            if not await self._owns_transfer(context, channel_id):
+                return
             # Publish failure event
             failure_event = TransferEvent(
                 type=TransferEventType.TRANSFER_FAILED,

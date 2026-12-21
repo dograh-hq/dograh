@@ -61,7 +61,7 @@ async def handle_twiml_webhook(
         )
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-    if not webhook.matches_call(callback_data.get("CallSid")):
+    if not await webhook.verify_call(callback_data.get("CallSid")):
         raise HTTPException(status_code=404, detail="Workflow run not found")
     response_content = await provider.get_webhook_response(
         workflow_id, organization_id, workflow_run_id
@@ -99,7 +99,7 @@ async def handle_twilio_status_callback(
         logger.warning(f"Invalid webhook signature for workflow run {workflow_run_id}")
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-    if not webhook.matches_call(callback_data.get("CallSid")):
+    if not await webhook.verify_call(callback_data.get("CallSid")):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     if callback_data.get("CallStatus") == "completed":

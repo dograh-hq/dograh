@@ -176,10 +176,11 @@ async def test_public_download_is_bound_to_the_run(
             }
         },
     )
+    lookup = AsyncMock(
+        side_effect=lambda token: run if token == "secret-token" else None
+    )
     monkeypatch.setattr(
-        public_download.db_client,
-        "get_workflow_run_by_public_token",
-        AsyncMock(return_value=run),
+        public_download.db_client, "get_workflow_run_by_public_token", lookup
     )
     sign = AsyncMock(return_value="https://storage.test/file")
     monkeypatch.setattr(
@@ -196,8 +197,15 @@ async def test_public_download_is_bound_to_the_run(
     sign.assert_awaited_once_with(file_path=key, expiration=45, force_inline=False)
     assert audit_log[-1]["object_organization_id"] == 2
     assert "secret-token" not in str(audit_log)
-    run.id = 10
+    lookup.assert_awaited_once_with("secret-token")
     with pytest.raises(HTTPException) as exc:
         await public_download.download_workflow_artifact("other-token", artifact, False)
+    lookup.assert_awaited_with("other-token")
+    assert exc.value.status_code == 404
+    run.id = 10
+    with pytest.raises(HTTPException) as exc:
+        await public_download.download_workflow_artifact(
+            "secret-token", artifact, False
+        )
     assert exc.value.status_code == 404
     sign.assert_awaited_once()

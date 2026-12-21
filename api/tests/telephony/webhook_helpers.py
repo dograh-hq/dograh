@@ -25,12 +25,27 @@ def mock_webhook_run(
         workflow=SimpleNamespace(organization_id=organization_id),
         gathered_context=gathered_context or ({"call_id": call_id} if call_id else {}),
         logs={},
+        is_completed=False,
     )
+
+    def resolve(expected, **filters):
+        assert expected == run.mode
+        assert filters.get("run_id") is not None or filters.get("call_id")
+        for name, value in (
+            ("run_id", run.id),
+            ("workflow_id", run.workflow_id),
+            ("organization_id", run.workflow.organization_id),
+            ("call_id", run.gathered_context.get("call_id")),
+        ):
+            if filters.get(name) is not None and filters[name] != value:
+                return None
+        return run
+
     with (
         patch.object(
             webhooks.db_client,
             "get_telephony_webhook_run",
-            AsyncMock(return_value=run),
+            AsyncMock(side_effect=resolve),
         ),
         patch.object(
             webhooks, "get_telephony_provider_for_run", AsyncMock(return_value=provider)

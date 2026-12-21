@@ -340,7 +340,10 @@ class VobizProvider(TelephonyProvider):
         """
         call_status = data.get("CallStatus", "")
         return {
-            "call_id": data.get("CallUUID") or data.get("call_uuid", ""),
+            "call_id": data.get("CallUUID")
+            or data.get("call_uuid")
+            or data.get("RequestUUID")
+            or data.get("request_uuid", ""),
             "status": TelephonyCallStatus.from_raw(call_status) or call_status,
             "from_number": data.get("From"),
             "to_number": data.get("To"),

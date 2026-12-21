@@ -188,7 +188,15 @@ async def test_cdr_matches_domain_and_only_searches_cloudonix_runs(client, calls
     with patch.object(cloudonix, "_process_status_update") as update:
         await client.post("cloudonix/cdr", json={**event, "domain": "other"})
         update.assert_not_awaited()
-        response = await client.post("cloudonix/cdr", json={**event, "domain": "ACME"})
+        body = {**event, "domain": "ACME"}
+        for headers in ({}, {"x-cx-apikey": "wrong"}):
+            assert (
+                await client.post("cloudonix/cdr", json=body, headers=headers)
+            ).status_code == 401
+        update.assert_not_awaited()
+        response = await client.post(
+            "cloudonix/cdr", json=body, headers={"x-cx-apikey": "test-key"}
+        )
         assert response.json() == {"status": "success"}
         update.assert_awaited_once()
         assert update.await_args.args[0] == calls.sip.id
@@ -262,6 +270,13 @@ async def test_cloudonix_transfer_requires_the_destination_session(client, calls
     )
     with patch.object(cloudonix, "get_call_transfer_manager", return_value=manager):
         path = "cloudonix/transfer-result/transfer"
+        client.headers["x-cx-apikey"] = "test-key"
+        transfer = manager.get_transfer_context.return_value
+        transfer.call_sid = None
+        assert (
+            await client.post(path, json={"status": "busy", "token": "destination"})
+        ).status_code == 503
+        transfer.call_sid = "destination"
         await client.post(path, json={"status": "busy", "token": "wrong"})
         manager.publish_transfer_event.assert_not_awaited()
         await client.post(path, json={"status": "busy", "token": "destination"})
@@ -291,3 +306,134 @@ async def test_twilio_transfer_requires_a_signed_destination(client, calls):
         )
         assert response.status_code == 200
         manager.publish_transfer_event.assert_awaited_once()
+
+
+@pytest.mark.parametrize("provider", ["plivo", "vobiz", "twilio", "vonage"])
+async def test_signed_callback_waits_for_placement_and_preserves_scope(
+    provider, monkeypatch
+):
+    from fastapi import HTTPException
+
+    run = SimpleNamespace(
+        id=42,
+        workflow_id=3,
+        mode=provider,
+        is_completed=False,
+        workflow=SimpleNamespace(organization_id=7),
+        initial_context={"telephony_configuration_id": 12},
+        gathered_context={},
+    )
+    lookup = AsyncMock(return_value=run)
+    monkeypatch.setattr(webhooks.db_client, "get_telephony_webhook_run", lookup)
+    hook = webhooks.WebhookRun(run, None)
+    with patch.object(webhooks.asyncio, "sleep", AsyncMock()):
+        with pytest.raises(HTTPException) as pending:
+            await hook.verify_call("real")
+        assert pending.value.status_code == 503
+        lookup.assert_awaited_with(
+            provider, run_id=42, workflow_id=3, organization_id=7
+        )
+        lookup.return_value = SimpleNamespace(
+            **{**vars(run), "gathered_context": {"call_id": "real"}}
+        )
+        assert await hook.verify_call("real")
+        assert not await hook.verify_call("different")
+        lookup.return_value.initial_context = {"telephony_configuration_id": 99}
+        assert not await hook.verify_call("real")
+
+
+@pytest.mark.parametrize("provider", ["plivo", "vobiz"])
+async def test_only_one_call_can_replace_request_uuid(
+    calls, async_session, db_session, provider
+):
+    run = WorkflowRunModel(
+        name=provider,
+        workflow_id=calls.workflow.id,
+        mode=provider,
+        gathered_context={
+            "call_id": "req",
+            f"{provider}_request_uuid": "req",
+            "other": "preserved",
+        },
+    )
+    async_session.add(run)
+    await async_session.flush()
+    args = dict(
+        provider=provider, run_id=run.id, organization_id=calls.org.id, request_id="req"
+    )
+    assert not await db_session.promote_telephony_call(
+        **{**args, "organization_id": calls.org.id + 1}, call_id="wrong"
+    )
+    assert await db_session.promote_telephony_call(**args, call_id="first")
+    assert not await db_session.promote_telephony_call(**args, call_id="second")
+    await db_session.update_workflow_run(
+        run_id=run.id, gathered_context={"call_id": "req"}
+    )
+    await async_session.refresh(run)
+    assert run.gathered_context["call_id"] == "first"
+    assert run.gathered_context["other"] == "preserved"
+
+
+async def test_ambiguous_calls_block_creation_even_without_a_unique_run(
+    calls, async_session, db_session
+):
+    for _ in range(2):
+        async_session.add(
+            WorkflowRunModel(
+                name="duplicate",
+                workflow_id=calls.workflow.id,
+                mode="whatsapp",
+                gathered_context={"call_id": "shared"},
+            )
+        )
+    await async_session.flush()
+    assert await db_session.telephony_call_exists(
+        "whatsapp", call_id="shared", organization_id=calls.org.id
+    )
+    assert await db_session.telephony_call_exists("whatsapp", call_id="shared")
+    assert not await db_session.telephony_call_exists("dial", call_id="shared")
+    assert not await db_session.telephony_call_exists(
+        "whatsapp", call_id="shared", organization_id=calls.org.id + 1
+    )
+
+
+async def test_cloudonix_requires_the_configured_application_key():
+    provider = cloudonix.CloudonixProvider(
+        {"domain_id": "a", "bearer_token": "domain", "api_key": "application"}
+    )
+    assert not await provider.verify_inbound_signature(
+        "", {}, {"x-cx-apikey": "domain"}
+    )
+    assert await provider.verify_inbound_signature(
+        "", {}, {"x-cx-apikey": "application"}
+    )
+    for malformed in ([], 2, False, {}):
+        provider = cloudonix.CloudonixProvider(
+            {"domain_id": "a", "bearer_token": "domain", "api_key": malformed}
+        )
+        assert not provider.verify_status_callback_key("domain")
+
+
+async def test_dial_duplicate_rejected_at_insert(calls, async_session, db_session):
+    from api.db.workflow_run_client import DuplicateInboundCall
+    from api.enums import CallType
+
+    async_session.add(
+        WorkflowRunModel(
+            name="in",
+            workflow_id=calls.workflow.id,
+            mode="dial",
+            gathered_context={"call_id": "duplicate"},
+        )
+    )
+    await async_session.flush()
+    with pytest.raises(DuplicateInboundCall):
+        await db_session.create_workflow_run(
+            "duplicate",
+            calls.workflow.id,
+            "dial",
+            None,
+            call_type=CallType.INBOUND,
+            organization_id=calls.org.id,
+            gathered_context={"call_id": "duplicate"},
+        )

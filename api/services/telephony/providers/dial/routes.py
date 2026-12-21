@@ -19,9 +19,9 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 
 from api.db import db_client
+from api.db.workflow_run_client import DuplicateInboundCall
 from api.enums import CallType, WorkflowRunState
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
@@ -38,6 +38,7 @@ from api.services.telephony.status_processor import (
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
+from pipecat.utils.run_context import set_current_run_id
 
 from .client import DialAPIError, DialClient
 from .provider import PROVIDER_NAME, DialProvider
@@ -242,9 +243,8 @@ async def _serve_inbound(
         await _hang_up(socket, 4401, "Unauthorized")
         return
 
-    if await db_client.get_telephony_webhook_run(
-        PROVIDER_NAME, call_id=call_id, organization_id=config.organization_id
-    ):
+    # Call IDs are unique within Dial. Do not load another workspace's run.
+    if await db_client.telephony_call_exists(PROVIDER_NAME, call_id=call_id):
         logger.warning(f"[Dial] inbound call {call_id} already has a workflow run")
         await _hang_up(socket, 4409, "Call already handled")
         return
@@ -319,6 +319,10 @@ async def _serve_inbound(
             await call_concurrency.release_workflow_run_slot(workflow_run_id)
             await _hang_up(socket, 4402, "Quota exceeded")
             return
+    except DuplicateInboundCall:
+        await call_concurrency.release_slot(slot)
+        await _hang_up(socket, 4409, "Call already handled")
+        return
     except Exception as e:
         if workflow_run_id:
             await mark_workflow_run_failed(

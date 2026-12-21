@@ -16,6 +16,7 @@ def mock_webhook_run(
     workflow_id=7,
     organization_id=11,
     gathered_context=None,
+    required_scope=(),
 ):
     run = SimpleNamespace(
         id=run_id,
@@ -31,6 +32,8 @@ def mock_webhook_run(
     def resolve(expected, **filters):
         assert expected == run.mode
         assert filters.get("run_id") is not None or filters.get("call_id")
+        for key in required_scope:
+            assert filters.get(key) is not None, f"Missing webhook scope: {key}"
         for name, value in (
             ("run_id", run.id),
             ("workflow_id", run.workflow_id),

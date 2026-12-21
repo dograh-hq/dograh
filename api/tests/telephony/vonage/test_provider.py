@@ -271,7 +271,11 @@ async def test_ncco_requires_signed_matching_call(signed, call_id, expected):
     request.scope.update(
         method="GET", path="/ncco", query_string=f"uuid={call_id}".encode()
     )
-    with mock_webhook_run(provider, call_id="call-123"):
+    with mock_webhook_run(
+        provider,
+        required_scope=("run_id", "workflow_id", "organization_id"),
+        call_id="call-123",
+    ):
         if expected == 200:
             assert await handle_ncco_webhook(7, 123, 11, request) == []
             provider.get_webhook_response.assert_awaited_once()

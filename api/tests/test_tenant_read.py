@@ -103,3 +103,23 @@ async def test_load_guard_reports_wrong_org_without_content(db_connection, monke
         )
     finally:
         await transaction.rollback()
+
+
+async def test_run_reads_eagerly_load_tenant_for_audit(db_session, async_session):
+    from api.db.models import WorkflowModel, WorkflowRunModel
+
+    org = OrganizationModel(provider_id=str(uuid4()))
+    async_session.add(org)
+    await async_session.flush()
+    workflow = WorkflowModel(name="Scoped", organization_id=org.id)
+    async_session.add(workflow)
+    await async_session.flush()
+    run = WorkflowRunModel(name="Scoped run", workflow_id=workflow.id, mode="twilio")
+    async_session.add(run)
+    await async_session.flush()
+    run_id, org_id = run.id, org.id
+    async_session.expunge_all()
+    loaded = await db_session.get_workflow_run(run_id, organization_id=org_id)
+    # tenant_read observes the joined workflow owner without a lazy DB read.
+    assert vars(loaded)["workflow"].organization_id == org_id
+    assert await db_session.get_workflow_run(run_id, organization_id=org_id + 1) is None

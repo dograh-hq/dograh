@@ -344,7 +344,9 @@ async def test_plivo_xml_route_accepts_valid_signature_with_extra_query_param():
 
     with (
         mock_webhook_run(
-            provider, gathered_context={"call_id": "req", "plivo_request_uuid": "req"}
+            provider,
+            required_scope=("run_id", "workflow_id", "organization_id"),
+            gathered_context={"call_id": "req", "plivo_request_uuid": "req"},
         ),
         patch(
             "api.services.telephony.webhooks.db_client.promote_telephony_call",

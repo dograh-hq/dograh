@@ -3,7 +3,6 @@ Telephony routes - handles all telephony-related endpoints.
 Consolidated from split modules for easier maintenance.
 """
 
-import json
 import uuid
 from typing import Optional
 
@@ -1091,15 +1090,7 @@ async def handle_inbound_fallback(request: Request):
     provider_class = await _detect_provider(webhook_data, headers)
 
     if provider_class:
-        # Use provider-specific error response
-        call_id = (
-            webhook_data.get("CallSid")
-            or webhook_data.get("CallUUID")
-            or webhook_data.get("call_uuid")
-        )
-        logger.info(
-            f"[fallback] Received {provider_class.PROVIDER_NAME} callback for call {call_id}: {json.dumps(webhook_data)}"
-        )
+        logger.info("[fallback] Received {} callback", provider_class.PROVIDER_NAME)
 
         return provider_class.generate_error_response(
             "SYSTEM_UNAVAILABLE",
@@ -1107,9 +1098,7 @@ async def handle_inbound_fallback(request: Request):
         )
     else:
         # Unknown provider - return generic XML
-        logger.info(
-            f"[fallback] Received unknown provider callback: {json.dumps(webhook_data)} and request headers: {json.dumps(headers)}"
-        )
+        logger.info("[fallback] Received unknown provider callback")
 
         return generic_hangup_response()
 

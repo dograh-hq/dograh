@@ -101,7 +101,11 @@ async def test_twiml_route_accepts_valid_signature_with_extra_query_param():
     )
 
     with (
-        mock_webhook_run(provider, call_id="CA123"),
+        mock_webhook_run(
+            provider,
+            required_scope=("run_id", "workflow_id", "organization_id"),
+            call_id="CA123",
+        ),
         patch.object(
             provider,
             "get_webhook_response",
@@ -134,7 +138,11 @@ async def test_twiml_route_rejects_missing_signature():
     )
 
     with (
-        mock_webhook_run(provider, call_id="CA123"),
+        mock_webhook_run(
+            provider,
+            required_scope=("run_id", "workflow_id", "organization_id"),
+            call_id="CA123",
+        ),
     ):
         with pytest.raises(HTTPException) as exc_info:
             await handle_twiml_webhook(

@@ -473,7 +473,9 @@ async def test_vobiz_hangup_callback_by_workflow_rejects_missing_signature():
     )
 
     with (
-        mock_webhook_run(provider, call_id="call-123"),
+        mock_webhook_run(
+            provider, required_scope=("call_id", "workflow_id"), call_id="call-123"
+        ),
         patch(
             "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
             new_callable=AsyncMock,
@@ -511,7 +513,11 @@ async def test_xml_requires_signed_matching_call(signed, call_id, expected):
         if signed
         else {},
     )
-    with mock_webhook_run(provider, call_id="call-123"):
+    with mock_webhook_run(
+        provider,
+        required_scope=("run_id", "workflow_id", "organization_id"),
+        call_id="call-123",
+    ):
         if expected == 200:
             response = await handle_vobiz_xml_webhook(7, 123, 11, request)
             assert response.status_code == 200

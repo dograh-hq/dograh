@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from loguru import logger
+from pipecat.utils.run_context import set_current_run_id
 
 from api.db import db_client
 from api.db.workflow_run_client import DuplicateInboundCall
@@ -38,7 +39,6 @@ from api.services.telephony.status_processor import (
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
-from pipecat.utils.run_context import set_current_run_id
 
 from .client import DialAPIError, DialClient
 from .provider import PROVIDER_NAME, DialProvider

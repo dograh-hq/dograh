@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import aiohttp
 from fastapi import HTTPException
 from loguru import logger
+from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunMode
@@ -33,7 +34,6 @@ from api.services.telephony.providers.ari.dial_string import (
 )
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 from api.utils.outbound_sessions import user_aiohttp_session
-from pipecat.utils.enums import EndTaskReason
 
 if TYPE_CHECKING:
     from fastapi import WebSocket

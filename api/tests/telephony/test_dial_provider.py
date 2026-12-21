@@ -10,6 +10,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pipecat.audio import g711
+from pipecat.frames.frames import (
+    CancelFrame,
+    EndFrame,
+    InputAudioRawFrame,
+    InputDTMFFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+)
 from starlette.websockets import WebSocketDisconnect
 
 import api.services.telephony.providers.dial as dial_package
@@ -23,15 +32,6 @@ from api.services.telephony.providers.dial.signatures import (
     verify_dial_signature,
 )
 from api.services.telephony.providers.dial.websocket import DialWebSocket
-from pipecat.audio import g711
-from pipecat.frames.frames import (
-    CancelFrame,
-    EndFrame,
-    InputAudioRawFrame,
-    InputDTMFFrame,
-    InterruptionFrame,
-    OutputAudioRawFrame,
-)
 
 ACCOUNT_ID = "acct_123"
 AUDIO_SECRET = "audio-secret"

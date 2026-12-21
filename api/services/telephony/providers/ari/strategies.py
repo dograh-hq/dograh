@@ -7,9 +7,9 @@ import asyncio
 from typing import TYPE_CHECKING, Any, Dict
 
 from loguru import logger
+from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
 
 from api.utils.outbound_sessions import user_aiohttp_session
-from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
 
 from .channel_registry import channel_key
 

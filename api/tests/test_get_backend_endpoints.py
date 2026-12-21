@@ -509,6 +509,10 @@ class TestBracketedIpv6Endpoints:
     @pytest.mark.parametrize(
         "invalid_url",
         [
+            "http://[not-an-ip]:8000",  # Bracketed host that is not an IPv6 address
+            "http://[2001:db8::gg]:8000",  # Invalid hex inside the brackets
+            "https://example.com:8000#backend",  # Fragment would swallow callback paths
+            "https://example.com/api?token=1",  # Query would swallow callback paths
             "http://[::1:8000",  # Unterminated IPv6 literal
             "http://[::1]x",  # Garbage after the closing bracket
             "http://::1:8000",  # Unbracketed IPv6 literal
@@ -542,6 +546,9 @@ class TestIsLocalOrPrivateUrl:
     @pytest.mark.parametrize(
         "url,expected",
         [
+            ("http://user:pass@[::1]:8000", True),
+            ("http://user:pass@127.0.0.1:8000", True),
+            ("http://user:pass@xyz.com:8000", False),
             ("http://[::1]:8000", True),
             ("http://[::1]", True),
             ("http://[::ffff:127.0.0.1]:8000", True),

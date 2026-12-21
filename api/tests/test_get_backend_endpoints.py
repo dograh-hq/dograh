@@ -10,7 +10,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from api.utils.common import get_backend_endpoints, get_scheme
+from api.utils.common import (
+    get_backend_endpoints,
+    get_scheme,
+    is_local_or_private_url,
+)
 
 # Valid test URLs covering various formats
 possible_env_paths = [
@@ -418,3 +422,136 @@ class TestInvalidUrls:
         with patch("api.utils.common.BACKEND_API_ENDPOINT", invalid_url):
             with pytest.raises(ValueError, match="Invalid BACKEND_API_ENDPOINT"):
                 await get_backend_endpoints()
+
+
+class TestBracketedIpv6Endpoints:
+    """Bracketed IPv6 hosts must survive endpoint validation.
+
+    A bracketed IPv6 authority contains colons of its own, so the port can only
+    be split off after the closing bracket. Before this was handled, every
+    IPv6 endpoint was rejected as an invalid port.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "env_url,expected_http,expected_ws",
+        [
+            (
+                "http://[2606:4700:4700::1111]:8000",
+                "http://[2606:4700:4700::1111]:8000",
+                "ws://[2606:4700:4700::1111]:8000",
+            ),
+            (
+                "http://[2606:4700:4700::1111]",
+                "http://[2606:4700:4700::1111]",
+                "ws://[2606:4700:4700::1111]",
+            ),
+            (
+                "http://[2606:4700:4700::1111]/",
+                "http://[2606:4700:4700::1111]",
+                "ws://[2606:4700:4700::1111]",
+            ),
+            (
+                "[2606:4700:4700::1111]:8000",
+                "http://[2606:4700:4700::1111]:8000",
+                "ws://[2606:4700:4700::1111]:8000",
+            ),
+            (
+                "http://user:pass@[2606:4700:4700::1111]:8000",
+                "http://user:pass@[2606:4700:4700::1111]:8000",
+                "ws://user:pass@[2606:4700:4700::1111]:8000",
+            ),
+            (
+                "http://user:pass@xyz.com:8000",
+                "http://user:pass@xyz.com:8000",
+                "ws://user:pass@xyz.com:8000",
+            ),
+        ],
+    )
+    async def test_ipv6_endpoint_accepted(self, env_url, expected_http, expected_ws):
+        """A public IPv6 endpoint is returned as given, with the ws scheme."""
+        with patch("api.utils.common.BACKEND_API_ENDPOINT", env_url):
+            with patch(
+                "api.utils.common.TunnelURLProvider.get_tunnel_urls",
+                new_callable=AsyncMock,
+            ) as mock_tunnel:
+                mock_tunnel.return_value = None
+                http_url, ws_url = await get_backend_endpoints()
+                assert http_url == expected_http
+                assert ws_url == expected_ws
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "env_url",
+        [
+            "http://[::1]:8000",
+            "http://[::1]",
+            "[::1]:8000",
+            "http://[::ffff:127.0.0.1]:8000",
+        ],
+    )
+    async def test_ipv6_loopback_prefers_tunnel(self, env_url):
+        """A loopback IPv6 endpoint is not publicly reachable, so the tunnel wins."""
+        tunnel_http = "https://abc123.trycloudflare.com"
+        tunnel_ws = "wss://abc123.trycloudflare.com"
+
+        with patch("api.utils.common.BACKEND_API_ENDPOINT", env_url):
+            with patch(
+                "api.utils.common.TunnelURLProvider.get_tunnel_urls",
+                new_callable=AsyncMock,
+            ) as mock_tunnel:
+                mock_tunnel.return_value = (tunnel_http, tunnel_ws)
+                http_url, ws_url = await get_backend_endpoints()
+                assert http_url == tunnel_http
+                assert ws_url == tunnel_ws
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "invalid_url",
+        [
+            "http://[::1:8000",  # Unterminated IPv6 literal
+            "http://[::1]x",  # Garbage after the closing bracket
+            "http://::1:8000",  # Unbracketed IPv6 literal
+        ],
+    )
+    async def test_malformed_ipv6_host_rejected(self, invalid_url):
+        """Malformed IPv6 authorities raise ValueError instead of being parsed as a port."""
+        with patch("api.utils.common.BACKEND_API_ENDPOINT", invalid_url):
+            with pytest.raises(ValueError, match="Invalid BACKEND_API_ENDPOINT"):
+                await get_backend_endpoints()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "invalid_url",
+        [
+            "http://xyz.com:٨٠٨٠",  # Arabic-Indic digits: isdigit() is True
+            "http://xyz.com:８０８０",  # Full-width digits: isdigit() is True
+            "http://xyz.com:²",  # Superscript: isdigit() is True, int() raises
+        ],
+    )
+    async def test_non_ascii_port_rejected(self, invalid_url):
+        """A port must be ASCII digits, not just characters where isdigit() is True."""
+        with patch("api.utils.common.BACKEND_API_ENDPOINT", invalid_url):
+            with pytest.raises(ValueError, match="invalid port"):
+                await get_backend_endpoints()
+
+
+class TestIsLocalOrPrivateUrl:
+    """Bracketed IPv6 hosts are classified by the address inside the brackets."""
+
+    @pytest.mark.parametrize(
+        "url,expected",
+        [
+            ("http://[::1]:8000", True),
+            ("http://[::1]", True),
+            ("http://[::ffff:127.0.0.1]:8000", True),
+            ("http://[fd00::1]:8000", True),
+            ("http://[2606:4700:4700::1111]:8000", False),
+            ("https://[2606:4700:4700::1111]", False),
+            ("http://localhost:8000", True),
+            ("http://127.0.0.1:8000", True),
+            ("http://xyz.com", False),
+        ],
+    )
+    def test_host_classification(self, url, expected):
+        assert is_local_or_private_url(url) is expected

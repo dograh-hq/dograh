@@ -196,7 +196,9 @@ async def transfer_introduction(
     result = await manager.get_transfer_result(transfer_id)
     if result and result.type == TransferEventType.TRANSFER_FAILED:
         return Response("<Response><Hangup /></Response>", media_type="application/xml")
-    # Diagnostic: subscribe the conference to join/leave events (local only).
+    # Subscribe the conference to signed join/leave callbacks (see
+    # conference_status below) for transfer diagnostics. Always on: the per-leg
+    # timing it records is otherwise absent from our logs.
     backend, _ = await get_backend_endpoints()
     return Response(
         introduction_twiml(
@@ -214,20 +216,29 @@ async def conference_status(transfer_id: str, request: Request):
 
     Records per-leg join/leave timing for the transfer conference -- otherwise
     absent from our logs -- for diagnosing transfers. Logs only, no side effects.
+    The Twilio signature is verified so this public endpoint cannot be used to
+    inject log lines or probe transfer ids.
     """
     data = dict(await request.form())
 
-    # Best-effort run correlation so the line shows up under the run in Axiom.
-    run_id = None
-    try:
-        manager = await get_call_transfer_manager()
-        ctx = await manager.get_transfer_context(transfer_id)
-        if ctx:
-            run_id = ctx.workflow_run_id
-            if run_id is not None:
-                set_current_run_id(run_id)
-    except Exception:
-        pass
+    manager = await get_call_transfer_manager()
+    ctx = await manager.get_transfer_context(transfer_id)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail="Transfer unavailable")
+    run = await db_client.get_workflow_run_by_id(ctx.workflow_run_id)
+    workflow = await db_client.get_workflow_by_id(run.workflow_id) if run else None
+    if run is None or workflow is None:
+        raise HTTPException(status_code=404, detail="Transfer unavailable")
+    provider = await get_telephony_provider_for_run(run, workflow.organization_id)
+    if not await provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    # Correlate the line under the run in Axiom.
+    run_id = ctx.workflow_run_id
+    if run_id is not None:
+        set_current_run_id(run_id)
 
     logger.info(
         "[ConferenceStatus] transfer_id={} run_id={} event={} conf_sid={} "

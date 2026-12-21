@@ -828,6 +828,7 @@ export default function WorkflowRunPage() {
     const userSplitRecordingUrl = workflowRun?.user_recording_url ?? null;
     const botSplitRecordingUrl = workflowRun?.bot_recording_url ?? null;
     const hasSplitTracks = Boolean(userSplitRecordingUrl && botSplitRecordingUrl);
+    const traceUrl = workflowRun?.gathered_context?.trace_url;
     const workflowId = String(params.workflowId);
     const runId = String(params.runId);
 
@@ -957,7 +958,7 @@ export default function WorkflowRunPage() {
                                         </div>
                                     </>
                                 )}
-                                {workflowRun?.gathered_context?.trace_url && (
+                                {typeof traceUrl === 'string' && traceUrl && (
                                     <div className={`flex items-center gap-2 ${isTextChatRun ? '' : 'border-l border-border pl-4'}`}>
                                         <span className="text-sm text-muted-foreground">Trace:</span>
                                         <Button
@@ -967,7 +968,7 @@ export default function WorkflowRunPage() {
                                             className="gap-2"
                                         >
                                             <a
-                                                href={String(workflowRun.gathered_context.trace_url)}
+                                                href={traceUrl}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
                                             >

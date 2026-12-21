@@ -161,11 +161,6 @@ secrets:
   langfusePublicKey: ""
   langfuseHost: ""
   langfuseProjectId: ""
-  # Traces are private by default. "true" makes traces in the project above
-  # readable by anyone holding the trace URL, with no Langfuse login.
-  # Organizations that connected their own Langfuse project in the UI carry
-  # their own visibility setting instead.
-  langfuseTracesPublic: ""
 
   # Signs the telephony media WebSocket URL the carrier dials back, so the ids
   # in that URL are no longer enough on their own to open the socket. Empty

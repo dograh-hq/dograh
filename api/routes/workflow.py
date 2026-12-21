@@ -1730,7 +1730,7 @@ async def get_workflow_run(
         "logs": run.logs,
         "annotations": run.annotations,
     }
-    return redact_run(payload, context)
+    return await redact_run(payload, context)
 
 
 class WorkflowRunsResponse(BaseModel):
@@ -1799,7 +1799,7 @@ async def get_workflow_runs(
     total_pages = (total_count + limit - 1) // limit
 
     return WorkflowRunsResponse(
-        runs=redact_runs(runs, context),
+        runs=await redact_runs(runs, context),
         total_count=total_count,
         page=page,
         limit=limit,

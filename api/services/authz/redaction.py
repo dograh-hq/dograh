@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from api.services.authz.context import AuthContext
+from api.services.pipecat.tracing_config import filter_trace_url, get_org_trace_prefix
 
 T = TypeVar("T")
 
@@ -72,39 +73,61 @@ def _filter(value: Any, allowed: frozenset[str]) -> Any:
     return {key: item for key, item in value.items() if key in allowed}
 
 
-def _redacted_fields(get) -> dict[str, Any]:
+def _field(run, name: str) -> Any:
+    if isinstance(run, BaseModel):
+        return getattr(run, name, None)
+    return run.get(name)
+
+
+def _redacted_fields(run) -> dict[str, Any]:
     """Replacement values for the content fields a run actually has."""
     updates: dict[str, Any] = {}
     for field in CONTENT_FIELDS:
-        if get(field) is not None:
+        if _field(run, field) is not None:
             updates[field] = None
     for field, allowed in (
         ("gathered_context", GATHERED_CONTEXT_METADATA_KEYS),
         ("initial_context", INITIAL_CONTEXT_METADATA_KEYS),
     ):
-        value = get(field)
+        value = _field(run, field)
         if value is not None:
             updates[field] = _filter(value, allowed)
     return updates
 
 
-def redact_run(run: T, context: AuthContext) -> T:
-    """Return ``run`` as the caller may see it. Accepts a dict or a pydantic model."""
-    if context.can_read_call_content or run is None:
-        return run
+def _with_updates(run: T, updates: dict) -> T:
     if isinstance(run, BaseModel):
-        present = type(run).model_fields
-        return run.model_copy(
-            update=_redacted_fields(
-                lambda field: getattr(run, field) if field in present else None
-            )
-        )
-    if isinstance(run, dict):
-        return {**run, **_redacted_fields(run.get)}
-    raise TypeError(f"Cannot redact call content from {type(run).__name__}")
+        return run.model_copy(update=updates)
+    return {**run, **updates}
 
 
-def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
-    if context.can_read_call_content:
-        return runs
-    return [redact_run(run, context) for run in runs]
+async def redact_run(run: T, context: AuthContext) -> T:
+    """Return a dict or response model with only the links the caller can see."""
+    return (await redact_runs([run], context))[0]
+
+
+async def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
+    """Look up the saved destination at most once per page, only for trace readers."""
+    visible = []
+    prefix = None
+    for run in runs:
+        if run is None:
+            visible.append(run)
+            continue
+        if not isinstance(run, (BaseModel, dict)):
+            raise TypeError(f"Cannot redact call content from {type(run).__name__}")
+
+        if not context.can_read_call_content:
+            visible.append(_with_updates(run, _redacted_fields(run)))
+            continue
+
+        gathered = _field(run, "gathered_context")
+        if isinstance(gathered, dict) and "trace_url" in gathered:
+            if prefix is None:
+                # Cache a missing destination for the rest of this response too.
+                prefix = await get_org_trace_prefix(context.organization_id) or ""
+            filtered = filter_trace_url(gathered, prefix)
+            if filtered is not gathered:
+                run = _with_updates(run, {"gathered_context": filtered})
+        visible.append(run)
+    return visible

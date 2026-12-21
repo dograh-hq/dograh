@@ -8,7 +8,6 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.minimax.llm import MiniMaxLLMService
-from pipecat.utils.tracing.langfuse_helpers import mark_trace_public
 from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 
 from api.services.pipecat.answer_classification import MachineSubtype
@@ -105,7 +104,6 @@ class AnswerClassificationService:
         with trace.get_tracer("pipecat").start_as_current_span(
             "llm-answer-classifier", context=parent_context
         ) as span:
-            mark_trace_public(span)
             model = getattr(getattr(self._llm, "_settings", None), "model", None)
             # Capture the request before awaiting so failures/timeouts retain it.
             add_llm_span_attributes(

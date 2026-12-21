@@ -39,6 +39,7 @@ from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
 from api.utils.document_keys import is_document_key
+from api.utils.request_actor import actor_fields
 from api.utils.storage_keys import is_plain_filename
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
@@ -132,7 +133,7 @@ async def process_document(
     if not is_document_key(
         request.s3_key, user.selected_organization_id, request.document_uuid, filename
     ):
-        logger.warning(
+        logger.bind(security_event="foreign_upload_key", **actor_fields()).warning(
             f"Rejected document processing for a key mismatched with the "
             f"organization: user {user.id}, org {user.selected_organization_id}"
         )

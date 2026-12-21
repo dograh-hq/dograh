@@ -27,6 +27,7 @@ from api.services.direct_uploads import create_upload_form
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
+from api.utils.request_actor import actor_fields
 from api.utils.storage_keys import is_organization_recording_key, is_plain_filename
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
@@ -115,7 +116,7 @@ async def create_recordings(
         )
         for rec in request.recordings
     ):
-        logger.warning(
+        logger.bind(security_event="foreign_upload_key", **actor_fields()).warning(
             f"Rejected recording with mismatched storage key: "
             f"user {user.id}, org {user.selected_organization_id}"
         )

@@ -18,6 +18,7 @@ from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
 from api.errors import BlockedOutboundDestination, BlockedOutboundHeader
+from api.utils.request_actor import actor_fields
 
 _TRANSLATION_NETWORKS = tuple(
     ipaddress.ip_network(cidr)
@@ -180,9 +181,9 @@ def _public_addresses(answers, field_name: str) -> list[str]:
     if not addresses or any(
         _is_blocked_saas_service_ip(ipaddress.ip_address(ip)) for ip in addresses
     ):
-        logger.bind(security_event="blocked_outbound_destination").warning(
-            "Blocked outbound request to a non-public address"
-        )
+        logger.bind(
+            security_event="blocked_outbound_destination", **actor_fields()
+        ).warning("Blocked outbound request to a non-public address")
         raise BlockedOutboundDestination(
             f"{field_name} must resolve to a public IP address in SaaS mode"
         )

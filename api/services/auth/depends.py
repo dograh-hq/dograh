@@ -17,6 +17,7 @@ from api.services.organization_bootstrap import ensure_organization_bootstrapped
 from api.services.posthog_client import capture_event, set_person_properties
 from api.services.posthog_tenant import identify_account, tenant_groups
 from api.utils.auth import decode_jwt_token
+from api.utils.request_actor import clear_actor, set_actor
 
 # Set on the user object returned by ``get_user``: the caller's role in their
 # selected organization (None when they have no workspace). Read by
@@ -65,6 +66,13 @@ async def get_workspace_user(
 
 
 async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
+    clear_actor()
+    user = await _resolve_user(authorization, x_api_key, allow_teamless=allow_teamless)
+    set_actor(user)
+    return user
+
+
+async def _resolve_user(authorization, x_api_key, *, allow_teamless):
     workspace_session.set(None)
     # ------------------------------------------------------------------
     # Check if API key is provided (takes precedence)

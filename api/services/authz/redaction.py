@@ -11,13 +11,12 @@ new key added to a run is hidden from metadata-only members until someone
 decides it is safe to show.
 """
 
-import re
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from api.services.authz.context import AuthContext
-from api.services.pipecat.tracing_config import get_org_trace_prefix
+from api.services.pipecat.tracing_config import filter_trace_url, get_org_trace_prefix
 
 T = TypeVar("T")
 
@@ -127,15 +126,8 @@ async def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
             if prefix is None:
                 # Cache a missing destination for the rest of this response too.
                 prefix = await get_org_trace_prefix(context.organization_id) or ""
-            url = gathered["trace_url"]
-            if not (
-                prefix
-                and isinstance(url, str)
-                and url.startswith(prefix)
-                and re.fullmatch(r"[a-fA-F0-9]{32}", url[len(prefix) :])
-            ):
-                filtered = gathered.copy()
-                del filtered["trace_url"]
+            filtered = filter_trace_url(gathered, prefix)
+            if filtered is not gathered:
                 run = _with_updates(run, {"gathered_context": filtered})
         visible.append(run)
     return visible

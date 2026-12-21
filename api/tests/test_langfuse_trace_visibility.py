@@ -1,5 +1,6 @@
 """Only traces in the organization's connected Langfuse project get run links."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -243,6 +244,31 @@ async def test_empty_saved_connection_remains_blocked_until_deleted(
     lookup.return_value = None
     await tracing_config.refresh_org_langfuse_credentials(ORG)
     assert not exporter.is_blocked(ORG)
+
+
+async def test_removal_during_startup_wins_over_stale_snapshot(exporter, monkeypatch):
+    db = workflow.db_client
+    snapshot_read = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def load_snapshot(key):
+        snapshot_read.set()
+        await resume.wait()
+        return [{"organization_id": ORG, "value": CREDS}]
+
+    monkeypatch.setattr(db, "get_all_configurations_by_key", load_snapshot)
+    monkeypatch.setattr(db, "get_configuration", AsyncMock(return_value=None))
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(tracing_config.load_all_org_langfuse_credentials())
+        await asyncio.wait_for(snapshot_read.wait(), timeout=2)
+        tasks.create_task(
+            tracing_config.handle_langfuse_sync(
+                SimpleNamespace(org_id=ORG, action="delete")
+            )
+        )
+        # Queue the deletion before letting the older snapshot finish loading.
+        resume.set()
+    assert not exporter.has_org(ORG)
 
 
 def test_unregistered_org_keeps_internal_trace_for_post_call_analysis(exporter):

@@ -25,7 +25,11 @@ from api.services.integrations import (
     has_completion_handlers,
     run_completion_handlers,
 )
-from api.services.pipecat.tracing_config import refresh_org_langfuse_credentials
+from api.services.pipecat.tracing_config import (
+    filter_trace_url,
+    get_org_trace_prefix,
+    refresh_org_langfuse_credentials,
+)
 from api.services.workflow.dto import (
     QANodeData,
     QARFNode,
@@ -296,7 +300,14 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
         logger.info(f"Found {len(webhook_nodes)} webhook nodes to execute")
 
         # Step 8: Build render context (includes annotations from QA and integrations)
-        render_context = _build_render_context(workflow_run, public_token)
+        # The connection may have changed while QA was running. Check it once
+        # for all webhook templates, including those rendering the full context.
+        trace_prefix = None
+        if "trace_url" in (workflow_run.gathered_context or {}):
+            trace_prefix = await get_org_trace_prefix(organization_id)
+        render_context = _build_render_context(
+            workflow_run, public_token, trace_prefix=trace_prefix
+        )
 
         # Step 9: Execute each webhook node
         for node in webhook_nodes:
@@ -352,13 +363,17 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
 
 
 def _build_render_context(
-    workflow_run: WorkflowRunModel, public_token: Optional[str] = None
+    workflow_run: WorkflowRunModel,
+    public_token: Optional[str] = None,
+    *,
+    trace_prefix: str | None = None,
 ) -> Dict[str, Any]:
     """Build the context dict for template rendering.
 
     Args:
         workflow_run: The workflow run model
         public_token: Optional public access token for download URLs
+        trace_prefix: Link prefix for the organization's connected project
 
     Returns:
         Dict containing all fields available for template rendering
@@ -377,7 +392,10 @@ def _build_render_context(
         "call_time": (workflow_run.created_at or datetime.now(UTC)).isoformat(),
         # Nested contexts
         "initial_context": run_template_context(workflow_run),
-        "gathered_context": workflow_run.gathered_context or {},
+        "gathered_context": filter_trace_url(
+            workflow_run.gathered_context, trace_prefix
+        )
+        or {},
         "cost_info": workflow_run.usage_info or {},
         # Annotations (includes QA results)
         "annotations": workflow_run.annotations or {},

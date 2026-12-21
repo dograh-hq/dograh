@@ -288,6 +288,23 @@ async def get_org_trace_prefix(organization_id: int) -> str | None:
     return f"{host}/project/{project_id}/traces/"
 
 
+def filter_trace_url(gathered: dict | None, prefix: str | None = None) -> dict | None:
+    """Keep only validated organization links, leaving the stored trace for QA."""
+    if not gathered or "trace_url" not in gathered:
+        return gathered
+    url = gathered["trace_url"]
+    if (
+        prefix
+        and isinstance(url, str)
+        and url.startswith(prefix)
+        and re.fullmatch(r"[a-fA-F0-9]{32}", url[len(prefix) :])
+    ):
+        return gathered
+    visible = gathered.copy()
+    del visible["trace_url"]
+    return visible
+
+
 def apply_org_langfuse_credentials(org_id, credentials: dict | None):
     """Keep the org's exporter in sync with its stored Langfuse credentials."""
     if not ensure_tracing():

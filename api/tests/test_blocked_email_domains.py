@@ -177,6 +177,26 @@ async def test_the_stored_email_stands_in_while_stack_cannot_answer(
         )
 
 
+async def test_concurrent_requests_of_one_owner_share_a_stack_lookup(
+    hosted, monkeypatch
+):
+    release = asyncio.Event()
+
+    async def slow_lookup(_):
+        await release.wait()
+        return {"primary_email": "p@blocked.example"}
+
+    lookup = AsyncMock(side_effect=slow_lookup)
+    monkeypatch.setattr(blocklist.stackauth, "get_user_by_id", lookup)
+    callers = [asyncio.create_task(hosted.owner_email(key_owner())) for _ in range(3)]
+    await asyncio.sleep(0)
+    callers[0].cancel()  # one caller going away leaves the others' lookup alone
+    release.set()
+
+    assert await asyncio.gather(*callers[1:]) == ["p@blocked.example"] * 2
+    lookup.assert_awaited_once_with("stack-7")
+
+
 async def test_a_public_agent_key_of_a_blocked_owner_is_refused_first(
     hosted, monkeypatch
 ):

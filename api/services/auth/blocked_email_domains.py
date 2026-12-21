@@ -31,8 +31,8 @@ class BlockedEmailDomains:
         self._domains: frozenset[str] = frozenset()
         self._refresh_at = 0.0
         self._refreshing = asyncio.Lock()
-        # Stack user id -> (good until, the primary email Stack held then)
-        self._owner_emails: dict[str, tuple[float, str | None]] = {}
+        # Stack user id -> (good until, the lookup of their primary email)
+        self._owner_emails: dict[str, tuple[float, asyncio.Future[str | None]]] = {}
 
     @property
     def enabled(self) -> bool:
@@ -84,19 +84,23 @@ class BlockedEmailDomains:
         per owner, and the stored email stands in while it can't answer.
         """
         cached = self._owner_emails.get(owner.provider_id)
-        if cached and time.monotonic() < cached[0]:
-            return cached[1]
-        email = owner.email
+        if cached is None or time.monotonic() >= cached[0]:
+            # The lookup itself is cached, so concurrent callers share it.
+            cached = (
+                time.monotonic() + REFRESH_SECONDS,
+                asyncio.ensure_future(self._stack_email(owner)),
+            )
+            self._owner_emails[owner.provider_id] = cached
+        # Shielded: a caller that goes away doesn't cancel the others' lookup.
+        return await asyncio.shield(cached[1])
+
+    async def _stack_email(self, owner: UserModel) -> str | None:
         try:
             stack_user = await stackauth.get_user_by_id(owner.provider_id)
-            email = stack_user.get("primary_email") or email
+            return stack_user.get("primary_email") or owner.email
         except Exception as exc:
             logger.warning(f"Could not read the Stack email of user {owner.id}: {exc}")
-        self._owner_emails[owner.provider_id] = (
-            time.monotonic() + REFRESH_SECONDS,
-            email,
-        )
-        return email
+            return owner.email
 
 
 blocked_email_domains = BlockedEmailDomains()

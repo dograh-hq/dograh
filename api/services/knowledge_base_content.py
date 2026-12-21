@@ -38,6 +38,22 @@ class DocumentContentTooLargeError(Exception):
     """The new content exceeds the document size limit."""
 
 
+def is_organization_storage_key(s3_key: str, organization_id: int) -> bool:
+    """Whether a storage key lies inside the organization's knowledge base prefix.
+
+    Clients name the key to process, so every read or write of a document's
+    stored file must pass this check; without it a caller could point a
+    document at another tenant's object.
+    """
+    if not isinstance(s3_key, str) or "\\" in s3_key:
+        return False
+    prefix = f"knowledge_base/{organization_id}/"
+    if not s3_key.startswith(prefix):
+        return False
+    segments = s3_key[len(prefix) :].split("/")
+    return all(segment not in ("", ".", "..") for segment in segments)
+
+
 def is_editable_document(filename: str) -> bool:
     return filename.lower().endswith(EDITABLE_EXTENSIONS)
 
@@ -49,6 +65,10 @@ def _editable_storage_key(document: KnowledgeBaseDocumentModel) -> str:
     if not s3_key:
         raise DocumentNotEditableError(
             "The original file for this document is missing."
+        )
+    if not is_organization_storage_key(s3_key, document.organization_id):
+        raise DocumentNotEditableError(
+            "The original file for this document is unavailable."
         )
     return s3_key
 

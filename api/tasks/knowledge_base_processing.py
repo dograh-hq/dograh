@@ -65,6 +65,27 @@ async def process_knowledge_base_document(
     temp_file_path = None
 
     try:
+        # Imported here: knowledge_base_content imports this module.
+        from api.services.knowledge_base_content import is_organization_storage_key
+
+        document = await db_client.get_document_by_id(document_id)
+        if (
+            not document
+            or document.organization_id != organization_id
+            or not is_organization_storage_key(s3_key, organization_id)
+        ):
+            logger.warning(
+                f"Refusing to process document {document_id}: storage key is "
+                f"outside organization {organization_id}"
+            )
+            if document:
+                await db_client.update_document_status(
+                    document_id,
+                    "failed",
+                    error_message="The uploaded file could not be found.",
+                )
+            return
+
         await db_client.update_document_status(document_id, "processing")
 
         filename = s3_key.split("/")[-1]

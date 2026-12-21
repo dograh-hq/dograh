@@ -338,3 +338,121 @@ async def test_list_reports_live_content_during_reindex(
         first_upload.document_uuid: False,
         emptied.document_uuid: False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Storage keys are named by the client, so they must stay inside the
+# organization's own prefix on every path that reads or writes the file.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "s3_key",
+    [
+        "transcripts/123.txt",
+        "recordings/123/user.wav",
+        "knowledge_base/999999/doc/menu.txt",
+        "knowledge_base/{org}/../999999/doc/menu.txt",
+        "knowledge_base/{org}/doc/../../../transcripts/1.txt",
+        "knowledge_base/{org}",
+        "knowledge_base/{org}/",
+        "knowledge_base/{org}0/doc/menu.txt",
+        "/knowledge_base/{org}/doc/menu.txt",
+        "knowledge_base/{org}/doc\\..\\menu.txt",
+        "",
+    ],
+)
+def test_storage_key_outside_organization_is_rejected(s3_key):
+    from api.services.knowledge_base_content import is_organization_storage_key
+
+    assert not is_organization_storage_key(s3_key.format(org=42), 42)
+
+
+def test_storage_key_inside_organization_is_accepted():
+    from api.services.knowledge_base_content import is_organization_storage_key
+
+    assert is_organization_storage_key("knowledge_base/42/some-uuid/menu.txt", 42)
+
+
+@pytest.mark.asyncio
+async def test_content_of_foreign_storage_key_is_never_read(db_session, storage):
+    from api.services.knowledge_base_content import (
+        DocumentNotEditableError,
+        read_document_content,
+        update_document_content,
+    )
+
+    user = await _make_user(db_session, "kb_foreign_key")
+    document = await _make_document(db_session, user)
+    document.custom_metadata = {"s3_key": "transcripts/123.txt"}
+    storage.adownload_file = AsyncMock(return_value=True)
+
+    with pytest.raises(DocumentNotEditableError):
+        await read_document_content(document)
+    with pytest.raises(DocumentNotEditableError):
+        await update_document_content(
+            document,
+            content=EDITED_TEXT,
+            expected_file_hash=ORIGINAL_HASH,
+            created_by_provider_id="p",
+        )
+    storage.adownload_file.assert_not_called()
+    storage.acreate_file_from_bytes.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_processing_refuses_foreign_storage_key(db_session):
+    from api.tasks import knowledge_base_processing as task
+
+    user = await _make_user(db_session, "kb_foreign_task")
+    document = await _make_document(
+        db_session, user, status="pending", full_text=None, file_hash=""
+    )
+
+    with (
+        patch.object(task, "db_client", db_session),
+        patch.object(task, "storage_fs") as fs,
+    ):
+        fs.adownload_file = AsyncMock(return_value=True)
+        await task.process_knowledge_base_document(
+            {},
+            document.id,
+            "transcripts/123.txt",
+            user.selected_organization_id,
+            "p",
+        )
+        fs.adownload_file.assert_not_called()
+
+    refreshed = await db_session.get_document_by_id(document.id)
+    assert refreshed.processing_status == "failed"
+    assert not refreshed.full_text
+
+
+@pytest.mark.asyncio
+async def test_process_document_route_rejects_foreign_storage_key(db_session):
+    from fastapi import HTTPException
+
+    from api.routes import knowledge_base as routes
+    from api.schemas.knowledge_base import ProcessDocumentRequestSchema
+
+    user = await _make_user(db_session, "kb_foreign_route")
+    with (
+        patch.object(routes, "db_client", db_session),
+        patch.object(routes, "enqueue_document_processing", AsyncMock()) as enqueue,
+    ):
+        with pytest.raises(HTTPException) as excinfo:
+            await routes.process_document(
+                ProcessDocumentRequestSchema(
+                    document_uuid="11111111-1111-1111-1111-111111111111",
+                    s3_key="transcripts/123.txt",
+                ),
+                user=user,
+            )
+    assert excinfo.value.status_code == 400
+    enqueue.assert_not_called()
+    assert (
+        await db_session.get_documents_for_organization(
+            organization_id=user.selected_organization_id
+        )
+        == []
+    )

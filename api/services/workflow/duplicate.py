@@ -9,11 +9,11 @@ from loguru import logger
 from api.db import db_client
 from api.enums import StorageBackend
 from api.services.storage import get_storage_for_backend, storage_fs
-from api.utils.storage_keys import is_organization_audio_key
 from api.services.workflow.destinations import (
     WorkflowDestinationError,
     validate_workflow_destinations,
 )
+from api.utils.storage_keys import is_organization_audio_key
 
 
 def _extract_trigger_paths(workflow_definition: dict) -> list[str]:

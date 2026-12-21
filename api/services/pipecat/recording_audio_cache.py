@@ -20,8 +20,8 @@ import numpy as np
 from loguru import logger
 
 from api.services.worker_sync.manager import get_worker_sync_manager
-from api.utils.storage_keys import is_organization_recording_key
 from api.services.worker_sync.protocol import WorkerSyncEvent, WorkerSyncEventType
+from api.utils.storage_keys import is_organization_recording_key
 from pipecat.audio.utils import SPEAKING_THRESHOLD
 
 from .audio_file_cache import (

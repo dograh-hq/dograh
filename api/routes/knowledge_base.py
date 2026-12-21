@@ -29,6 +29,7 @@ from api.services.knowledge_base_content import (
     DocumentContentTooLargeError,
     DocumentNotEditableError,
     enqueue_document_processing,
+    is_organization_storage_key,
     read_document_content,
     update_document_content,
 )
@@ -96,6 +97,18 @@ async def get_upload_url(
     * All authenticated users can upload documents scoped to their organization.
     """
 
+    if (
+        "/" in request.filename
+        or "\\" in request.filename
+        or request.filename
+        in (
+            "",
+            ".",
+            "..",
+        )
+    ):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
     try:
         # Generate unique document UUID for S3 organization
         document_uuid = str(uuid.uuid4())
@@ -158,6 +171,13 @@ async def process_document(
     Access Control:
     * Users can only process documents in their organization.
     """
+
+    if not is_organization_storage_key(request.s3_key, user.selected_organization_id):
+        logger.warning(
+            f"Rejected document processing for a storage key outside the "
+            f"organization: user {user.id}, org {user.selected_organization_id}"
+        )
+        raise HTTPException(status_code=400, detail="Invalid document storage key")
 
     try:
         # Extract filename from s3_key

@@ -292,12 +292,10 @@ async def get_file_metadata(
     """
 
     # Validate key and extract workflow_run_id (allow special paths for metadata)
-    run_id = await _validate_and_extract_workflow_run_id(key, allow_special_paths=True)
+    run_id = await _validate_and_extract_workflow_run_id(key)
 
     # Authorize and get workflow run (for special paths, run_id might be None)
-    workflow_run = await _authorize_and_get_workflow_run(
-        run_id, user, require_workflow_run=False
-    )
+    workflow_run = await _authorize_and_get_workflow_run(run_id, user)
 
     # ------------------------------------------------------------------
     # 3. Get file metadata using the correct storage backend

@@ -107,7 +107,7 @@ async def test_campaign_sync_stores_nested_greeting_override():
             ["+14155550100", "Jane", "text", "Hello {{first_name}}"],
         ]
     )
-    campaign = MagicMock(source_id="campaigns/contacts.csv")
+    campaign = MagicMock(source_id="campaigns/7/contacts.csv", organization_id=7)
 
     with patch("api.services.campaign.sources.csv.db_client") as db:
         db.get_campaign_by_id = AsyncMock(return_value=campaign)

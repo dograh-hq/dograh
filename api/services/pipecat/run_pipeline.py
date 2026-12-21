@@ -22,6 +22,7 @@ from api.schemas.workflow_configurations import (
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
+from api.services.pipecat.audio_mixer import organization_ambient_noise_config
 from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
 from api.services.configuration.registry import ServiceProviders
 from api.services.integrations import (
@@ -411,8 +412,9 @@ async def _run_pipeline_telephony_impl(
 
     ambient_noise_config = None
     if workflow.workflow_configurations:
-        ambient_noise_config = workflow.workflow_configurations.get(
-            "ambient_noise_configuration"
+        ambient_noise_config = organization_ambient_noise_config(
+            workflow.workflow_configurations.get("ambient_noise_configuration"),
+            workflow.organization_id,
         )
 
     # The telephony config id is stamped on the workflow run when it's created
@@ -589,9 +591,10 @@ async def _run_pipeline_smallwebrtc_impl(
     ambient_noise_config = None
     if workflow and workflow.workflow_configurations:
         if "ambient_noise_configuration" in workflow.workflow_configurations:
-            ambient_noise_config = workflow.workflow_configurations[
-                "ambient_noise_configuration"
-            ]
+            ambient_noise_config = organization_ambient_noise_config(
+                workflow.workflow_configurations["ambient_noise_configuration"],
+                workflow.organization_id,
+            )
 
     # Create audio configuration for WebRTC
     audio_config = create_audio_config(WorkflowRunMode.SMALLWEBRTC.value)

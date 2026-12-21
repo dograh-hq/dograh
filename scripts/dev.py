@@ -1508,7 +1508,14 @@ class _FilesRoute(http.server.BaseHTTPRequestHandler):
     def _forward(self) -> None:
         path, _, query = self.path.partition("?")
         prefix = f"/{self.bucket}/"
-        if query or not path.startswith(prefix) or path == prefix or ".." in path:
+        if query or not path.startswith(prefix) or ".." in path:
+            return self._deny()
+        # Signed form uploads POST to the bucket root. Never expose a
+        # bucket listing or accept arbitrary object writes through the tunnel.
+        if self.command == "POST":
+            if path != prefix or self.headers.get_content_type() != "multipart/form-data":
+                return self._deny()
+        elif path == prefix and self.command != "OPTIONS":
             return self._deny()
         if self.headers.get("Transfer-Encoding"):
             return self._deny(411)
@@ -1553,12 +1560,12 @@ class _FilesRoute(http.server.BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    do_GET = do_HEAD = do_PUT = do_OPTIONS = _forward
+    do_GET = do_HEAD = do_POST = do_OPTIONS = _forward
 
     def do_DELETE(self) -> None:
         self._deny()
 
-    do_POST = do_PATCH = do_DELETE
+    do_PUT = do_PATCH = do_DELETE
 
     def log_message(self, *_) -> None:
         pass

@@ -28,13 +28,13 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
+import { MAX_UPLOAD_BYTES, uploadToStorage } from "@/lib/directUpload";
+
 interface RecordingsUploadDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onUploadComplete?: () => void;
 }
-
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 
 interface PendingFile {
     id: string;
@@ -135,7 +135,7 @@ export const RecordingsUploadDialog = ({
     const addPendingFiles = (files: File[]) => {
         const valid: PendingFile[] = [];
         for (const file of files) {
-            if (file.size > MAX_FILE_SIZE) {
+            if (file.size > MAX_UPLOAD_BYTES.recording) {
                 setError(`${file.name} (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds 5MB limit - skipped.`);
                 continue;
             }
@@ -177,7 +177,7 @@ export const RecordingsUploadDialog = ({
                 stopRecordingTimer();
 
                 const blob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType });
-                if (blob.size > MAX_FILE_SIZE) {
+                if (blob.size > MAX_UPLOAD_BYTES.recording) {
                     setError(`Recording (${(blob.size / (1024 * 1024)).toFixed(1)}MB) exceeds the maximum allowed size of 5MB.`);
                     resetRecordingState();
                     return;
@@ -232,17 +232,7 @@ export const RecordingsUploadDialog = ({
             const items = uploadUrlResponse.data.items;
 
             await Promise.all(
-                items.map(async (item: RecordingUploadResponseSchema, idx: number) => {
-                    const file = ready[idx].file;
-                    const uploadResponse = await fetch(item.upload_url, {
-                        method: "PUT",
-                        body: file,
-                        headers: { "Content-Type": file.type || "audio/wav" },
-                    });
-                    if (!uploadResponse.ok) {
-                        throw new Error(`File upload failed for ${file.name}`);
-                    }
-                })
+                items.map((item, idx) => uploadToStorage(item, ready[idx].file))
             );
 
             await createRecordingsApiV1WorkflowRecordingsPost({

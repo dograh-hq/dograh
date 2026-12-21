@@ -1,26 +1,43 @@
 ---
 title: "Upload Contacts CSV"
-description: "Get a presigned S3 URL to upload a contacts CSV for a campaign"
+description: "Request a signed form and upload a campaign CSV to storage"
 openapi: "POST /api/v1/s3/presigned-upload-url"
 ---
 
-Uploading contacts is a two-step process. First call this endpoint to get a presigned upload URL, then PUT your CSV directly to that URL.
+Request an upload form with the CSV filename and size in bytes. The file must be nonempty and at most 10 MiB. The form expires after 15 minutes.
 
-```bash
-# Step 1: Get upload URL
-curl -X POST https://your-dograh-instance/api/v1/s3/presigned-upload-url \
-  -H "X-API-Key: dg_your_api_key"
+Submit all the returned `upload_fields` unchanged to `upload_url` as a multipart POST. Append the `file` field last. Only send your Dograh API key to Dograh.
 
-# Response:
-# { "upload_url": "https://...", "s3_key": "campaigns/..." }
+This Python example uses `requests`. Set `DOGRAH_URL` to your instance origin and `DOGRAH_API_KEY` to your API key.
 
-# Step 2: Upload the CSV
-curl -X PUT "https://presigned-url..." \
-  -H "Content-Type: text/csv" \
-  --data-binary @contacts.csv
+```python
+import os
+from pathlib import Path
+
+import requests
+
+csv = Path("contacts.csv")
+response = requests.post(
+    os.environ["DOGRAH_URL"].rstrip("/") + "/api/v1/s3/presigned-upload-url",
+    headers={"X-API-Key": os.environ["DOGRAH_API_KEY"]},
+    json={"file_name": csv.name, "file_size": csv.stat().st_size},
+    timeout=30,
+)
+response.raise_for_status()
+form = response.json()
+
+with csv.open("rb") as stream:
+    upload = requests.post(
+        form["upload_url"],
+        data=form["upload_fields"],
+        files={"file": (csv.name, stream, "text/csv")},
+        timeout=60,
+    )
+upload.raise_for_status()
+print(form["file_key"])
 ```
 
-Use the `s3_key` from the response as the `source_url` when [creating a campaign](/api-reference/campaigns/create).
+After storage accepts the upload, use `file_key` as `source_id` when [creating a campaign](/api-reference/campaigns/create) with `source_type` set to `csv`.
 
 ### CSV format
 

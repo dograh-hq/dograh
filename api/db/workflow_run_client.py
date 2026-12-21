@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import Float, String, case, cast, func, or_
 from sqlalchemy.future import select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from api.db.base_client import BaseDBClient
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
@@ -806,6 +806,11 @@ class WorkflowRunClient(BaseDBClient):
             result = await session.execute(
                 select(WorkflowRunModel)
                 .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .options(
+                    contains_eager(WorkflowRunModel.workflow).load_only(
+                        WorkflowModel.organization_id
+                    )
+                )
                 .where(
                     WorkflowRunModel.public_access_token == token,
                     WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),

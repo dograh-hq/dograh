@@ -31,6 +31,7 @@ class IntegrationRuntimeContext:
     user_config: Any
     is_realtime: bool
     context_messages_provider: Callable[[], list[dict[str, Any]]]
+    organization_id: int | None = None
 
 
 @dataclass(frozen=True)

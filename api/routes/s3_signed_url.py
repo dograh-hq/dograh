@@ -8,7 +8,6 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from api.db import db_client
-from api.enums import StorageBackend
 from api.services.authz.context import (
     AuthContext,
     ensure_permission,
@@ -16,7 +15,16 @@ from api.services.authz.context import (
     require,
 )
 from api.services.authz.permissions import Perm
+from api.services.filesystem.errors import storage_error_details
 from api.services.storage import get_storage_for_backend, storage_fs
+from api.utils.recording_artifacts import get_recording_storage_backend
+from api.utils.run_artifact_keys import RunArtifactKey, parse_run_artifact_key
+from api.utils.storage_keys import (
+    CAMPAIGNS_PREFIX,
+    KNOWLEDGE_BASE_PREFIX,
+    is_plain_filename,
+    parse_upload_key,
+)
 
 
 class S3SignedUrlResponse(TypedDict):
@@ -46,149 +54,47 @@ class PresignedUploadUrlResponse(BaseModel):
 router = APIRouter(prefix="/s3", tags=["s3"])
 
 
-ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base", "ambient-noise")
-# Call audio captured for the Noveum integration, keyed by workflow run.
-_NOVEUM_CALL_AUDIO = re.compile(r"recordings/(\d+)/noveum/.+")
-
-
 def _permission_for_key(key: str) -> Perm:
-    """What reading a storage key needs, by the kind of file it is.
-
-    Anything that is not a known org-scoped building block is a call artifact
-    (a transcript or recording of a real call), which is call content.
-    """
-    prefix = key.split("/", 1)[0]
-    if _extract_org_id_from_key(key) is not None:
-        if prefix == "campaigns":
-            return Perm.CAMPAIGNS_READ
-        # knowledge_base/... and recordings/{org}/{recording_id}/... are
-        # things agents are built from.
-        return Perm.WORKFLOWS_READ
-    return Perm.CALLS_CONTENT_READ
+    upload = parse_upload_key(key)
+    if upload is None:
+        return Perm.CALLS_CONTENT_READ
+    if upload.prefix == CAMPAIGNS_PREFIX:
+        return Perm.CAMPAIGNS_READ
+    return Perm.WORKFLOWS_READ
 
 
 def _extract_org_id_from_key(key: str) -> Optional[int]:
-    """Try to extract an organization ID from a storage key.
-
-    Matches known org-scoped keys of the form ``{prefix}/{org_id}/...`` where
-    *org_id* is a positive integer. Workflow recordings require an additional
-    path segment so they cannot be confused with legacy workflow-run artifacts
-    such as ``recordings/{run_id}/user.wav``. Returns ``None`` when the pattern
-    does not match.
-    """
-    parts = key.split("/")
-    if (
-        len(parts) >= 3
-        and parts[0] in ORG_SCOPED_STORAGE_PREFIXES
-        and parts[1].isdigit()
-    ):
-        return int(parts[1])
-    if _NOVEUM_CALL_AUDIO.fullmatch(key):
-        # recordings/{run_id}/noveum/...: the number is a run, not a workspace.
-        return None
-    recording_match = re.fullmatch(r"recordings/(\d+)/[a-zA-Z0-9_-]+/.+", key)
-    if recording_match:
-        return int(recording_match.group(1))
-    return None
+    """Only workspace uploads can be authorized without looking up a run."""
+    upload = parse_upload_key(key)
+    return upload.organization_id if upload else None
 
 
 def _extract_legacy_workflow_run_id(key: str) -> Optional[int]:
-    """Extract a workflow_run_id from legacy key formats.
+    artifact = parse_run_artifact_key(key)
+    return artifact.run_id if artifact and artifact.organization_id is None else None
 
-    Supports:
-      - ``transcripts/{run_id}.txt``
-      - ``recordings/{run_id}.wav``
-      - ``recordings/{run_id}/user.wav``
-      - ``recordings/{run_id}/bot.wav``
-      - ``recordings/{run_id}/noveum/...``
 
-    Returns ``None`` when the key does not match a legacy pattern.
-    """
-    if key.startswith("transcripts/") and key.endswith(".txt"):
-        run_id_str = key[len("transcripts/") : -4]
-    elif noveum_match := _NOVEUM_CALL_AUDIO.fullmatch(key):
-        run_id_str = noveum_match.group(1)
+async def _authorize_run_artifact(artifact: RunArtifactKey, user) -> str | None:
+    """Resolve ownership from the run even for keys with an embedded org ID."""
+    if user.is_superuser:
+        run = await db_client.get_workflow_run_by_id(artifact.run_id)
+        if not run:
+            raise HTTPException(404, "Workflow run not found")
+        owner = run.workflow.organization_id
     else:
-        recording_match = re.fullmatch(
-            r"recordings/(\d+)(?:\.wav|/(?:user|bot)\.wav)", key
-        )
-        if not recording_match:
-            return None
-        run_id_str = recording_match.group(1)
-
-    return int(run_id_str) if run_id_str.isdigit() else None
-
-
-# Keep for backward compat with file-metadata endpoint
-async def _validate_and_extract_workflow_run_id(
-    key: str, allow_special_paths: bool = False
-) -> Optional[int]:
-    """Validate the S3 key format and extract workflow_run_id if present.
-
-    Args:
-        key: S3 object key
-        allow_special_paths: If True, allows voicemail paths
-
-    Returns:
-        workflow_run_id if found, None for special paths (when allowed)
-
-    Raises:
-        HTTPException: If key format is invalid
-    """
-    if key.startswith("transcripts/") and key.endswith(".txt"):
-        run_id_str = key[len("transcripts/") : -4]  # strip prefix & suffix
-    elif key.startswith("recordings/"):
-        run_id = _extract_legacy_workflow_run_id(key)
-        if run_id is None:
-            raise HTTPException(
-                status_code=400, detail="Invalid workflow_run_id in key"
-            )
-        return run_id
-    elif allow_special_paths and key.startswith("voicemail_detections/"):
-        return None  # Skip validation for these paths
-    else:
-        raise HTTPException(status_code=400, detail="Invalid key format")
-
-    if not run_id_str.isdigit():
-        raise HTTPException(status_code=400, detail="Invalid workflow_run_id in key")
-
-    return int(run_id_str)
-
-
-async def _authorize_and_get_workflow_run(
-    run_id: Optional[int], user, require_workflow_run: bool = True
-) -> Optional[Any]:
-    """Authorize access to workflow run and retrieve it.
-
-    Args:
-        run_id: Workflow run ID (can be None for special paths)
-        user: Current user from auth
-        require_workflow_run: If True, raises exception when run not found
-
-    Returns:
-        WorkflowRunModel or None
-
-    Raises:
-        HTTPException: If access is denied
-    """
-    if run_id is None:
-        return None
-
-    workflow_run = None
-    if not user.is_superuser:
-        # Regular users: Use organization_id to check access (security constraint)
-        workflow_run = await db_client.get_workflow_run(
-            run_id, organization_id=user.selected_organization_id
-        )
-        if not workflow_run and require_workflow_run:
-            raise HTTPException(
-                status_code=403, detail="Access denied for this workflow run"
-            )
-    else:
-        # Superusers: Use get_workflow_run_by_id (no user/org constraint needed)
-        workflow_run = await db_client.get_workflow_run_by_id(run_id)
-
-    return workflow_run
+        owner = user.selected_organization_id
+        if not owner:
+            raise HTTPException(403, "Access denied")
+        run = await db_client.get_workflow_run(artifact.run_id, organization_id=owner)
+        if not run:
+            raise HTTPException(403, "Access denied for this workflow run")
+    if artifact.organization_id is not None and artifact.organization_id != owner:
+        raise HTTPException(403, "Access denied")
+    backend = run.storage_backend
+    if artifact.filename in ("user.wav", "bot.wav"):
+        track = "user" if artifact.filename == "user.wav" else "bot"
+        backend = get_recording_storage_backend(run.extra, track) or backend
+    return backend
 
 
 @router.get(
@@ -198,7 +104,7 @@ async def _authorize_and_get_workflow_run(
 )
 async def get_signed_url(
     key: Annotated[str, Query(description="S3 object key")],
-    expires_in: int = 3600,
+    expires_in: Annotated[int, Query(ge=1)] = 3600,
     inline: bool = False,
     storage_backend: Annotated[
         Optional[str],
@@ -210,69 +116,66 @@ async def get_signed_url(
     user=Depends(require()),
     context: AuthContext = Depends(get_auth_context),
 ):
-    """Return a short-lived signed URL for a file stored on S3 / MinIO.
+    """Sign workspace uploads and workflow run artifacts.
 
-    Access Control:
-    * Known org-scoped keys (for example ``campaigns/{org_id}/...``,
-      ``ambient-noise/{org_id}/{workflow_id}/...``, and
-      ``recordings/{org_id}/{recording_id}/...``) are authorized by matching the
-      org_id against the requesting user's organization.
-    * Legacy keys (``recordings/{run_id}.wav``, ``transcripts/{run_id}.txt``)
-      are authorized via the workflow run they belong to.
-    * Superusers can request any key.
+    Call content in both layouts requires access to the owning workflow run.
     """
-
-    # ------------------------------------------------------------------
-    # 1. Authorize
-    # ------------------------------------------------------------------
-    # Superusers may fetch any organization's files for support; a workspace
-    # role only describes what someone may do in their own workspace.
+    upload = parse_upload_key(key)
+    artifact = parse_run_artifact_key(key)
+    if not upload and not artifact:
+        raise HTTPException(400, "Invalid key format")
     if not user.is_superuser:
         ensure_permission(context, _permission_for_key(key))
-
-    workflow_run = None
-
-    org_id = _extract_org_id_from_key(key)
-    if org_id is not None:
-        # Generic org-based auth
+    if artifact:
+        storage_backend = await _authorize_run_artifact(artifact, user)
+    elif upload:
+        org_id = upload.organization_id
         if not user.is_superuser and org_id != user.selected_organization_id:
-            raise HTTPException(status_code=403, detail="Access denied")
-    else:
-        # Legacy workflow-run-based auth
-        run_id = _extract_legacy_workflow_run_id(key)
-        if run_id is None:
-            raise HTTPException(status_code=400, detail="Invalid key format")
-        workflow_run = await _authorize_and_get_workflow_run(run_id, user)
+            raise HTTPException(403, "Access denied")
+        if upload.prefix in (CAMPAIGNS_PREFIX, KNOWLEDGE_BASE_PREFIX):
+            storage_backend = None
+        if upload.prefix == KNOWLEDGE_BASE_PREFIX:
+            document_uuid, filename = upload.parts
+            document = await db_client.get_document_by_uuid(document_uuid, org_id)
+            if (
+                not document
+                or document.filename != filename
+                or (document.custom_metadata or {}).get("s3_key") != key
+            ):
+                raise HTTPException(404, "Document not found")
 
-    # ------------------------------------------------------------------
-    # 2. Resolve storage backend
-    # ------------------------------------------------------------------
     try:
-        if storage_backend:
-            storage = get_storage_for_backend(storage_backend)
-        elif (
-            workflow_run
-            and hasattr(workflow_run, "storage_backend")
-            and workflow_run.storage_backend
-        ):
-            storage = get_storage_for_backend(workflow_run.storage_backend)
-        else:
-            storage = storage_fs
-
-        # ------------------------------------------------------------------
-        # 3. Generate the signed URL
-        # ------------------------------------------------------------------
+        storage = (
+            get_storage_for_backend(storage_backend) if storage_backend else storage_fs
+        )
         url = await storage.aget_signed_url(
             key, expiration=expires_in, force_inline=inline
         )
         if not url:
             raise HTTPException(status_code=500, detail="Failed to generate signed URL")
 
-        logger.info(f"Generated signed URL for key={key}, expires_in={expires_in}s")
+        if artifact:
+            logger.info(
+                "Signed call artifact for user {} run {} type {} expires in {}s",
+                user.id,
+                artifact.run_id,
+                artifact.filename.split("/", 1)[0],
+                expires_in,
+            )
+        elif upload:
+            logger.info(
+                "Signed {} download for user {} organization {} expires in {}s",
+                upload.prefix,
+                user.id,
+                upload.organization_id,
+                expires_in,
+            )
         return {"url": url, "expires_in": expires_in}
-    except ClientError as exc:
-        logger.error(f"Error generating signed URL: {exc}")
-        raise HTTPException(status_code=500, detail="Failed to generate signed URL")
+    except (ClientError, ValueError) as exc:
+        logger.error("Error generating signed URL ({})", storage_error_details(exc))
+        raise HTTPException(
+            status_code=500, detail="Failed to generate signed URL"
+        ) from None
 
 
 @router.get(
@@ -282,49 +185,26 @@ async def get_signed_url(
 )
 async def get_file_metadata(
     key: Annotated[str, Query(description="S3 object key")],
-    user=Depends(require(Perm.CALLS_READ)),
+    user=Depends(require(Perm.CALLS_CONTENT_READ)),
 ):
-    """Get file metadata including creation timestamp for debugging.
-
-    Access Control:
-    * Superusers can request any key.
-    * Regular users can only request resources belonging to **their** workflow runs.
-    """
-
-    # Validate key and extract workflow_run_id (allow special paths for metadata)
-    run_id = await _validate_and_extract_workflow_run_id(key)
-
-    # Authorize and get workflow run (for special paths, run_id might be None)
-    workflow_run = await _authorize_and_get_workflow_run(run_id, user)
-
-    # ------------------------------------------------------------------
-    # 3. Get file metadata using the correct storage backend
-    # ------------------------------------------------------------------
+    """Get metadata for a call artifact in either supported layout."""
+    artifact = parse_run_artifact_key(key)
+    if artifact is None:
+        raise HTTPException(400, "Invalid key format")
+    backend = await _authorize_run_artifact(artifact, user)
     try:
-        # Use the storage backend recorded when the file was uploaded
-        if (
-            workflow_run
-            and hasattr(workflow_run, "storage_backend")
-            and workflow_run.storage_backend
-        ):
-            backend = workflow_run.storage_backend
-            storage = get_storage_for_backend(backend)
-            logger.info(
-                f"METADATA: Using stored {backend} for metadata request - key: {key}"
-            )
-        else:
-            # Fallback to current storage for legacy records or voicemail files
-            storage = storage_fs
-            current_backend = StorageBackend.get_current_backend()
-            logger.warning(
-                f"METADATA: No storage_backend found, using current {current_backend.name} for metadata request - key: {key}"
-            )
-
+        storage = get_storage_for_backend(backend) if backend else storage_fs
         metadata = await storage.aget_file_metadata(key)
         return {"key": key, "metadata": metadata}
     except Exception as exc:
-        logger.error(f"Error getting file metadata: {exc}")
-        raise HTTPException(status_code=500, detail="Failed to get file metadata")
+        logger.error(
+            "Error getting file metadata for run {} ({})",
+            artifact.run_id,
+            storage_error_details(exc),
+        )
+        raise HTTPException(
+            status_code=500, detail="Failed to get file metadata"
+        ) from None
 
 
 @router.post(
@@ -350,7 +230,8 @@ async def get_presigned_upload_url(
     * expires_in: URL expiration time in seconds
     """
 
-    # Sanitize filename - remove special chars, keep only alphanumeric, dash, underscore, and dot
+    if not is_plain_filename(request.file_name):
+        raise HTTPException(400, "Invalid filename")
     sanitized_name = re.sub(r"[^a-zA-Z0-9._-]", "_", request.file_name)
 
     # Generate unique file key: campaigns/{org_id}/{uuid}_{filename}.csv
@@ -382,8 +263,12 @@ async def get_presigned_upload_url(
             expires_in=900,
         )
 
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.error(f"Error generating presigned upload URL: {exc}")
+        logger.error(
+            "Failed to sign campaign CSV upload ({})", storage_error_details(exc)
+        )
         raise HTTPException(
             status_code=500, detail="Failed to generate presigned upload URL"
-        )
+        ) from None

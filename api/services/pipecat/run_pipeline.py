@@ -1007,6 +1007,7 @@ async def _run_pipeline_impl(
     integration_runtime_sessions = create_runtime_sessions(
         IntegrationRuntimeContext(
             workflow_run_id=workflow_run_id,
+            organization_id=workflow.organization_id,
             workflow_run=workflow_run,
             workflow_graph=workflow_graph,
             run_definition=run_definition,

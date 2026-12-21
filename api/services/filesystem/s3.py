@@ -3,8 +3,10 @@ from typing import Any, Dict, Optional
 import aioboto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from loguru import logger
 
 from .base import AsyncReadable, BaseFileSystem
+from .errors import storage_error_details
 
 
 class S3FileSystem(BaseFileSystem):
@@ -125,7 +127,8 @@ class S3FileSystem(BaseFileSystem):
                     ExpiresIn=expiration,
                 )
             return url
-        except ClientError:
+        except ClientError as exc:
+            logger.error("S3 URL signing failed ({})", storage_error_details(exc))
             return None
 
     async def aget_file_metadata(self, file_path: str) -> Optional[Dict[str, Any]]:
@@ -166,7 +169,10 @@ class S3FileSystem(BaseFileSystem):
                     ExpiresIn=expiration,
                 )
             return url
-        except ClientError:
+        except ClientError as exc:
+            logger.error(
+                "S3 upload URL signing failed ({})", storage_error_details(exc)
+            )
             return None
 
     async def adownload_file(self, source_path: str, local_path: str) -> bool:
@@ -175,7 +181,8 @@ class S3FileSystem(BaseFileSystem):
             async with self.session.client("s3", **self._client_kwargs()) as s3_client:
                 await s3_client.download_file(self.bucket_name, source_path, local_path)
             return True
-        except ClientError:
+        except ClientError as exc:
+            logger.error("S3 download failed ({})", storage_error_details(exc))
             return False
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:

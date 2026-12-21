@@ -71,6 +71,7 @@ def _graph_node(data: NoveumNodeData):
 def _runtime_context(nodes):
     return types.SimpleNamespace(
         workflow_run_id=42,
+        organization_id=1,
         workflow_run=types.SimpleNamespace(mode="phonecall"),
         workflow_graph=types.SimpleNamespace(
             nodes={f"n{i}": node for i, node in enumerate(nodes)}
@@ -279,7 +280,7 @@ async def test_on_call_finished_none_when_no_trace():
 
 async def test_storage_sink_writes_wav_and_records_manifest():
     manifest: list[dict] = []
-    sink = make_storage_audio_sink(42, manifest)
+    sink = make_storage_audio_sink(42, manifest, organization_id=1)
     fake_fs = MagicMock()
     fake_fs.acreate_file_from_bytes = AsyncMock(return_value=True)
 
@@ -294,7 +295,7 @@ async def test_storage_sink_writes_wav_and_records_manifest():
         )
 
     assert ok is True
-    expected_key = build_audio_storage_key(42, "tts", "uuid-1")
+    expected_key = build_audio_storage_key(42, "tts", "uuid-1", organization_id=1)
     fake_fs.acreate_file_from_bytes.assert_awaited_once_with(expected_key, b"RIFFwav")
     assert manifest == [
         {
@@ -310,7 +311,7 @@ async def test_storage_sink_writes_wav_and_records_manifest():
 
 async def test_storage_sink_failure_records_nothing():
     manifest: list[dict] = []
-    sink = make_storage_audio_sink(42, manifest)
+    sink = make_storage_audio_sink(42, manifest, organization_id=1)
     fake_fs = MagicMock()
     fake_fs.acreate_file_from_bytes = AsyncMock(return_value=False)
 
@@ -379,6 +380,56 @@ async def test_completion_rejects_unknown_schema_version():
     results = await run_completion(nodes, context)
 
     assert results["noveum_noveum-1"] == {"error": "unsupported_schema_version"}
+
+
+def test_missing_organization_disables_noveum_audio():
+    context = _runtime_context([_graph_node(_node_data())])
+    context.organization_id = None
+    with patch(
+        "api.services.integrations.noveum.runtime.build_deferred_observer"
+    ) as observer:
+        assert len(create_runtime_sessions(context)) == 1
+    assert observer.call_args.kwargs["audio_sink"] is None
+    assert not observer.call_args.kwargs["record_audio"]
+
+
+async def test_scoped_audio_writer_and_manifest_ownership(monkeypatch):
+    upload = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "api.services.integrations.noveum.collector.storage_fs.acreate_file_from_bytes",
+        upload,
+    )
+    context = _runtime_context([_graph_node(_node_data())])
+    with patch(
+        "api.services.integrations.noveum.runtime.build_deferred_observer"
+    ) as observer:
+        [session] = create_runtime_sessions(context)
+    sink = observer.call_args.kwargs["audio_sink"]
+    assert await sink(
+        wav_bytes=b"wav", audio_uuid="abc", kind="tts", trace_id="t", span_id="s"
+    )
+    key = "workflow-runs/1/42/noveum/tts/abc.wav"
+    upload.assert_awaited_once_with(key, b"wav")
+    [entry] = session._manifest
+    bad_keys = [
+        "workflow-runs/2/42/noveum/tts/abc.wav",
+        "recordings/43/noveum/tts/abc.wav",
+        "recordings/42/noveum/tts/other.wav",
+        "recordings/42/noveum/stt/abc.wav",
+        "transcripts/42.txt",
+    ]
+    manifest = [entry] + [dict(entry, storage_key=k) for k in bad_keys]
+    completion = _completion_context(
+        logs={NOVEUM_PAYLOAD_LOG_KEY: _envelope(manifest=manifest)}
+    )
+    with (
+        patch(_BUILD_CLIENT, return_value=MagicMock()),
+        patch(_READ_AUDIO, new=AsyncMock(return_value=b"wav")) as read,
+    ):
+        result = await run_completion([_noveum_node(api_key="nv-key")], completion)
+    read.assert_awaited_once_with(key)
+    assert result["noveum_noveum-1"]["audio_uploaded"] == 1
+    assert result["noveum_noveum-1"]["audio_failed"] == len(bad_keys)
 
 
 async def test_completion_happy_path_uploads_audio_and_sends_trace():

@@ -163,7 +163,7 @@ async def test_stored_foreign_recording_key_is_never_downloaded():
         storage_backend="s3",
     )
     with patch.object(cache, "download_storage_file", AsyncMock()) as download:
-        assert await cache._download_and_convert(recording, 16000, None) is None
+        assert await cache._get_recording_audio(recording, 16000, None) is None
     download.assert_not_called()
 
 

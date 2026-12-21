@@ -12,6 +12,7 @@ from api.constants import BACKEND_API_ENDPOINT
 from api.services.integrations.base import IntegrationCompletionContext
 from api.services.integrations.blocking_calls import run_integration_call
 from api.services.storage import storage_fs
+from api.utils.run_artifact_keys import parse_run_artifact_key
 
 from .client import build_noveum_client
 from .collector import NOVEUM_PAYLOAD_LOG_KEY, NOVEUM_SNAPSHOT_SCHEMA_VERSION
@@ -79,7 +80,9 @@ async def _read_stored_audio(storage_key: str) -> bytes | None:
                 pass
 
 
-async def _upload_manifest_audio(client: Any, manifest: Any) -> tuple[int, int]:
+async def _upload_manifest_audio(
+    client: Any, manifest: Any, context: IntegrationCompletionContext
+) -> tuple[int, int]:
     """
     Upload every parked audio segment to Noveum under the audio_uuid the
     observer already stamped on the span, with bounded parallelism.
@@ -100,7 +103,18 @@ async def _upload_manifest_audio(client: Any, manifest: Any) -> tuple[int, int]:
             return False
         audio_uuid = entry.get("audio_uuid")
         storage_key = entry.get("storage_key")
-        if not audio_uuid or not storage_key:
+        kind = entry.get("kind")
+        artifact = parse_run_artifact_key(storage_key)
+        if (
+            not isinstance(audio_uuid, str)
+            or not isinstance(kind, str)
+            or not artifact
+            or not artifact.matches(
+                context.workflow_run_id,
+                context.organization_id,
+                f"noveum/{kind}/{audio_uuid}.wav",
+            )
+        ):
             return False
         async with semaphore:
             audio_bytes = await _read_stored_audio(storage_key)
@@ -235,7 +249,7 @@ async def run_completion(
             await run_integration_call(client.send_trace_dict, trace_data)
 
             manifest = envelope.get("audio_manifest") or []
-            uploaded, failed = await _upload_manifest_audio(client, manifest)
+            uploaded, failed = await _upload_manifest_audio(client, manifest, context)
 
             # Recorded only AFTER the trace POST succeeded: these annotations
             # are the operator-facing audit record, so "delivered" must mean

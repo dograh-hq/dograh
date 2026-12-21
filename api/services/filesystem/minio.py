@@ -2,12 +2,14 @@ import asyncio
 import io
 import json
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from loguru import logger
 from minio import Minio
 from minio.error import S3Error
 
 from .base import AsyncReadable, BaseFileSystem
+from .errors import storage_error_details
 
 
 class MinioFileSystem(BaseFileSystem):
@@ -132,9 +134,9 @@ class MinioFileSystem(BaseFileSystem):
                 base = f"{protocol}://{self.endpoint}"
             else:
                 base = self.public_endpoint
-            return f"{base}/{self.bucket_name}/{file_path}"
-        except Exception as e:
-            logger.error(f"Error generating MinIO URL: {e}")
+            return f"{base}/{self.bucket_name}/{quote(file_path)}"
+        except Exception as exc:
+            logger.error("MinIO URL signing failed ({})", storage_error_details(exc))
             return None
 
     async def aget_file_metadata(self, file_path: str) -> Optional[Dict[str, Any]]:
@@ -173,11 +175,11 @@ class MinioFileSystem(BaseFileSystem):
         The bucket policy allows anonymous s3:PutObject, so no signature is needed.
         """
         try:
-            url = f"{self.public_endpoint}/{self.bucket_name}/{file_path}"
-            logger.debug(f"Generated unsigned upload URL: {url}")
-            return url
-        except Exception as e:
-            logger.error(f"Error generating MinIO upload URL: {e}")
+            return f"{self.public_endpoint}/{self.bucket_name}/{quote(file_path)}"
+        except Exception as exc:
+            logger.error(
+                "MinIO upload URL signing failed ({})", storage_error_details(exc)
+            )
             return None
 
     async def adownload_file(self, source_path: str, local_path: str) -> bool:
@@ -189,7 +191,8 @@ class MinioFileSystem(BaseFileSystem):
 
             await asyncio.to_thread(_fget)
             return True
-        except S3Error:
+        except S3Error as exc:
+            logger.error("MinIO download failed ({})", storage_error_details(exc))
             return False
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:

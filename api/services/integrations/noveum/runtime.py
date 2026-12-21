@@ -127,11 +127,14 @@ def create_runtime_sessions(
     )
 
     manifest: list[dict[str, Any]] = []
-    audio_sink = (
-        make_storage_audio_sink(context.workflow_run_id, manifest)
-        if record_audio
-        else None
-    )
+    audio_sink = None
+    if record_audio and context.organization_id:
+        audio_sink = make_storage_audio_sink(
+            context.workflow_run_id, manifest, organization_id=context.organization_id
+        )
+    elif record_audio:
+        logger.warning("Skipping Noveum audio for a run with no organization")
+        record_audio = False
 
     # Observability must degrade to no-observability, never break the call:
     # an SDK import/version failure here would otherwise propagate into

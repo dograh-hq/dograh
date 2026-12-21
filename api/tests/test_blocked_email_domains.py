@@ -42,6 +42,22 @@ async def test_blocks_the_domain_and_its_subdomains_only(hosted):
     hosted._fetch.assert_awaited_once()
 
 
+async def test_unicode_and_punycode_match_the_same_mps_domain(hosted):
+    hosted._fetch.return_value = frozenset({"xn--bcher-kva.de", "xn--fa-hia.de"})
+    assert await hosted.blocks("person@BÜCHER.de")
+    assert await hosted.blocks("person@mail.bücher.de")
+    assert await hosted.blocks("person@XN--BCHER-KVA.DE.")
+    assert await hosted.blocks("person@faß.de")
+    assert not await hosted.blocks("person@fass.de")
+    assert not await hosted.blocks("person@otherbücher.de")
+
+
+async def test_invalid_unicode_subdomain_still_checks_the_parent(hosted):
+    hosted._fetch.return_value = frozenset({"blocked.example", "xn--bcher-kva.de"})
+    assert await hosted.blocks("person@☃.blocked.example")
+    assert await hosted.blocks("person@☃.bücher.de")
+
+
 async def test_refreshes_after_a_minute_and_keeps_the_last_list_on_failure(
     hosted, monkeypatch
 ):

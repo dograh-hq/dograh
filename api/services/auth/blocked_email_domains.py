@@ -10,6 +10,7 @@ import asyncio
 import time
 
 import httpx
+import idna
 from fastapi import HTTPException
 from loguru import logger
 
@@ -71,7 +72,15 @@ class BlockedEmailDomains:
         if not email or not self.enabled:
             return False
         domains = await self._current()
-        labels = email.rsplit("@", 1)[-1].strip().lower().rstrip(".").split(".")
+        domain = email.rsplit("@", 1)[-1].strip()
+        # MPS stores IDNA in ASCII. Stack may return the Unicode spelling.
+        while not domain.isascii():
+            try:
+                domain = idna.encode(domain, uts46=True).decode("ascii")
+            except idna.IDNAError:
+                # A malformed subdomain must not prevent checking its parent.
+                domain = domain.partition(".")[2]
+        labels = domain.lower().rstrip(".").split(".")
         return any(
             ".".join(labels[index:]) in domains for index in range(len(labels) - 1)
         )

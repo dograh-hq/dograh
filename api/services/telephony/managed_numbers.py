@@ -29,6 +29,9 @@ from api.utils.telephony_address import normalize_telephony_address
 # Under ``extra_metadata[PROVIDER_METADATA_KEY]``.
 RENTAL_KEY = "rental"
 
+# Keep provider eligibility visible for the Buy number preview during the pause.
+NUMBER_RENTALS_ENABLED = False
+
 
 class ManagedNumberError(Exception):
     """A rental request the customer has to change before it can succeed."""
@@ -61,7 +64,7 @@ def managed_rental_spec(
 def number_purchase_spec(
     configuration: TelephonyConfigurationModel,
 ) -> ProviderSpec | None:
-    """The provider spec when this configuration can rent numbers right now."""
+    """Provider eligibility for the Buy number control, independent of the sales pause."""
     spec = managed_rental_spec(configuration)
     if not spec or not spec.managed_provisioning.is_enabled() or configuration.inactive:
         return None
@@ -107,6 +110,10 @@ async def search_numbers(
     number_type: str,
     pattern: str | None,
 ) -> list[dict[str, Any]]:
+    if not NUMBER_RENTALS_ENABLED:
+        raise ManagedNumberError(
+            "Phone number rentals are coming soon.", status_code=403
+        )
     spec = _require_purchase_spec(configuration)
     try:
         return await mps_service_key_client.search_managed_numbers(
@@ -143,13 +150,21 @@ async def buy_number(
         raise ManagedNumberError(
             "Numbers can only be bought on a Dograh-managed configuration."
         )
-    allow_new = number_purchase_spec(configuration) is not None
-    try:
-        purchase_params = spec.managed_provisioning.number_purchase_params(
-            configuration.credentials or {}
-        )
-    except ValueError as e:
-        raise ManagedNumberError(str(e)) from e
+    allow_new = (
+        NUMBER_RENTALS_ENABLED and number_purchase_spec(configuration) is not None
+    )
+
+    def purchase_params():
+        try:
+            return spec.managed_provisioning.number_purchase_params(
+                configuration.credentials or {}
+            )
+        except ValueError as e:
+            raise ManagedNumberError(str(e)) from e
+
+    # Validate before creating a reservation. During a pause only a matching
+    # retry needs provider settings, so defer validation until we find one.
+    params = purchase_params() if allow_new else None
 
     canonical = normalize_telephony_address(number).canonical
     try:
@@ -166,6 +181,10 @@ async def buy_number(
             f"{canonical} is already configured in this organization.", status_code=409
         ) from exc
     if row is None:
+        if not NUMBER_RENTALS_ENABLED:
+            raise ManagedNumberError(
+                "Phone number rentals are coming soon.", status_code=403
+            )
         if not allow_new:
             raise ManagedNumberError(
                 "New number purchases are disabled.", status_code=409
@@ -200,7 +219,7 @@ async def buy_number(
             created_by=created_by,
             number=canonical,
             idempotency_key=idempotency_key,
-            params=purchase_params,
+            params=params if params is not None else purchase_params(),
         )
     except MPSRequestRejectedError as e:
         if e.code != "purchase_in_progress":

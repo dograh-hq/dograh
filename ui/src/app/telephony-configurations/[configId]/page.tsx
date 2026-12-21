@@ -590,13 +590,15 @@ export default function TelephonyConfigurationDetailPage() {
           )}
         </CardHeader>
         <CardContent>
-          {phoneNumbers.length === 0 ? (
+          {phoneNumbers.length === 0 && canManage && config.can_buy_phone_numbers ? (
+            <p className="text-sm text-muted-foreground">
+              No phone numbers yet. Phone number rentals are coming soon.
+            </p>
+          ) : phoneNumbers.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No phone numbers yet.{" "}
               {!canManage
                 ? "Ask a workspace admin to add one"
-                : config.can_buy_phone_numbers
-                ? "Buy one"
                 : config.supports_phone_number_sync
                   ? "Click Refresh numbers to import the numbers on your account, or add one"
                   : "Add one"}{" "}
@@ -769,15 +771,29 @@ export default function TelephonyConfigurationDetailPage() {
         onSaved={fetchAll}
       />
 
-      {canBuyOrRetry && (
+      {canBuyOrRetry && reservation ? (
         <BuyPhoneNumberDialog
           open={buyDialogOpen}
           onOpenChange={setBuyDialogOpen}
           reservation={reservation}
-          retryOnly={!config.can_buy_phone_numbers}
+          retryOnly
           configId={configId}
           onRefresh={fetchAll}
         />
+      ) : (
+        <AlertDialog open={canBuyOrRetry && buyDialogOpen} onOpenChange={setBuyDialogOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Buy a phone number</AlertDialogTitle>
+              <AlertDialogDescription>
+                Phone number rentals are coming soon.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogAction>Got it</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
 
       <AlertDialog

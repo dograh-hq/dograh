@@ -15,6 +15,8 @@ until destruction or expiry because Asterisk may have accepted the call.
 
 from __future__ import annotations
 
+import uuid
+
 import redis.asyncio as aioredis
 from loguru import logger
 
@@ -36,7 +38,23 @@ async def _get_redis() -> aioredis.Redis:
     return _redis_client
 
 
+def _outbound_prefix(configuration_id: int) -> str:
+    return f"dograh-call-{configuration_id}-"
+
+
+def new_outbound_channel_id(configuration_id: int) -> str:
+    """Include the originating configuration in the ID we give Asterisk."""
+    if not configuration_id:
+        raise ValueError("ARI origination requires a telephony configuration ID")
+    return f"{_outbound_prefix(configuration_id)}{uuid.uuid4()}"
+
+
 def channel_key(configuration_id: int, channel_id: str) -> str:
+    # During rolling upgrades the previous manager reads ari:channel:{channel_id}.
+    # Our outbound IDs already carry the scope, so both versions can use one
+    # key. Never accept another configuration's prefix as our own.
+    if configuration_id and channel_id.startswith(_outbound_prefix(configuration_id)):
+        return f"{CHANNEL_KEY_PREFIX}{channel_id}"
     return f"{CHANNEL_KEY_PREFIX}{configuration_id}:{channel_id}"
 
 

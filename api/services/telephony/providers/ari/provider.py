@@ -25,6 +25,7 @@ from api.services.telephony.base import (
     TelephonyProvider,
 )
 from api.services.telephony.providers.ari.channel_registry import (
+    new_outbound_channel_id,
     register_channel,
     unregister_channel,
 )
@@ -116,7 +117,7 @@ class ARIProvider(TelephonyProvider):
         dial_string = build_dial_string(to_number, self.dial_string_template)
 
         # Prepare channel creation data
-        channel_id = f"dograh-call-{uuid.uuid4()}"
+        channel_id = new_outbound_channel_id(self.configuration_id)
         params = {
             "channelId": channel_id,
             "endpoint": dial_string,

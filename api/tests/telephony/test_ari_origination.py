@@ -56,8 +56,12 @@ def ari_call(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cause,expected_status",
+    [(17, TelephonyCallStatus.BUSY), (19, TelephonyCallStatus.NO_ANSWER)],
+)
 async def test_destroy_before_originate_response_reaches_terminal_processing(
-    ari_call, monkeypatch
+    ari_call, monkeypatch, cause, expected_status
 ):
     connection = ari_manager.ARIConnection(
         organization_id=1,
@@ -99,13 +103,15 @@ async def test_destroy_before_originate_response_reaches_terminal_processing(
     @asynccontextmanager
     async def originate(url, *, params, auth):
         channel_id = params.get("channelId", "asterisk-assigned-id")
+        # A manager from the previous release only knows this exact Redis key.
+        assert ari_call.mappings[f"ari:channel:{channel_id}"] == str(RUN_ID)
         await connection._handle_event(
             json.dumps(
                 {
                     "type": "ChannelDestroyed",
                     "channel": {"id": channel_id},
-                    "cause": 17,
-                    "cause_txt": "User busy",
+                    "cause": cause,
+                    "cause_txt": "User busy" if cause == 17 else "No answer",
                 }
             )
         )
@@ -126,10 +132,43 @@ async def test_destroy_before_originate_response_reaches_terminal_processing(
     run_id, status = process_status.call_args.args
     assert run_id == RUN_ID
     assert status.call_id == result.call_id
-    assert status.status == TelephonyCallStatus.BUSY
+    assert status.status == expected_status
     assert result.provider_metadata["call_id"] == result.call_id
     # The HTTP response must not recreate a mapping consumed by destruction.
     assert ari_call.mappings == {}
+
+
+async def test_another_configuration_cannot_claim_or_delete_an_outbound_channel(
+    ari_call, monkeypatch
+):
+    channel_id = channel_registry.new_outbound_channel_id(10)
+    await channel_registry.register_channel(channel_id, RUN_ID, 10)
+    connection = ari_manager.ARIConnection(
+        organization_id=1,
+        telephony_configuration_id=1,
+        ari_endpoint="http://other.test:8088",
+        app_name="other",
+        app_password="secret",
+    )
+    connection._redis_client = ari_call.redis
+    run = SimpleNamespace(
+        mode="ari", initial_context={"telephony_configuration_id": 10}
+    )
+    lookup = AsyncMock(return_value=run)
+    monkeypatch.setattr(ari_manager.db_client, "get_workflow_run", lookup)
+
+    assert await connection._get_channel_run(channel_id) is None
+    lookup.assert_awaited_once_with(RUN_ID, organization_id=1)
+    await connection._delete_channel_run(channel_id)
+    assert ari_call.mappings == {f"ari:channel:{channel_id}": str(RUN_ID)}
+
+
+async def test_origination_requires_configuration_before_registering(ari_call):
+    ari_call.provider.configuration_id = None
+    with pytest.raises(ValueError, match="telephony configuration ID"):
+        await ari_call.provider.initiate_call("1001", "", workflow_run_id=RUN_ID)
+    ari_call.session.post.assert_not_called()
+    assert not ari_call.mappings
 
 
 @pytest.mark.asyncio

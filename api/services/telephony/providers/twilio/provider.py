@@ -853,7 +853,9 @@ class TwilioProvider(TelephonyProvider):
                 )
 
     async def end_transfer_leg(self, call_sid: str) -> None:
-        """Best-effort cleanup when the other party hangs up during introduction."""
+        """Best-effort hangup of a transfer leg left alone when the other party
+        drops before the two are bridged. Idempotent: a 404 (leg already gone,
+        e.g. after a normal bridge) is treated as success."""
         try:
             async with (
                 aiohttp.ClientSession(

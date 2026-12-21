@@ -44,6 +44,9 @@ from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
     resolve_transfer_config,
 )
+from api.services.workflow.transfer_dispositions import (
+    CALLER_ABANDONED_DURING_TRANSFER,
+)
 from api.services.workflow.transfer_introduction import prepare_transfer_introduction
 from api.utils.template_renderer import render_template
 
@@ -984,11 +987,11 @@ class CustomToolManager:
                 await call_transfer_manager.store_transfer_context(transfer_context)
 
                 # The caller may have hung up while transfer_call was still
-                # dialing -- before the destination SID was known, so the
-                # caller-gone cleanup could not cancel it. If the transfer is
-                # already terminal, cancel this freshly-dialed leg now so it does
-                # not answer into an empty conference. The wait below then
-                # returns that outcome immediately.
+                # dialing -- before the destination SID was known, so caller_left
+                # could not cancel it. If the transfer is already terminal,
+                # cancel this freshly-dialed leg now so it does not answer into
+                # an empty conference. The wait below then returns that outcome
+                # immediately.
                 if call_sid and provider.supports_transfer_cleanup():
                     early_result = await call_transfer_manager.get_transfer_result(
                         transfer_id
@@ -1224,6 +1227,17 @@ class CustomToolManager:
             # Transfer failed - let LLM inform user with error details
             reason = result.get("reason", "unknown")
             logger.info(f"Transfer failed ({reason}), informing user via LLM")
+
+            # The caller hung up mid-transfer. Record the abandonment here,
+            # while the run is still alive: this handler is unblocked by the
+            # published caller_hangup result, which is the one point on Twilio
+            # that is both reliable and reached before teardown stamps the
+            # mechanical user_hangup. Stamped like the destination-answered
+            # disposition so final extraction will not replace it. Other
+            # failures (busy, no-answer) are not abandonments; the agent keeps
+            # talking.
+            if reason == "caller_hangup":
+                self._engine.set_call_disposition(CALLER_ABANDONED_DURING_TRANSFER)
 
             await function_call_params.result_callback(
                 {

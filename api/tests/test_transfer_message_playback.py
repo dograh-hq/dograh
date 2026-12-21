@@ -29,6 +29,9 @@ from api.services.telephony.transfer_event_protocol import (
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.tools.transfer_resolver import ResolvedTransferConfig
+from api.services.workflow.transfer_dispositions import (
+    CALLER_ABANDONED_DURING_TRANSFER,
+)
 from api.tests.pipecat_test_utils import stub_agent_runtime
 
 
@@ -459,6 +462,29 @@ class TestTransferDispositionRace:
             isinstance(event, tuple) and event[0] == "disposition"
             for event in engine.events
         )
+        assert not any(
+            isinstance(event, tuple) and event[0] == "end_call"
+            for event in engine.events
+        )
+
+    @pytest.mark.asyncio
+    async def test_caller_hangup_failure_stamps_abandonment_disposition(self):
+        # The caller dropped mid-transfer. The handler must record the
+        # abandonment here (the transfer context is gone by the time the
+        # websocket-close handler runs), but must not end the call itself --
+        # teardown still comes from the disconnect.
+        engine = RecordingEngine()
+        manager = CustomToolManager(engine)
+        params = SimpleNamespace(arguments={}, result_callback=AsyncMock())
+
+        await manager._handle_transfer_result(
+            {"action": "transfer_failed", "reason": "caller_hangup"},
+            params,
+            properties=None,
+            success_disposition="transferred_to_sales",
+        )
+
+        assert ("disposition", CALLER_ABANDONED_DURING_TRANSFER) in engine.events
         assert not any(
             isinstance(event, tuple) and event[0] == "end_call"
             for event in engine.events

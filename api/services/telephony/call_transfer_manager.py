@@ -269,53 +269,6 @@ class CallTransferManager:
             logger.error(f"[ARI Transfer] Error finding transfer context: {e}")
             return None
 
-    async def abort_transfer_if_caller_gone(
-        self, context: TransferContext, provider
-    ) -> bool:
-        """Caller leg dropped while a transfer was in flight.
-
-        If the destination has not yet answered, atomically claim the transfer
-        as failed and cancel the orphaned destination leg, so it does not answer
-        into an empty conference. ``provider`` supplies the leg-cancel primitive
-        (``end_transfer_leg``) and is expected to have opted into cleanup.
-
-        Returns True only when this call wins the pending-transfer claim -- the
-        destination had not answered or failed yet -- so the run can record the
-        ``caller_abandoned_during_transfer`` disposition. Returns False when a
-        prior outcome already exists (answered, busy, no-answer) or Redis is
-        unavailable, leaving that outcome untouched.
-        """
-        event = TransferEvent(
-            type=TransferEventType.TRANSFER_FAILED,
-            transfer_id=context.transfer_id,
-            original_call_sid=context.original_call_sid,
-            transfer_call_sid=context.call_sid,
-            status="failed",
-            action="transfer_failed",
-            reason="caller_hangup",
-        )
-        claimed = await self.publish_transfer_event(event, only_if_pending=True)
-        # Act only when THIS event won the pending claim. publish_transfer_event
-        # returns the same object on a successful nx claim, and a different one
-        # (the prior result) or None otherwise. A transfer that already answered
-        # or failed (busy/no-answer), or a Redis error, must not be relabelled a
-        # caller abandonment nor have its destination cancelled.
-        if claimed is not event:
-            return False
-
-        # The transfer was still pending: the destination had not answered, so
-        # cancel the orphaned leg. A leg dialed but not yet stored (call_sid
-        # still None) is cancelled by the handler once its SID is known.
-        if context.call_sid:
-            try:
-                await provider.end_transfer_leg(context.call_sid)
-            except Exception as error:
-                logger.warning(
-                    "Caller-gone transfer cleanup failed error={}",
-                    type(error).__name__,
-                )
-        return True
-
     async def handle_destination_completed(
         self, context: TransferContext, provider, destination_call_sid: str
     ) -> None:

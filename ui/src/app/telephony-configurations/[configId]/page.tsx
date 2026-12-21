@@ -590,7 +590,7 @@ export default function TelephonyConfigurationDetailPage() {
           )}
         </CardHeader>
         <CardContent>
-          {phoneNumbers.length === 0 && config.can_buy_phone_numbers ? (
+          {phoneNumbers.length === 0 && canManage && config.can_buy_phone_numbers ? (
             <p className="text-sm text-muted-foreground">
               No phone numbers yet. Phone number rentals are coming soon.
             </p>

@@ -153,12 +153,18 @@ async def buy_number(
     allow_new = (
         NUMBER_RENTALS_ENABLED and number_purchase_spec(configuration) is not None
     )
-    try:
-        purchase_params = spec.managed_provisioning.number_purchase_params(
-            configuration.credentials or {}
-        )
-    except ValueError as e:
-        raise ManagedNumberError(str(e)) from e
+
+    def purchase_params():
+        try:
+            return spec.managed_provisioning.number_purchase_params(
+                configuration.credentials or {}
+            )
+        except ValueError as e:
+            raise ManagedNumberError(str(e)) from e
+
+    # Validate before creating a reservation. During a pause only a matching
+    # retry needs provider settings, so defer validation until we find one.
+    params = purchase_params() if allow_new else None
 
     canonical = normalize_telephony_address(number).canonical
     try:
@@ -213,7 +219,7 @@ async def buy_number(
             created_by=created_by,
             number=canonical,
             idempotency_key=idempotency_key,
-            params=purchase_params,
+            params=params if params is not None else purchase_params(),
         )
     except MPSRequestRejectedError as e:
         if e.code != "purchase_in_progress":

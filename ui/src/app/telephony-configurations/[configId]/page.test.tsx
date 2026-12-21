@@ -61,6 +61,10 @@ it.each([
     fireEvent.click(dialog.getByRole("button", { name: "Got it" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
   }
+  if (!manage && !pending) {
+    expect(screen.getByText(/Ask a workspace admin to add one/)).toBeTruthy();
+    expect(screen.queryByText(/coming soon/i)).toBeNull();
+  }
   if (!manage) {
     expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add phone number" })).toBeNull();

@@ -183,11 +183,16 @@ async def test_lookup_failure_only_hides_links_and_is_cached_per_page(
     context = AuthContext(
         SimpleNamespace(), ORG, "analyst", permissions_for_role("analyst")
     )
-    lookup = AsyncMock(side_effect=TimeoutError("configuration unavailable"))
+    lookup = AsyncMock(side_effect=TimeoutError("sensitive database parameters"))
     monkeypatch.setattr(workflow.db_client, "get_configuration", lookup)
     run = {"gathered_context": {"call_id": "abc", "trace_url": ORG_URL}}
     expected = {"gathered_context": {"call_id": "abc"}}
-    assert await redact_run(run, context) == expected
+    with patch.object(tracing_config.logger, "warning") as warning:
+        assert await redact_run(run, context) == expected
+    message, *args = warning.call_args.args
+    logged = message.format(*args)
+    assert "TimeoutError" in logged
+    assert "sensitive database parameters" not in logged
     assert await redact_runs([run, run], context) == [expected, expected]
     assert lookup.await_count == 2
     assert run["gathered_context"]["trace_url"] == ORG_URL

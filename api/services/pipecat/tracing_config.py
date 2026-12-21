@@ -275,12 +275,14 @@ async def get_org_trace_prefix(organization_id: int) -> str | None:
     """Read the current link destination independently of worker sync events."""
     try:
         credentials = await _saved_credentials(organization_id)
-    except Exception:
+    except Exception as exc:
         # An optional link must not break a run response or webhook. Never
         # substitute cached credentials if the saved destination is unknown.
+        # Exception messages can contain database parameters.
         logger.warning(
-            "Could not load Langfuse settings for org {}, hiding trace links",
+            "Could not load Langfuse settings for org {} ({}), hiding trace links",
             organization_id,
+            type(exc).__name__,
         )
         return None
     host = _connection_host(credentials)

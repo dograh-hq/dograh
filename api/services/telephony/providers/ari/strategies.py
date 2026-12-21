@@ -11,7 +11,7 @@ from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
 
 from api.utils.outbound_sessions import user_aiohttp_session
 
-from .channel_registry import channel_key
+from .channel_registry import channel_key, legacy_channel_matches, mapped_run_id
 
 if TYPE_CHECKING:
     from .external_pbx import ExternalPBXAdapter
@@ -20,6 +20,35 @@ if TYPE_CHECKING:
 # Short enough that a prompt BYE barely delays teardown, long enough that a PBX
 # which never sends one costs a couple of dozen ARI reads rather than hundreds.
 _BYE_POLL_INTERVAL_SECS = 0.15
+
+
+async def _caller_run(
+    redis, organization_id: int, configuration_id: int, channel_id: str
+):
+    """Treat either Redis mapping as a hint until the stored caller matches."""
+    from api.db import db_client
+
+    if not organization_id or not configuration_id or not channel_id:
+        return None
+    run_id = await mapped_run_id(redis, configuration_id, channel_id)
+    if not run_id:
+        return None
+    run = await db_client.get_workflow_run(int(run_id), organization_id=organization_id)
+    if (
+        not run
+        or run.mode != "ari"
+        or (run.gathered_context or {}).get("call_id") != channel_id
+    ):
+        return None
+    stored = (run.initial_context or {}).get("telephony_configuration_id")
+    if stored is None:
+        if not await legacy_channel_matches(
+            run, organization_id, configuration_id, channel_id
+        ):
+            return None
+    elif stored != configuration_id:
+        return None
+    return run
 
 
 class ARIBridgeSwapStrategy(TransferStrategy):
@@ -79,46 +108,22 @@ class ARIBridgeSwapStrategy(TransferStrategy):
                 )
                 return False
 
-            logger.info(
-                f"[ARI Transfer] Found transfer context: {transfer_context.transfer_id}, "
-                f"destination: {transfer_context.call_sid}"
-            )
-
             # 2. Get workflow run to find current bridge and external media channel
             redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-            workflow_run_id = await redis.get(
-                channel_key(self.configuration_id, channel_id)
-            )
-            if not workflow_run_id:
-                logger.error(
-                    f"[ARI Transfer] No workflow run found for caller {channel_id}"
-                )
-                return False
-
-            if (
-                not self.organization_id
-                or not self.configuration_id
-                or transfer_context.workflow_run_id != int(workflow_run_id)
-            ):
-                return False
-            workflow_run = await db_client.get_workflow_run(
-                int(workflow_run_id), organization_id=self.organization_id
+            workflow_run = await _caller_run(
+                redis, self.organization_id, self.configuration_id, channel_id
             )
             if (
                 not workflow_run
-                or workflow_run.mode != "ari"
                 or workflow_run.is_completed
-                or (workflow_run.initial_context or {}).get(
-                    "telephony_configuration_id"
-                )
-                != self.configuration_id
-                or (workflow_run.gathered_context or {}).get("call_id") != channel_id
+                or transfer_context.workflow_run_id != workflow_run.id
             ):
                 logger.error(
-                    f"[ARI Transfer] No workflow context found for run {workflow_run_id}"
+                    f"[ARI Transfer] No matching workflow run for caller {channel_id}"
                 )
                 return False
 
+            workflow_run_id = workflow_run.id
             ctx = workflow_run.gathered_context
             bridge_id = ctx.get("bridge_id")
             ext_channel_id = ctx.get("ext_channel_id")
@@ -144,7 +149,7 @@ class ARIBridgeSwapStrategy(TransferStrategy):
             # 3. Set transfer state to prevent StasisEnd auto-teardown and
             # persist the transferred pair for post-handoff participant cleanup.
             await db_client.update_workflow_run(
-                run_id=int(workflow_run_id),
+                run_id=workflow_run_id,
                 organization_id=self.organization_id,
                 gathered_context={
                     "transfer_state": "in-progress",
@@ -368,8 +373,7 @@ class ARIHangupStrategy(HangupStrategy):
     async def _terminate_external_pbx_if_any(self, channel_id: str) -> float:
         """If configured, hang up the external PBX's customer leg first.
 
-        Reuses the same channel->run lookup the transfer strategy uses
-        (Redis ``ari:channel:{config}:{id}`` -> run_id -> ``initial_context``).
+        Reuses the same validated caller lookup as the transfer strategy.
 
         Returns how long the caller should wait for the PBX to send its own BYE
         before deleting the channel. Zero whenever Dograh has to end the call
@@ -382,24 +386,12 @@ class ARIHangupStrategy(HangupStrategy):
             import redis.asyncio as aioredis
 
             from api.constants import REDIS_URL
-            from api.db import db_client
 
             redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-            run_id = await redis.get(channel_key(self.configuration_id, channel_id))
-            if not run_id:
-                return 0.0
-            if not self.organization_id or not self.configuration_id:
-                return 0.0
-            run = await db_client.get_workflow_run(
-                int(run_id), organization_id=self.organization_id
+            run = await _caller_run(
+                redis, self.organization_id, self.configuration_id, channel_id
             )
-            if (
-                not run
-                or run.mode != "ari"
-                or (run.initial_context or {}).get("telephony_configuration_id")
-                != self.configuration_id
-                or (run.gathered_context or {}).get("call_id") != channel_id
-            ):
+            if not run:
                 return 0.0
             identity = (run.initial_context or {}).get("external_pbx_call")
             # Read the legacy key for calls created before this refactor.

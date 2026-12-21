@@ -33,6 +33,7 @@ async def create_transport(
     )
 
     ari_endpoint = config.get("ari_endpoint")
+    configuration_id = config["telephony_configuration_id"]
     app_name = config.get("app_name")
     app_password = config.get("app_password")
 
@@ -47,12 +48,10 @@ async def create_transport(
         ari_endpoint=ari_endpoint,
         app_name=app_name,
         app_password=app_password,
-        transfer_strategy=ARIBridgeSwapStrategy(
-            organization_id, telephony_configuration_id
-        ),
+        transfer_strategy=ARIBridgeSwapStrategy(organization_id, configuration_id),
         hangup_strategy=ARIHangupStrategy(
             organization_id=organization_id,
-            configuration_id=telephony_configuration_id,
+            configuration_id=configuration_id,
             external_pbx_adapter=create_adapter(config.get("external_pbx")),
         ),
         params=AsteriskFrameSerializer.InputParams(

@@ -163,6 +163,65 @@ async def test_another_configuration_cannot_claim_or_delete_an_outbound_channel(
     assert ari_call.mappings == {f"ari:channel:{channel_id}": str(RUN_ID)}
 
 
+@pytest.mark.parametrize("event", ["destroyed", "stasis_end"])
+@pytest.mark.parametrize(
+    "configs,allowed", [([10], True), ([11], False), ([10, 11], False)]
+)
+async def test_legacy_run_without_config_requires_unambiguous_channel_owner(
+    ari_call, monkeypatch, event, configs, allowed
+):
+    connection = ari_manager.ARIConnection(
+        organization_id=1,
+        telephony_configuration_id=10,
+        ari_endpoint="http://asterisk.test:8088",
+        app_name="dograh",
+        app_password="secret",
+    )
+    connection._redis_client = ari_call.redis
+    channel_id = "dograh-call-d1f594cb-5168-4b00-b5b4-547c6d03150d"
+    ari_call.mappings[f"ari:channel:{channel_id}"] = str(RUN_ID)
+    run = SimpleNamespace(
+        mode="ari",
+        call_type="outbound",
+        initial_context={},
+        gathered_context={} if event == "destroyed" else {"call_id": channel_id},
+        state="initialized",
+        is_completed=False,
+    )
+    lookup = AsyncMock(return_value=run)
+    list_configs = AsyncMock(return_value=[SimpleNamespace(id=i) for i in configs])
+    monkeypatch.setattr(ari_manager.db_client, "get_workflow_run", lookup)
+    monkeypatch.setattr(
+        ari_manager.db_client, "list_telephony_configurations_by_provider", list_configs
+    )
+    process = AsyncMock()
+    release = AsyncMock()
+    monkeypatch.setattr(ari_manager, "_process_status_update", process)
+    monkeypatch.setattr(ari_manager.call_concurrency, "unregister_active_call", release)
+    if event == "destroyed":
+        await connection._release_destroyed_channel(channel_id, 17, "User busy")
+    else:
+        mapped = await connection._get_channel_run(channel_id)
+        if mapped:
+            await connection._handle_stasis_end(channel_id, mapped)
+    lookup.assert_awaited_with(RUN_ID, organization_id=1)
+    list_configs.assert_awaited_with(1, "ari", active_only=False)
+    if allowed and event == "destroyed":
+        process.assert_awaited_once()
+        run_id, status = process.await_args.args
+        assert (run_id, status.call_id, status.status) == (
+            RUN_ID,
+            channel_id,
+            TelephonyCallStatus.BUSY,
+        )
+    else:
+        process.assert_not_awaited()
+    if allowed and event == "stasis_end":
+        release.assert_awaited_once_with(RUN_ID)
+    else:
+        release.assert_not_awaited()
+
+
 async def test_origination_requires_configuration_before_registering(ari_call):
     ari_call.provider.configuration_id = None
     with pytest.raises(ValueError, match="telephony configuration ID"):

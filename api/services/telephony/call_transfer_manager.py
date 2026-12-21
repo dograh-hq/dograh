@@ -267,14 +267,19 @@ class CallTransferManager:
         """
         try:
             redis = await self._get_redis()
-            index_key = (
-                f"ari:transfer_caller:{ari_configuration_id}:{caller_channel_id}"
-                if ari_configuration_id is not None
-                else TransferRedisChannels.transfer_context_by_call_sid_key(
-                    caller_channel_id
+            transfer_id = None
+            if ari_configuration_id is not None:
+                transfer_id = await redis.get(
+                    f"ari:transfer_caller:{ari_configuration_id}:{caller_channel_id}"
                 )
-            )
-            transfer_id = await redis.get(index_key)
+            if not transfer_id:
+                # Older ARI workers wrote only the shared caller index. The
+                # bridge strategy checks the candidate against its scoped run.
+                transfer_id = await redis.get(
+                    TransferRedisChannels.transfer_context_by_call_sid_key(
+                        caller_channel_id
+                    )
+                )
             if not transfer_id:
                 return None
 

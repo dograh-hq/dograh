@@ -64,6 +64,7 @@ async def test_wrong_connection_has_no_side_effects(call, mismatch):
         call.run.mode = "twilio"
     else:
         call.run.initial_context = {}
+        call.conn._redis_client = SimpleNamespace(get=AsyncMock(return_value=None))
     call.run.gathered_context = {"call_id": "caller"}
     await call.conn._handle_stasis_start("caller", "Up", "8", "2")
     call.run.gathered_context["ext_channel_id"] = "ext"
@@ -95,6 +96,27 @@ async def test_stale_or_unrelated_channels_cannot_start_bridge_or_end_call(call)
     call.conn._set_channel_run.assert_not_awaited()
     call.conn._create_bridge_and_add_channels.assert_not_awaited()
     call.release.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "direction,mapping,release",
+    [("outbound", "8", True), ("outbound", "99", False), ("inbound", "8", False)],
+)
+async def test_stasis_end_before_caller_persistence(
+    call, direction, mapping, release, monkeypatch
+):
+    call.run.call_type = direction
+    call.conn._get_channel_run.return_value = mapping
+    delete = AsyncMock()
+    monkeypatch.setattr(call.conn, "_delete_channel_run", delete)
+    await call.conn._handle_stasis_end("caller", "8")
+    if release:
+        call.release.assert_awaited_once_with(8)
+        delete.assert_awaited_once_with("caller")
+    else:
+        call.release.assert_not_awaited()
+        delete.assert_not_awaited()
+    call.conn._delete_channel.assert_not_awaited()
 
 
 @pytest.mark.parametrize("direction", ["inbound", "outbound"])

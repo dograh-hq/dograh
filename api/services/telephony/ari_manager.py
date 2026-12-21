@@ -191,7 +191,11 @@ class ARIConnection:
         # Before this release mappings were PBX-local channel IDs. Read only
         # after checking the run belongs to this connection, and let them expire.
         legacy = await r.get(f"{_CHANNEL_KEY_PREFIX}{channel_id}")
-        if legacy and str(legacy).isdigit() and await self._connection_run(legacy):
+        if (
+            legacy
+            and str(legacy).isdigit()
+            and await self._connection_run(legacy, channel_id=channel_id)
+        ):
             return legacy
         return None
 
@@ -692,7 +696,7 @@ class ARIConnection:
                     return
 
                 run_id = int(workflow_run_id)
-                run = await self._connection_run(workflow_run_id)
+                run = await self._connection_run(workflow_run_id, channel_id=channel_id)
                 if not run:
                     return
 
@@ -1086,26 +1090,38 @@ class ARIConnection:
             except Exception:
                 pass
 
-    async def _connection_run(self, workflow_run_id: str):
+    async def _connection_run(
+        self, workflow_run_id: str, *, channel_id: str | None = None
+    ):
         """Validate an event's run against the connection before taking action."""
         if not self.organization_id or not self.telephony_configuration_id:
             return None
         run = await db_client.get_workflow_run(
             int(workflow_run_id), organization_id=self.organization_id
         )
-        if (
-            run is None
-            or run.mode != WorkflowRunMode.ARI.value
-            or (run.initial_context or {}).get("telephony_configuration_id")
-            != self.telephony_configuration_id
-        ):
-            logger.bind(
-                security_event="ari_run_refused",
-                organization_id=self.organization_id,
-                telephony_configuration_id=self.telephony_configuration_id,
-            ).warning("ARI event does not match the connection")
-            return None
-        return run
+        if run is not None and run.mode == WorkflowRunMode.ARI.value:
+            stored = (run.initial_context or {}).get("telephony_configuration_id")
+            if stored == self.telephony_configuration_id:
+                return run
+            if stored is None and channel_id:
+                mapped = await channel_registry.mapped_run_id(
+                    await self._get_redis(), self.telephony_configuration_id, channel_id
+                )
+                if mapped == str(
+                    workflow_run_id
+                ) and await channel_registry.legacy_channel_matches(
+                    run,
+                    self.organization_id,
+                    self.telephony_configuration_id,
+                    channel_id,
+                ):
+                    return run
+        logger.bind(
+            security_event="ari_run_refused",
+            organization_id=self.organization_id,
+            telephony_configuration_id=self.telephony_configuration_id,
+        ).warning("ARI event does not match the connection")
+        return None
 
     async def _handle_stasis_start(
         self,
@@ -1260,16 +1276,25 @@ class ARIConnection:
         the bridge and both channels — like endConferenceOnExit.
         """
         try:
-            workflow_run = await self._connection_run(workflow_run_id)
+            workflow_run = await self._connection_run(
+                workflow_run_id, channel_id=channel_id
+            )
             if not workflow_run:
                 return
             ctx = workflow_run.gathered_context or {}
-            if not channel_id or channel_id not in (
-                ctx.get("call_id"),
-                ctx.get("ext_channel_id"),
-                ctx.get("transfer_caller_channel_id"),
-                ctx.get("transfer_destination_channel_id"),
-            ):
+            if not channel_id:
+                return
+            channels = channel_registry.channel_legs(ctx)
+            if channel_id not in channels:
+                # An outbound caller can leave Stasis before StasisStart saves
+                # either leg. Only the original registration can bind it then.
+                if (
+                    not any(channels)
+                    and workflow_run.call_type == CallType.OUTBOUND.value
+                    and await self._get_channel_run(channel_id) == workflow_run_id
+                ):
+                    await call_concurrency.unregister_active_call(int(workflow_run_id))
+                    await self._delete_channel_run(channel_id)
                 return
 
             # Release only after checking ownership, even when the pipeline

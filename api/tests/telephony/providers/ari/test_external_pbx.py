@@ -865,8 +865,10 @@ async def test_context_mapping_is_available_without_external_pbx_configuration()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
 async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
     monkeypatch,
+    legacy,
 ):
     """The lead write-back moved to workflow completion.
 
@@ -874,7 +876,7 @@ async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
     every call the customer hung up on first.
     """
     redis = AsyncMock()
-    redis.get.return_value = "11"
+    redis.get.side_effect = [None, "11"] if legacy else ["11"]
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
     run = SimpleNamespace(
         mode="ari",
@@ -920,6 +922,10 @@ async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
     )._terminate_external_pbx_if_any("channel-1")
 
     adapter.update_fields.assert_not_awaited()
+    db_client.get_workflow_run.assert_awaited_once_with(11, organization_id=7)
+    redis.get.assert_awaited_with(
+        "ari:channel:channel-1" if legacy else "ari:channel:42:channel-1"
+    )
     adapter.hangup.assert_awaited_once_with(run.initial_context["external_pbx_call"])
     redis.aclose.assert_awaited_once_with()
 
@@ -1004,7 +1010,11 @@ def _stub_run_lookup(monkeypatch, run) -> AsyncMock:
     redis = AsyncMock()
     redis.get.return_value = "11"
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
-    monkeypatch.setattr(db_client, "get_workflow_run", AsyncMock(return_value=run))
+
+    async def lookup(run_id, *, organization_id):
+        return run if (run_id, organization_id) == (11, 7) else None
+
+    monkeypatch.setattr(db_client, "get_workflow_run", lookup)
     return redis
 
 

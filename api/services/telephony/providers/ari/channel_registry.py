@@ -58,6 +58,54 @@ def channel_key(configuration_id: int, channel_id: str) -> str:
     return f"{CHANNEL_KEY_PREFIX}{configuration_id}:{channel_id}"
 
 
+async def mapped_run_id(redis, configuration_id: int, channel_id: str) -> str | None:
+    """Read the scoped index first. The caller must verify the run's ownership."""
+    key = channel_key(configuration_id, channel_id)
+    run_id = await redis.get(key)
+    legacy_key = f"{CHANNEL_KEY_PREFIX}{channel_id}"
+    if not run_id and key != legacy_key:
+        run_id = await redis.get(legacy_key)
+    return run_id if run_id and str(run_id).isdigit() else None
+
+
+def channel_legs(ctx: dict) -> tuple[str | None, ...]:
+    return (
+        ctx.get("call_id"),
+        ctx.get("ext_channel_id"),
+        ctx.get("transfer_caller_channel_id"),
+        ctx.get("transfer_destination_channel_id"),
+    )
+
+
+async def legacy_channel_matches(
+    run, organization_id: int, configuration_id: int, channel_id: str
+) -> bool:
+    """Check a mapped channel for a workspace-scoped ARI run predating config IDs."""
+    from api.db import db_client
+
+    legs = channel_legs(run.gathered_context or {})
+    if channel_id not in legs:
+        # The previous worker registered dograh-call-{uuid} before dialing.
+        # Busy calls can be destroyed before any leg is persisted.
+        if (
+            any(legs)
+            or run.call_type != "outbound"
+            or not channel_id.startswith("dograh-call-")
+        ):
+            return False
+        try:
+            uuid.UUID(channel_id.removeprefix("dograh-call-"))
+        except ValueError:
+            return False
+
+    # PBX-local IDs can collide. Even a now-inactive configuration may have
+    # owned this call, so never guess between multiple configurations.
+    configs = await db_client.list_telephony_configurations_by_provider(
+        organization_id, "ari", active_only=False
+    )
+    return len(configs) == 1 and configs[0].id == configuration_id
+
+
 async def register_channel(
     channel_id: str, workflow_run_id: int | str | None, configuration_id: int
 ) -> None:

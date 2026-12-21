@@ -21,6 +21,7 @@ msgpack==1.2.4
 pgvector==0.4.2
 bcrypt==5.0.0
 email-validator==2.3.0
+idna>=3.13,<4
 dnspython==2.8.0
 # Bundle the full IANA tz database (incl. deprecated "backward" aliases like
 # Asia/Calcutta) so ZoneInfo resolves timezones the trimmed system tzdata omits.

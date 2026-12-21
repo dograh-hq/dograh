@@ -1,5 +1,6 @@
 import os
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 from fastapi import HTTPException
@@ -62,6 +63,23 @@ class StackAuth:
                     return response
                 else:
                     return None
+
+    async def get_user_by_id(self, stack_user_id: str) -> dict[str, Any]:
+        """Read a user as Stack holds them now, without their session."""
+        url = (
+            os.environ.get("STACK_AUTH_API_URL")
+            + f"/api/v1/users/{quote(stack_user_id, safe='')}"
+        )
+        headers = {
+            "x-stack-access-type": "server",
+            "x-stack-project-id": self.project_id,
+            "x-stack-secret-server-key": self.secret_server_key,
+        }
+        timeout = aiohttp.ClientTimeout(total=3)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, headers=headers) as response:
+                response.raise_for_status()
+                return await response.json()
 
     async def impersonate(self, stack_user_id: str):
         url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/auth/sessions"

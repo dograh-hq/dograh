@@ -603,7 +603,7 @@ def _patch_api_key_auth(monkeypatch, *, user, membership_role):
 
 @pytest.mark.asyncio
 async def test_api_key_acts_with_its_creators_current_role(monkeypatch):
-    user = SimpleNamespace(id=7, selected_organization_id=3)
+    user = SimpleNamespace(id=7, email=None, selected_organization_id=3)
     _patch_api_key_auth(monkeypatch, user=user, membership_role="editor")
 
     result = await auth_depends.get_user(x_api_key="dgr_key")
@@ -615,7 +615,7 @@ async def test_api_key_acts_with_its_creators_current_role(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_api_key_stops_working_when_its_creator_leaves(monkeypatch):
-    user = SimpleNamespace(id=7, selected_organization_id=3)
+    user = SimpleNamespace(id=7, email=None, selected_organization_id=3)
     _patch_api_key_auth(monkeypatch, user=user, membership_role=None)
 
     with pytest.raises(HTTPException) as exc:

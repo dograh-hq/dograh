@@ -26,7 +26,7 @@ from api.services.integrations import (
     has_completion_handlers,
     run_completion_handlers,
 )
-from api.services.pipecat.tracing_config import register_org_langfuse_credentials
+from api.services.pipecat.tracing_config import apply_org_langfuse_credentials
 from api.services.workflow.dto import (
     QANodeData,
     QARFNode,
@@ -200,23 +200,13 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
             logger.warning("No organization found, skipping integrations")
             return
 
-        # Set org context for tracing and register org-specific Langfuse credentials
-        # FIXME: If an org removes langfuse credentials during an exisitng deployment
-        # we should unregister an existing langfuse credentials for that org.
+        # Refresh the destination in case this worker missed a credentials change.
         set_current_org_id(organization_id)
         langfuse_config = await db_client.get_configuration_value(
             organization_id,
             OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value,
         )
-        if langfuse_config:
-            register_org_langfuse_credentials(
-                org_id=organization_id,
-                host=langfuse_config.get("host"),
-                public_key=langfuse_config.get("public_key"),
-                secret_key=langfuse_config.get("secret_key"),
-                project_id=langfuse_config.get("project_id"),
-                traces_public=langfuse_config.get("traces_public", False),
-            )
+        apply_org_langfuse_credentials(organization_id, langfuse_config)
 
         # Step 2: Get workflow definition from the run's pinned version
         workflow_definition = workflow_run.definition.workflow_json

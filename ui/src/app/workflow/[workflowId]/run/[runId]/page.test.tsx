@@ -174,6 +174,31 @@ it('aborts the previous request on navigation and keeps the current run visible'
     expect(screen.queryByText('Run Details Unavailable')).toBeNull();
 });
 
+it('does not use an unverified trace URL from a historical run', async () => {
+    mocks.getRun.mockResolvedValueOnce({
+        data: {
+            is_completed: true,
+            gathered_context: { trace_url: 'https://example.com/project/default/traces/abc' },
+        },
+    });
+    render(<WorkflowRunPage />);
+
+    await screen.findByText('Run Metrics');
+    expect(screen.queryByRole('link', { name: 'View Trace' })).toBeNull();
+});
+
+it('opens the trace from the connected Langfuse project', async () => {
+    const url = 'https://example.com/project/ours/traces/abc';
+    mocks.getRun.mockResolvedValueOnce({
+        data: { is_completed: true, langfuse_trace_url: url },
+    });
+    render(<WorkflowRunPage />);
+
+    const link = await screen.findByRole('link', { name: 'View Trace' });
+    expect(link.getAttribute('href')).toBe(url);
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+});
+
 it('preserves the unavailable view when a phone run has not completed', async () => {
     mocks.getRun.mockResolvedValueOnce({ data: { mode: 'twilio', is_completed: false } });
     render(<WorkflowRunPage />);

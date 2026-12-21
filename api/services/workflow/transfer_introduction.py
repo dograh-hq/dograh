@@ -7,7 +7,6 @@ from copy import deepcopy
 from loguru import logger
 from opentelemetry import trace
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.utils.tracing.langfuse_helpers import mark_trace_public
 from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 
 from api.schemas.tool import DEFAULT_TRANSFER_INTRODUCTION_PROMPT
@@ -40,7 +39,6 @@ async def _generate_summary(engine, context: LLMContext, system: str) -> str | N
         with trace.get_tracer("pipecat").start_as_current_span(
             "llm-transfer-introduction", context=parent_context
         ) as span:
-            mark_trace_public(span)
             add_llm_span_attributes(
                 span,
                 service_name=llm.__class__.__name__,

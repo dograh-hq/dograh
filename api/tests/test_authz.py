@@ -256,9 +256,13 @@ RUN = {
 }
 
 
-def test_members_with_call_content_see_the_run_untouched():
+def test_members_with_call_content_see_everything_except_unconnected_trace_links():
     for role in ("owner", "admin", "editor", "analyst"):
-        assert redact_run(RUN, _context(role)) is RUN
+        visible = redact_run(RUN, _context(role))
+        gathered = RUN["gathered_context"].copy()
+        del gathered["trace_url"]
+        assert visible == {**RUN, "gathered_context": gathered}
+        assert redact_run(visible, _context(role)) is visible
 
 
 def test_viewer_gets_metadata_only():

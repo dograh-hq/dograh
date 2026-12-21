@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 from opentelemetry import trace
-from pipecat.utils.tracing.langfuse_helpers import mark_trace_public
 
 from api.db import db_client
 from api.services.gen_ai import build_embedding_service
@@ -86,8 +85,6 @@ async def retrieve_from_knowledge_base(
                 "knowledge_base_retrieval", context=parent_context
             ) as span:
                 try:
-                    mark_trace_public(span)
-
                     # Add operation metadata
                     span.set_attribute(
                         "gen_ai.operation.name", "knowledge_base_retrieval"

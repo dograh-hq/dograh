@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from api.services.authz.context import AuthContext
+from api.services.pipecat.tracing_config import is_org_trace_url
 
 T = TypeVar("T")
 
@@ -31,6 +32,7 @@ CONTENT_FIELDS = (
     "user_recording_public_url",
     "bot_recording_public_url",
     "public_access_token",
+    "langfuse_trace_url",
     "logs",
     "annotations",
 )
@@ -72,9 +74,23 @@ def _filter(value: Any, allowed: frozenset[str]) -> Any:
     return {key: item for key, item in value.items() if key in allowed}
 
 
-def _redacted_fields(get) -> dict[str, Any]:
+def _redacted_fields(get, context: AuthContext) -> dict[str, Any]:
     """Replacement values for the content fields a run actually has."""
     updates: dict[str, Any] = {}
+    if context.can_read_call_content:
+        # Never use the persisted URL as a link without checking its destination.
+        gathered = get("gathered_context")
+        if get("langfuse_trace_url") is not None:
+            updates["langfuse_trace_url"] = None
+        if isinstance(gathered, dict) and "trace_url" in gathered:
+            if is_org_trace_url(context.organization_id, gathered["trace_url"]):
+                updates["langfuse_trace_url"] = gathered["trace_url"]
+            else:
+                visible = gathered.copy()
+                del visible["trace_url"]
+                updates["gathered_context"] = visible
+        return updates
+
     for field in CONTENT_FIELDS:
         if get(field) is not None:
             updates[field] = None
@@ -90,21 +106,16 @@ def _redacted_fields(get) -> dict[str, Any]:
 
 def redact_run(run: T, context: AuthContext) -> T:
     """Return ``run`` as the caller may see it. Accepts a dict or a pydantic model."""
-    if context.can_read_call_content or run is None:
+    if run is None:
         return run
     if isinstance(run, BaseModel):
-        present = type(run).model_fields
-        return run.model_copy(
-            update=_redacted_fields(
-                lambda field: getattr(run, field) if field in present else None
-            )
-        )
+        updates = _redacted_fields(lambda field: getattr(run, field, None), context)
+        return run.model_copy(update=updates) if updates else run
     if isinstance(run, dict):
-        return {**run, **_redacted_fields(run.get)}
+        updates = _redacted_fields(run.get, context)
+        return {**run, **updates} if updates else run
     raise TypeError(f"Cannot redact call content from {type(run).__name__}")
 
 
 def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
-    if context.can_read_call_content:
-        return runs
     return [redact_run(run, context) for run in runs]

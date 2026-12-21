@@ -35,6 +35,7 @@ from api.services.knowledge_base_content import (
 )
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_plain_filename
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
 
@@ -97,16 +98,7 @@ async def get_upload_url(
     * All authenticated users can upload documents scoped to their organization.
     """
 
-    if (
-        "/" in request.filename
-        or "\\" in request.filename
-        or request.filename
-        in (
-            "",
-            ".",
-            "..",
-        )
-    ):
+    if not is_plain_filename(request.filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     try:

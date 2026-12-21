@@ -21,6 +21,7 @@ from loguru import logger
 
 from api.services.worker_sync.manager import get_worker_sync_manager
 from api.services.worker_sync.protocol import WorkerSyncEvent, WorkerSyncEventType
+from api.utils.storage_keys import is_organization_recording_key
 from pipecat.audio.utils import SPEAKING_THRESHOLD
 
 from .audio_file_cache import (
@@ -368,6 +369,14 @@ async def _download_and_convert(
 
     Returns the processed PCM bytes, or None on failure.
     """
+    if not is_organization_recording_key(
+        recording.storage_key, recording.organization_id
+    ):
+        logger.warning(
+            f"Recording {recording.id} points outside organization "
+            f"{recording.organization_id}'s storage; not loading it"
+        )
+        return None
     tmp_path = await download_storage_file(
         recording.storage_key, recording.storage_backend, get_storage_fn
     )

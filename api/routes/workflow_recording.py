@@ -25,6 +25,7 @@ from api.services.authz.permissions import Perm
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_organization_recording_key, is_plain_filename
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
@@ -70,6 +71,8 @@ async def get_upload_urls(
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Generate presigned PUT URLs for uploading one or more audio recordings."""
+    if not all(is_plain_filename(fd.filename) for fd in request.files):
+        raise HTTPException(status_code=400, detail="Invalid filename")
     try:
         items = []
         for fd in request.files:
@@ -130,6 +133,16 @@ async def create_recordings(
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Create one or more recording records after audio files have been uploaded."""
+    # The key comes back from the client, so it must still be the caller's own.
+    if not all(
+        is_organization_recording_key(rec.storage_key, user.selected_organization_id)
+        for rec in request.recordings
+    ):
+        logger.warning(
+            f"Rejected recording with a storage key outside the organization: "
+            f"user {user.id}, org {user.selected_organization_id}"
+        )
+        raise HTTPException(status_code=400, detail="Invalid recording storage key")
     committed = False
     try:
         backend = StorageBackend.get_current_backend()

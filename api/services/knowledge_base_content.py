@@ -17,6 +17,7 @@ from api.services.storage import storage_fs
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
+from api.utils import storage_keys
 
 EDITABLE_EXTENSIONS = (".txt", ".md")
 
@@ -39,19 +40,10 @@ class DocumentContentTooLargeError(Exception):
 
 
 def is_organization_storage_key(s3_key: str, organization_id: int) -> bool:
-    """Whether a storage key lies inside the organization's knowledge base prefix.
-
-    Clients name the key to process, so every read or write of a document's
-    stored file must pass this check; without it a caller could point a
-    document at another tenant's object.
-    """
-    if not isinstance(s3_key, str) or "\\" in s3_key:
-        return False
-    prefix = f"knowledge_base/{organization_id}/"
-    if not s3_key.startswith(prefix):
-        return False
-    segments = s3_key[len(prefix) :].split("/")
-    return all(segment not in ("", ".", "..") for segment in segments)
+    """Whether a storage key lies inside the organization's knowledge base prefix."""
+    return storage_keys.is_organization_storage_key(
+        s3_key, organization_id, storage_keys.KNOWLEDGE_BASE_PREFIX
+    )
 
 
 def is_editable_document(filename: str) -> bool:

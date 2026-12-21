@@ -42,6 +42,7 @@ from api.services.pipecat.agent_runtime_factory import (
     AgentRuntimeFactory,
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
+from api.services.pipecat.audio_mixer import organization_ambient_noise_config
 from api.services.pipecat.call_opening import OpeningInputGate
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
@@ -411,8 +412,9 @@ async def _run_pipeline_telephony_impl(
 
     ambient_noise_config = None
     if workflow.workflow_configurations:
-        ambient_noise_config = workflow.workflow_configurations.get(
-            "ambient_noise_configuration"
+        ambient_noise_config = organization_ambient_noise_config(
+            workflow.workflow_configurations.get("ambient_noise_configuration"),
+            workflow.organization_id,
         )
 
     # The telephony config id is stamped on the workflow run when it's created
@@ -589,9 +591,10 @@ async def _run_pipeline_smallwebrtc_impl(
     ambient_noise_config = None
     if workflow and workflow.workflow_configurations:
         if "ambient_noise_configuration" in workflow.workflow_configurations:
-            ambient_noise_config = workflow.workflow_configurations[
-                "ambient_noise_configuration"
-            ]
+            ambient_noise_config = organization_ambient_noise_config(
+                workflow.workflow_configurations["ambient_noise_configuration"],
+                workflow.organization_id,
+            )
 
     # Create audio configuration for WebRTC
     audio_config = create_audio_config(WorkflowRunMode.SMALLWEBRTC.value)

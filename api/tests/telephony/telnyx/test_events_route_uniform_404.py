@@ -187,3 +187,80 @@ async def test_uniform_404s_hold_in_the_production_configuration(monkeypatch):
 
     assert invalid_signature.status_code == unknown_run.status_code == 404
     assert invalid_signature.detail == unknown_run.detail == "Workflow run not found"
+
+
+async def _post_existing_run_without_telephony_config() -> HTTPException:
+    """Send a request for a run whose org has no usable telephony config.
+
+    The factory raises ValueError when the run has no
+    ``telephony_configuration_id`` and the org has no default configuration
+    (dograh-hq/dograh#779).
+    """
+    request = _request(_body(), {})
+
+    with (
+        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
+        patch(
+            "api.services.telephony.providers.telnyx.routes."
+            "get_telephony_provider_for_run",
+            new_callable=AsyncMock,
+            side_effect=ValueError(
+                "No default telephony configuration found for organization 11"
+            ),
+        ),
+        patch(
+            "api.services.telephony.providers.telnyx.routes._process_status_update",
+            new_callable=AsyncMock,
+        ) as process_status_update,
+    ):
+        db_client.get_workflow_run_by_id = AsyncMock(
+            return_value=SimpleNamespace(workflow_id=7)
+        )
+        db_client.get_workflow_by_id = AsyncMock(
+            return_value=SimpleNamespace(organization_id=11)
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await handle_telnyx_events(request, workflow_run_id=123)
+
+        process_status_update.assert_not_awaited()
+
+    return exc_info.value
+
+
+@pytest.mark.asyncio
+async def test_events_route_without_telephony_config_returns_uniform_404():
+    missing_config = await _post_existing_run_without_telephony_config()
+    unknown_run = await _post_unknown_run()
+
+    assert missing_config.status_code == unknown_run.status_code == 404
+    assert missing_config.detail == unknown_run.detail == "Workflow run not found"
+
+
+@pytest.mark.asyncio
+async def test_transfer_provider_lookup_without_telephony_config_returns_none():
+    from api.services.telephony.providers.telnyx.routes import (
+        _resolve_telnyx_provider,
+    )
+
+    transfer_context = SimpleNamespace(transfer_id="transfer-1", workflow_run_id=123)
+
+    with (
+        patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
+        patch(
+            "api.services.telephony.providers.telnyx.routes."
+            "get_telephony_provider_for_run",
+            new_callable=AsyncMock,
+            side_effect=ValueError(
+                "No default telephony configuration found for organization 11"
+            ),
+        ),
+    ):
+        db_client.get_workflow_run_by_id = AsyncMock(
+            return_value=SimpleNamespace(workflow_id=7)
+        )
+        db_client.get_workflow_by_id = AsyncMock(
+            return_value=SimpleNamespace(organization_id=11)
+        )
+
+        assert await _resolve_telnyx_provider(transfer_context) is None

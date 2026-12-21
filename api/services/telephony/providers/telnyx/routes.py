@@ -150,9 +150,19 @@ async def handle_telnyx_events(
         # existed, re-opening the enumeration channel for that class of run.
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    try:
+        provider = await get_telephony_provider_for_run(
+            workflow_run, workflow.organization_id
+        )
+    except ValueError as e:
+        # A run with no telephony_configuration_id falls back to the org's
+        # default config; with none, the factory raises. Answer with the same
+        # 404 as an unknown run rather than a 500 (dograh-hq/dograh#779).
+        logger.warning(
+            f"[run {workflow_run_id}] Cannot resolve Telnyx provider for "
+            f"organization {workflow.organization_id}: {e}"
+        )
+        raise HTTPException(status_code=404, detail="Workflow run not found")
 
     signature_valid = await provider.verify_inbound_signature(
         "", event_data, dict(request.headers), raw_body
@@ -380,9 +390,16 @@ async def _resolve_telnyx_provider(
         )
         return None
 
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    try:
+        provider = await get_telephony_provider_for_run(
+            workflow_run, workflow.organization_id
+        )
+    except ValueError as e:
+        logger.error(
+            f"Cannot resolve telephony provider for transfer "
+            f"{transfer_context.transfer_id}: {e}"
+        )
+        return None
     if not isinstance(provider, TelnyxProvider):
         logger.error(
             f"Transfer {transfer_context.transfer_id} resolved to non-Telnyx "

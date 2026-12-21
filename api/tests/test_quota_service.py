@@ -1069,7 +1069,9 @@ async def test_automated_run_admits_workspace_independent_of_creator(
     )
     assert result.has_quota
     quota_service.db_client.get_user_by_id.assert_not_awaited()
-    charge.assert_awaited_once_with("calls.create", 42, user=None)
+    charge.assert_awaited_once_with(
+        "calls.create", 42, user=None, units=0, workflow_run_id=None
+    )
     assert authorize.await_args.kwargs["actor_user"] is None
 
 
@@ -1373,7 +1375,9 @@ async def test_account_budget_denies_before_model_resolution(monkeypatch):
     )
     assert not result.has_quota and result.error_code == "admission_denied"
     assert result.status_code == 429
-    charge.assert_awaited_once_with("calls.create", 42, user=user)
+    charge.assert_awaited_once_with(
+        "calls.create", 42, user=user, units=0, workflow_run_id=None
+    )
     resolve.assert_not_awaited()
 
 
@@ -1404,7 +1408,7 @@ async def test_shared_workflow_checks_actor_and_team(
     )
     admissions = []
 
-    async def consume(*, action, organization, user_id, units):
+    async def consume(*, action, organization, user_id, units, workflow_run_id):
         admissions.append((action, organization.provider_id, user_id, units))
         if team_held or (held_user is not None and user_id == f"person-{held_user}"):
             raise HTTPException(403, "Account unavailable.")
@@ -1438,7 +1442,7 @@ async def test_shared_workflow_checks_actor_and_team(
 
     assert result.has_quota is allowed
     expected_user = actor.provider_id if actor else None
-    assert admissions == [("calls.create", "workspace", expected_user, 1)]
+    assert admissions == [("calls.create", "workspace", expected_user, 0)]
     db.get_user_by_id.assert_not_awaited()
     if allowed:
         authorize.assert_awaited_once()

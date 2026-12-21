@@ -19,6 +19,7 @@ from api.services.call_concurrency import (
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.campaign.circuit_breaker import circuit_breaker
 from api.services.campaign.errors import (
+    CampaignAdmissionDeferred,
     CampaignDispatchPaused,
     CampaignRateLimitTimeout,
     ConcurrentSlotAcquisitionError,
@@ -370,6 +371,20 @@ class CampaignCallDispatcher:
                 workflow_run_id=workflow_run.id,
             )
             if not quota.has_quota:
+                if quota.status_code in (429, 503):
+                    raise CampaignAdmissionDeferred(
+                        quota.error_message, quota.retry_after or 30
+                    )
+                if quota.status_code == 403 and quota.error_code == "admission_denied":
+                    try:
+                        await db_client.pause_running_campaign(
+                            campaign.id, campaign.organization_id
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Could not pause campaign {} after denial", campaign.id
+                        )
+                    raise CampaignDispatchPaused(quota.error_message)
                 raise ValueError(quota.error_message or "Quota exceeded")
 
             backend_endpoint, _ = await get_backend_endpoints()
@@ -540,9 +555,15 @@ class CampaignCallDispatcher:
                     CampaignDispatchPaused,
                 ),
             ):
+                schedule = {}
+                if isinstance(error, CampaignAdmissionDeferred):
+                    schedule["scheduled_for"] = datetime.now(UTC) + timedelta(
+                        seconds=error.retry_after
+                    )
                 await db_client.update_queued_run(
                     queued_run_id=queued_run.id,
                     state="queued",
+                    **schedule,
                 )
         finally:
             # Also release the raw slot if cancellation interrupted mapping it.

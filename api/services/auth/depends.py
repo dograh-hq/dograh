@@ -145,13 +145,16 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
     # 4. Persist Organization (team) and mapping in local database
     # ------------------------------------------------------------------
 
-    await account_policy.require_provisioning(stack_user["id"], selected_team_id)
     try:
         (
             organization,
             org_was_created,
         ) = await db_client.get_or_create_organization_by_provider_id(
-            org_provider_id=selected_team_id, user_id=user_model.id
+            org_provider_id=selected_team_id,
+            user_id=user_model.id,
+            authorize_registration=lambda: account_policy.require_provisioning(
+                stack_user["id"], selected_team_id
+            ),
         )
         # Stack can still select a team after the workspace was deleted in
         # Dograh. Never rejoin, provision or issue grants for that workspace.

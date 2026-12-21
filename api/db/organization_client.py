@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -45,16 +46,12 @@ class OrganizationClient(BaseDBClient):
             )
             return list(result.scalars().all())
 
-    async def organization_exists_by_provider_id(self, provider_id: str) -> bool:
-        async with self.async_session() as session:
-            return bool(
-                await session.scalar(
-                    select(exists().where(OrganizationModel.provider_id == provider_id))
-                )
-            )
-
     async def get_or_create_organization_by_provider_id(
-        self, org_provider_id: str, user_id: int
+        self,
+        org_provider_id: str,
+        user_id: int,
+        *,
+        authorize_registration: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[OrganizationModel, bool]:
         """Get an existing organization by provider_id or create a new one.
 
@@ -82,10 +79,11 @@ class OrganizationClient(BaseDBClient):
                 stmt = stmt.on_conflict_do_nothing(index_elements=["provider_id"])
 
                 result = await session.execute(stmt)
-                await session.commit()
-
-                # Check if we actually inserted (rowcount > 0) or if there was a conflict (rowcount == 0)
                 was_created = result.rowcount > 0
+                # Only the insert winner can charge for a first registration.
+                # A refusal rolls the unpublished row back with the transaction.
+                if was_created and authorize_registration is not None:
+                    await authorize_registration()
 
                 # Now fetch the organization (either the one we just created or the one that existed)
                 result = await session.execute(

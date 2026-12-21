@@ -162,9 +162,14 @@ function buildWaveformPeaks(audioBuffer: AudioBuffer) {
     });
 }
 
-async function loadWaveformPeaks(url: string) {
-    const response = await fetch(url);
-    const audioData = await response.arrayBuffer();
+async function fetchTrack(url: string, signal: AbortSignal) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error('Recording download failed');
+    return response.blob();
+}
+
+async function loadWaveformPeaks(track: Blob) {
+    const audioData = await track.arrayBuffer();
     const AudioContextConstructor =
         window.AudioContext ||
         (window as typeof window & { webkitAudioContext?: typeof AudioContext })
@@ -243,7 +248,7 @@ function SplitTracksSection({
 }) {
     const userAudioRef = useRef<HTMLAudioElement | null>(null);
     const botAudioRef = useRef<HTMLAudioElement | null>(null);
-    const [signedUrls, setSignedUrls] = useState<{ user: string | null; bot: string | null }>({
+    const [playbackUrls, setPlaybackUrls] = useState<{ user: string | null; bot: string | null }>({
         user: null,
         bot: null,
     });
@@ -277,13 +282,15 @@ function SplitTracksSection({
 
         userAudio?.pause();
         botAudio?.pause();
-        setSignedUrls({ user: null, bot: null });
+        setPlaybackUrls({ user: null, bot: null });
         setPeaks({ user: null, bot: null });
         setIsPlaying(false);
         setTimeline({ duration: 0, currentTime: 0 });
         setPlaybackMode('both');
         setIsLoading(true);
 
+        const controller = new AbortController();
+        const objectUrls: string[] = [];
         async function loadTracks() {
             try {
                 const [userUrl, botUrl] = await Promise.all([
@@ -292,19 +299,29 @@ function SplitTracksSection({
                 ]);
                 if (!isActive) return;
 
-                setSignedUrls({ user: userUrl, bot: botUrl });
                 if (!userUrl || !botUrl) return;
 
+                // Reuse the waveform downloads for playback and seeking after
+                // the short-lived storage signatures have expired.
+                const [userTrack, botTrack] = await Promise.all([
+                    fetchTrack(userUrl, controller.signal),
+                    fetchTrack(botUrl, controller.signal),
+                ]);
+                if (!isActive) return;
+                const user = URL.createObjectURL(userTrack);
+                const bot = URL.createObjectURL(botTrack);
+                objectUrls.push(user, bot);
+                setPlaybackUrls({ user, bot });
                 const [userPeaks, botPeaks] = await Promise.all([
-                    loadWaveformPeaks(userUrl),
-                    loadWaveformPeaks(botUrl),
+                    loadWaveformPeaks(userTrack),
+                    loadWaveformPeaks(botTrack),
                 ]);
 
                 if (isActive) {
                     setPeaks({ user: userPeaks, bot: botPeaks });
                 }
             } catch (error) {
-                console.error('Error loading split track waveforms:', error);
+                if (isActive) console.error('Error loading split track waveforms:', error);
             } finally {
                 if (isActive) {
                     setIsLoading(false);
@@ -316,6 +333,8 @@ function SplitTracksSection({
 
         return () => {
             isActive = false;
+            controller.abort();
+            objectUrls.forEach((url) => URL.revokeObjectURL(url));
             userAudio?.pause();
             botAudio?.pause();
         };
@@ -473,10 +492,10 @@ function SplitTracksSection({
 
     const canPlay =
         playbackMode === 'both'
-            ? Boolean(signedUrls.user && signedUrls.bot)
+            ? Boolean(playbackUrls.user && playbackUrls.bot)
             : playbackMode === 'user'
-                ? Boolean(signedUrls.user)
-                : Boolean(signedUrls.bot);
+                ? Boolean(playbackUrls.user)
+                : Boolean(playbackUrls.bot);
     const canSeek = canPlay && timeline.duration > 0 && getPlaybackAudios(playbackMode)
         .every((audio) => getAudioDuration(audio) > 0);
     const currentTime = Math.min(timeline.currentTime, timeline.duration);
@@ -489,7 +508,7 @@ function SplitTracksSection({
         <Card className="border-border">
             <audio
                 ref={userAudioRef}
-                src={signedUrls.user ?? undefined}
+                src={playbackUrls.user ?? undefined}
                 preload="metadata"
                 className="hidden"
                 onEnded={handleTrackEnded}
@@ -498,7 +517,7 @@ function SplitTracksSection({
             />
             <audio
                 ref={botAudioRef}
-                src={signedUrls.bot ?? undefined}
+                src={playbackUrls.bot ?? undefined}
                 preload="metadata"
                 className="hidden"
                 onEnded={handleTrackEnded}

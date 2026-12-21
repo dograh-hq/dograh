@@ -562,6 +562,22 @@ class CampaignClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalar_one_or_none()
 
+    async def pause_running_campaign(
+        self, campaign_id: int, organization_id: int
+    ) -> None:
+        """A late admission denial must never reopen a terminal campaign."""
+        async with self.async_session() as session:
+            await session.execute(
+                update(CampaignModel)
+                .where(
+                    CampaignModel.id == campaign_id,
+                    CampaignModel.organization_id == organization_id,
+                    CampaignModel.state == "running",
+                )
+                .values(state="paused")
+            )
+            await session.commit()
+
     async def update_campaign_state(
         self,
         campaign_id: int,

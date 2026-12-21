@@ -48,6 +48,7 @@ from api.services.telephony.outbound_readiness import (
 )
 from api.utils.storage_keys import (
     CAMPAIGNS_PREFIX,
+    download_expiration,
     is_organization_storage_key,
 )
 
@@ -459,7 +460,9 @@ async def _authorize_campaign_variants(campaign, user) -> None:
             **({"definition_id": definition_id} if definition_id is not None else {}),
         )
         if not result.has_quota:
-            raise HTTPException(status_code=402, detail=result.error_message)
+            raise HTTPException(
+                status_code=result.status_code, detail=result.error_message
+            )
 
 
 @router.get("/{campaign_id}/traffic-stats")
@@ -1185,7 +1188,10 @@ async def get_campaign_source_download_url(
             detail="Access denied: Source file does not belong to your organization",
         )
 
-    expires_in = 3600
+    await record_access(
+        user, "campaign_source", [campaign.id], action="signed_download"
+    )
+    expires_in = download_expiration()
     try:
         download_url = await storage_fs.aget_signed_url(
             campaign.source_id, expiration=expires_in

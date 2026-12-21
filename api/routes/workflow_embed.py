@@ -81,9 +81,6 @@ async def create_or_update_embed_token(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
 
-    await account_policy.consume(
-        "embed.create", user.selected_organization_id, user=user
-    )
     # Check if an embed token already exists for this workflow
     existing_tokens = await db_client.get_embed_tokens_by_workflow(
         workflow_id, user.selected_organization_id, active_only=False
@@ -93,8 +90,11 @@ async def create_or_update_embed_token(
     if embed_request.expires_in_days:
         expires_at = datetime.now(UTC) + timedelta(days=embed_request.expires_in_days)
 
-    if existing_tokens:
-        # Update the existing token (reactivate if needed)
+    # Deactivation followed by publication by a new owner is a rotation.
+    # Never transfer an old secret or its sessions to a different principal.
+    existing = existing_tokens[0] if existing_tokens else None
+    rotate = existing and not existing.is_active and existing.created_by != user.id
+    if existing and not rotate:
         token = await db_client.update_embed_token(
             existing_tokens[0].id,
             user.selected_organization_id,
@@ -105,7 +105,9 @@ async def create_or_update_embed_token(
             is_active=True,
         )
     else:
-        # Create new token
+        await account_policy.consume(
+            "embed.create", user.selected_organization_id, user=user
+        )
         token = await db_client.create_embed_token(
             workflow_id=workflow_id,
             organization_id=user.selected_organization_id,
@@ -122,7 +124,7 @@ async def create_or_update_embed_token(
         organization_id=user.selected_organization_id,
         properties={
             "workflow_uuid": workflow.workflow_uuid,
-            "is_new_token": len(existing_tokens) == 0,
+            "is_new_token": not existing or rotate,
             "has_domain_restriction": bool(embed_request.allowed_domains),
         },
     )

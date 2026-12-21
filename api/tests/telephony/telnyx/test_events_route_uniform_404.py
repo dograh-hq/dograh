@@ -189,14 +189,16 @@ async def test_uniform_404s_hold_in_the_production_configuration(monkeypatch):
     assert invalid_signature.detail == unknown_run.detail == "Workflow run not found"
 
 
-async def _post_existing_run_without_telephony_config() -> HTTPException:
+async def _post_existing_run_without_telephony_config(
+    query_string: bytes = b"",
+) -> HTTPException:
     """Send a request for a run whose org has no usable telephony config.
 
     The factory raises ValueError when the run has no
     ``telephony_configuration_id`` and the org has no default configuration
     (dograh-hq/dograh#779).
     """
-    request = _request(_body(), {})
+    request = _request(_body(), {}, query_string)
 
     with (
         patch("api.services.telephony.providers.telnyx.routes.db_client") as db_client,
@@ -207,7 +209,7 @@ async def _post_existing_run_without_telephony_config() -> HTTPException:
             side_effect=ValueError(
                 "No default telephony configuration found for organization 11"
             ),
-        ),
+        ) as get_provider,
         patch(
             "api.services.telephony.providers.telnyx.routes._process_status_update",
             new_callable=AsyncMock,
@@ -223,15 +225,40 @@ async def _post_existing_run_without_telephony_config() -> HTTPException:
         with pytest.raises(HTTPException) as exc_info:
             await handle_telnyx_events(request, workflow_run_id=123)
 
+        # The 404 must come from the ValueError handler, not from the token
+        # gate rejecting the request before the provider lookup.
+        get_provider.assert_awaited_once()
         process_status_update.assert_not_awaited()
 
     return exc_info.value
 
 
 @pytest.mark.asyncio
-async def test_events_route_without_telephony_config_returns_uniform_404():
-    missing_config = await _post_existing_run_without_telephony_config()
-    unknown_run = await _post_unknown_run()
+@pytest.mark.parametrize("secret_configured", [False, True])
+async def test_events_route_without_telephony_config_returns_uniform_404(
+    monkeypatch, secret_configured
+):
+    """Holds with and without TELEPHONY_WS_TOKEN_SECRET set.
+
+    With a secret, both requests carry a valid capability token for their own
+    run id so they pass the token gate and reach the checks under test.
+    """
+    from api import constants
+    from api.services.telephony import ws_auth
+
+    monkeypatch.setattr(
+        constants,
+        "TELEPHONY_WS_TOKEN_SECRET",
+        "unit-test-secret" if secret_configured else None,
+    )
+
+    def token(run_id: int) -> bytes:
+        if not secret_configured:
+            return b""
+        return f"token={ws_auth.mint_events_token(run_id)}".encode()
+
+    missing_config = await _post_existing_run_without_telephony_config(token(123))
+    unknown_run = await _post_unknown_run(token(999999))
 
     assert missing_config.status_code == unknown_run.status_code == 404
     assert missing_config.detail == unknown_run.detail == "Workflow run not found"

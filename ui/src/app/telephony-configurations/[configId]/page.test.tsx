@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 
@@ -54,6 +54,13 @@ it.each([
   await screen.findByText("Managed account");
   const control = screen.queryByRole("button", { name: pending ? "Retry purchase" : "Buy number" });
   expect(Boolean(control)).toBe(manage);
+  if (manage && !pending) {
+    fireEvent.click(control!);
+    const dialog = within(await screen.findByRole("alertdialog"));
+    expect(dialog.getByText("Phone number rentals are coming soon.")).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Got it" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  }
   if (!manage) {
     expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add phone number" })).toBeNull();

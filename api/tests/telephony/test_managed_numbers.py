@@ -83,6 +83,7 @@ def mps(monkeypatch):
 
 @pytest.fixture
 async def org(async_session, db_session, monkeypatch):
+    monkeypatch.setattr(managed_numbers, "NUMBER_RENTALS_ENABLED", True)
     monkeypatch.setattr(routes, "db_client", db_session)
     monkeypatch.setattr(managed_numbers, "db_client", db_session)
     # Provider-side inbound wiring is covered elsewhere and talks to Plivo.
@@ -139,6 +140,37 @@ def test_only_managed_configurations_of_a_renting_provider_can_buy(
     )
 
     assert (managed_numbers.number_purchase_spec(configuration) is not None) is can_buy
+
+
+async def test_new_rentals_are_paused(mps, monkeypatch):
+    config = SimpleNamespace(
+        id=1, credentials=MANAGED, provider="plivo", inactive=False
+    )
+    reserve = AsyncMock(return_value=None)
+    monkeypatch.setattr(managed_numbers.db_client, "reserve_number_purchase", reserve)
+    with pytest.raises(managed_numbers.ManagedNumberError) as search:
+        await managed_numbers.search_numbers(
+            config,
+            organization_id=1,
+            created_by="user",
+            country_iso="US",
+            number_type="local",
+            pattern=None,
+        )
+    with pytest.raises(managed_numbers.ManagedNumberError) as buy:
+        await managed_numbers.buy_number(
+            config,
+            organization_id=1,
+            created_by="user",
+            number=NUMBER,
+            idempotency_key=KEY,
+        )
+    for error in (search, buy):
+        assert error.value.status_code == 403
+        assert "coming soon" in str(error.value)
+    assert reserve.await_args.kwargs["allow_new"] is False
+    mps.search.assert_not_awaited()
+    mps.buy.assert_not_awaited()
 
 
 async def test_search_returns_mps_numbers_with_their_price(org, mps):

@@ -154,6 +154,22 @@ async def get_signed_url(
         if not url:
             raise HTTPException(status_code=500, detail="Failed to generate signed URL")
 
+        if artifact:
+            logger.info(
+                "Signed call artifact for user {} run {} type {} expires in {}s",
+                user.id,
+                artifact.run_id,
+                artifact.filename.split("/", 1)[0],
+                expires_in,
+            )
+        elif upload:
+            logger.info(
+                "Signed {} download for user {} organization {} expires in {}s",
+                upload.prefix,
+                user.id,
+                upload.organization_id,
+                expires_in,
+            )
         return {"url": url, "expires_in": expires_in}
     except (ClientError, ValueError) as exc:
         logger.error("Error generating signed URL ({})", storage_error_details(exc))

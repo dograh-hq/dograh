@@ -131,6 +131,7 @@ async def download_workflow_artifact(
         logger.error("Storage returned no signed URL")
         raise HTTPException(status_code=500, detail="Failed to generate download URL")
 
+    logger.info("Signed public {} download for run {}", artifact_type, workflow_run.id)
     return RedirectResponse(
         url=signed_url,
         status_code=302,

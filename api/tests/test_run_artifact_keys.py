@@ -39,6 +39,8 @@ async def test_call_artifacts_require_content_permission_and_run_lookup(
     assert parse_upload_key(key) is None
     assert parse_run_artifact_key(key).matches(42, 7, name)
     assert s3_signed_url._permission_for_key(key) is Perm.CALLS_CONTENT_READ
+    log = Mock()
+    monkeypatch.setattr(s3_signed_url, "logger", log)
     run = SimpleNamespace(storage_backend="s3", extra={})
     lookup = AsyncMock(return_value=run)
     monkeypatch.setattr(s3_signed_url.db_client, "get_workflow_run", lookup)
@@ -60,6 +62,9 @@ async def test_call_artifacts_require_content_permission_and_run_lookup(
         key, storage_backend="minio", user=analyst.user, context=analyst
     )
     assert result["url"] == "url"
+    log.info.assert_called_once()
+    assert 42 in log.info.call_args.args
+    assert key not in str(log.mock_calls)
     backend.assert_called_once_with("s3")
     lookup.assert_awaited_once_with(42, organization_id=7)
     assert (await s3_signed_url.get_file_metadata(key, user=analyst.user))[
@@ -163,7 +168,9 @@ async def test_writes_persist_and_public_links_resolve(monkeypatch):
         "get_workflow_run_by_public_token",
         AsyncMock(return_value=run),
     )
-    sign = AsyncMock(return_value="https://store.test/file")
+    log = Mock()
+    monkeypatch.setattr(public_download, "logger", log)
+    sign = AsyncMock(return_value="https://store.test/file?signature=secret")
     monkeypatch.setattr(
         public_download,
         "get_storage_for_backend",
@@ -187,6 +194,9 @@ async def test_writes_persist_and_public_links_resolve(monkeypatch):
             )
         assert exc.value.status_code == 404
     assert sign.await_count == 4
+    assert log.info.call_count == 4
+    assert "token" not in str(log.mock_calls)
+    assert "secret" not in str(log.mock_calls)
 
     # A historical track can coexist with a scoped transcript on one run.
     run.recording_url = LEGACY["mixed.wav"]

@@ -57,8 +57,12 @@ class WebhookRun(NamedTuple):
             )
         if not isinstance(bound, str):
             return False
-        if hmac.compare_digest(bound.encode(), call_id.encode()):
-            return True
+        try:
+            if hmac.compare_digest(bound.encode(), call_id.encode()):
+                return True
+        except UnicodeError:
+            # A JSON string can contain an unpaired surrogate.
+            return False
         if run.mode == "plivo" and "plivo_request_uuid" not in context:
             # Older dialers stored only the request UUID as call_id. Require
             # its signed echo, or the signed answer URL and exact destination

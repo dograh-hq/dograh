@@ -4,8 +4,6 @@ Mounted under ``/api/v1/telephony`` by ``api.routes.telephony`` via the
 provider registry.
 """
 
-import json
-
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 
@@ -36,9 +34,7 @@ async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
     if not callback_data:
         return {"status": "ignored", "reason": "malformed_body"}
 
-    logger.info(
-        f"[run {workflow_run_id}] Exotel status callback: {json.dumps(callback_data)}"
-    )
+    logger.info(f"[run {workflow_run_id}] Received Exotel status callback")
 
     webhook = await resolve_webhook_run("exotel", run_id=workflow_run_id)
     if not webhook:

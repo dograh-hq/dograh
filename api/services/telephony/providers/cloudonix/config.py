@@ -95,6 +95,11 @@ class CloudonixConfigurationRequest(BaseModel):
     bearer_token: str = Field(..., description="Cloudonix API Bearer Token")
     domain_id: str = Field(..., description="Cloudonix domain name")
 
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _strip_api_key(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
     @field_validator("domain_id")
     @classmethod
     def _normalize_domain_id(cls, v: str) -> str:

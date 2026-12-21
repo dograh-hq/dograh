@@ -223,10 +223,7 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
         - call.hangup:   https://developers.telnyx.com/api-reference/callbacks/call-hangup
     """
     event_data = await request.json()
-    logger.info(
-        f"Telnyx transfer-result webhook (transfer_id={transfer_id}): "
-        f"{json.dumps(event_data)}"
-    )
+    logger.info(f"Received Telnyx transfer-result webhook (transfer_id={transfer_id})")
 
     data = event_data.get("data", {})
     event_type = normalize_event_type(data.get("event_type", ""))
@@ -258,6 +255,10 @@ async def handle_telnyx_transfer_result(transfer_id: str, request: Request):
         matches_transfer = state == transfer_client_state(transfer_id)
     else:
         # Calls placed before client_state was added must match the saved leg.
+        if call_control_id and not transfer_context.call_sid:
+            raise HTTPException(
+                503, "Transfer binding pending", headers={"Retry-After": "1"}
+            )
         matches_transfer = (
             bool(call_control_id) and call_control_id == transfer_context.call_sid
         )

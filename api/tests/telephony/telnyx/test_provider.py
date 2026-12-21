@@ -710,13 +710,43 @@ async def test_signed_telnyx_event_for_another_call_cannot_update_run():
     with (
         mock_webhook_run(_provider(public_key), call_id="different-call"),
         patch(
-            "api.services.telephony.providers.telnyx.routes._process_status_update"
+            "api.services.telephony.providers.telnyx.routes._process_status_update",
+            new_callable=AsyncMock,
         ) as process,
         pytest.raises(HTTPException) as exc,
     ):
         await handle_telnyx_events(_request(body, headers), workflow_run_id=123)
     assert exc.value.status_code == 404
     process.assert_not_awaited()
+
+
+async def test_legacy_transfer_waits_for_the_dial_response_before_accepting_an_event():
+    from api.services.telephony.providers.telnyx import routes
+
+    body = _event_body("call.hangup")
+    public_key, headers = _signed_headers(body)
+    manager = AsyncMock()
+    context = MagicMock(workflow_run_id=123, call_sid=None, conference_id=None)
+    manager.get_transfer_context.return_value = context
+    with (
+        mock_webhook_run(_provider(public_key)),
+        patch.object(
+            routes, "get_call_transfer_manager", AsyncMock(return_value=manager)
+        ),
+    ):
+        for binding, code in [(None, 503), ("another-call", 404)]:
+            context.call_sid = binding
+            with pytest.raises(HTTPException) as exc:
+                await routes.handle_telnyx_transfer_result(
+                    "transfer", _request(body, headers)
+                )
+            assert exc.value.status_code == code
+            if code == 503:
+                assert exc.value.headers["Retry-After"] == "1"
+            manager.publish_transfer_event.assert_not_awaited()
+        context.call_sid = "call-control-id"
+        await routes.handle_telnyx_transfer_result("transfer", _request(body, headers))
+        manager.publish_transfer_event.assert_awaited_once()
 
 
 @pytest.mark.parametrize("callback_transfer", ["the-transfer", "different-transfer"])

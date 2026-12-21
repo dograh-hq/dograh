@@ -276,13 +276,16 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch.object(
                 db_client,
                 "telephony_call_exists",
-                AsyncMock(return_value=MagicMock(id=101)),
-            ),
+                AsyncMock(return_value=True),
+            ) as duplicate_check,
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock()) as mock_acquire,
         ):
             response = await handle_whatsapp_webhook(request)
 
         self.assertEqual(response, {"status": "success"})
+        duplicate_check.assert_awaited_once_with(
+            "whatsapp", call_id=call_id, organization_id=mock_config.organization_id
+        )
         mock_acquire.assert_not_called()
 
     async def test_connect_lost_to_another_worker_is_ignored(self):

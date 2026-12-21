@@ -154,12 +154,16 @@ async def test_status_callback_rejects_missing_auth():
 
 
 @pytest.mark.asyncio
-async def test_status_callback_rejects_call_sid_mismatch():
+@pytest.mark.parametrize("call_sid", ["attacker-call-id", "\ud800"])
+async def test_status_callback_rejects_call_sid_mismatch(call_sid):
     provider = _provider()
     gathered_context = {"call_id": "expected-exotel-call"}
-    request = _authed_form_request(
-        provider,
-        {"CallSid": "attacker-call-id", "Status": "completed"},
+    request = _json_request(
+        "/api/v1/telephony/exotel/status-callback/42",
+        {"CallSid": call_sid, "Status": "completed"},
+    )
+    request.scope["query_string"] = (
+        f"exotel_auth={provider._status_callback_token(42)}".encode()
     )
 
     with (
@@ -190,7 +194,11 @@ async def test_status_callback_rejects_missing_bound_call_id():
     with (
         patch("api.services.telephony.webhooks.asyncio.sleep", AsyncMock()),
         mock_webhook_run(
-            provider, run_id=42, organization_id=9, gathered_context=gathered_context
+            provider,
+            run_id=42,
+            organization_id=9,
+            call_id="call-1",
+            gathered_context=gathered_context,
         ),
         patch(
             "api.services.telephony.providers.exotel.routes._process_status_update",

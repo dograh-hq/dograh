@@ -18,13 +18,15 @@ def mock_webhook_run(
     gathered_context=None,
     required_scope=(),
 ):
+    if gathered_context is None:
+        gathered_context = {"call_id": call_id} if call_id else {}
     run = SimpleNamespace(
         id=run_id,
         mode=provider.PROVIDER_NAME,
         initial_context={"provider": provider.PROVIDER_NAME},
         workflow_id=workflow_id,
         workflow=SimpleNamespace(organization_id=organization_id),
-        gathered_context=gathered_context or ({"call_id": call_id} if call_id else {}),
+        gathered_context=gathered_context,
         logs={},
         is_completed=False,
     )

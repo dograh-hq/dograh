@@ -479,6 +479,10 @@ def _credentials_from_payload(config: TelephonyConfigRequest) -> dict:
     payload = config.model_dump()
     payload.pop("provider", None)
     payload.pop("from_numbers", None)
+    # Keep omission distinct from an explicit null for optional secrets.
+    for field in _sensitive_fields(config.provider):
+        if field not in config.model_fields_set and payload.get(field) is None:
+            payload.pop(field, None)
     return payload
 
 

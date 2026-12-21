@@ -108,6 +108,7 @@ class SpeechPlayback:
         self._deadline = asyncio.get_running_loop().call_later(
             timeout, self.finish, PlaybackOutcome.TIMED_OUT
         )
+        self._start_deadline: asyncio.TimerHandle | None = None
 
     @property
     def done(self) -> bool:
@@ -125,6 +126,8 @@ class SpeechPlayback:
         if self.done:
             return
         self._deadline.cancel()
+        if self._start_deadline is not None:
+            self._start_deadline.cancel()
         self._owner.pending.pop(self.id, None)
         if outcome is PlaybackOutcome.TIMED_OUT:
             logger.warning(f"Speech {self.id} timed out; releasing its wait and mute")
@@ -228,7 +231,7 @@ class SpeechPlaybackTracker:
         self._expected_response = speech
         self._expected_source = source if isinstance(source, FrameProcessor) else None
         if start_timeout is not None:
-            asyncio.get_running_loop().call_later(
+            speech._start_deadline = asyncio.get_running_loop().call_later(
                 start_timeout, self._expire_unstarted_response, speech
             )
         if self._expected_source:

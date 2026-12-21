@@ -36,7 +36,7 @@ describe('uploadToStorage', () => {
   it('stops on a storage rejection and never retries an unsigned upload', async () => {
     const post = vi.fn().mockResolvedValue({ ok: false, status: 400 });
     vi.stubGlobal('fetch', post);
-    await expect(uploadToStorage(form, file)).rejects.toThrow('File upload failed');
+    await expect(uploadToStorage(form, file)).rejects.toThrow('HTTP 400');
     expect(post).toHaveBeenCalledTimes(1);
   });
 

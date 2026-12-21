@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { getPresignedUploadUrlApiV1S3PresignedUploadUrlPost } from '@/client/sdk.gen';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { MAX_UPLOAD_BYTES, uploadToStorage } from '@/lib/directUpload';
+import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
 
 interface CsvUploadSelectorProps {
@@ -31,7 +31,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
 
     // Validate file size
     if (file.size > MAX_UPLOAD_BYTES.campaignCsv) {
-      toast.error('Maximum file size is 10MB');
+      toast.error(`Maximum file size is ${uploadLimitLabel('campaignCsv')}`);
       return;
     }
 
@@ -110,7 +110,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
       <p className="text-sm text-muted-foreground">
         Upload a CSV file with contact data. Must include phone_number column.
         The columns can be accessed as initial_context in the workflow nodes. <br/>
-        Max 10MB.
+        Max {uploadLimitLabel('campaignCsv')}.
       </p>
     </div>
   );

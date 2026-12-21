@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from api.schemas.storage import UploadForm
-from api.services.direct_uploads import RECORDING
+from api.services.upload_limits import RECORDING
 
 
 class RecordingUploadResponseSchema(UploadForm):

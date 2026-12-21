@@ -1,14 +1,12 @@
 """Issue a size-limited POST for one exact workspace object."""
 
-from dataclasses import dataclass
-
 from fastapi import HTTPException
 from loguru import logger
 
 from api.schemas.storage import UploadForm
 from api.services.filesystem.base import BaseFileSystem
 from api.services.filesystem.errors import storage_error_details
-from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
+from api.services.upload_limits import AMBIENT_NOISE, CAMPAIGN_CSV, DOCUMENT, RECORDING
 from api.utils.storage_keys import (
     AMBIENT_NOISE_PREFIX,
     CAMPAIGNS_PREFIX,
@@ -16,18 +14,6 @@ from api.utils.storage_keys import (
     RECORDINGS_PREFIX,
     parse_upload_key,
 )
-
-
-@dataclass(frozen=True)
-class UploadLimits:
-    max_bytes: int
-    expires_in: int = 1800
-
-
-DOCUMENT = UploadLimits(MAX_FILE_SIZE_BYTES)
-RECORDING = UploadLimits(5 * 1024 * 1024)
-CAMPAIGN_CSV = UploadLimits(10 * 1024 * 1024, expires_in=900)
-AMBIENT_NOISE = UploadLimits(10 * 1024 * 1024)
 
 _LIMITS = {
     KNOWLEDGE_BASE_PREFIX: DOCUMENT,

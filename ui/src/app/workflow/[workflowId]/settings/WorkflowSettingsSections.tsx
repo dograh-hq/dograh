@@ -26,7 +26,7 @@ import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { copyTextToClipboard } from "@/lib/clipboard";
-import { MAX_UPLOAD_BYTES, uploadToStorage } from "@/lib/directUpload";
+import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from "@/lib/directUpload";
 import logger from "@/lib/logger";
 import {
     type AmbientNoiseConfiguration,
@@ -337,7 +337,7 @@ function GeneralSection({
 
     const handleAmbientFileUpload = async (file: File) => {
         if (file.size > MAX_UPLOAD_BYTES.ambientNoise) {
-            setAudioUploadError(`File too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Maximum is 10MB.`);
+            setAudioUploadError(`File too large (${(file.size / (1024 * 1024)).toFixed(1)} MiB). Maximum is ${uploadLimitLabel('ambientNoise')}.`);
             return;
         }
 
@@ -559,7 +559,7 @@ function GeneralSection({
                                             ) : (
                                                 <Upload className="w-4 h-4 mr-2" />
                                             )}
-                                            {isUploadingAudio ? "Uploading..." : "Upload audio file (max 10MB)"}
+                                            {isUploadingAudio ? "Uploading..." : `Upload audio file (max ${uploadLimitLabel('ambientNoise')})`}
                                         </Button>
                                     </div>
                                 )}

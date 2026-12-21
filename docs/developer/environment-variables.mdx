@@ -91,7 +91,7 @@ Dograh uses **MinIO by default**, which is bundled with the self-hosted deployme
 | `MINIO_BUCKET` | `voice-audio` | Bucket name for audio files |
 | `MINIO_SECURE` | `false` | Use HTTPS for MinIO connections |
 
-Browser uploads use signed multipart POST forms. Allow POST on the bucket root (for example, `/voice-audio/`) through your reverse proxy. Keep anonymous writes disabled so callers cannot upload without the size policy. Dograh keeps public reads for new MinIO buckets and removes anonymous writes, deletes and listing from its previous default policy. If you manage your own policy, remove anonymous writes yourself. Dograh leaves custom policies untouched. The native backend needs permission to read the bucket policy and, for new or legacy buckets, to set it. If setup fails, uploads stay unavailable until the check succeeds.
+Browser uploads use signed multipart POST forms. Allow POST on the bucket root (for example, `/voice-audio/`) through your reverse proxy. Keep anonymous writes disabled so callers cannot upload without the size policy. Dograh keeps public reads for new MinIO buckets and removes anonymous writes, deletes and listing from its previous default policy. If you manage your own policy, remove anonymous writes yourself. Dograh leaves custom policies untouched and refuses to sign uploads when it finds a public write grant, even if the grant has conditions. The native backend needs permission to read the bucket policy and, for new or legacy buckets, to set it. If setup fails, uploads stay unavailable until the check succeeds.
 
 ### AWS S3 (alternative)
 

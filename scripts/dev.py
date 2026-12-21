@@ -1501,7 +1501,10 @@ class _FilesRoute(http.server.BaseHTTPRequestHandler):
     upstream = 9000
 
     def _deny(self, code: int = 403) -> None:
+        # A rejected upload can leave unread body bytes on the socket.
+        self.close_connection = True
         self.send_response(code)
+        self.send_header("Connection", "close")
         self.send_header("Content-Length", "0")
         self.end_headers()
 

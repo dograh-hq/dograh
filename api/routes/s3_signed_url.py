@@ -16,9 +16,10 @@ from api.services.authz.context import (
     require,
 )
 from api.services.authz.permissions import Perm
-from api.services.direct_uploads import CAMPAIGN_CSV, create_upload_form
+from api.services.direct_uploads import create_upload_form
 from api.services.filesystem.errors import storage_error_details
 from api.services.storage import get_storage_for_backend, storage_fs
+from api.services.upload_limits import CAMPAIGN_CSV
 from api.utils.recording_artifacts import get_recording_storage_backend
 from api.utils.run_artifact_keys import RunArtifactKey, parse_run_artifact_key
 from api.utils.storage_keys import (
@@ -227,12 +228,21 @@ async def get_presigned_upload_url(
         raise HTTPException(400, "Invalid filename")
     sanitized_name = re.sub(r"[^a-zA-Z0-9._-]", "_", request.file_name)
     org_id = user.selected_organization_id
-    file_key = f"campaigns/{org_id}/{uuid.uuid4()}_{sanitized_name}"
+    upload_id = uuid.uuid4()
+    file_key = f"campaigns/{org_id}/{upload_id}_{sanitized_name}"
     form = await create_upload_form(
         storage_fs,
         organization_id=org_id,
         key=file_key,
         content_type=request.content_type,
         file_size=request.file_size,
+    )
+    # The UUID is the traceable part of file_key. Keep customer filenames
+    # and signed fields out of the audit log.
+    logger.info(
+        "Signed CSV upload {} for user {} in organization {}",
+        upload_id,
+        user.id,
+        org_id,
     )
     return PresignedUploadUrlResponse(**form.model_dump(), file_key=file_key)

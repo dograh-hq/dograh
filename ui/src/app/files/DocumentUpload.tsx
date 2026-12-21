@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { MAX_UPLOAD_BYTES, uploadToStorage } from '@/lib/directUpload';
+import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
 
 import ExternalProcessingNotice from './ExternalProcessingNotice';
@@ -40,7 +40,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
     }
 
     if (file.size > MAX_UPLOAD_BYTES.document) {
-      toast.error('Maximum file size is 5MB');
+      toast.error(`Maximum file size is ${uploadLimitLabel('document')}`);
       return false;
     }
 
@@ -249,7 +249,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
           or click to browse
         </p>
         <p className="text-xs text-muted-foreground">
-          Supported formats: {ACCEPTED_FILE_TYPES.join(', ')} (Max 5MB)
+          Supported formats: {ACCEPTED_FILE_TYPES.join(', ')} (Max {uploadLimitLabel('document')})
         </p>
       </div>
 

@@ -238,3 +238,52 @@ async def test_minio_retries_failed_bucket_setup_before_signing(monkeypatch):
     assert exc.value.status_code == 500
     assert client.bucket_exists.call_count == 2
     client.presigned_post_policy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "principal,actions,blocked",
+    [
+        ("*", "s3:PutObject", True),
+        ({"AWS": ["*"]}, ["s3:GetObject", "s3:Put*"], True),
+        ({"AWS": "*"}, "s3:*", True),
+        ("*", "*", True),
+        ("*", "s3:GetObject", False),
+        ({"AWS": ["arn:aws:iam::123456789012:user/uploader"]}, "s3:PutObject", False),
+    ],
+)
+async def test_custom_policies_are_never_overwritten(
+    monkeypatch, principal, actions, blocked
+):
+    client = Mock()
+    client.bucket_exists.return_value = True
+    client.get_bucket_policy.return_value = json.dumps(
+        {
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": principal,
+                    "Action": actions,
+                    "Resource": ["arn:aws:s3:::bucket/*"],
+                    "Condition": {"Bool": {"aws:SecureTransport": "true"}},
+                }
+            ]
+        }
+    )
+    client.presigned_post_policy.return_value = {"policy": "signed"}
+    monkeypatch.setattr(
+        "api.services.filesystem.minio.Minio", Mock(return_value=client)
+    )
+    storage = MinioFileSystem(
+        bucket_name="bucket", public_endpoint="https://public.test"
+    )
+    request = create_upload_form(
+        storage, organization_id=7, key="campaigns/7/list.csv", content_type="text/csv"
+    )
+    if blocked:
+        with pytest.raises(HTTPException) as exc:
+            await request
+        assert exc.value.status_code == 500
+        client.presigned_post_policy.assert_not_called()
+    else:
+        assert (await request).upload_fields["policy"] == "signed"
+    client.set_bucket_policy.assert_not_called()

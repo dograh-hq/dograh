@@ -32,7 +32,7 @@ import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useUserConfig } from "@/context/UserConfigContext";
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
-import { MAX_UPLOAD_BYTES, uploadToStorage } from "@/lib/directUpload";
+import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from "@/lib/directUpload";
 
 interface RecordingsDialogProps {
     open: boolean;
@@ -180,7 +180,7 @@ export const RecordingsDialog = ({
         const valid: PendingFile[] = [];
         for (const file of files) {
             if (file.size > MAX_UPLOAD_BYTES.recording) {
-                setError(`${file.name} (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds 5MB limit - skipped.`);
+                setError(`${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MiB) exceeds ${uploadLimitLabel('recording')} limit - skipped.`);
                 continue;
             }
             const id = `pending-${++pendingFileCounter}`;
@@ -222,7 +222,7 @@ export const RecordingsDialog = ({
 
                 const blob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType });
                 if (blob.size > MAX_UPLOAD_BYTES.recording) {
-                    setError(`Recording (${(blob.size / (1024 * 1024)).toFixed(1)}MB) exceeds the maximum allowed size of 5MB.`);
+                    setError(`Recording (${(blob.size / (1024 * 1024)).toFixed(1)} MiB) exceeds the maximum allowed size of ${uploadLimitLabel('recording')}.`);
                     resetRecordingState();
                     return;
                 }
@@ -425,7 +425,7 @@ export const RecordingsDialog = ({
                                 disabled={isBusy}
                             >
                                 <Upload className="w-4 h-4 mr-2 shrink-0" />
-                                <span className="text-muted-foreground">Choose audio files (max 5MB each)</span>
+                                <span className="text-muted-foreground">Choose audio files (max {uploadLimitLabel('recording')} each)</span>
                             </Button>
                             {recordingStep === "idle" && (
                                 <Button
@@ -511,7 +511,7 @@ export const RecordingsDialog = ({
                                 <div key={pf.id} className="rounded-md border p-2 space-y-1.5 bg-muted/10">
                                     <div className="flex items-center gap-2">
                                         <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono truncate flex-1">
-                                            {pf.file.name} ({(pf.file.size / (1024 * 1024)).toFixed(1)}MB)
+                                            {pf.file.name} ({(pf.file.size / (1024 * 1024)).toFixed(1)} MiB)
                                         </code>
                                         {pf.isTranscribing && (
                                             <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground shrink-0" />

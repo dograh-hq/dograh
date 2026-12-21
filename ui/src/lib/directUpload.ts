@@ -1,10 +1,10 @@
-// Client-side feedback only. The signed storage policy enforces these limits.
-export const MAX_UPLOAD_BYTES = {
-  document: 5 * 1024 * 1024,
-  recording: 5 * 1024 * 1024,
-  campaignCsv: 10 * 1024 * 1024,
-  ambientNoise: 10 * 1024 * 1024,
-} as const;
+import { MAX_UPLOAD_BYTES } from '@/client/uploadLimits.gen';
+
+export { MAX_UPLOAD_BYTES };
+
+export function uploadLimitLabel(kind: keyof typeof MAX_UPLOAD_BYTES): string {
+  return String(MAX_UPLOAD_BYTES[kind] / (1024 * 1024)) + ' MiB';
+}
 
 interface UploadForm {
   upload_url: string;
@@ -28,6 +28,6 @@ export async function uploadToStorage(form: UploadForm, file: File): Promise<voi
     redirect: 'error',
   });
   if (!response.ok) {
-    throw new Error('File upload failed for ' + file.name);
+    throw new Error(`File upload failed for ${file.name} (HTTP ${response.status})`);
   }
 }

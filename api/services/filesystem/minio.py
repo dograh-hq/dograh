@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatchcase
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
@@ -32,6 +33,33 @@ def _legacy_public_policy(policy: dict, resource: str) -> bool:
         ):
             return False
     return not expected
+
+
+def _may_allow_anonymous_writes(policy: dict) -> bool:
+    """Reject potentially public writes, including conditional or wildcard grants.
+
+    This deliberately does not try to evaluate IAM conditions or prove that
+    another statement cancels a grant. Custom policies stay operator-managed.
+    """
+    statements = policy["Statement"]
+    if isinstance(statements, dict):
+        statements = [statements]
+    for statement in statements:
+        if statement["Effect"] != "Allow":
+            continue
+        principal = statement.get("Principal", "*")
+        if isinstance(principal, dict):
+            principal = principal.get("AWS", [])
+        if isinstance(principal, str):
+            principal = [principal]
+        if "*" not in principal:
+            continue
+        actions = statement.get("Action", "*")
+        if isinstance(actions, str):
+            actions = [actions]
+        if any(fnmatchcase("s3:putobject", action.lower()) for action in actions):
+            return True
+    return False
 
 
 class MinioFileSystem(BaseFileSystem):
@@ -102,6 +130,8 @@ class MinioFileSystem(BaseFileSystem):
             # Only migrate the exact policy installed by older Dograh versions.
             # Leave operator-managed policies and conditional grants intact.
             if not _legacy_public_policy(current, resource):
+                if _may_allow_anonymous_writes(current):
+                    raise RuntimeError("Unsafe anonymous MinIO write grant")
                 return
         else:
             self.client.make_bucket(self.bucket_name)

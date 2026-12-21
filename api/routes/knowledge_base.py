@@ -29,12 +29,13 @@ from api.services.knowledge_base_content import (
     DocumentContentTooLargeError,
     DocumentNotEditableError,
     enqueue_document_processing,
-    is_organization_storage_key,
     read_document_content,
     update_document_content,
 )
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
+from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
+from api.utils.document_keys import is_document_key
 from api.utils.storage_keys import is_plain_filename
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
@@ -113,7 +114,7 @@ async def get_upload_url(
             file_path=s3_key,
             expiration=1800,  # 30 minutes
             content_type=request.mime_type,
-            max_size=100_000_000,  # 100MB max
+            max_size=MAX_FILE_SIZE_BYTES,
         )
 
         if not upload_url:
@@ -164,23 +165,31 @@ async def process_document(
     * Users can only process documents in their organization.
     """
 
-    if not is_organization_storage_key(request.s3_key, user.selected_organization_id):
+    filename = request.s3_key.rsplit("/", 1)[-1]
+    if not is_document_key(
+        request.s3_key, user.selected_organization_id, request.document_uuid, filename
+    ):
         logger.warning(
-            f"Rejected document processing for a storage key outside the "
+            f"Rejected document processing for a key mismatched with the "
             f"organization: user {user.id}, org {user.selected_organization_id}"
         )
         raise HTTPException(status_code=400, detail="Invalid document storage key")
 
     try:
-        # Extract filename from s3_key
-        filename = request.s3_key.split("/")[-1]
+        # A presigned PUT does not guarantee that this object was uploaded,
+        # or that the client respected its advertised size limit.
+        metadata = await storage_fs.aget_file_metadata(request.s3_key)
+        if not metadata or metadata.get("size") is None:
+            raise HTTPException(400, "Uploaded document not found")
+        if metadata["size"] > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(413, "Document exceeds the 5 MB limit")
 
         # Create document record with the specific UUID from upload
         document = await db_client.create_document(
             organization_id=user.selected_organization_id,
             created_by=user.id,
             filename=filename,
-            file_size_bytes=0,  # Will be updated by background task
+            file_size_bytes=metadata["size"],
             file_hash="",  # Will be computed by background task
             mime_type="application/octet-stream",  # Will be detected by background task
             custom_metadata={"s3_key": request.s3_key},
@@ -217,7 +226,7 @@ async def process_document(
             id=document.id,
             document_uuid=request.document_uuid,
             filename=filename,
-            file_size_bytes=0,
+            file_size_bytes=document.file_size_bytes,
             file_hash="",
             mime_type="application/octet-stream",
             processing_status="pending",

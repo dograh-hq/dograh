@@ -6,6 +6,7 @@ racing a running job must never leave the file and the index out of step.
 """
 
 import hashlib
+import uuid
 from unittest.mock import AsyncMock, patch
 
 import aiofiles
@@ -36,7 +37,9 @@ async def _make_document(
     full_text: str | None = ORIGINAL_TEXT,
     file_hash: str = ORIGINAL_HASH,
 ):
+    document_uuid = str(uuid.uuid4())
     document = await db_session.create_document(
+        document_uuid=document_uuid,
         organization_id=user.selected_organization_id,
         created_by=user.id,
         filename=filename,
@@ -44,14 +47,20 @@ async def _make_document(
         file_hash=file_hash,
         mime_type="text/plain",
         custom_metadata={
-            "s3_key": f"knowledge_base/{user.selected_organization_id}/x/{filename}"
+            "s3_key": f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{filename}"
         },
         retrieval_mode=retrieval_mode,
     )
     if full_text is not None:
-        await db_session.update_document_full_text(document.id, full_text)
-    await db_session.update_document_status(document.id, status)
-    return await db_session.get_document_by_id(document.id)
+        await db_session.update_document_full_text(
+            document.id, full_text, organization_id=user.selected_organization_id
+        )
+    await db_session.update_document_status(
+        document.id, status, organization_id=user.selected_organization_id
+    )
+    return await db_session.get_document_by_id(
+        document.id, organization_id=user.selected_organization_id
+    )
 
 
 @pytest.fixture
@@ -244,7 +253,9 @@ async def test_failed_storage_write_restores_previous_state(
         failed = await client.put(url, json=save)
         enqueue.assert_not_awaited()
         # Copy the values out: the retry's claim refreshes the same ORM object.
-        restored = await db_session.get_document_by_id(document.id)
+        restored = await db_session.get_document_by_id(
+            document.id, organization_id=user.selected_organization_id
+        )
         restored_state = (restored.processing_status, restored.file_hash)
 
         storage.acreate_file_from_bytes.side_effect = None
@@ -401,7 +412,7 @@ async def test_content_of_foreign_storage_key_is_never_read(db_session, storage)
 
 
 @pytest.mark.asyncio
-async def test_processing_refuses_foreign_storage_key(db_session):
+async def test_processing_ignores_stale_job_with_foreign_storage_key(db_session):
     from api.tasks import knowledge_base_processing as task
 
     user = await _make_user(db_session, "kb_foreign_task")
@@ -420,11 +431,14 @@ async def test_processing_refuses_foreign_storage_key(db_session):
             "transcripts/123.txt",
             user.selected_organization_id,
             "p",
+            retrieval_mode=document.retrieval_mode,
         )
         fs.adownload_file.assert_not_called()
 
-    refreshed = await db_session.get_document_by_id(document.id)
-    assert refreshed.processing_status == "failed"
+    refreshed = await db_session.get_document_by_id(
+        document.id, organization_id=user.selected_organization_id
+    )
+    assert refreshed.processing_status == "pending"
     assert not refreshed.full_text
 
 

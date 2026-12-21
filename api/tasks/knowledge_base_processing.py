@@ -14,11 +14,11 @@ from loguru import logger
 from api.db import db_client
 from api.db.models import KnowledgeBaseChunkModel
 from api.services.gen_ai import build_embedding_service
+from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.storage import storage_fs
 from api.utils.document_keys import document_upload_id
 
-MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
 EMBEDDING_BATCH_SIZE = 64
 
 

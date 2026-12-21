@@ -13,10 +13,10 @@ import aiofiles
 
 from api.db import db_client
 from api.db.models import KnowledgeBaseDocumentModel
+from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.storage import storage_fs
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
-from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
 from api.utils import storage_keys
 from api.utils.document_keys import is_document_key
 

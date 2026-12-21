@@ -32,9 +32,9 @@ from api.services.knowledge_base_content import (
     read_document_content,
     update_document_content,
 )
+from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
-from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
 from api.utils.document_keys import is_document_key
 from api.utils.storage_keys import is_plain_filename
 
@@ -109,12 +109,13 @@ async def get_upload_url(
         # Generate S3 key: knowledge_base/{org_id}/{document_uuid}/{filename}
         s3_key = f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{request.filename}"
 
-        # Generate presigned PUT URL (valid for 30 minutes)
+        # The existing PUT API has no declared content length. Neither storage
+        # backend enforces a size range here. Check the stored object before
+        # registration and the actual bytes again during processing.
         upload_url = await storage_fs.aget_presigned_put_url(
             file_path=s3_key,
             expiration=1800,  # 30 minutes
             content_type=request.mime_type,
-            max_size=MAX_FILE_SIZE_BYTES,
         )
 
         if not upload_url:

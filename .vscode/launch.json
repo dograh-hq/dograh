@@ -11,6 +11,9 @@
 //
 // All Python configs set justMyCode=false so the debugger steps into
 // library code (useful for tracing through pipecat/fastapi/etc.).
+//
+// cloud/ on the API configs' PYTHONPATH is for DEPLOYMENT_MODE=saas; it has no
+// effect in checkouts without that private submodule.
 {
     "version": "0.2.0",
     "configurations": [
@@ -29,7 +32,12 @@
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/api/.env",
             "env": {
-                "PYTHONPATH": "${workspaceFolder}"
+                "PYTHONPATH": "${workspaceFolder}:${workspaceFolder}/cloud"
+            },
+            "windows": {
+                "env": {
+                    "PYTHONPATH": "${workspaceFolder};${workspaceFolder}/cloud"
+                }
             },
             "justMyCode": false
         },
@@ -46,7 +54,12 @@
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/api/.env",
             "env": {
-                "PYTHONPATH": "${workspaceFolder}"
+                "PYTHONPATH": "${workspaceFolder}:${workspaceFolder}/cloud"
+            },
+            "windows": {
+                "env": {
+                    "PYTHONPATH": "${workspaceFolder};${workspaceFolder}/cloud"
+                }
             },
             "justMyCode": false
         },
@@ -58,7 +71,12 @@
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/api/.env",
             "env": {
-                "PYTHONPATH": "${workspaceFolder}"
+                "PYTHONPATH": "${workspaceFolder}:${workspaceFolder}/cloud"
+            },
+            "windows": {
+                "env": {
+                    "PYTHONPATH": "${workspaceFolder};${workspaceFolder}/cloud"
+                }
             },
             "justMyCode": false
         },
@@ -70,7 +88,12 @@
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/api/.env",
             "env": {
-                "PYTHONPATH": "${workspaceFolder}"
+                "PYTHONPATH": "${workspaceFolder}:${workspaceFolder}/cloud"
+            },
+            "windows": {
+                "env": {
+                    "PYTHONPATH": "${workspaceFolder};${workspaceFolder}/cloud"
+                }
             },
             "justMyCode": false
         },

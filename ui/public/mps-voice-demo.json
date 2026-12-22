@@ -1,0 +1,55 @@
+{
+  "name": "MPS Demo Voice",
+  "workflow_definition": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "startCall",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "name": "Start",
+          "prompt": "Answer the caller’s questions conversationally in one or two short sentences. If asked to explain something in detail, use four sentences. When they say goodbye, use the end call tool.",
+          "is_start": true,
+          "allow_interrupt": true,
+          "add_global_prompt": false,
+          "greeting": "Hi! I can answer a question or help you test interruptions. What would you like to try?",
+          "greeting_type": "text"
+        }
+      },
+      {
+        "id": "end",
+        "type": "endCall",
+        "position": {
+          "x": 0,
+          "y": 200
+        },
+        "data": {
+          "name": "End",
+          "prompt": "End the call politely.",
+          "is_end": true,
+          "allow_interrupt": false,
+          "add_global_prompt": false
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "start-end",
+        "source": "start",
+        "target": "end",
+        "data": {
+          "label": "End Call",
+          "condition": "When the user wants to end."
+        }
+      }
+    ],
+    "viewport": {
+      "x": 0,
+      "y": 0,
+      "zoom": 1
+    }
+  }
+}

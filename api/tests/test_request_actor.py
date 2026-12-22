@@ -18,14 +18,19 @@ USER = SimpleNamespace(id=3, provider_id="stack-user", selected_organization_id=
 ACTOR = {"account_id": "stack-user", "organization_id": 17}
 
 
+@pytest.fixture(autouse=True)
+def no_caller():
+    clear_actor()
+    yield
+    clear_actor()
+
+
 @pytest.fixture
 def events():
     seen = []
     sink = logger.add(lambda m: seen.append(m.record["extra"]), level="WARNING")
-    clear_actor()
     yield seen
     logger.remove(sink)
-    clear_actor()
 
 
 async def test_blocked_destination_names_the_signed_in_caller(monkeypatch, events):

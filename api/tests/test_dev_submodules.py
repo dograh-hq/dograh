@@ -1,5 +1,6 @@
 import importlib.util
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -142,3 +143,23 @@ def test_cloud_is_skipped_without_access(repos, dev_cli):
     assert dev.fetch_private_submodule("cloud") is False
     dev.ensure_cloud("auto")
     assert not (worktree / "cloud").exists()
+
+
+def test_cloud_is_linked_and_community_removes_the_link(repos, dev_cli):
+    _, _, worktree = repos
+    package = worktree / "cloud/dograh_cloud"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    dev = dev_cli(worktree)
+
+    dev.ensure_cloud("auto")
+    dev.ensure_cloud("auto")  # setup is rerun on every folder open
+
+    subprocess.run(
+        [sys.executable, "-c", "import dograh_cloud"], cwd=worktree, check=True
+    )
+
+    dev.ensure_cloud("community")
+
+    assert not (worktree / "dograh_cloud").is_symlink()
+    assert (package / "__init__.py").exists()

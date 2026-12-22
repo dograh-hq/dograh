@@ -862,9 +862,7 @@ def sync_env(
 def load_api_env() -> dict[str, str]:
     env = os.environ.copy()
     env.update(read_env(API_ENV))
-    # Never import another checkout's api/. cloud/ holds dograh_cloud, which
-    # DEPLOYMENT_MODE=saas imports; the entry is inert when it is not fetched.
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "cloud")])
+    env["PYTHONPATH"] = str(ROOT)  # never import another checkout's api/
     env["PYTHONUNBUFFERED"] = "1"
     env.pop("LOG_FILE_PATH", None)  # we capture stdout ourselves
     env["PATH"] = str(VENV_BIN) + os.pathsep + env.get("PATH", "")
@@ -969,18 +967,25 @@ def fetch_private_submodule(name: str) -> bool:
 
 
 def ensure_cloud(edition: str) -> None:
-    """Fetch the private `cloud/` submodule for developers who can read it.
-    Only DEPLOYMENT_MODE=saas uses it, so nothing is staged;
-    load_api_env() puts it on the import path."""
-    if edition == "community":
+    """Link the private `cloud/` submodule's package into the checkout root,
+    where DEPLOYMENT_MODE=saas imports it from, for developers who can read it.
+    The Cloud image has the same layout."""
+    link = ROOT / "dograh_cloud"
+    package = ROOT / "cloud" / "dograh_cloud"
+    if edition == "community" or not (
+        package.exists() or fetch_private_submodule("cloud")
+    ):
+        if link.is_symlink():
+            link.unlink()
         return
-    if not (ROOT / "cloud" / "pyproject.toml").exists():
-        fetch_private_submodule("cloud")
-    elif out(["git", "submodule", "status", "--", "cloud"]).startswith("+"):
+    if out(["git", "submodule", "status", "--", "cloud"]).startswith("+"):
         warn(
             "cloud/ is not at the commit this checkout pins (left as is). "
             "`git submodule update --checkout -- cloud` moves it to the pin."
         )
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(Path("cloud") / "dograh_cloud", target_is_directory=True)
 
 
 def ensure_enterprise(edition: str) -> None:

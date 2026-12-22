@@ -24,6 +24,7 @@ venv
 cloud
 ee
 api/ee
+dograh_cloud
 api/tests/_enterprise
 ui/src/ee.ts
 ui/src/enterprise

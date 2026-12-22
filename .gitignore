@@ -32,7 +32,8 @@ node_modules/
 docs/superpowers/
 .gstack/
 
-# Local Enterprise development overlays (source lives in the ee submodule).
+# Linked or staged by scripts/dev.py from the private ee and cloud submodules.
+/dograh_cloud
 /api/ee
 /api/tests/_enterprise
 /ui/src/ee.ts

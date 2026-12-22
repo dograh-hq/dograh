@@ -1,6 +1,7 @@
 """Exercise estimated timestamps on Pipecat's actual output queue."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from pipecat.frames.frames import (
@@ -25,7 +26,14 @@ from pipecat.tests.utils import WaitUntilFrame, run_test
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 
+from api.services.configuration.registry import (
+    CartesiaTTSConfiguration,
+    DeepgramTTSConfiguration,
+    SarvamTTSConfiguration,
+)
+from api.services.pipecat.audio_config import AudioConfig
 from api.services.pipecat.pipeline_builder import build_agent_generation_pipeline
+from api.services.pipecat.service_factory import create_tts_service
 from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlaybackTracker
 
 
@@ -78,10 +86,51 @@ class Output(BaseOutputTransport):
             self.words.append((self.played, frame))
 
 
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        pytest.param(SarvamTTSConfiguration(api_key="test"), True, id="sarvam-v3"),
+        pytest.param(
+            SarvamTTSConfiguration(api_key="test", model="bulbul:v4-flash"),
+            True,
+            id="sarvam-v4-flash",
+        ),
+        pytest.param(DeepgramTTSConfiguration(api_key="test"), False, id="deepgram"),
+        pytest.param(CartesiaTTSConfiguration(api_key="test"), False, id="cartesia"),
+    ],
+)
+def test_only_sarvam_opts_into_word_estimates(config, expected):
+    service = create_tts_service(
+        SimpleNamespace(tts=config),
+        AudioConfig(transport_in_sample_rate=16000, transport_out_sample_rate=16000),
+    )
+    assert service.estimate_word_timestamps is expected
+    generation(service)
+    assert service.estimate_word_timestamps is expected
+
+
+@pytest.mark.asyncio
+async def test_cascade_leaves_untimed_services_at_sentence_granularity():
+    service = MockTTSService(
+        sample_rate=16000, mock_audio_duration_ms=100, frame_delay=0
+    )
+    output = Output()
+    await run_test(
+        Pipeline([generation(service), output]),
+        frames_to_send=[TTSSpeakFrame("Hello there.")],
+    )
+    assert [(word.text, word.estimated_word_end) for _, word in output.words] == [
+        ("Hello there.", None)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_interrupted_greeting_counts_only_written_words():
     service = MockTTSService(
-        sample_rate=16000, mock_audio_duration_ms=200, frame_delay=0
+        sample_rate=16000,
+        mock_audio_duration_ms=200,
+        frame_delay=0,
+        estimate_word_timestamps=True,
     )
     output = Output()
     output.block_after = 100
@@ -111,7 +160,7 @@ async def test_partial_synthesis_failure_cannot_commit_the_requested_greeting():
             yield audio(60, context_id)
             yield ErrorFrame(error="Incomplete synthesis")
 
-    service = FailingService(sample_rate=16000)
+    service = FailingService(sample_rate=16000, estimate_word_timestamps=True)
     output = Output()
     tracker = SpeechPlaybackTracker()
     tracker.bind_output(output)
@@ -136,7 +185,10 @@ async def test_cascade_interruption_keeps_only_written_words_in_context():
     output = Output()
     output.block_after = 100
     service = MockTTSService(
-        sample_rate=16000, mock_audio_duration_ms=200, frame_delay=0
+        sample_rate=16000,
+        mock_audio_duration_ms=200,
+        frame_delay=0,
+        estimate_word_timestamps=True,
     )
     context = LLMContext()
     assistant = LLMContextAggregatorPair(context).assistant()

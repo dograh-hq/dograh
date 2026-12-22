@@ -15,7 +15,6 @@ from pipecat.pipeline.worker import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.filters.spoken_text_processor import SpokenTextProcessor
-from pipecat.services.tts_service import TTSService
 from pipecat.utils.run_context import turn_var
 
 
@@ -118,8 +117,6 @@ def build_agent_generation_pipeline(
     processors = [llm, generation_callback_processor]
     if recording_router:
         processors.append(recording_router)
-    if isinstance(tts, TTSService):
-        tts.estimate_word_timestamps = True
     processors.extend([SpokenTextProcessor(), tts])
     return Pipeline(processors)
 

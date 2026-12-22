@@ -3,6 +3,7 @@ Cloudonix implementation of the TelephonyProvider interface.
 """
 
 import asyncio
+import hashlib
 import hmac
 import json
 import re
@@ -31,18 +32,24 @@ from api.services.workflow.initial_context import merge_external_initial_context
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
-from .config import normalize_cloudonix_domain
+from .application_keys import allow_key_lookup, fetch_application_keys
+from .config import CLOUDONIX_API_BASE_URL, normalize_cloudonix_domain
 from .regions import CLOUDONIX_REGIONS, CloudonixRegion
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
-CLOUDONIX_API_BASE_URL = "https://api.cloudonix.io"
-
 # Cloudonix sends the connected/start handshake immediately after the media
 # stream opens. The agent-stream route holds an org concurrency slot while we
 # wait, so an idle socket must not be able to hold it indefinitely.
 AGENT_STREAM_HANDSHAKE_TIMEOUT_S = 10
+
+
+def _key_tail(key: str | None) -> str:
+    """Last 8 characters of an API key, for logs that compare two keys."""
+    if not key:
+        return "MISSING"
+    return key[-8:] if len(key) > 16 else "SHORT_KEY"
 
 
 def _inbound_transports(
@@ -87,6 +94,9 @@ class CloudonixProvider(TelephonyProvider):
         Args:
             config: Dictionary containing:
                 - bearer_token: Cloudonix API Bearer Token
+                - api_key: webhook key the customer entered by hand, if any
+                - application_keys: keys copied from the domain's Voice
+                    Applications, see ``application_keys.py``
                 - domain_id: Configured Cloudonix domain name
                 - domain_uuid: UUID returned by Cloudonix's domainGet API
                 - application_name: Cloudonix Voice Application name whose
@@ -98,9 +108,20 @@ class CloudonixProvider(TelephonyProvider):
                 - from_numbers: List of phone numbers to use (optional, fetched from API if not provided)
         """
         self.bearer_token = config.get("bearer_token")
-        self._status_callback_key = (
+        self._webhook_key = (
             self.bearer_token if config.get("api_key") is None else config["api_key"]
         )
+        self._application_keys = [
+            entry.get("key")
+            for entry in config.get("application_keys") or []
+            if isinstance(entry, dict)
+        ]
+        # As stored, before normalization: what the application keys belong to.
+        self._key_source = {
+            field: config.get(field) for field in ("bearer_token", "domain_id")
+        }
+        self.telephony_configuration_id = config.get("telephony_configuration_id")
+        self.organization_id = config.get("organization_id")
         self.domain_id = self._normalize_domain(config.get("domain_id"))
         self.domain_uuid = config.get("domain_uuid")
         self.application_name = config.get("application_name")
@@ -222,8 +243,9 @@ class CloudonixProvider(TelephonyProvider):
         # some persistent logging system instead of transcational database.
         # Add status callback if workflow_run_id provided
         # if workflow_run_id:
-        #     callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/status-callback/{workflow_run_id}"
-        #     data["callback"] = callback_url
+        #     data["callback"] = self.build_callback_url(
+        #         backend_endpoint, "status-callback", workflow_run_id
+        #     )
 
         # Merge any additional kwargs
         data.update(kwargs)
@@ -957,15 +979,96 @@ class CloudonixProvider(TelephonyProvider):
             webhook_account_id
         ) == CloudonixProvider._normalize_domain(stored_domain)
 
-    def verify_status_callback_key(self, key: str | None) -> bool:
-        """Verify the application key, falling back to the domain key for legacy configurations."""
-        expected = self._status_callback_key
+    async def verify_webhook_key(
+        self, key: str | None, *, allow_domain_key: bool = False
+    ) -> bool:
+        """Check ``x-cx-apikey``, re-reading the domain's keys if it is unknown.
+
+        ``allow_domain_key`` is for callbacks that carry no URL token, where
+        Cloudonix does not document which of the domain's keys it sends.
+        """
+        known = [self._webhook_key, *self._application_keys]
+        if allow_domain_key:
+            known.append(self.bearer_token)
+        if self._matches_any(key, known):
+            return True
+        if key and self._matches_any(key, await self._refresh_application_keys()):
+            return True
+
+        logger.warning(
+            f"Cloudonix x-cx-apikey rejected: received ...{_key_tail(key)}, "
+            f"known {['...' + _key_tail(k) for k in known if isinstance(k, str)]} "
+            f"(config={self.telephony_configuration_id}, domain={self.domain_id})"
+        )
+        return False
+
+    @staticmethod
+    def _matches_any(key: Any, known: list[Any]) -> bool:
+        if not isinstance(key, str) or not key:
+            return False
+        return any(
+            hmac.compare_digest(key.encode(), candidate.encode())
+            for candidate in known
+            if isinstance(candidate, str) and candidate
+        )
+
+    async def _refresh_application_keys(self) -> list[str]:
+        """Replace the stored application keys with Cloudonix's current ones."""
+        config_id, organization_id = (
+            self.telephony_configuration_id,
+            self.organization_id,
+        )
+        if not config_id or not organization_id:
+            return []
+        if not await allow_key_lookup(config_id):
+            logger.warning(f"Cloudonix key lookup limit reached for config={config_id}")
+            return []
+        entries = await fetch_application_keys(self.bearer_token, self.domain_id)
+        if entries is None:
+            return []
+
+        self._application_keys = [entry["key"] for entry in entries]
+        try:
+            await db_client.set_server_managed_credential(
+                config_id,
+                organization_id,
+                "application_keys",
+                entries,
+                unless_changed=self._key_source,
+            )
+        except Exception as e:
+            # Cloudonix has already vouched for the keys; only the copy is lost.
+            logger.error(
+                f"Failed to store Cloudonix application keys for "
+                f"config={config_id}: {type(e).__name__}"
+            )
+        return self._application_keys
+
+    def _callback_token(self, route: str, resource_id: int | str) -> str:
+        """HMAC proving Dograh issued a callback URL for this call or transfer."""
+        message = f"cloudonix-{route}:{self.domain_id}:{resource_id}".encode()
+        return hmac.new(
+            (self.bearer_token or "").encode(), message, hashlib.sha256
+        ).hexdigest()
+
+    def build_callback_url(
+        self, backend_endpoint: str, route: str, resource_id: int | str
+    ) -> str:
+        """Callback URL carrying its own proof of origin.
+
+        Cloudonix does not send the application key on these requests. The
+        token is a path segment because carriers may drop query strings.
+        """
         return (
-            isinstance(key, str)
-            and bool(key)
-            and isinstance(expected, str)
-            and bool(expected)
-            and hmac.compare_digest(key.encode(), expected.encode())
+            f"{backend_endpoint}/api/v1/telephony/cloudonix/{route}/{resource_id}"
+            f"/{self._callback_token(route, resource_id)}"
+        )
+
+    def verify_callback_token(
+        self, route: str, resource_id: int | str, token: str
+    ) -> bool:
+        return bool(self.bearer_token) and hmac.compare_digest(
+            self._callback_token(route, resource_id).encode(), token.encode()
         )
 
     async def verify_inbound_signature(
@@ -975,7 +1078,8 @@ class CloudonixProvider(TelephonyProvider):
         headers: Dict[str, str],
         body: str = "",
     ) -> bool:
-        return self.verify_status_callback_key(headers.get("x-cx-apikey"))
+        """Check the application key Cloudonix sends with the call."""
+        return await self.verify_webhook_key(headers.get("x-cx-apikey"))
 
     async def configure_inbound(
         self, address: str, webhook_url: Optional[str]
@@ -1419,7 +1523,9 @@ class CloudonixProvider(TelephonyProvider):
         introduction_audio_url = kwargs.pop("introduction_audio_url", None)
 
         backend_endpoint, _ = await get_backend_endpoints()
-        callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/transfer-result/{transfer_id}"
+        callback_url = self.build_callback_url(
+            backend_endpoint, "transfer-result", transfer_id
+        )
 
         endpoint = f"{self.base_url}/calls/{self.domain_id}/application"
         data: Dict[str, Any] = {

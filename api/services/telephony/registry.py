@@ -347,6 +347,10 @@ class ProviderSpec:
             carrier paths, which phone numbers are then assigned to. Paired
             with ``apply_trunk_on_save``/``remove_trunk_on_delete`` when those
             trunks also exist on the provider's side.
+        needs_configuration_identity: Whether the provider instance must know
+            which stored row it was built from. The factory then adds the
+            row's ``telephony_configuration_id`` and ``organization_id`` to
+            the constructor dict.
         managed_provisioning: How Dograh provisions one configuration of this
             provider for every organization at signup, from credentials MPS
             holds. Bootstrap iterates the providers that set it.
@@ -381,6 +385,7 @@ class ProviderSpec:
     # Subset of server_managed_credential_fields whose values identify remote
     # resources within the account named by account_id_credential_field.
     account_scoped_server_managed_credential_fields: tuple[str, ...] = ()
+    needs_configuration_identity: bool = False
     # Optional async hook to mutate credentials before they're persisted on
     # create/update. Called with the post-mask, post-merge credentials dict
     # and must return the dict to write. Raise HTTPException to abort save.

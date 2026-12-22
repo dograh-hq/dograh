@@ -179,17 +179,37 @@ class TestSarvamSTTServiceFactory:
         assert "saarika:v2.5" not in model_options
 
     def test_sarvam_stt_migrates_deprecated_saarika(self):
-        config = SarvamSTTConfiguration(api_key="test-key", model="saarika:v2.5")
+        saved = {"api_key": "test-key", "model": "saarika:v2.5", "language": "hi-IN"}
+        config = SarvamSTTConfiguration.model_validate(saved)
+        assert saved["model"] == "saarika:v2.5"
         assert config.model == "saaras:v4"
+        assert config.language == "hi-IN"
 
-    def test_create_sarvam_stt_service_with_v4(self):
+        audio_config = AudioConfig(
+            transport_in_sample_rate=16000, transport_out_sample_rate=16000
+        )
+        service = create_stt_service(SimpleNamespace(stt=config), audio_config)
+        assert service.settings.model == "saaras:v4"
+        assert service.settings.language == "hi-IN"
+
+    @pytest.mark.parametrize(
+        "model,keyterms,expected",
+        [
+            ("saaras:v3", ["Sarvam", "Dograh"], None),
+            ("saaras:v4", None, None),
+            ("saaras:v4", ["", "  "], None),
+            ("saaras:v4", ["Sarvam", " New Delhi ", "Sarvam"], ["Sarvam", "New Delhi"]),
+            ("saaras:v4", ["क" * 65, "क" * 64], ["क" * 64]),
+            (
+                "saaras:v4",
+                ["term0", "  "] + [f"term{i}" for i in range(51)],
+                [f"term{i}" for i in range(50)],
+            ),
+        ],
+    )
+    def test_sarvam_stt_keyterms(self, model, keyterms, expected):
         user_config = SimpleNamespace(
-            stt=SimpleNamespace(
-                provider=ServiceProviders.SARVAM.value,
-                model="saaras:v4",
-                api_key="test-key",
-                language="unknown",
-            )
+            stt=SarvamSTTConfiguration(api_key="test-key", model=model)
         )
         audio_config = AudioConfig(
             transport_in_sample_rate=16000, transport_out_sample_rate=16000
@@ -198,61 +218,12 @@ class TestSarvamSTTServiceFactory:
         with patch(
             "api.services.pipecat.service_factory.SarvamSTTService"
         ) as mock_service:
-            create_stt_service(user_config, audio_config)
+            create_stt_service(user_config, audio_config, keyterms=keyterms)
 
         kwargs = mock_service.call_args.kwargs
         assert kwargs["api_key"] == "test-key"
-        assert kwargs["settings"].model == "saaras:v4"
-
-    def test_create_sarvam_stt_service_passes_keyterms_for_v4(self):
-        user_config = SimpleNamespace(
-            stt=SimpleNamespace(
-                provider=ServiceProviders.SARVAM.value,
-                model="saaras:v4",
-                api_key="test-key",
-                language="unknown",
-            )
-        )
-        audio_config = AudioConfig(
-            transport_in_sample_rate=16000, transport_out_sample_rate=16000
-        )
-
-        with patch(
-            "api.services.pipecat.service_factory.SarvamSTTService"
-        ) as mock_service:
-            create_stt_service(
-                user_config,
-                audio_config,
-                keyterms=["Sarvam", "Dograh"],
-            )
-
-        kwargs = mock_service.call_args.kwargs
-        assert kwargs["keyterms"] == ["Sarvam", "Dograh"]
-
-    def test_create_sarvam_stt_service_omits_keyterms_for_v3(self):
-        user_config = SimpleNamespace(
-            stt=SimpleNamespace(
-                provider=ServiceProviders.SARVAM.value,
-                model="saaras:v3",
-                api_key="test-key",
-                language="unknown",
-            )
-        )
-        audio_config = AudioConfig(
-            transport_in_sample_rate=16000, transport_out_sample_rate=16000
-        )
-
-        with patch(
-            "api.services.pipecat.service_factory.SarvamSTTService"
-        ) as mock_service:
-            create_stt_service(
-                user_config,
-                audio_config,
-                keyterms=["Sarvam", "Dograh"],
-            )
-
-        kwargs = mock_service.call_args.kwargs
-        assert kwargs["keyterms"] is None
+        assert kwargs["settings"].model == model
+        assert kwargs["keyterms"] == expected
 
 
 class TestSarvamTTSServiceFactory:

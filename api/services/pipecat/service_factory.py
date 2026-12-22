@@ -261,6 +261,22 @@ def _resolve_elevenlabs_stt_language(
         return language_code
 
 
+def _sarvam_keyterms(model: str, keyterms: list[str] | None) -> list[str] | None:
+    """Keep dictionary order and deduplicate after applying Sarvam's length limit."""
+    if model != "saaras:v4" or not keyterms:
+        return None
+
+    # https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/how-to/keyterms
+    terms: dict[str, None] = {}
+    for term in keyterms:
+        term = term.strip()[:64].rstrip()
+        if term:
+            terms[term] = None
+            if len(terms) == 50:
+                break
+    return list(terms) or None
+
+
 MURF_STREAM_PATH = "/v1/speech/stream-input"
 MURF_DEFAULT_BASE_URL = "https://global.api.murf.ai"
 
@@ -627,7 +643,7 @@ def create_stt_service(
 
     Args:
         user_config: User configuration containing STT settings
-        keyterms: Optional list of keyterms for speech recognition boosting (Deepgram only)
+        keyterms: Workflow dictionary terms for providers that support recognition hints.
     """
     # Resolved before the line below so that where the audio is processed is
     # recorded alongside what processes it. The endpoint decides which
@@ -756,16 +772,13 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SARVAM.value:
-        sarvam_keyterms = (
-            keyterms if (keyterms and user_config.stt.model == "saaras:v4") else None
-        )
         return SarvamSTTService(
             api_key=user_config.stt.api_key,
             settings=SarvamSTTSettings(
                 model=user_config.stt.model,
                 **configurable_settings,
             ),
-            keyterms=sarvam_keyterms,
+            keyterms=_sarvam_keyterms(user_config.stt.model, keyterms),
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SPEACHES.value:

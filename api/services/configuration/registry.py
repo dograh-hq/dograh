@@ -2288,12 +2288,10 @@ class SarvamSTTConfiguration(BaseSTTConfiguration):
         },
     )
 
-    @model_validator(mode="before")
+    @field_validator("model")
     @classmethod
-    def _migrate_deprecated_models(cls, data):
-        if isinstance(data, dict) and data.get("model") == "saarika:v2.5":
-            data["model"] = "saaras:v4"
-        return data
+    def migrate_deprecated_model(cls, model: str) -> str:
+        return "saaras:v4" if model == "saarika:v2.5" else model
 
 
 @register_stt(provider=SPEECHMATICS_PROVIDER)

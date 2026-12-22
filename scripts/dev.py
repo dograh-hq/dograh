@@ -862,7 +862,9 @@ def sync_env(
 def load_api_env() -> dict[str, str]:
     env = os.environ.copy()
     env.update(read_env(API_ENV))
-    env["PYTHONPATH"] = str(ROOT)  # never import another checkout's api/
+    # Never import another checkout's api/. cloud/ holds dograh_cloud, which
+    # DEPLOYMENT_MODE=saas imports; the entry is inert when it is not fetched.
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "cloud")])
     env["PYTHONUNBUFFERED"] = "1"
     env.pop("LOG_FILE_PATH", None)  # we capture stdout ourselves
     env["PATH"] = str(VENV_BIN) + os.pathsep + env.get("PATH", "")
@@ -916,7 +918,7 @@ def local_pipecat() -> str:
 def ensure_submodule() -> None:
     status = out(["git", "submodule", "status", "pipecat"])
     if status.startswith("-") or not (ROOT / "pipecat" / "pyproject.toml").exists():
-        update = ["git", "submodule", "update", "--init"]
+        update = ["git", "submodule", "update", "--init", "--recursive"]
         source = local_pipecat()
         if source:
             step(
@@ -968,7 +970,8 @@ def fetch_private_submodule(name: str) -> bool:
 
 def ensure_cloud(edition: str) -> None:
     """Fetch the private `cloud/` submodule for developers who can read it.
-    Only DEPLOYMENT_MODE=saas uses it, so nothing is staged."""
+    Only DEPLOYMENT_MODE=saas uses it, so nothing is staged;
+    load_api_env() puts it on the import path."""
     if edition == "community":
         return
     if not (ROOT / "cloud" / "pyproject.toml").exists():

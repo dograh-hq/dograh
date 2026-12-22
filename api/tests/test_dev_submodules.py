@@ -97,6 +97,27 @@ def test_nothing_to_copy_from(repos, dev_cli):
     assert dev_cli(worktree).local_pipecat() == ""
 
 
+def test_fresh_clone_fetches_the_pin_without_old_file_contents(repos, dev_cli):
+    upstream, main, _ = repos
+    git(upstream, "config", "uploadpack.allowFilter", "true")
+    old_blob = git(upstream, "rev-parse", "HEAD:pyproject.toml")
+    (upstream / "pyproject.toml").write_text("# new")
+    git(upstream, "commit", "-qam", "two")
+    pin = git(upstream, "rev-parse", "HEAD")
+    fresh = main.parent / "fresh"
+    git(main.parent, "clone", "-q", str(main), str(fresh))
+    git(fresh, "update-index", "--cacheinfo", f"160000,{pin},pipecat")
+
+    dev_cli(fresh).ensure_submodule()
+
+    pipecat = fresh / "pipecat"
+    assert git(pipecat, "rev-parse", "HEAD") == pin
+    assert (pipecat / "pyproject.toml").read_text() == "# new"
+    assert git(pipecat, "config", "remote.origin.promisor") == "true"
+    missing = git(pipecat, "rev-list", "--objects", "--all", "--missing=print")
+    assert f"?{old_blob}" in missing.splitlines()
+
+
 def test_falls_back_to_a_plain_fetch(repos, dev_cli, monkeypatch):
     _, _, worktree = repos
     dev = dev_cli(worktree)

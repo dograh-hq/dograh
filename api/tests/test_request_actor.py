@@ -56,6 +56,11 @@ async def test_blocked_destination_without_a_caller(events):
     assert "account_id" not in events[-1]
 
 
+def test_incomplete_user_does_not_fail_the_request():
+    set_actor(SimpleNamespace(id=3))
+    assert actor_fields() == {"account_id": None, "organization_id": None}
+
+
 async def test_failed_authentication_clears_the_previous_caller(monkeypatch):
     set_actor(USER)
     monkeypatch.setattr(

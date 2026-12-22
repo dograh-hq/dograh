@@ -13,7 +13,7 @@ def set_actor(user) -> None:
     _actor.set(
         {
             "account_id": getattr(user, "provider_id", None),
-            "organization_id": user.selected_organization_id,
+            "organization_id": getattr(user, "selected_organization_id", None),
         }
     )
 

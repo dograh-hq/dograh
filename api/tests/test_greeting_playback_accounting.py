@@ -171,6 +171,7 @@ def test_estimated_word_boundaries_preserve_original_text():
     text = "Hi,   Ann!\nHello."
     first, second, last = estimate_word_ends(text, 6)
     assert (first[0], second[0], last) == (3, 10, (17, 6.0))
+    assert (first[1], second[1]) == pytest.approx((2.085968517, 4.399442147))
     assert recording_prefix(text, 6, first[1] - 0.01) == ""
     assert recording_prefix(text, 6, first[1]) == "Hi,"
     assert recording_prefix(text, 6, second[1]) == "Hi,   Ann!"

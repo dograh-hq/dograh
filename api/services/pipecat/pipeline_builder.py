@@ -6,10 +6,6 @@ from api.services.pipecat.agent_bridge import AGENT_EDGE_EXCLUDED_FRAMES, AgentW
 from api.services.pipecat.audio_config import AudioConfig
 from api.services.pipecat.call_audio_buffer import CallAudioBufferProcessor
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
-from api.services.pipecat.tts_word_timings import (
-    TTSWordTimingProcessor,
-    mark_failed_synthesis,
-)
 from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import (
@@ -19,6 +15,7 @@ from pipecat.pipeline.worker import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.filters.spoken_text_processor import SpokenTextProcessor
+from pipecat.services.tts_service import TTSService
 from pipecat.utils.run_context import turn_var
 
 
@@ -90,13 +87,11 @@ def build_pipeline(
     if answer_supervisor is not None:
         processors.append(answer_supervisor.llm_gate())
 
-    output = transport.output()
     processors.extend(
         [
             call_monitor_processor,
             *generation_stage,
-            TTSWordTimingProcessor(output),
-            output,  # Transport bot output
+            transport.output(),  # Transport bot output
             audio_buffer,  # AudioBufferProcessor - records both input and output audio
             assistant_context_aggregator,  # Assistant spoken responses
             pipeline_metrics_aggregator,
@@ -123,7 +118,8 @@ def build_agent_generation_pipeline(
     processors = [llm, generation_callback_processor]
     if recording_router:
         processors.append(recording_router)
-    mark_failed_synthesis(tts)
+    if isinstance(tts, TTSService):
+        tts.estimate_word_timestamps = True
     processors.extend([SpokenTextProcessor(), tts])
     return Pipeline(processors)
 

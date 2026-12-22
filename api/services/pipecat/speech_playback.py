@@ -10,7 +10,6 @@ from typing import Protocol
 from loguru import logger
 
 from api.services.pipecat.recording_word_timings import recording_prefix
-from api.services.pipecat.tts_word_timings import ESTIMATED_WORD_END, SYNTHESIS_FAILED
 from pipecat.frames.frames import (
     CancelFrame,
     EndFrame,
@@ -347,7 +346,7 @@ class SpeechPlaybackTracker:
                 text,
                 includes_inter_part_spaces=frame.includes_inter_frame_spaces,
             )
-            if ESTIMATED_WORD_END in frame.metadata:
+            if frame.estimated_word_end is not None:
                 # Estimates arrive after the word's audio has been written.
                 # Native word frames instead mark the start of the next word.
                 speech.timing_source = "estimated"
@@ -483,7 +482,7 @@ class SpeechPlaybackTracker:
                     self._output_scopes.remove(frame.speech_id)
         elif (
             isinstance(frame, TTSStoppedFrame)
-            and frame.metadata.get(SYNTHESIS_FAILED)
+            and frame.synthesis_failed
             and self._output_scopes
         ):
             if speech := self.pending.get(self._output_scopes[-1]):

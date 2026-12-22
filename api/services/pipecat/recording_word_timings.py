@@ -1,23 +1,32 @@
-"""Reusable estimated word boundaries for prepared recordings."""
+"""Pause-aware word-end estimates for synthesized and recorded speech."""
 
+import math
 import re
 from functools import lru_cache
+from itertools import accumulate
+
+_PAUSE_MARKS = ("!", ".", ",", "?", "।")
+
+
+def word_end_times(words: list[str], duration: float) -> list[float]:
+    """Distribute a measured duration over words, allowing for interior pauses."""
+    if not words or duration <= 0:
+        return []
+    weights = [
+        math.sqrt(max(1, sum(char.isalnum() for char in word)))
+        + (1.5 if i < len(words) - 1 and word.endswith(_PAUSE_MARKS) else 0)
+        for i, word in enumerate(words)
+    ]
+    cumulative = list(accumulate(weights))
+    return [duration * (end / cumulative[-1]) for end in cumulative]
 
 
 @lru_cache(maxsize=512)
 def estimate_word_ends(text: str, duration: float) -> tuple[tuple[int, float], ...]:
-    """Return original-text end offsets and estimated audio end times."""
+    """Cache original-text offsets and estimated audio ends for prepared recordings."""
     words = list(re.finditer(r"\S+", text))
-    if not words or duration <= 0:
-        return ()
-    weights = [max(1, sum(char.isalnum() for char in word.group())) for word in words]
-    total = sum(weights)
-    cumulative = 0
-    ends = []
-    for word, weight in zip(words, weights):
-        cumulative += weight
-        ends.append((word.end(), duration * cumulative / total))
-    return tuple(ends)
+    ends = word_end_times([word.group() for word in words], duration)
+    return tuple((word.end(), end) for word, end in zip(words, ends))
 
 
 def recording_prefix(text: str, duration: float, played: float) -> str:

@@ -169,10 +169,11 @@ async def test_realtime_aggregator_commits_generated_greeting_exactly_once(
 
 def test_estimated_word_boundaries_preserve_original_text():
     text = "Hi,   Ann!\nHello."
-    assert estimate_word_ends(text, 6) == ((3, 1.2), (10, 3.0), (17, 6.0))
-    assert recording_prefix(text, 6, 1.19) == ""
-    assert recording_prefix(text, 6, 1.2) == "Hi,"
-    assert recording_prefix(text, 6, 3) == "Hi,   Ann!"
+    first, second, last = estimate_word_ends(text, 6)
+    assert (first[0], second[0], last) == (3, 10, (17, 6.0))
+    assert recording_prefix(text, 6, first[1] - 0.01) == ""
+    assert recording_prefix(text, 6, first[1]) == "Hi,"
+    assert recording_prefix(text, 6, second[1]) == "Hi,   Ann!"
     assert recording_prefix(text, 6, 20) == text
 
 
@@ -236,7 +237,7 @@ async def test_partial_greeting_commits_the_same_text_once(
     speech.text = None if source == "generated" else "Hi, there."
     tracker.after_output(None, SpeechBoundaryFrame(speech.id, beginning=True))
     if source == "audio":
-        speech.recording_duration = 7
+        speech.recording_duration = 3
         speech.timing_source = "estimated"
         tracker.after_output(None, audio(2))
     else:

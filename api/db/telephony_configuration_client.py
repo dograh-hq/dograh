@@ -347,6 +347,34 @@ class TelephonyConfigurationClient(BaseDBClient):
             await session.refresh(row)
             return row
 
+    async def set_server_managed_credential(
+        self,
+        config_id: int,
+        organization_id: int,
+        field: str,
+        value: Any,
+        *,
+        unless_changed: Dict[str, Any],
+    ) -> bool:
+        """Replace one credential field without disturbing a concurrent edit.
+
+        ``unless_changed`` holds the credentials ``value`` was derived from; the
+        write is skipped when any of them no longer match the stored row.
+        """
+        async with self.async_session() as session:
+            row = await session.get(
+                TelephonyConfigurationModel, config_id, with_for_update=True
+            )
+            if not row or row.organization_id != organization_id:
+                return False
+            credentials = dict(row.credentials or {})
+            if any(credentials.get(k) != v for k, v in unless_changed.items()):
+                return False
+            if credentials.get(field) != value:
+                row.credentials = {**credentials, field: value}
+                await session.commit()
+            return True
+
     async def set_default_telephony_configuration(
         self, config_id: int, organization_id: int
     ) -> Optional[TelephonyConfigurationModel]:

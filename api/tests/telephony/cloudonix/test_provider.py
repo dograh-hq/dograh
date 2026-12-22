@@ -646,6 +646,7 @@ def test_cloudonix_metadata_leaves_outbound_trunks_to_the_dedicated_form():
         "domain_uuid",
         "application_id",
         "application_uuid",
+        "application_keys",
         "managed_by",
         "managed_owner_id",
         "provisioning_id",
@@ -654,6 +655,7 @@ def test_cloudonix_metadata_leaves_outbound_trunks_to_the_dedicated_form():
         "domain_uuid",
         "application_id",
         "application_uuid",
+        "application_keys",
     )
 
 
@@ -665,6 +667,7 @@ def test_display_credentials_drop_server_managed_fields_and_mask_the_token():
         "domain_uuid": DOMAIN_UUID,
         "application_id": "5278",
         "application_uuid": "app-uuid",
+        "application_keys": [{"application_id": 5278, "key": "app-key"}],
         "managed_by": "dograh-mps",
         "managed_owner_id": "workspace-owner",
         "provisioning_id": "11111111-1111-4111-8111-111111111111",

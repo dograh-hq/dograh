@@ -413,7 +413,7 @@ async def test_cloudonix_requires_the_configured_application_key():
         provider = cloudonix.CloudonixProvider(
             {"domain_id": "a", "bearer_token": "domain", "api_key": malformed}
         )
-        assert not provider.verify_status_callback_key("domain")
+        assert not await provider.verify_webhook_key("domain")
 
 
 async def test_dial_duplicate_rejected_at_insert(calls, async_session, db_session):

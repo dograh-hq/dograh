@@ -33,6 +33,33 @@ _CLOUDONIX_TRANSFER_FAILURE_STATUSES = {
 }
 
 
+async def _require_authentic_callback(
+    provider: CloudonixProvider,
+    request: Request,
+    route: str,
+    resource_id: int | str,
+    token: str | None,
+) -> None:
+    """Accept a URL Dograh issued, or one of the domain's keys without a token."""
+    if token is not None:
+        authentic = provider.verify_callback_token(route, resource_id, token)
+    else:
+        authentic = await provider.verify_webhook_key(
+            request.headers.get("x-cx-apikey"), allow_domain_key=True
+        )
+    if not authentic:
+        raise HTTPException(401, "Invalid callback credentials")
+
+
+@router.post(
+    "/cloudonix/transfer-result/{transfer_id}/{token}", include_in_schema=False
+)
+async def handle_signed_cloudonix_transfer_result(
+    transfer_id: str, token: str, request: Request
+):
+    return await _handle_transfer_result(transfer_id, request, token)
+
+
 @router.post("/cloudonix/transfer-result/{transfer_id}")
 async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
     """Drive transfer completion from the destination leg's session status.
@@ -44,6 +71,12 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
     conference), while terminal non-answer statuses publish TRANSFER_FAILED.
     Intermediate statuses (ringing/processing) are acked without publishing.
     """
+    return await _handle_transfer_result(transfer_id, request, None)
+
+
+async def _handle_transfer_result(
+    transfer_id: str, request: Request, token: str | None
+):
     content_type = request.headers.get("content-type", "")
     if "application/json" in content_type:
         data = await request.json()
@@ -76,10 +109,9 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
     )
     if not webhook or not destination_token:
         return {"status": "ignored", "reason": "unknown_transfer"}
-    if not webhook.provider.verify_status_callback_key(
-        request.headers.get("x-cx-apikey")
-    ):
-        raise HTTPException(401, "Invalid callback credentials")
+    await _require_authentic_callback(
+        webhook.provider, request, "transfer-result", transfer_id, token
+    )
     if not transfer_context.call_sid:
         raise HTTPException(
             503, "Transfer binding pending", headers={"Retry-After": "1"}
@@ -123,12 +155,27 @@ async def handle_cloudonix_transfer_result(transfer_id: str, request: Request):
     return {"status": "completed"}
 
 
+@router.post(
+    "/cloudonix/status-callback/{workflow_run_id}/{token}", include_in_schema=False
+)
+async def handle_signed_cloudonix_status_callback(
+    workflow_run_id: int, token: str, request: Request
+):
+    return await _handle_status_callback(workflow_run_id, request, token)
+
+
 @router.post("/cloudonix/status-callback/{workflow_run_id}")
 async def handle_cloudonix_status_callback(
     workflow_run_id: int,
     request: Request,
 ):
     """Accept updates for an existing Cloudonix session with a configured key."""
+    return await _handle_status_callback(workflow_run_id, request, None)
+
+
+async def _handle_status_callback(
+    workflow_run_id: int, request: Request, token: str | None
+):
     # Parse callback data - determine if JSON or form data
     content_type = request.headers.get("content-type", "")
 
@@ -144,8 +191,9 @@ async def handle_cloudonix_status_callback(
         return {"status": "ignored", "reason": "workflow_run_not_found"}
     provider = webhook.provider
 
-    if not provider.verify_status_callback_key(request.headers.get("x-cx-apikey")):
-        raise HTTPException(status_code=401, detail="Invalid webhook credentials")
+    await _require_authentic_callback(
+        provider, request, "status-callback", workflow_run_id, token
+    )
 
     if not isinstance(callback_data, dict):
         return {"status": "ignored", "reason": "malformed_body"}
@@ -206,8 +254,8 @@ async def handle_cloudonix_cdr(request: Request):
     ):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
-    if not webhook.provider.verify_status_callback_key(
-        request.headers.get("x-cx-apikey")
+    if not await webhook.provider.verify_webhook_key(
+        request.headers.get("x-cx-apikey"), allow_domain_key=True
     ):
         raise HTTPException(401, "Invalid callback credentials")
     workflow_run_id = webhook.run.id

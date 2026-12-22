@@ -9,6 +9,8 @@ from api.services.telephony.registry import MANAGED_BY as MANAGED_BY
 
 from .regions import CLOUDONIX_REGION_NAMES, get_cloudonix_region
 
+CLOUDONIX_API_BASE_URL = "https://api.cloudonix.io"
+
 # Identity of the configuration Dograh provisions for every organization at
 # signup. Lives here rather than in ``provisioning`` so the leaf modules that
 # only need to recognize a managed row don't pull in the provisioning path.

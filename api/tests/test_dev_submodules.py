@@ -1,0 +1,144 @@
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "protocol.file.allow=always", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repos(tmp_path, monkeypatch):
+    """A dograh clone with pipecat checked out, and a linked worktree without."""
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    # Submodule clones run in child processes, which refuse file URLs by default.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    git(upstream, "init", "-q", "-b", "main")
+    (upstream / "pyproject.toml").write_text("")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "-qm", "one")
+
+    main = tmp_path / "any name"
+    main.mkdir()
+    git(main, "init", "-q", "-b", "main")
+    git(main, "submodule", "add", "-q", upstream.as_uri(), "pipecat")
+    git(main, "commit", "-qm", "add pipecat")
+    worktree = tmp_path / "elsewhere" / "wt"
+    git(main, "worktree", "add", "-q", "-b", "wt", str(worktree))
+    return upstream, main, worktree
+
+
+@pytest.fixture
+def dev_cli(monkeypatch):
+    script = Path(__file__).resolve().parents[2] / "scripts/dev.py"
+    spec = importlib.util.spec_from_file_location("dev_cli", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def at(root: Path):
+        # run() and out() bind ROOT as their default cwd at import.
+        monkeypatch.setattr(module, "ROOT", root)
+        for fn in (module.run, module.out):
+            monkeypatch.setitem(fn.__kwdefaults__, "cwd", root)
+        return module
+
+    return at
+
+
+def test_worktree_copies_pipecat_and_stays_independent(repos, dev_cli):
+    _, main, worktree = repos
+    dev = dev_cli(worktree)
+    source = dev.local_pipecat()
+    assert Path(source).samefile(main / ".git/modules/pipecat")
+
+    dev.ensure_submodule()
+
+    assert (worktree / "pipecat/pyproject.toml").exists()
+    gitdir = Path(git(worktree / "pipecat", "rev-parse", "--absolute-git-dir"))
+    assert not (gitdir / "objects/info/alternates").exists()
+
+
+def test_worktree_gets_a_pin_the_main_checkout_lacks(repos, dev_cli):
+    upstream, _, worktree = repos
+    git(upstream, "commit", "-q", "--allow-empty", "-m", "two")
+    pin = git(upstream, "rev-parse", "HEAD")
+    git(worktree, "update-index", "--cacheinfo", f"160000,{pin},pipecat")
+
+    dev_cli(worktree).ensure_submodule()
+
+    assert git(worktree / "pipecat", "rev-parse", "HEAD") == pin
+
+
+def test_nothing_to_copy_from(repos, dev_cli):
+    _, main, worktree = repos
+    # The main checkout itself never copies from itself.
+    assert dev_cli(main).local_pipecat() == ""
+
+    # A partial clone lacks file contents, so a copy of it would be broken.
+    git(main / "pipecat", "config", "remote.origin.promisor", "true")
+    assert dev_cli(worktree).local_pipecat() == ""
+
+    git(main, "submodule", "deinit", "-f", "pipecat")
+    assert dev_cli(worktree).local_pipecat() == ""
+
+
+def test_fresh_clone_fetches_the_pin_without_old_file_contents(repos, dev_cli):
+    upstream, main, _ = repos
+    git(upstream, "config", "uploadpack.allowFilter", "true")
+    old_blob = git(upstream, "rev-parse", "HEAD:pyproject.toml")
+    (upstream / "pyproject.toml").write_text("# new")
+    git(upstream, "commit", "-qam", "two")
+    pin = git(upstream, "rev-parse", "HEAD")
+    fresh = main.parent / "fresh"
+    git(main.parent, "clone", "-q", str(main), str(fresh))
+    git(fresh, "update-index", "--cacheinfo", f"160000,{pin},pipecat")
+
+    dev_cli(fresh).ensure_submodule()
+
+    pipecat = fresh / "pipecat"
+    assert git(pipecat, "rev-parse", "HEAD") == pin
+    assert (pipecat / "pyproject.toml").read_text() == "# new"
+    assert git(pipecat, "config", "remote.origin.promisor") == "true"
+    missing = git(pipecat, "rev-list", "--objects", "--all", "--missing=print")
+    assert f"?{old_blob}" in missing.splitlines()
+
+
+def test_falls_back_to_a_plain_fetch(repos, dev_cli, monkeypatch):
+    _, _, worktree = repos
+    dev = dev_cli(worktree)
+    monkeypatch.setattr(dev, "local_pipecat", lambda: str(worktree / "missing"))
+
+    dev.ensure_submodule()
+
+    assert (worktree / "pipecat/pyproject.toml").exists()
+
+
+def test_cloud_is_skipped_without_access(repos, dev_cli):
+    _, _, worktree = repos
+    git(
+        worktree,
+        "config",
+        "-f",
+        ".gitmodules",
+        "submodule.cloud.url",
+        (worktree / "no-access").as_uri(),
+    )
+    dev = dev_cli(worktree)
+    assert dev.fetch_private_submodule("cloud") is False
+    dev.ensure_cloud("auto")
+    assert not (worktree / "cloud").exists()

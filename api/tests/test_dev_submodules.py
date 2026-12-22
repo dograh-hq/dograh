@@ -145,16 +145,28 @@ def test_cloud_is_skipped_without_access(repos, dev_cli):
     assert not (worktree / "cloud").exists()
 
 
-def test_cloud_is_linked_and_community_removes_the_link(repos, dev_cli):
-    _, _, worktree = repos
-    package = worktree / "cloud/dograh_cloud"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
+def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
+    _, main, worktree = repos
+    upstream = main.parent / "cloud-upstream"
+    (upstream / "dograh_cloud").mkdir(parents=True)
+    (upstream / "dograh_cloud/__init__.py").write_text("")
+    git(upstream, "init", "-q", "-b", "main")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "-qm", "one")
+    pin = git(upstream, "rev-parse", "HEAD")
+    for key, value in (
+        ("path", "cloud"),
+        ("url", upstream.as_uri()),
+        ("update", "none"),
+    ):
+        git(worktree, "config", "-f", ".gitmodules", f"submodule.cloud.{key}", value)
+    git(worktree, "update-index", "--add", "--cacheinfo", f"160000,{pin},cloud")
     dev = dev_cli(worktree)
 
     dev.ensure_cloud("auto")
     dev.ensure_cloud("auto")  # setup is rerun on every folder open
 
+    assert git(worktree / "cloud", "rev-parse", "HEAD") == pin
     subprocess.run(
         [sys.executable, "-c", "import dograh_cloud"], cwd=worktree, check=True
     )
@@ -162,4 +174,4 @@ def test_cloud_is_linked_and_community_removes_the_link(repos, dev_cli):
     dev.ensure_cloud("community")
 
     assert not (worktree / "dograh_cloud").is_symlink()
-    assert (package / "__init__.py").exists()
+    assert (worktree / "cloud/dograh_cloud/__init__.py").exists()

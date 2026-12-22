@@ -89,17 +89,31 @@ class Output(BaseOutputTransport):
 @pytest.mark.parametrize(
     "config, expected",
     [
-        pytest.param(SarvamTTSConfiguration(api_key="test"), True, id="sarvam-v3"),
+        pytest.param(
+            SarvamTTSConfiguration(api_key="test", model="bulbul:v3"),
+            True,
+            id="sarvam-v3",
+        ),
         pytest.param(
             SarvamTTSConfiguration(api_key="test", model="bulbul:v4-flash"),
             True,
             id="sarvam-v4-flash",
         ),
+        pytest.param(
+            SarvamTTSConfiguration(api_key="test", model="bulbul:v3-beta"),
+            False,
+            id="sarvam-v3-beta",
+        ),
+        pytest.param(
+            SarvamTTSConfiguration(api_key="test", model="bulbul:v2", voice="anushka"),
+            False,
+            id="sarvam-v2",
+        ),
         pytest.param(DeepgramTTSConfiguration(api_key="test"), False, id="deepgram"),
         pytest.param(CartesiaTTSConfiguration(api_key="test"), False, id="cartesia"),
     ],
 )
-def test_only_sarvam_opts_into_word_estimates(config, expected):
+def test_only_validated_sarvam_models_opt_into_word_estimates(config, expected):
     service = create_tts_service(
         SimpleNamespace(tts=config),
         AudioConfig(transport_in_sample_rate=16000, transport_out_sample_rate=16000),

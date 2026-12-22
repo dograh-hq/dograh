@@ -231,6 +231,8 @@ _UI_METADATA = ProviderUIMetadata(
 SPEC = ProviderSpec(
     name="ari",
     provider_cls=ARIProvider,
+    # The PBX channel namespace belongs to the row.
+    needs_configuration_identity=True,
     config_loader=_config_loader,
     transport_factory=create_transport,
     transport_sample_rate=8000,

@@ -323,11 +323,8 @@ async def _normalize_with_phone_numbers(
     raw = dict(row.credentials or {})
     raw["provider"] = row.provider
     base = spec.config_loader(raw)
-    if row.provider == "ari":
-        # The PBX channel namespace belongs to this row, never to user input.
-        base["telephony_configuration_id"] = row.id
-    elif row.provider == "cloudonix":
-        # Lets the provider store application keys it reads from Cloudonix.
+    if spec.needs_configuration_identity:
+        # Taken from the row, never from user input.
         base["telephony_configuration_id"] = row.id
         base["organization_id"] = row.organization_id
 

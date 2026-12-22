@@ -181,7 +181,9 @@ def _config_row() -> SimpleNamespace:
 
 def _normalize_patches(addresses, default_row):
     fake_spec = SimpleNamespace(
-        config_loader=lambda raw: dict(raw), supports_trunks=False
+        config_loader=lambda raw: dict(raw),
+        supports_trunks=False,
+        needs_configuration_identity=False,
     )
     return (
         patch(

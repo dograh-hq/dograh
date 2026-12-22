@@ -82,6 +82,32 @@ async def test_first_call_learns_the_key_and_later_calls_reuse_it(
     remote.fetch.assert_awaited_once_with(DOMAIN_KEY, "acme.cloudonix.net")
 
 
+@pytest.mark.parametrize("stored_domain", ["acme", "ACME.cloudonix.net"])
+async def test_key_is_stored_for_a_domain_saved_in_another_spelling(
+    config, remote, async_session, stored_domain
+):
+    config.credentials = {**config.credentials, "domain_id": stored_domain}
+    await async_session.flush()
+    assert await _inbound(config, APP_KEY)
+    await async_session.refresh(config)
+    assert config.credentials["application_keys"] == [FIRST]
+
+
+async def test_keys_are_not_stored_on_a_configuration_moved_to_another_domain(
+    config, remote, async_session
+):
+    async def moved_during_lookup(*args):
+        config.credentials = {**config.credentials, "domain_id": "other"}
+        await async_session.flush()
+        return [FIRST]
+
+    remote.fetch.side_effect = moved_during_lookup
+    await _inbound(config, APP_KEY)
+    await async_session.refresh(config)
+    assert config.credentials["domain_id"] == "other"
+    assert "application_keys" not in config.credentials
+
+
 async def test_applications_on_one_domain_do_not_evict_each_other(config, remote):
     remote.fetch.return_value = [FIRST, SECOND]
     for key in (APP_KEY, OTHER_APP_KEY, APP_KEY, OTHER_APP_KEY):
@@ -351,7 +377,7 @@ async def test_transfer_dial_uses_the_signed_url_for_both_callbacks(monkeypatch)
     assert f'statusCallback="{url}"' in sent["cxml"]
 
 
-async def test_lookup_limiter_is_per_configuration_and_fails_open(monkeypatch):
+async def test_lookup_limiter_is_per_configuration_and_fails_closed(monkeypatch):
     counts = {}
 
     class Pipe:
@@ -380,4 +406,4 @@ async def test_lookup_limiter_is_per_configuration_and_fails_open(monkeypatch):
     monkeypatch.setattr(
         application_keys, "_get_redis", AsyncMock(side_effect=ConnectionError)
     )
-    assert await application_keys.allow_key_lookup(1)
+    assert not await application_keys.allow_key_lookup(3)

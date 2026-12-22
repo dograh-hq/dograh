@@ -43,9 +43,10 @@ async def allow_key_lookup(configuration_id: int) -> bool:
             pipe.incr(name)
             _, count = await pipe.execute()
     except Exception as e:
-        # Losing the limiter must not reject real calls.
+        # Calls need Redis for a concurrency slot anyway, so nothing that would
+        # have connected is lost by refusing an unbounded lookup.
         logger.warning(f"[Cloudonix] key lookup limiter unavailable: {e}")
-        return True
+        return False
     return count <= _LOOKUPS_PER_WINDOW
 
 

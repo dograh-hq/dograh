@@ -792,6 +792,8 @@ SPEC = ProviderSpec(
     config_request_cls=CloudonixConfigurationRequest,
     ui_metadata=_UI_METADATA,
     account_id_credential_field="domain_id",
+    # Application keys read from Cloudonix are stored back on the row.
+    needs_configuration_identity=True,
     server_managed_credential_fields=(
         "domain_uuid",
         "application_id",

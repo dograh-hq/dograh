@@ -116,6 +116,10 @@ class CloudonixProvider(TelephonyProvider):
             for entry in config.get("application_keys") or []
             if isinstance(entry, dict)
         ]
+        # As stored, before normalization: what the application keys belong to.
+        self._key_source = {
+            field: config.get(field) for field in ("bearer_token", "domain_id")
+        }
         self.telephony_configuration_id = config.get("telephony_configuration_id")
         self.organization_id = config.get("organization_id")
         self.domain_id = self._normalize_domain(config.get("domain_id"))
@@ -1030,7 +1034,7 @@ class CloudonixProvider(TelephonyProvider):
                 organization_id,
                 "application_keys",
                 entries,
-                unless_changed={"bearer_token": self.bearer_token},
+                unless_changed=self._key_source,
             )
         except Exception as e:
             # Cloudonix has already vouched for the keys; only the copy is lost.

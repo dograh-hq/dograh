@@ -768,10 +768,13 @@ def test_post_message_completed_run_400(monkeypatch, suffix):
 
 
 @pytest.mark.parametrize("suffix", ["", "/stream"])
-def test_post_message_completed_session_status_400(monkeypatch, suffix):
+@pytest.mark.parametrize(
+    "status,state", [("completed", "running"), ("error", "initialized")]
+)
+def test_post_message_completed_session_status_400(monkeypatch, suffix, status, state):
     _patch_chat_text_session(
         monkeypatch,
-        _text_session(status="completed", is_completed=False),
+        _text_session(status=status, state=state, is_completed=False),
     )
 
     resp = client.post(

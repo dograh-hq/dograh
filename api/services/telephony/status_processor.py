@@ -130,10 +130,15 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
     }
     telephony_callback_logs.append(telephony_callback_log)
 
-    await db_client.update_workflow_run(
-        run_id=workflow_run_id,
-        logs={"telephony_status_callbacks": telephony_callback_logs},
-    )
+    logs = {"telephony_status_callbacks": telephony_callback_logs}
+    if (
+        normalized_status == TelephonyCallStatus.COMPLETED
+        or normalized_status in TERMINAL_NOT_CONNECTED_STATUSES
+    ):
+        # Persist the verified end of the phone leg independently of the
+        # pipeline's result. The media worker may have exited without saving it.
+        logs["provider_terminated"] = True
+    await db_client.update_workflow_run(run_id=workflow_run_id, logs=logs)
 
     if normalized_status == TelephonyCallStatus.COMPLETED:
         logger.info(

@@ -13,7 +13,7 @@ from pipecat.utils.run_context import set_current_run_id
 
 from api.db import db_client
 from api.db.models import EmbedTokenModel, WorkflowRunTextSessionModel
-from api.enums import WorkflowRunMode
+from api.enums import WorkflowRunMode, WorkflowRunState
 from api.schemas.embed_chat import (
     PublicEmbedChatMessage,
     PublicEmbedChatMessageStreamEvent,
@@ -104,10 +104,16 @@ async def process_embed_text_chat_message(
     )
     workflow_run = text_session.workflow_run
 
+    status = normalize_text_chat_session_data(text_session.session_data)["status"]
+    # A failed greeting is being retired by the stream task. Never accept
+    # a follow-up in the gap between recording the error and returning the use.
     if (
         workflow_run.is_completed
-        or normalize_text_chat_session_data(text_session.session_data)["status"]
-        == "completed"
+        or status == "completed"
+        or (
+            workflow_run.state == WorkflowRunState.INITIALIZED.value
+            and status == "error"
+        )
     ):
         raise EmbedChatCompletedError("Conversation has ended")
 

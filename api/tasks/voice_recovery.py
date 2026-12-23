@@ -1,4 +1,4 @@
-"""Reconcile abandoned interactive voice attempts without replaying old calls."""
+"""Reconcile abandoned voice attempts without replaying old calls."""
 
 import asyncio
 from datetime import datetime
@@ -8,6 +8,9 @@ from loguru import logger
 from api.db import db_client
 from api.enums import CallType, WorkflowRunMode, WorkflowRunState
 from api.services.call_concurrency.rate_limiter import rate_limiter
+from api.services.campaign.campaign_event_publisher import (
+    notify_campaign_call_completed,
+)
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
@@ -19,6 +22,11 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
     if await rate_limiter.has_workflow_slot(run_id):
         return False
 
+    terminated = (run.logs or {}).get("provider_terminated") is True
+    if run.campaign_id and (
+        not terminated or run.state != WorkflowRunState.RUNNING.value
+    ):
+        return False
     call_id = (run.gathered_context or {}).get("call_id")
     # An interactive dial may lose its worker between reserving capacity
     # and saving the carrier response. Only expire an unbound startup after
@@ -37,7 +45,7 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
             return await db_client.close_unstarted_session(
                 run_id, organization_id, expected_deadline=deadline
             )
-    elif not unbound_start:
+    elif not terminated and not unbound_start:
         # Never guess a credential or send an unbound id to the provider.
         if (
             not isinstance(call_id, str)
@@ -48,18 +56,17 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         # Provider clients place call IDs in a single URL path segment.
         if call_id in (".", "..") or any(c in call_id for c in "/?#\\"):
             return False
-        if (run.logs or {}).get("provider_terminated") is not True:
-            provider = await get_telephony_provider_for_run(run, organization_id)
-            if provider.PROVIDER_NAME != run.mode or not await provider.call_has_ended(
-                call_id
-            ):
-                return False
+        provider = await get_telephony_provider_for_run(run, organization_id)
+        if provider.PROVIDER_NAME != run.mode or not await provider.call_has_ended(
+            call_id
+        ):
+            return False
 
     # A stream may have started, renewed or completed during the network call.
     # The deadline and call binding are checked again under the run row lock.
     if await rate_limiter.has_workflow_slot(run_id):
         return False
-    return await mark_workflow_run_failed(
+    closed = await mark_workflow_run_failed(
         run_id,
         "Outbound call startup timed out"
         if unbound_start
@@ -72,6 +79,9 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
             "telephony_configuration_id"
         ),
     )
+    if closed and run.campaign_id:
+        await notify_campaign_call_completed(run.campaign_id, run_id)
+    return closed
 
 
 async def sweep_abandoned_voice_runs(_ctx) -> None:

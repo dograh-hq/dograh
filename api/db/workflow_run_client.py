@@ -21,6 +21,7 @@ from api.db.models import (
     WorkflowDefinitionModel,
     WorkflowModel,
     WorkflowRunModel,
+    WorkflowRunTextSessionModel,
 )
 from api.db.tenant_session import tenant_read
 from api.enums import CallType, StorageBackend, WorkflowRunMode, WorkflowRunState
@@ -398,7 +399,12 @@ class WorkflowRunClient(BaseDBClient):
                 .where(
                     WorkflowRunModel.is_completed.is_(False),
                     WorkflowRunModel.voice_recovery_at <= func.now(),
-                    WorkflowRunModel.campaign_id.is_(None),
+                    # Campaign dispatch owns initialized attempts. Only a
+                    # terminal callback arms a deadline on a campaign run.
+                    or_(
+                        WorkflowRunModel.campaign_id.is_(None),
+                        WorkflowRunModel.state == WorkflowRunState.RUNNING.value,
+                    ),
                     WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
                 )
                 .order_by(WorkflowRunModel.voice_recovery_at, WorkflowRunModel.id)
@@ -472,6 +478,14 @@ class WorkflowRunClient(BaseDBClient):
                 .returning(EmbedSessionModel.embed_token_id)
             )
             token_ids = list(tokens)
+            if not token_ids and run.mode == WorkflowRunMode.TEXTCHAT.value:
+                # A denied editor session has only a pending greeting. Do not
+                # expose it through the request-id recovery endpoint.
+                await session.execute(
+                    delete(WorkflowRunTextSessionModel).where(
+                        WorkflowRunTextSessionModel.workflow_run_id == run_id
+                    )
+                )
             if token_ids:
                 await session.execute(
                     update(EmbedTokenModel)
@@ -865,11 +879,18 @@ class WorkflowRunClient(BaseDBClient):
             if expected_voice_deadline is not None and (
                 run.voice_recovery_at != expected_voice_deadline
                 or run.is_completed
-                or run.campaign_id is not None
+                or (
+                    run.campaign_id is not None
+                    and (
+                        run.state != WorkflowRunState.RUNNING.value
+                        or (run.logs or {}).get("provider_terminated") is not True
+                    )
+                )
                 or (run.gathered_context or {}).get("call_id") != expected_call_id
                 or (
                     expected_call_id is None
                     and run.mode != WorkflowRunMode.SMALLWEBRTC.value
+                    and (run.logs or {}).get("provider_terminated") is not True
                     and (
                         run.state != WorkflowRunState.INITIALIZED.value
                         or run.call_type != CallType.OUTBOUND.value
@@ -954,6 +975,18 @@ class WorkflowRunClient(BaseDBClient):
                         ],
                     }
                 run.logs = {**run.logs, **logs}
+                if (
+                    logs.get("provider_terminated") is True
+                    and not run.is_completed
+                    and (
+                        run.campaign_id is not None
+                        or run.state == WorkflowRunState.RUNNING.value
+                    )
+                    and run.voice_recovery_at is None
+                ):
+                    # Arm once under the log write's row lock. Repeated hangups
+                    # must not postpone recovery or disturb a live heartbeat.
+                    run.voice_recovery_at = datetime.now(UTC) + VOICE_RECOVERY_GRACE
             if annotations:
                 run.annotations = {**run.annotations, **annotations}
             if extra:

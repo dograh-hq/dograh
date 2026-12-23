@@ -21,6 +21,7 @@ async def save_outbound_call(
     try:
         await db.update_workflow_run(
             run_id=run_id,
+            organization_id=organization_id,
             gathered_context={**gathered_context, "call_id": call_id},
             initial_context=initial_context,
         )

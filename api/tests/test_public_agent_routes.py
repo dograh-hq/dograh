@@ -227,6 +227,7 @@ def test_trigger_route_uses_api_key_creator_for_attribution(model_overrides):
     # The media websocket URL is keyed on the org, not the workflow owner.
     assert initiate_kwargs["organization_id"] == workflow.organization_id
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=501,
         gathered_context={
             "provider": "twilio",
@@ -422,6 +423,7 @@ def test_workflow_uuid_route_uses_scoped_lookup_and_shared_execution():
     assert "name" not in create_kwargs["initial_context"]
     assert not mock_db.get_draft_version.called
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=601,
         gathered_context={
             "provider": "twilio",
@@ -519,6 +521,7 @@ def test_trigger_test_route_uses_draft_and_template_context_with_api_override():
     assert "runtime_configuration" not in create_kwargs["initial_context"]
     assert "mps_correlation_id" not in create_kwargs["initial_context"]
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=501,
         gathered_context={
             "provider": "twilio",
@@ -600,6 +603,7 @@ def test_workflow_uuid_test_route_uses_draft_and_template_context():
     assert create_kwargs["initial_context"]["trigger_mode"] == "test"
     assert create_kwargs["initial_context"]["called_number"] == "+15551234567"
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=501,
         gathered_context={
             "provider": "twilio",

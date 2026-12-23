@@ -1169,3 +1169,64 @@ async def test_claim_recovery_requires_running_campaign_and_matching_org(
         legacy = await session.get(QueuedRunModel, s.rows[1].id)
     assert expired.state == legacy.state == "processing"
     assert legacy.claimed_at is None
+
+
+@pytest.mark.asyncio
+async def test_hangup_arms_recovery_for_a_lost_campaign_worker(
+    campaign_data, sessions, monkeypatch, no_disposition_mapping
+):
+    from api.services.telephony import status_processor
+    from api.tasks import arq, voice_recovery
+
+    campaign = campaign_data.campaign
+    async with sessions() as session:
+        run = WorkflowRunModel(
+            name="campaign media",
+            workflow_id=campaign.workflow_id,
+            mode="twilio",
+            campaign_id=campaign.id,
+            state="running",
+            gathered_context={"call_id": "carrier"},
+        )
+        session.add(run)
+        await session.commit()
+    assert run.voice_recovery_at is None
+
+    notify = AsyncMock()
+    enqueue = AsyncMock()
+    monkeypatch.setattr(
+        status_processor.campaign_call_dispatcher, "release_call_slot", AsyncMock()
+    )
+    monkeypatch.setattr(status_processor, "notify_campaign_call_completed", AsyncMock())
+    monkeypatch.setattr(voice_recovery, "notify_campaign_call_completed", notify)
+    monkeypatch.setattr(
+        voice_recovery.rate_limiter, "has_workflow_slot", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(arq, "enqueue_job", enqueue)
+    callback = status_processor.StatusCallbackRequest(
+        call_id="carrier", status="completed"
+    )
+    await status_processor._process_status_update(run.id, callback)
+    async with sessions() as session:
+        current = await session.get(WorkflowRunModel, run.id)
+        assert not current.is_completed and current.voice_recovery_at > datetime.now(
+            UTC
+        )
+        deadline = datetime.now(UTC) - timedelta(minutes=5)
+        current.voice_recovery_at = deadline
+        await session.commit()
+
+    # A redelivery must not postpone recovery. Only the winner fires the webhook.
+    await status_processor._process_status_update(run.id, callback)
+    row = (run.id, campaign.organization_id, deadline)
+    assert row in await db_client.due_voice_runs()
+    await voice_recovery._recover(*row)
+    await voice_recovery._recover(*row)
+    notify.assert_awaited_once_with(campaign.id, run.id)
+    enqueue.assert_awaited_once()
+    async with sessions() as session:
+        current = await session.get(WorkflowRunModel, run.id)
+        assert (
+            current.is_completed
+            and current.extra["workflow_completion"]["integrations_only"]
+        )

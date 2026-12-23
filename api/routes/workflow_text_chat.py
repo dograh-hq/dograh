@@ -211,8 +211,6 @@ async def _prepare_text_chat_session(
 
     set_current_run_id(workflow_run.id)
     async with guard_chat_start(workflow_run.id, user.selected_organization_id):
-        await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
-
         annotations = {
             "tester": {
                 "source": "workflow_editor",
@@ -225,6 +223,7 @@ async def _prepare_text_chat_session(
             annotations["text_chat_request_id"] = str(request.request_id)
         workflow_run = await db_client.update_workflow_run(
             workflow_run.id,
+            organization_id=user.selected_organization_id,
             annotations=annotations,
         )
 
@@ -242,6 +241,9 @@ async def _prepare_text_chat_session(
         except TextChatSessionRevisionConflictError as e:
             raise HTTPException(status_code=409, detail=_revision_conflict_detail(e))
 
+        # Charge calls.create only after local session setup succeeds, before
+        # either response path can start the greeting or perform model work.
+        await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
         return text_session
 
 

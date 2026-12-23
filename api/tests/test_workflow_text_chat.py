@@ -2727,7 +2727,9 @@ async def test_text_chat_rewind_reuses_checkpoint_snapshot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/stream"])
 async def test_text_chat_session_is_not_accessible_from_another_org(
+    suffix,
     db_session,
     async_session,
     test_client_factory,
@@ -2807,11 +2809,19 @@ async def test_text_chat_session_is_not_accessible_from_another_org(
             ),
         ):
             create_response = await owner_client.post(
-                f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                f"/api/v1/workflow/{workflow.id}/text-chat/sessions{suffix}",
                 json={"request_id": request_id},
             )
             assert create_response.status_code == 200
-            created = create_response.json()
+            if suffix:
+                first = json.loads(
+                    create_response.text.splitlines()[0].removeprefix("data: ")
+                )
+                assert first["type"] == "session"
+                created = first["session"]
+            else:
+                created = create_response.json()
+            assert created["annotations"]["text_chat_request_id"] == request_id
         recovered = await owner_client.get(recovery_path)
         assert recovered.status_code == 200
         assert recovered.json()["workflow_run_id"] == created["workflow_run_id"]

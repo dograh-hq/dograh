@@ -5,12 +5,14 @@ from datetime import UTC, datetime, timedelta
 from loguru import logger
 
 from api.db import db_client
+from api.db.campaign_client import CampaignRetryPlan
 from api.db.models import WorkflowRunModel
 
 
-async def schedule_campaign_retry(
+async def plan_campaign_retry(
     workflow_run: WorkflowRunModel, reason: str, *, organization_id: int
-) -> None:
+) -> CampaignRetryPlan | None:
+    """Read eligibility without publishing a retry or changing campaign counters."""
     if not workflow_run.campaign_id:
         return
     # Legacy campaign runs may have no queue link and cannot be retried.
@@ -33,15 +35,28 @@ async def schedule_campaign_retry(
         scheduled_for = datetime.now(UTC) + timedelta(
             seconds=config.get("retry_delay_seconds", 120)
         )
+    return CampaignRetryPlan(
+        campaign.id, workflow_run.queued_run_id, reason, scheduled_for
+    )
+
+
+async def schedule_campaign_retry(
+    workflow_run: WorkflowRunModel, reason: str, *, organization_id: int
+) -> None:
+    plan = await plan_campaign_retry(
+        workflow_run, reason, organization_id=organization_id
+    )
+    if plan is None:
+        return
     retry_id = await db_client.record_campaign_retry_decision(
         workflow_run_id=workflow_run.id,
-        campaign_id=campaign.id,
+        campaign_id=plan.campaign_id,
         organization_id=organization_id,
-        reason=reason,
-        scheduled_for=scheduled_for,
+        reason=plan.reason,
+        scheduled_for=plan.scheduled_for,
     )
     logger.info(
-        f"campaign_id: {campaign.id} - Retry decision recorded for run "
+        f"campaign_id: {plan.campaign_id} - Retry decision recorded for run "
         f"{workflow_run.id}: reason={reason}, retry_run_id={retry_id}"
     )
 

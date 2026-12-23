@@ -1,8 +1,10 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import String, and_, case, cast, func, or_, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
@@ -22,6 +24,14 @@ from api.schemas.campaign import TrafficSplitRequest
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
+
+
+@dataclass(frozen=True)
+class CampaignRetryPlan:
+    campaign_id: int
+    queued_run_id: int
+    reason: str
+    scheduled_for: datetime | None
 
 
 class CampaignClient(BaseDBClient):
@@ -294,14 +304,21 @@ class CampaignClient(BaseDBClient):
         organization_id: int,
         reason: str,
         scheduled_for: Optional[datetime],
+        *,
+        transaction: AsyncSession | None = None,
     ) -> Optional[int]:
         """Persist a retry (or exhausted attempt) once, before run finalization.
 
         The decision and new queue row/counter share a transaction. Serializing
         on the run makes duplicate provider callbacks and legacy retry events
         harmless. A missing scheduled_for means the retry limit was reached.
+        Recovery passes the session holding the run lock and owns the commit.
         """
-        async with self.async_session() as session:
+        async with (
+            nullcontext(transaction)
+            if transaction is not None
+            else self.async_session()
+        ) as session:
             campaign = await session.scalar(
                 select(CampaignModel).where(
                     CampaignModel.id == campaign_id,
@@ -390,7 +407,8 @@ class CampaignClient(BaseDBClient):
                     "outcome": "scheduled" if retry else "exhausted",
                 },
             }
-            await session.commit()
+            if transaction is None:
+                await session.commit()
             return retry_id
 
     async def create_campaign(

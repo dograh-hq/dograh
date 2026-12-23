@@ -26,6 +26,7 @@ from api.services.workflow.disposition_mapping import map_disposition
 from api.tasks.function_names import FunctionNames
 
 if TYPE_CHECKING:
+    from api.db.campaign_client import CampaignRetryPlan
     from api.services.telephony.base import CallInitiationUncertainError
 
 
@@ -76,6 +77,7 @@ async def mark_workflow_run_failed(
     expected_config_id: int | None = None,
     expected_terminal_call: dict | None = None,
     provider_status: TelephonyCallStatus | None = None,
+    campaign_retry: "CampaignRetryPlan | None" = None,
     organization_id: int | None = None,
 ) -> bool:
     """Complete the run with a user-visible error and notify integrations.
@@ -120,6 +122,7 @@ async def mark_workflow_run_failed(
             expected_call_id=expected_call_id,
             expected_config_id=expected_config_id,
             expected_terminal_call=expected_terminal_call,
+            campaign_retry=campaign_retry,
             preserve_run_history=True,
             expected_recovery_token=expected_recovery_token,
             run_id=workflow_run_id,

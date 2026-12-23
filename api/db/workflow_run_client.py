@@ -7,6 +7,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from api.db.base_client import BaseDBClient
+from api.db.campaign_client import CampaignRetryPlan
 from api.db.embed_token_client import (
     EmbedReservation,
     EmbedUsageUnavailable,
@@ -849,6 +850,7 @@ class WorkflowRunClient(BaseDBClient):
         expected_call_id: str | None = None,
         expected_config_id: int | None = None,
         expected_terminal_call: dict | None = None,
+        campaign_retry: CampaignRetryPlan | None = None,
         preserve_run_history: bool = False,
         organization_id: int | None = None,
     ) -> WorkflowRunModel | None:
@@ -904,6 +906,25 @@ class WorkflowRunClient(BaseDBClient):
                 or (run.gathered_context or {}).get("call_id")
             ):
                 return None
+            if campaign_retry is not None:
+                if (
+                    not is_completed
+                    or expected_voice_deadline is None
+                    or run.campaign_id != campaign_retry.campaign_id
+                    or run.queued_run_id != campaign_retry.queued_run_id
+                    or organization_id is None
+                ):
+                    return None
+                # The same transaction owns the validated recovery claim,
+                # retry decision, terminal state and notification intent.
+                await self.record_campaign_retry_decision(
+                    workflow_run_id=run.id,
+                    campaign_id=run.campaign_id,
+                    organization_id=organization_id,
+                    reason=campaign_retry.reason,
+                    scheduled_for=campaign_retry.scheduled_for,
+                    transaction=session,
+                )
             if model_configuration_snapshot:
                 # Replaced wholesale: the pre-call fetch re-resolves the run's
                 # whole setup, so a merge would mix two credential selections.

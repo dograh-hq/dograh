@@ -11,7 +11,7 @@ from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
 )
-from api.services.campaign.campaign_retry import schedule_campaign_retry
+from api.services.campaign.campaign_retry import plan_campaign_retry
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
@@ -63,6 +63,7 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
 
     terminal_call = (run.logs or {}).get("terminal_call")
     provider_status = None
+    campaign_retry = None
     if terminated and terminal_call:
         # Import here because the callback module also enqueues ARQ jobs.
         from api.services.telephony.status_processor import (
@@ -77,8 +78,9 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         ):
             provider_status = status
         if run.campaign_id and status in RETRYABLE_NOT_CONNECTED_STATUSES:
-            # The retry decision is serialized and idempotent per run.
-            await schedule_campaign_retry(
+            # Only read eligibility here. The terminal write must still
+            # win its claim before any retry becomes visible.
+            campaign_retry = await plan_campaign_retry(
                 run, status.value.replace("-", "_"), organization_id=organization_id
             )
 
@@ -97,6 +99,7 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         expected_call_id=call_id,
         expected_terminal_call=terminal_call,
         provider_status=provider_status,
+        campaign_retry=campaign_retry,
         expected_config_id=(run.initial_context or {}).get(
             "telephony_configuration_id"
         ),

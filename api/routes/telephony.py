@@ -185,6 +185,7 @@ async def initiate_call(
     except CallConcurrencyLimitError:
         raise HTTPException(status_code=429, detail="Concurrent call limit reached")
 
+    created_run_id = None
     try:
         if not workflow_run_id:
             numeric_suffix = int(str(uuid.uuid4()).replace("-", "")[:8], 16) % 100000000
@@ -210,10 +211,12 @@ async def initiate_call(
                 call_type=CallType.OUTBOUND,
                 initial_context=run_inputs.initial_context,
                 organization_id=user.selected_organization_id,
+                recoverable_voice=True,
                 definition_id=run_inputs.definition_id,
                 use_draft=run_inputs.use_draft,
             )
             workflow_run_id = workflow_run.id
+            created_run_id = workflow_run_id
         else:
             workflow_run = await db_client.get_workflow_run(
                 workflow_run_id, organization_id=user.selected_organization_id
@@ -248,6 +251,10 @@ async def initiate_call(
             detail="Workflow run already has an active call",
         )
     except Exception:
+        if created_run_id is not None:
+            await mark_workflow_run_failed(
+                created_run_id, "Could not reserve call capacity"
+            )
         await call_concurrency.release_slot(concurrency_slot)
         raise
 
@@ -567,6 +574,7 @@ async def _create_inbound_workflow_run(
             },
         },
         organization_id=organization_id,
+        recoverable_voice=True,
         definition_id=run_inputs.definition_id,
         use_draft=run_inputs.use_draft,
     )

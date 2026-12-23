@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -7,6 +8,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db import db_client
+from api.db.embed_token_client import EmbedReservation, EmbedUsageUnavailable
 from api.db.models import OrganizationModel, UserModel, WorkflowModel
 
 
@@ -149,3 +151,60 @@ async def test_disable_waits_for_rotation_and_revokes_new_secret(disabled_embed)
     assert created and token.token != original.token
     assert disable.result()
     assert not await db_client.get_embed_tokens_by_workflow(workflow_id, org_id)
+
+
+@pytest.mark.parametrize("mode", ["smallwebrtc", "textchat"])
+async def test_reservation_and_session_follow_the_run(db_session, async_session, mode):
+    org = OrganizationModel(provider_id=str(uuid.uuid4()))
+    async_session.add(org)
+    await async_session.flush()
+    user = UserModel(provider_id=str(uuid.uuid4()), selected_organization_id=org.id)
+    async_session.add(user)
+    await async_session.flush()
+    workflow = await db_session.create_workflow(
+        name="Embed admission",
+        workflow_definition={},
+        user_id=user.id,
+        organization_id=org.id,
+    )
+    token, _ = await db_session.publish_embed_token(
+        authorize_creation=AsyncMock(),
+        workflow_id=workflow.id,
+        organization_id=org.id,
+        created_by=user.id,
+        usage_limit=1,
+    )
+    expiry = datetime.now(UTC) + timedelta(hours=1)
+    reservation = EmbedReservation(
+        token.id, str(uuid.uuid4()), None, "test", "https://example.test", expiry
+    )
+    kwargs = dict(
+        name="test",
+        workflow_id=workflow.id,
+        mode=mode,
+        user_id=user.id,
+        organization_id=org.id,
+        embed=reservation,
+    )
+    run = await db_session.create_workflow_run(**kwargs)
+    assert (
+        await db_session.get_embed_session_by_token(reservation.session_token)
+    ).workflow_run_id == run.id
+    with pytest.raises(EmbedUsageUnavailable):
+        await db_session.create_workflow_run(**kwargs)
+    deadline = run.voice_recovery_at
+    assert (deadline == expiry) == (mode == "smallwebrtc")
+    assert not await db_session.close_unstarted_session(
+        run.id, org.id + 1, expected_deadline=deadline
+    )
+    assert await db_session.close_unstarted_session(
+        run.id, org.id, expected_deadline=deadline
+    )
+    assert not await db_session.close_unstarted_session(
+        run.id, org.id, expected_deadline=deadline
+    )
+    await async_session.refresh(token)
+    assert token.usage_count == 0
+    assert (
+        await db_session.get_embed_session_by_token(reservation.session_token) is None
+    )

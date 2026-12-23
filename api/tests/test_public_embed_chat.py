@@ -247,8 +247,7 @@ def _patch_db(monkeypatch):
         ("update_workflow_run", _update_workflow_run),
         ("get_workflow", _get_workflow),
         ("get_user_by_id", _get_user),
-        ("create_embed_session", _noop),
-        ("reserve_embed_token_usage", _allow),
+        ("close_unstarted_session", _noop),
     ]:
         monkeypatch.setattr(f"api.routes.public_embed.db_client.{target}", fake)
     monkeypatch.setattr(
@@ -372,10 +371,12 @@ def test_init_sanitizes_context_variables(_patch_db):
 
 def test_init_rejects_exhausted_usage_reservation(monkeypatch, _patch_db):
     async def _exhausted(*_args, **_kwargs):
-        return False
+        from api.db.embed_token_client import EmbedUsageUnavailable
+
+        raise EmbedUsageUnavailable()
 
     monkeypatch.setattr(
-        "api.routes.public_embed.db_client.reserve_embed_token_usage", _exhausted
+        "api.routes.public_embed.db_client.create_workflow_run", _exhausted
     )
 
     resp = client.post(

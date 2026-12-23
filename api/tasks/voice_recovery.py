@@ -1,0 +1,83 @@
+"""Reconcile abandoned interactive voice attempts without replaying old calls."""
+
+import asyncio
+from datetime import datetime
+
+from loguru import logger
+
+from api.db import db_client
+from api.enums import WorkflowRunMode, WorkflowRunState
+from api.services.call_concurrency.rate_limiter import rate_limiter
+from api.services.telephony.factory import get_telephony_provider_for_run
+from api.services.workflow_run_failure import mark_workflow_run_failed
+
+
+async def _recover(run_id: int, organization_id: int, deadline: datetime) -> bool:
+    run = await db_client.get_workflow_run(run_id, organization_id=organization_id)
+    if not run or run.is_completed or run.voice_recovery_at != deadline:
+        return True
+    if await rate_limiter.has_workflow_slot(run_id):
+        return False
+
+    call_id = (run.gathered_context or {}).get("call_id")
+    if run.mode == WorkflowRunMode.SMALLWEBRTC.value:
+        if run.state == WorkflowRunState.INITIALIZED.value:
+            # No offer ever reached the pipeline. No call webhook or charge.
+            return await db_client.close_unstarted_session(
+                run_id, organization_id, expected_deadline=deadline
+            )
+    else:
+        # Never guess a credential or send an unbound id to the provider.
+        if (
+            not isinstance(call_id, str)
+            or not call_id
+            or not (run.initial_context or {}).get("telephony_configuration_id")
+        ):
+            return False
+        # Provider clients place call IDs in a single URL path segment.
+        if call_id in (".", "..") or any(c in call_id for c in "/?#\\"):
+            return False
+        if (run.logs or {}).get("provider_terminated") is not True:
+            provider = await get_telephony_provider_for_run(run, organization_id)
+            if provider.PROVIDER_NAME != run.mode or not await provider.call_has_ended(
+                call_id
+            ):
+                return False
+
+    # A stream may have started, renewed or completed during the network call.
+    # The deadline and call binding are checked again under the run row lock.
+    if await rate_limiter.has_workflow_slot(run_id):
+        return False
+    return await mark_workflow_run_failed(
+        run_id,
+        "The call ended without a final agent result",
+        only_if_unfinished=True,
+        organization_id=organization_id,
+        expected_voice_deadline=deadline,
+        expected_call_id=call_id,
+        expected_config_id=(run.initial_context or {}).get(
+            "telephony_configuration_id"
+        ),
+    )
+
+
+async def sweep_abandoned_voice_runs(_ctx) -> None:
+    """Bound concurrent carrier requests. Defer active and uncertain calls."""
+    semaphore = asyncio.Semaphore(5)
+
+    async def check(run_id: int, org_id: int, deadline: datetime):
+        async with semaphore:
+            try:
+                async with asyncio.timeout(10):
+                    if await _recover(run_id, org_id, deadline):
+                        return
+            except Exception as exc:
+                logger.warning(
+                    "Voice recovery deferred for run {} ({})",
+                    run_id,
+                    type(exc).__name__,
+                )
+            # Avoid one slow provider permanently occupying the head of the queue.
+            await db_client.renew_voice_deadline(run_id, org_id, expected=deadline)
+
+    await asyncio.gather(*(check(*row) for row in await db_client.due_voice_runs()))

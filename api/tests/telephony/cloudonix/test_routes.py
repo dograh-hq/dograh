@@ -45,7 +45,6 @@ class _FakeWebSocket:
 @pytest.mark.asyncio
 async def test_agent_stream_reads_call_metadata_from_start_message():
     """Cloudonix agent-stream uses start metadata, not call query params."""
-    provider = CloudonixProvider({})
     websocket = _FakeWebSocket(
         json.dumps({"event": "connected"}),
         json.dumps(
@@ -76,34 +75,25 @@ async def test_agent_stream_reads_call_metadata_from_start_message():
             "bearer_token": "secret-token",
         },
     )
-    provider._find_config_by_domain = AsyncMock(return_value=config)
-    provider._validate_session = AsyncMock(return_value=True)
-
     with (
-        patch(
-            "api.services.telephony.providers.cloudonix.provider.db_client"
-        ) as db_client,
-        patch(
-            "api.services.pipecat.run_pipeline.run_pipeline_telephony",
-            new_callable=AsyncMock,
-        ) as run_pipeline,
+        patch.object(
+            CloudonixProvider, "_find_config_by_domain", AsyncMock(return_value=config)
+        ) as lookup,
+        patch.object(
+            CloudonixProvider, "_validate_session", AsyncMock(return_value=True)
+        ) as validate,
     ):
-        db_client.update_workflow_run = AsyncMock()
-
-        await provider.handle_external_websocket(
-            websocket,
-            organization_id=44,
-            workflow_id=101,
-            workflow_run_id=303,
-            params={},
-        )
-
-    provider._find_config_by_domain.assert_awaited_once_with(44, "acme.cloudonix.net")
-    provider._validate_session.assert_awaited_once_with(
+        stream = await CloudonixProvider.prepare_agent_stream(websocket, 44, {})
+    assert stream is not None
+    lookup.assert_awaited_once_with(44, "acme.cloudonix.net")
+    validate.assert_awaited_once_with(
         "acme.cloudonix.net", "session-123", "secret-token"
     )
-    db_client.update_workflow_run.assert_awaited_once_with(
-        run_id=303,
+    from api.services.telephony.base import VerifiedAgentStream
+
+    assert stream == VerifiedAgentStream(
+        call_id="session-123",
+        transport_kwargs=stream.transport_kwargs,
         initial_context={
             "caller_number": "+15551230001",
             "called_number": "+15551230002",
@@ -134,10 +124,7 @@ async def test_agent_stream_reads_call_metadata_from_start_message():
             },
         },
     )
-    run_pipeline.assert_awaited_once()
-    _, kwargs = run_pipeline.await_args
-    assert kwargs["call_id"] == "session-123"
-    assert kwargs["transport_kwargs"] == {
+    assert stream.transport_kwargs == {
         "call_id": "session-123",
         "stream_sid": "stream-123",
         "bearer_token": "secret-token",
@@ -245,8 +232,7 @@ def test_parse_cloudonix_cdr_preserves_zero_billsec():
 
 @pytest.mark.asyncio
 async def test_agent_stream_handshake_timeout_closes_socket(monkeypatch):
-    """An idle agent-stream socket holds an org concurrency slot, so the
-    handshake read must be bounded rather than waiting forever."""
+    """An idle connection must time out even before reserving a call slot."""
     import asyncio
 
     from api.services.telephony.providers.cloudonix import provider as provider_module
@@ -260,14 +246,36 @@ async def test_agent_stream_handshake_timeout_closes_socket(monkeypatch):
     websocket = SimpleNamespace(receive_text=never_returns, close=AsyncMock())
 
     await asyncio.wait_for(
-        provider.handle_external_websocket(
-            websocket,
-            organization_id=1,
-            workflow_id=2,
-            workflow_run_id=4,
-            params={},
-        ),
+        provider.prepare_agent_stream(websocket, 1, {}),
         timeout=5,
     )
 
     websocket.close.assert_awaited_once_with(code=4408, reason="Handshake timeout")
+
+
+async def test_unverified_session_never_returns_a_pipeline(monkeypatch):
+    websocket = _FakeWebSocket(
+        json.dumps({"event": "connected"}),
+        json.dumps(
+            {
+                "event": "start",
+                "start": {
+                    "streamSid": "stream",
+                    "callSid": "call",
+                    "session": "expired",
+                    "accountSid": "acme",
+                },
+            }
+        ),
+    )
+    config = SimpleNamespace(id=7, credentials={"bearer_token": "stored"})
+    monkeypatch.setattr(
+        CloudonixProvider, "_find_config_by_domain", AsyncMock(return_value=config)
+    )
+    validate = AsyncMock(return_value=False)
+    monkeypatch.setattr(CloudonixProvider, "_validate_session", validate)
+    assert await CloudonixProvider.prepare_agent_stream(websocket, 44, {}) is None
+    validate.assert_awaited_once_with("acme.cloudonix.net", "expired", "stored")
+    websocket.close.assert_awaited_once_with(
+        code=4400, reason="Cloudonix session validation failed"
+    )

@@ -31,6 +31,8 @@ async def test_stream_start_claims_run_before_pipeline_setup(monkeypatch, claime
         initial_context={},
         definition=SimpleNamespace(workflow_configurations={}),
     )
+    finalizer = AsyncMock()
+    monkeypatch.setattr(run_pipeline_module, "mark_workflow_run_failed", finalizer)
     mark_running = AsyncMock(return_value=claimed)
     monkeypatch.setattr(
         run_pipeline_module.db_client, "get_workflow", AsyncMock(return_value=workflow)
@@ -64,11 +66,22 @@ async def test_stream_start_claims_run_before_pipeline_setup(monkeypatch, claime
         )
 
     mark_running.assert_awaited_once_with(44, 7)
+    if claimed:
+        finalizer.assert_awaited_once_with(
+            44,
+            "Voice pipeline stopped before completion",
+            organization_id=7,
+            only_if_unfinished=True,
+        )
+    else:
+        finalizer.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_stream_start_after_agent_not_started_close_skips_the_pipeline(
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_stream_start_after_terminal_notification_skips_the_pipeline(
     monkeypatch,
+    recovered,
 ):
     """The completed callback closed the run and fired its integrations; a
     stream that starts afterwards must not finalize the same run again."""
@@ -79,7 +92,10 @@ async def test_stream_start_after_agent_not_started_close_skips_the_pipeline(
         workflow_id=1,
         initial_context={},
         state="completed",
-        gathered_context={"call_disposition": "agent_not_started"},
+        gathered_context={
+            "call_disposition": "error" if recovered else "agent_not_started"
+        },
+        extra={"workflow_completion": {"integrations_only": True}} if recovered else {},
         definition=SimpleNamespace(workflow_configurations={}),
     )
     monkeypatch.setattr(

@@ -286,6 +286,7 @@ async def _execute_resolved_target(
             detail="Concurrent call limit reached",
         )
 
+    workflow_run = None
     try:
         run_inputs = await prepare_workflow_run_inputs(
             db_client,
@@ -301,6 +302,7 @@ async def _execute_resolved_target(
             initial_context=run_inputs.initial_context,
             user_id=api_key_created_by,
             organization_id=target.organization_id,
+            recoverable_voice=True,
             definition_id=run_inputs.definition_id,
             use_draft=run_inputs.use_draft,
             model_configuration_overrides=(
@@ -311,6 +313,10 @@ async def _execute_resolved_target(
         )
         await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
     except Exception:
+        if workflow_run is not None:
+            await mark_workflow_run_failed(
+                workflow_run.id, "Could not reserve call capacity"
+            )
         await call_concurrency.release_slot(concurrency_slot)
         raise
 
@@ -343,6 +349,11 @@ async def _execute_resolved_target(
     try:
         backend_endpoint, _ = await get_backend_endpoints()
     except Exception:
+        await mark_workflow_run_failed(
+            workflow_run.id,
+            "Could not resolve the call callback URL",
+            only_if_unfinished=True,
+        )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
         raise
     webhook_endpoint = provider.WEBHOOK_ENDPOINT

@@ -991,6 +991,7 @@ class WorkflowRunModel(Base):
     campaign = relationship("CampaignModel")
     queued_run_id = Column(Integer, ForeignKey("queued_runs.id"), nullable=True)
     queued_run = relationship("QueuedRunModel", foreign_keys=[queued_run_id])
+    voice_recovery_at = Column(DateTime(timezone=True), nullable=True)
     public_access_token = Column(String(36), nullable=True)
     text_session = relationship(
         "WorkflowRunTextSessionModel",
@@ -1001,6 +1002,14 @@ class WorkflowRunModel(Base):
 
     # Indexes
     __table_args__ = (
+        Index(
+            "idx_voice_recovery",
+            "voice_recovery_at",
+            "id",
+            postgresql_where=text(
+                "is_completed IS FALSE AND voice_recovery_at IS NOT NULL"
+            ),
+        ),
         Index(
             "idx_workflow_runs_public_access_token",
             "public_access_token",

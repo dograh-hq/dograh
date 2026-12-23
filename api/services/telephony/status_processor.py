@@ -280,9 +280,13 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
                 "call_duration_seconds": _duration_seconds(status.duration)
             }
 
-        await db_client.update_workflow_run(**update_kwargs)
+        # A startup failure or recovery may have claimed the outcome while
+        # this callback was resolving the disposition. Leave its webhook intact.
+        updated = await db_client.update_workflow_run(
+            **update_kwargs, only_if_unfinished=True
+        )
 
-        if should_run_post_call_integrations:
+        if updated is not None and should_run_post_call_integrations:
             await _enqueue_integrations_for_unconnected_run(
                 workflow_run_id, normalized_status.value
             )

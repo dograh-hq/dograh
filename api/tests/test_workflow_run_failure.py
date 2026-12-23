@@ -45,7 +45,7 @@ async def test_mark_workflow_run_failed_records_error_and_completes_run(
     assert failure_event["timestamp"]
 
     enqueue.assert_awaited_once_with(
-        FunctionNames.RUN_INTEGRATIONS_POST_WORKFLOW_RUN,
+        FunctionNames.PROCESS_WORKFLOW_COMPLETION,
         597930,
     )
 

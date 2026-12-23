@@ -2,6 +2,7 @@
 
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import List, Optional
 
@@ -16,6 +17,56 @@ from api.db.models import (
     OrganizationModel,
     WorkflowModel,
 )
+
+
+class EmbedUsageUnavailable(Exception):
+    """The token expired, changed ownership or ran out of uses during setup."""
+
+
+@dataclass(frozen=True)
+class EmbedReservation:
+    token_id: int
+    session_token: str
+    client_ip: str | None
+    user_agent: str
+    origin: str
+    expires_at: datetime
+
+
+async def reserve_embed_use(
+    session: AsyncSession,
+    token_id: int,
+    organization_id: int,
+    *,
+    workflow_id: int | None = None,
+    creator_id: int | None = None,
+) -> bool:
+    statement = update(EmbedTokenModel).where(
+        EmbedTokenModel.id == token_id,
+        EmbedTokenModel.organization_id == organization_id,
+        EmbedTokenModel.is_active.is_(True),
+        or_(
+            EmbedTokenModel.expires_at.is_(None),
+            EmbedTokenModel.expires_at > datetime.now(UTC),
+        ),
+        or_(
+            EmbedTokenModel.usage_limit.is_(None),
+            EmbedTokenModel.usage_count < EmbedTokenModel.usage_limit,
+        ),
+    )
+    if workflow_id is not None:
+        statement = statement.where(
+            EmbedTokenModel.workflow_id == workflow_id,
+            EmbedTokenModel.created_by == creator_id,
+        )
+    return (
+        await session.scalar(
+            statement.values(usage_count=EmbedTokenModel.usage_count + 1).returning(
+                EmbedTokenModel.id
+            )
+        )
+        is not None
+    )
 
 
 class EmbedTokenClient(BaseDBClient):
@@ -172,23 +223,9 @@ class EmbedTokenClient(BaseDBClient):
             not exist in the organization or its usage limit is exhausted.
         """
         async with self.async_session() as session:
-            result = await session.execute(
-                update(EmbedTokenModel)
-                .where(
-                    and_(
-                        EmbedTokenModel.id == token_id,
-                        EmbedTokenModel.organization_id == organization_id,
-                        or_(
-                            EmbedTokenModel.usage_limit.is_(None),
-                            EmbedTokenModel.usage_count < EmbedTokenModel.usage_limit,
-                        ),
-                    )
-                )
-                .values(usage_count=EmbedTokenModel.usage_count + 1)
-                .returning(EmbedTokenModel.id)
-            )
+            reserved = await reserve_embed_use(session, token_id, organization_id)
             await session.commit()
-            return result.scalar_one_or_none() is not None
+            return reserved
 
     async def create_embed_session(
         self,

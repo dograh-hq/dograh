@@ -9,6 +9,7 @@ real-time feedback event makes the failure visible in the run transcript, and
 the post-run integration job delivers configured webhooks.
 """
 
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -67,8 +68,12 @@ async def mark_workflow_run_failed(
     workflow_run_id: int,
     error_message: str,
     *,
-    only_if_unfinished: bool = False,
+    only_if_unfinished: bool = True,
     expected_recovery_token: str | None = None,
+    expected_voice_deadline: datetime | None = None,
+    expected_call_id: str | None = None,
+    expected_config_id: int | None = None,
+    organization_id: int | None = None,
 ) -> bool:
     """Complete the run with a user-visible error and notify integrations.
 
@@ -82,12 +87,18 @@ async def mark_workflow_run_failed(
         # Inside the try because this reads the organization's disposition
         # mapping: a failure resolving it must not mask the rejection this
         # function is recording, same as the write below.
-        mapped_disposition = await map_disposition(
-            await db_client.get_organization_id_by_workflow_run_id(workflow_run_id),
-            error_disposition,
-        )
+        if organization_id is None:
+            organization_id = await db_client.get_organization_id_by_workflow_run_id(
+                workflow_run_id
+            )
+        mapped_disposition = await map_disposition(organization_id, error_disposition)
         updated = await db_client.update_workflow_run(
             only_if_unfinished=only_if_unfinished,
+            organization_id=organization_id,
+            expected_voice_deadline=expected_voice_deadline,
+            expected_call_id=expected_call_id,
+            expected_config_id=expected_config_id,
+            preserve_run_history=True,
             expected_recovery_token=expected_recovery_token,
             run_id=workflow_run_id,
             is_completed=True,
@@ -102,8 +113,17 @@ async def mark_workflow_run_failed(
                 "call_status": error_disposition,
             },
             logs={"realtime_feedback_events": [failure_event]},
+            # Commit the notification intent with the failure. The existing
+            # completion sweep can recover a lost enqueue or a worker crash.
+            extra={
+                "workflow_completion": {
+                    "status": "pending",
+                    "created_at": time.time(),
+                    "integrations_only": True,
+                }
+            },
         )
-        if only_if_unfinished and updated is None:
+        if updated is None:
             return False
     except Exception as e:  # noqa: BLE001 - bookkeeping must remain best-effort
         logger.error(f"Failed to record failure on workflow run {workflow_run_id}: {e}")
@@ -115,7 +135,7 @@ async def mark_workflow_run_failed(
         from api.tasks.arq import enqueue_job
 
         await enqueue_job(
-            FunctionNames.RUN_INTEGRATIONS_POST_WORKFLOW_RUN,
+            FunctionNames.PROCESS_WORKFLOW_COMPLETION,
             workflow_run_id,
         )
     except Exception as e:  # noqa: BLE001 - notification must not mask rejection

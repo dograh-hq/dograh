@@ -791,3 +791,38 @@ async def test_transfer_requires_the_id_in_the_signed_event(callback_transfer):
                 await routes.handle_telnyx_transfer_result(callback_transfer, request)
             assert exc.value.status_code == 404
             manager.publish_transfer_event.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "error, definitive", [(RuntimeError("rejected"), True), (TimeoutError(), False)]
+)
+async def test_answer_failure_only_finalizes_a_definite_rejection(
+    error, definitive, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from api.services.telephony.providers.telnyx import provider as module
+
+    provider = _provider()
+    monkeypatch.setattr(provider, "answer_and_stream", AsyncMock(side_effect=error))
+    failure = AsyncMock()
+    release = AsyncMock()
+    monkeypatch.setattr(module, "mark_workflow_run_failed", failure)
+    monkeypatch.setattr(module.call_concurrency, "unregister_active_call", release)
+
+    response = await provider.start_inbound_stream(
+        websocket_url="wss://media.test",
+        workflow_run_id=42,
+        normalized_data=SimpleNamespace(call_id="call"),
+        backend_endpoint="https://api.test",
+    )
+    assert b"ANSWER_FAILED" in response.body
+    if definitive:
+        failure.assert_awaited_once_with(
+            42, "Telnyx failed to answer the call", only_if_unfinished=True
+        )
+        release.assert_awaited_once_with(42)
+    else:
+        failure.assert_not_awaited()
+        release.assert_not_awaited()

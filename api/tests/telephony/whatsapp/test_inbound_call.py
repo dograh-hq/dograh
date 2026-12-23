@@ -229,6 +229,53 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
                 run_pipeline.call_args.kwargs["access_token"], "valid_token"
             )
 
+    async def test_callback_not_dispatched_is_a_start_failure(self):
+        payload = _build_webhook_payload([_call("connect", "not_dispatched")])
+        client = AsyncMock()
+        client.handle_webhook_request.return_value = True
+        with (
+            _config_lookup(_build_mock_config()),
+            patch.object(
+                db_client, "telephony_call_exists", AsyncMock(return_value=False)
+            ),
+            patch.object(
+                db_client,
+                "list_phone_numbers_for_config",
+                AsyncMock(return_value=[_build_mock_phone()]),
+            ),
+            patch.object(
+                db_client,
+                "get_workflow",
+                AsyncMock(return_value=MagicMock(id=99, user_id=5, organization_id=10)),
+            ),
+            patch.object(
+                db_client,
+                "create_workflow_run",
+                AsyncMock(return_value=MagicMock(id=101)),
+            ),
+            patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot")),
+            patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
+            patch(f"{CONCURRENCY}.release_workflow_run_slot", AsyncMock()) as release,
+            patch(
+                f"{ROUTES}.prepare_workflow_run_inputs",
+                AsyncMock(return_value=MagicMock(definition_id=1)),
+            ),
+            patch(
+                f"{ROUTES}.authorize_workflow_run_start",
+                AsyncMock(return_value=MagicMock(has_quota=True)),
+            ),
+            patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=client),
+            patch(f"{ROUTES}._reject_whatsapp_call", AsyncMock()),
+            patch(f"{ROUTES}.mark_workflow_run_failed", AsyncMock()) as failure,
+        ):
+            await handle_whatsapp_webhook(
+                _build_request(payload, app_secret="test_app_secret")
+            )
+        failure.assert_awaited_once_with(
+            101, "WhatsApp media setup failed", only_if_unfinished=True
+        )
+        release.assert_awaited_once_with(101)
+
     async def test_connect_rejects_a_number_not_on_the_configuration(self):
         phone_number_id = "106540352242922"
         call_id = "call_unmatched"
@@ -540,6 +587,11 @@ class TestWhatsAppClientCache(IsolatedAsyncioTestCase):
 
 class TestWhatsAppTerminate(IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(
+            patch.object(
+                db_client, "get_telephony_webhook_run", AsyncMock(return_value=None)
+            )
+        )
         _clients.clear()
         _owned_calls.clear()
         _terminated_by_meta.clear()

@@ -185,3 +185,30 @@ async def test_legacy_pending_bridge_is_only_consumed_by_owner(call, monkeypatch
     call.run.initial_context["telephony_configuration_id"] = 42
     assert await pop(call.conn, "ext") == pending
     redis.eval.assert_awaited_once()
+
+
+@pytest.mark.parametrize("stage", ["media", "bridge"])
+async def test_failed_setup_closes_verified_call_and_releases_capacity(
+    call, monkeypatch, stage
+):
+    failure = AsyncMock(return_value=True)
+    monkeypatch.setattr(ari_manager, "mark_workflow_run_failed", failure)
+    call.run.gathered_context = {"call_id": "caller"}
+    if stage == "media":
+        call.conn._create_external_media.side_effect = None
+        call.conn._create_external_media.return_value = None
+        await call.conn._handle_stasis_start("caller", "Up", "8", "2")
+    else:
+        call.run.gathered_context["ext_channel_id"] = "media"
+        call.conn._create_bridge_and_add_channels.return_value = None
+        await call.conn._complete_bridge_after_ext_ready(
+            "media", {"caller_channel_id": "caller", "workflow_run_id": "8"}
+        )
+    failure.assert_awaited_once_with(
+        8,
+        "Asterisk could not establish the media bridge",
+        only_if_unfinished=True,
+        organization_id=3,
+    )
+    call.release.assert_awaited_once_with(8)
+    call.conn._delete_channel.assert_awaited_once_with("caller")

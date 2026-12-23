@@ -304,3 +304,42 @@ async def test_completed_callback_that_loses_the_run_to_the_pipeline_fires_nothi
 
     mock_enqueue.assert_not_awaited()
     assert len(mock_db.update_workflow_run.await_args_list) == 1
+
+
+@pytest.mark.asyncio
+async def test_callback_losing_to_start_failure_does_not_enqueue_again(
+    no_disposition_mapping,
+):
+    workflow_run = SimpleNamespace(
+        id=123,
+        campaign_id=None,
+        queued_run_id=None,
+        state=WorkflowRunState.INITIALIZED.value,
+        is_completed=False,
+        logs={"telephony_status_callbacks": []},
+        gathered_context={"call_tags": ["existing"]},
+        workflow=SimpleNamespace(organization_id=7),
+    )
+    status = StatusCallbackRequest(
+        call_id="call-123",
+        status="No-Answer",
+    )
+
+    with (
+        patch("api.services.telephony.status_processor.db_client") as mock_db,
+        patch(
+            "api.services.telephony.status_processor.campaign_call_dispatcher"
+        ) as mock_dispatcher,
+        patch(
+            "api.services.telephony.status_processor.enqueue_job",
+            new_callable=AsyncMock,
+        ) as mock_enqueue,
+    ):
+        mock_db.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
+        mock_db.update_workflow_run = AsyncMock(return_value=None)
+        mock_dispatcher.release_call_slot = AsyncMock(return_value=True)
+
+        await _process_status_update(123, status)
+
+    assert mock_db.update_workflow_run.await_args.kwargs["only_if_unfinished"]
+    mock_enqueue.assert_not_awaited()

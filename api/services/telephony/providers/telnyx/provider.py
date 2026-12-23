@@ -21,14 +21,17 @@ from loguru import logger
 from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
+from api.services.call_concurrency import call_concurrency
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
 )
+from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -207,6 +210,10 @@ class TelnyxProvider(TelephonyProvider):
                     },
                     raw_response=response_data,
                 )
+
+    async def call_has_ended(self, call_id: str) -> bool:
+        response = await self.get_call_status(call_id)
+        return (response.get("data") or {}).get("is_alive") is False
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get the current status of a Telnyx call."""
@@ -681,6 +688,10 @@ class TelnyxProvider(TelephonyProvider):
                         f"Failed to answer Telnyx call {call_control_id}: "
                         f"status={response.status}, response={error_data}"
                     )
+                    if response.status >= 500 or response.status == 408:
+                        raise CallInitiationUncertainError(
+                            "Telnyx could not confirm answer"
+                        )
                     raise Exception(
                         f"Failed to answer Telnyx call: {response.status} {error_data}"
                     )
@@ -942,8 +953,19 @@ class TelnyxProvider(TelephonyProvider):
                 stream_url=websocket_url,
                 webhook_url=events_url,
             )
+        except (TimeoutError, aiohttp.ClientError, CallInitiationUncertainError) as e:
+            # The carrier may have answered before the response was lost.
+            # Keep the slot and let media, a callback or recovery decide.
+            logger.warning(f"Telnyx answer outcome uncertain: {e}")
+            return self.generate_error_response("ANSWER_FAILED", "Answer not confirmed")
         except Exception as e:
             logger.error(f"Failed to answer Telnyx inbound call: {e}")
+            await mark_workflow_run_failed(
+                workflow_run_id,
+                "Telnyx failed to answer the call",
+                only_if_unfinished=True,
+            )
+            await call_concurrency.unregister_active_call(workflow_run_id)
             return self.generate_error_response(
                 "ANSWER_FAILED", "Failed to answer call"
             )

@@ -10,6 +10,7 @@ import openai
 import pytest
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+from pipecat.tests import MockLLMService
 from pipecat.utils.enums import EndTaskReason
 
 from api.db.models import OrganizationModel, UserModel, organization_users_association
@@ -33,7 +34,6 @@ from api.tasks.function_names import FunctionNames
 from api.tasks.workflow_completion import process_workflow_completion
 from api.tests.integrations._run_pipeline_helpers import USER_CONFIGURATION
 from api.tests.support.model_catalog import seed_default_model_configuration
-from pipecat.tests import MockLLMService
 
 
 @pytest.mark.asyncio
@@ -2940,7 +2940,7 @@ async def test_text_chat_session_creation_requires_selected_org_scope(
 
 
 @pytest.mark.asyncio
-async def test_text_chat_session_creation_rejects_quota_before_creating_run(
+async def test_text_chat_quota_denial_closes_run_before_creating_session(
     db_session,
     async_session,
     test_client_factory,
@@ -2992,6 +2992,7 @@ async def test_text_chat_session_creation_rejects_quota_before_creating_run(
         organization_id=workflow.organization_id,
     )
     assert total_count == 1
+    assert runs[0].is_completed
     text_session = await db_session.get_workflow_run_text_session(
         runs[0].id,
         organization_id=workflow.organization_id,

@@ -1,14 +1,6 @@
-"""Agent-stream WebSocket endpoint.
+"""Start a voice run only after a provider verifies the external media session."""
 
-A single ``/agent-stream/{provider_name}/{workflow_uuid}`` socket where a
-caller can drive an agent run. The provider is part of the URL path;
-provider-specific call metadata is read from that provider's stream protocol.
-
-Auth: the workflow UUID itself acts as the identifier — no API key.
-Routing: when ``/{provider_name}`` matches a telephony provider, we
-dispatch to that provider's ``handle_external_websocket``.
-"""
-
+import asyncio
 import uuid
 
 from fastapi import APIRouter, WebSocket
@@ -17,7 +9,7 @@ from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 from starlette.websockets import WebSocketDisconnect
 
 from api.db import db_client
-from api.enums import CallType, WorkflowRunState
+from api.enums import CallType
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
@@ -46,7 +38,7 @@ async def agent_stream_websocket(
     params.pop("provider", None)
 
     spec = telephony_registry.get_optional(provider_name)
-    if spec is None:
+    if spec is None or spec.prepare_agent_stream is None:
         logger.warning(f"agent-stream unknown provider: {provider_name}")
         await websocket.close(code=1008, reason=f"Unknown provider: {provider_name}")
         return
@@ -55,6 +47,19 @@ async def agent_stream_websocket(
     if not workflow:
         logger.warning(f"agent-stream workflow {workflow_uuid} not found")
         await websocket.close(code=1008, reason="Workflow not found")
+        return
+
+    try:
+        stream = await spec.prepare_agent_stream(
+            websocket, workflow.organization_id, params
+        )
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        logger.exception("Failed to verify agent stream")
+        await websocket.close(code=1011, reason="Stream verification failed")
+        return
+    if stream is None:
         return
 
     try:
@@ -67,78 +72,66 @@ async def agent_stream_websocket(
         await websocket.close(code=1008, reason="Concurrent call limit reached")
         return
 
-    numeric_suffix = int(str(uuid.uuid4()).replace("-", "")[:8], 16) % 100000000
-    workflow_run_name = f"WR-AGS-{numeric_suffix:08d}"
-    initial_context = {
-        "provider": provider_name,
-        "direction": "inbound",
-    }
+    run = None
+    bound = False
     try:
-        run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
-        workflow_run = await db_client.create_workflow_run(
-            workflow_run_name,
+        from api.services.pipecat.run_pipeline import run_pipeline_telephony
+
+        inputs = await prepare_workflow_run_inputs(db_client, workflow)
+        run = await db_client.create_workflow_run(
+            f"WR-AGS-{uuid.uuid4().int % 100000000:08d}",
             workflow.id,
             provider_name,
             user_id=workflow.user_id,
             call_type=CallType.INBOUND,
-            initial_context=initial_context,
+            initial_context={**stream.initial_context, "provider": provider_name},
+            gathered_context={**stream.gathered_context, "call_id": stream.call_id},
+            logs=stream.logs,
             organization_id=workflow.organization_id,
-            definition_id=run_inputs.definition_id,
+            definition_id=inputs.definition_id,
+            recoverable_voice=True,
         )
-        await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
-    except Exception:
-        await call_concurrency.release_slot(concurrency_slot)
-        raise
+        set_current_run_id(run.id)
+        set_current_org_id(workflow.organization_id)
+        await call_concurrency.bind_workflow_run(concurrency_slot, run.id)
+        bound = True
+        quota = await authorize_workflow_run_start(
+            workflow_id=workflow.id,
+            organization_id=workflow.organization_id,
+            workflow_run_id=run.id,
+        )
+        if not quota.has_quota:
+            reason = quota.error_message or "Quota exceeded"
+            await mark_workflow_run_failed(run.id, reason, only_if_unfinished=True)
+            await websocket.close(code=1008, reason=reason)
+            return
 
-    set_current_run_id(workflow_run.id)
-    set_current_org_id(workflow.organization_id)
-
-    quota_result = await authorize_workflow_run_start(
-        workflow_id=workflow.id,
-        organization_id=workflow.organization_id,
-        workflow_run_id=workflow_run.id,
-    )
-    if not quota_result.has_quota:
-        logger.warning(
-            f"agent-stream quota exceeded for user {workflow.user_id}: "
-            f"{quota_result.error_message}"
+        await run_pipeline_telephony(
+            websocket,
+            provider_name=provider_name,
+            organization_id=workflow.organization_id,
+            workflow_id=workflow.id,
+            workflow_run_id=run.id,
+            call_id=stream.call_id,
+            transport_kwargs=stream.transport_kwargs,
         )
-        await mark_workflow_run_failed(
-            workflow_run.id, quota_result.error_message or "Quota exceeded"
-        )
-        await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        await websocket.close(
-            code=1008, reason=quota_result.error_message or "Quota exceeded"
-        )
-        return
-
-    try:
-        await db_client.update_workflow_run(
-            run_id=workflow_run.id, state=WorkflowRunState.RUNNING.value
-        )
-
-        provider_instance = spec.provider_cls({})
-        try:
-            await provider_instance.handle_external_websocket(
-                websocket,
-                organization_id=workflow.organization_id,
-                workflow_id=workflow.id,
-                workflow_run_id=workflow_run.id,
-                params=params,
+    except (Exception, asyncio.CancelledError) as exc:
+        if run is not None:
+            await mark_workflow_run_failed(
+                run.id,
+                "Agent stream stopped before completion",
+                only_if_unfinished=True,
             )
-        except NotImplementedError as e:
-            logger.warning(f"agent-stream provider {provider_name} not supported: {e}")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        if not isinstance(exc, WebSocketDisconnect):
+            logger.exception("Agent stream failed")
             try:
-                await websocket.close(code=1011, reason=str(e))
-            except RuntimeError:
-                pass
-        except WebSocketDisconnect as e:
-            logger.info(f"agent-stream disconnected: code={e.code} reason={e.reason}")
-        except Exception as e:
-            logger.error(f"agent-stream error for run {workflow_run.id}: {e}")
-            try:
-                await websocket.close(1011, "Internal server error")
+                await websocket.close(code=1011, reason="Internal server error")
             except RuntimeError:
                 pass
     finally:
-        await call_concurrency.unregister_active_call(workflow_run.id)
+        if bound:
+            await call_concurrency.unregister_active_call(run.id)
+        else:
+            await call_concurrency.release_slot(concurrency_slot)

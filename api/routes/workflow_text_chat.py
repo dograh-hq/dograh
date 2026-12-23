@@ -209,7 +209,13 @@ async def _prepare_text_chat_session(
         raise HTTPException(status_code=404, detail=str(e))
 
     set_current_run_id(workflow_run.id)
-    await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
+    try:
+        await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
+    except Exception:
+        await db_client.close_unstarted_session(
+            workflow_run.id, user.selected_organization_id
+        )
+        raise
 
     annotations = {
         "tester": {

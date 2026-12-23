@@ -9,12 +9,13 @@ from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
-from sqlalchemy import and_, delete, func, or_, update
+from sqlalchemy import and_, delete, or_, text, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
+    OPEN_NUMBER_RENTALS,
     OrganizationModel,
     TelephonyConfigurationModel,
     TelephonyPhoneNumberModel,
@@ -31,14 +32,8 @@ PROVIDER_METADATA_KEY = "provider"
 def has_open_rentals(organization_id, config_id=None):
     """A reservation blocks deletion even before MPS assigns a rental ID."""
     phone = TelephonyPhoneNumberModel
-    rental = phone.extra_metadata[PROVIDER_METADATA_KEY]["rental"]
     query = select(phone.id).where(
-        phone.organization_id == organization_id,
-        or_(
-            rental["rental_id"].as_string().is_not(None),
-            rental["idempotency_key"].as_string().is_not(None),
-        ),
-        func.coalesce(rental["status"].as_string(), "").notin_(("released", "failed")),
+        phone.organization_id == organization_id, text(OPEN_NUMBER_RENTALS)
     )
     if config_id is not None:
         query = query.where(phone.telephony_configuration_id == config_id)
@@ -765,30 +760,41 @@ class TelephonyPhoneNumberClient(BaseDBClient):
 
     async def managed_rental_configurations(self, after_id=0):
         """Only poll live organizations with local rentals to reconcile."""
-        has_rental = has_open_rentals(
-            TelephonyConfigurationModel.organization_id, TelephonyConfigurationModel.id
+        # Managed accounts are provisioned for every workspace. Start with the
+        # far smaller set of configurations with an outstanding rental instead.
+        phone = TelephonyPhoneNumberModel
+        config = TelephonyConfigurationModel
+        rentals = (
+            select(phone.telephony_configuration_id, phone.organization_id)
+            .where(
+                phone.telephony_configuration_id > after_id, text(OPEN_NUMBER_RENTALS)
+            )
+            .distinct()
+            .subquery()
+        )
+        # Filter credentials only for each matching primary key. Without the
+        # lateral limit PostgreSQL can parse credentials for every workspace.
+        managed = (
+            select(config.id, config.provider, config.organization_id)
+            .where(
+                config.id == rentals.c.telephony_configuration_id,
+                config.organization_id == rentals.c.organization_id,
+                text(
+                    r"(replace(credentials::text, '\u0000', '\ufffd')::json ->> 'managed_by') = 'dograh-mps'"
+                ),
+            )
+            .limit(1)
+            .lateral()
         )
         async with self.async_session() as session:
-            return list(
-                (
-                    await session.scalars(
-                        select(TelephonyConfigurationModel)
-                        .where(
-                            TelephonyConfigurationModel.id > after_id,
-                            TelephonyConfigurationModel.organization_id.in_(
-                                OrganizationModel.active_ids()
-                            ),
-                            has_rental,
-                            TelephonyConfigurationModel.credentials[
-                                "managed_by"
-                            ].as_string()
-                            == "dograh-mps",
-                        )
-                        .order_by(TelephonyConfigurationModel.id)
-                        .limit(100)
-                    )
-                ).all()
+            result = await session.execute(
+                select(managed)
+                .select_from(rentals.join(managed, true()))
+                .where(rentals.c.organization_id.in_(OrganizationModel.active_ids()))
+                .order_by(rentals.c.telephony_configuration_id)
+                .limit(100)
             )
+            return result.all()
 
     async def apply_rental_snapshot(
         self,

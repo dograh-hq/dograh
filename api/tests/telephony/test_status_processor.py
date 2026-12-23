@@ -110,6 +110,7 @@ async def test_running_terminal_status_does_not_enqueue_workflow_completion(
 
     completion_update = mock_db.update_workflow_run.await_args_list[1].kwargs
     assert "usage_info" not in completion_update
+    assert "is_completed" not in completion_update
     assert completion_update["gathered_context"]["call_tags"] == [
         "not_connected",
         "telephony_failed",
@@ -264,6 +265,7 @@ async def test_completed_call_whose_agent_ran_is_left_to_pipeline_finalization(
         await _process_status_update(654, status)
 
     for call in mock_db.update_workflow_run.await_args_list:
+        assert "is_completed" not in call.kwargs
         assert "gathered_context" not in call.kwargs
         assert "usage_info" not in call.kwargs
     mock_enqueue.assert_not_awaited()

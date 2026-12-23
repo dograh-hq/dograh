@@ -279,3 +279,23 @@ async def test_unverified_session_never_returns_a_pipeline(monkeypatch):
     websocket.close.assert_awaited_once_with(
         code=4400, reason="Cloudonix session validation failed"
     )
+
+
+@pytest.mark.parametrize("first,account", [([], "acme"), ({"event": "connected"}, 42)])
+async def test_agent_stream_rejects_invalid_handshake_types(first, account):
+    websocket = _FakeWebSocket(
+        json.dumps(first),
+        json.dumps(
+            {
+                "event": "start",
+                "start": {
+                    "streamSid": "stream",
+                    "callSid": "call",
+                    "session": "session",
+                    "accountSid": account,
+                },
+            }
+        ),
+    )
+    assert await CloudonixProvider.prepare_agent_stream(websocket, 44, {}) is None
+    assert websocket.close.await_args.kwargs["code"] == 4400

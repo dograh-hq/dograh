@@ -6,7 +6,7 @@ from datetime import datetime
 from loguru import logger
 
 from api.db import db_client
-from api.enums import WorkflowRunMode, WorkflowRunState
+from api.enums import CallType, WorkflowRunMode, WorkflowRunState
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.workflow_run_failure import mark_workflow_run_failed
@@ -20,13 +20,24 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         return False
 
     call_id = (run.gathered_context or {}).get("call_id")
+    # An interactive dial may lose its worker between reserving capacity
+    # and saving the carrier response. Only expire an unbound startup after
+    # both leases have elapsed. Dial's uncertain requests use their own token.
+    unbound_start = (
+        run.call_type == CallType.OUTBOUND.value
+        and run.state == WorkflowRunState.INITIALIZED.value
+        and call_id is None
+        and (run.initial_context or {}).get("direction") == "outbound"
+        and (run.initial_context or {}).get("telephony_configuration_id")
+        and not (run.gathered_context or {}).get("call_initiation_uncertain")
+    )
     if run.mode == WorkflowRunMode.SMALLWEBRTC.value:
         if run.state == WorkflowRunState.INITIALIZED.value:
             # No offer ever reached the pipeline. No call webhook or charge.
             return await db_client.close_unstarted_session(
                 run_id, organization_id, expected_deadline=deadline
             )
-    else:
+    elif not unbound_start:
         # Never guess a credential or send an unbound id to the provider.
         if (
             not isinstance(call_id, str)
@@ -50,7 +61,9 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         return False
     return await mark_workflow_run_failed(
         run_id,
-        "The call ended without a final agent result",
+        "Outbound call startup timed out"
+        if unbound_start
+        else "The call ended without a final agent result",
         only_if_unfinished=True,
         organization_id=organization_id,
         expected_voice_deadline=deadline,

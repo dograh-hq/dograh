@@ -468,8 +468,7 @@ async def _run_pipeline_telephony_impl(
         raise HTTPException(status_code=400, detail="workflow_run_workflow_mismatch")
 
     # Some carriers connect while ringing. Claim only when media starts.
-    # A hangup can win this race for an answered call. Unless another path
-    # has claimed its integrations, the pipeline still owns that call's outcome.
+    # Recheck after a lost claim: a callback may already have closed the run.
     claimed = await db_client.mark_workflow_run_running(
         workflow_run_id, organization_id
     )
@@ -489,13 +488,14 @@ async def _run_pipeline_telephony_impl(
                 f"[run {workflow_run_id}] Could not re-read the run after a "
                 f"lost claim; starting the pipeline: {e}"
             )
-            current_run = None
+            current_run = workflow_run
         current_context = getattr(current_run, "gathered_context", None) or {}
         completion = (getattr(current_run, "extra", None) or {}).get(
             "workflow_completion"
         ) or {}
         if (
-            current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION
+            getattr(current_run, "is_completed", False)
+            or current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION
             or completion.get("integrations_only") is True
         ):
             logger.info(
@@ -621,12 +621,13 @@ async def _run_pipeline_smallwebrtc_impl(
     # Get workflow to extract all pipeline configurations.
     workflow = await db_client.get_workflow(workflow_id, **workflow_scope)
 
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
     # Set org context early so tasks created by the transport inherit it
-    if workflow:
-        set_current_org_id(workflow.organization_id)
+    set_current_org_id(workflow.organization_id)
 
     ambient_noise_config = None
-    if workflow and workflow.workflow_configurations:
+    if workflow.workflow_configurations:
         if "ambient_noise_configuration" in workflow.workflow_configurations:
             ambient_noise_config = organization_ambient_noise_config(
                 workflow.workflow_configurations["ambient_noise_configuration"],
@@ -661,13 +662,9 @@ async def _run_pipeline_smallwebrtc_impl(
             status_code=409, detail="Workflow run is no longer available"
         )
     async with _guard_voice_pipeline(workflow_run_id, workflow.organization_id, True):
-        run_configs = (
-            (workflow_run.definition.workflow_configurations or {})
-            if workflow_run
-            else {}
-        )
+        run_configs = workflow_run.definition.workflow_configurations or {}
         user_config = await get_effective_ai_model_configuration_for_run(
-            organization_id=workflow.organization_id if workflow else None,
+            organization_id=workflow.organization_id,
             workflow_configurations=run_configs,
             workflow_run=workflow_run,
         )

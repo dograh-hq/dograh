@@ -9,6 +9,8 @@ import pytest
 
 from api.db.models import WorkflowRunModel
 from api.services import workflow_run_failure
+from api.services.telephony.providers.exotel.provider import ExotelProvider
+from api.services.telephony.providers.twilio.provider import TwilioProvider
 from api.tasks import arq, voice_recovery
 from api.tasks.function_names import FunctionNames
 from api.tests.test_run_model_snapshot_db import snapshot_db as recovery_fixture
@@ -143,6 +145,8 @@ async def test_lost_enqueue_is_recovered_without_billing_or_extraction(
         await session.commit()
     assert stale.run in await stale.client.get_overdue_workflow_completions()
     monkeypatch.setattr(workflow_completion, "db_client", stale.client)
+    register = AsyncMock()
+    monkeypatch.setattr(stale.client, "add_call_disposition_code", register)
     for method in (
         "run_integrations_post_workflow_run",
         "run_final_extraction",
@@ -154,6 +158,9 @@ async def test_lost_enqueue_is_recovered_without_billing_or_extraction(
     await workflow_completion.process_workflow_completion({}, stale.run)
     workflow_completion.run_integrations_post_workflow_run.assert_awaited_once_with(
         {}, stale.run
+    )
+    register.assert_awaited_once_with(
+        run.workflow_id, run.gathered_context["mapped_call_disposition"]
     )
     workflow_completion.run_final_extraction.assert_not_awaited()
     workflow_completion.report_completed_workflow_run_platform_usage.assert_not_awaited()
@@ -186,3 +193,69 @@ async def test_worker_heartbeat_invalidates_sweeper_snapshot(stale):
     stale.enqueue.assert_not_awaited()
     run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
     assert not run.is_completed
+
+
+@pytest.mark.parametrize(
+    "provider, payload, ended",
+    [
+        (ExotelProvider, {"Call": {"Status": "completed"}}, True),
+        (ExotelProvider, {"Status": "BUSY"}, True),
+        (ExotelProvider, {"Status": "in-progress"}, False),
+        (TwilioProvider, {"status": "error"}, True),
+        (TwilioProvider, {}, False),
+    ],
+)
+async def test_recovery_uses_terminal_carrier_status(provider, payload, ended):
+    carrier = provider({})
+    carrier.get_call_status = AsyncMock(return_value=payload)
+    assert await carrier.call_has_ended("verified") is ended
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_hangup_during_setup_keeps_failure_notification(
+    stale, monkeypatch, status
+):
+    from api.services.pipecat.run_pipeline import _guard_voice_pipeline
+    from api.services.telephony import status_processor
+
+    monkeypatch.setattr(status_processor, "db_client", stale.client)
+    monkeypatch.setattr(
+        status_processor.campaign_call_dispatcher, "release_call_slot", AsyncMock()
+    )
+    monkeypatch.setattr(status_processor, "notify_campaign_call_completed", AsyncMock())
+    monkeypatch.setattr(status_processor, "enqueue_job", stale.enqueue)
+    assert await stale.client.mark_workflow_run_running(stale.run, stale.org)
+    with pytest.raises(RuntimeError, match="transport failed"):
+        async with _guard_voice_pipeline(stale.run, stale.org, True):
+            await status_processor._process_status_update(
+                stale.run,
+                status_processor.StatusCallbackRequest(
+                    call_id="verified", status=status
+                ),
+            )
+            raise RuntimeError("transport failed")
+    run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
+    assert run.is_completed and run.extra["workflow_completion"]["integrations_only"]
+    stale.enqueue.assert_awaited_once_with(
+        FunctionNames.PROCESS_WORKFLOW_COMPLETION, stale.run
+    )
+
+
+@pytest.mark.parametrize("case", ["abandoned", "inbound", "uncertain", "claimed"])
+async def test_no_carrier_id_expires_only_unclaimed_interactive_dials(stale, case):
+    async with stale.client.async_session() as session:
+        run = await session.get(WorkflowRunModel, stale.run)
+        run.call_type = "inbound" if case == "inbound" else "outbound"
+        run.state = "running" if case == "claimed" else "initialized"
+        run.initial_context = {
+            "telephony_configuration_id": 42,
+            "direction": run.call_type,
+        }
+        run.gathered_context = {"call_initiation_uncertain": case == "uncertain"}
+        await session.commit()
+
+    await voice_recovery._recover(stale.run, stale.org, stale.deadline)
+    run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
+    assert run.is_completed == (case == "abandoned")
+    assert stale.enqueue.await_count == int(case == "abandoned")
+    stale.provider.call_has_ended.assert_not_awaited()

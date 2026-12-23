@@ -16,6 +16,7 @@ from loguru import logger
 from api.db.models import WorkflowRunTextSessionModel
 from api.services.workflow.text_chat_session_service import (
     _mark_pending_turn_failed,
+    close_failed_chat_start,
     execute_pending_text_chat_turn,
     hand_off_completed_text_chat,
 )
@@ -49,7 +50,11 @@ class TextChatTurnStream:
         workflow_id: int,
         run_id: int,
         text_session: WorkflowRunTextSessionModel,
+        startup_organization_id: int | None = None,
     ) -> None:
+        # Only the first embed greeting owns a reservation, including when
+        # the listener disconnects before execution finishes.
+        self._startup_organization_id = startup_organization_id
         self._queue: asyncio.Queue[TextChatStreamUpdate] = asyncio.Queue()
         self._listening = True
         self._run_id = run_id
@@ -82,6 +87,8 @@ class TextChatTurnStream:
             )
         except Exception as error:  # noqa: BLE001 - failures must terminate the already-open SSE response
             logger.exception("Text chat turn failed for run {}", run_id)
+            if self._startup_organization_id is not None:
+                await close_failed_chat_start(run_id, self._startup_organization_id)
             self._publish(TextChatStreamUpdate(kind="error", error=error))
         else:
             self._publish(TextChatStreamUpdate(kind="complete", session=completed))
@@ -107,6 +114,10 @@ class TextChatTurnStream:
                 )
                 if failed:
                     update = TextChatStreamUpdate(kind="error", error=error)
+                    if self._startup_organization_id is not None:
+                        await close_failed_chat_start(
+                            self._run_id, self._startup_organization_id
+                        )
                 elif not self.task.done():
                     # The completion write may have won while transcript upload
                     # or billing/integration enqueue is still running. Transfer

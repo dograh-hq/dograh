@@ -10,7 +10,6 @@ import openai
 import pytest
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
-from pipecat.tests import MockLLMService
 from pipecat.utils.enums import EndTaskReason
 
 from api.db.models import OrganizationModel, UserModel, organization_users_association
@@ -34,6 +33,7 @@ from api.tasks.function_names import FunctionNames
 from api.tasks.workflow_completion import process_workflow_completion
 from api.tests.integrations._run_pipeline_helpers import USER_CONFIGURATION
 from api.tests.support.model_catalog import seed_default_model_configuration
+from pipecat.tests import MockLLMService
 
 
 @pytest.mark.asyncio

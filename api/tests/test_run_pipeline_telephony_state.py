@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from api.services.pipecat import run_pipeline as run_pipeline_module
 
@@ -19,10 +20,7 @@ class _ReachedSetup(Exception):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claimed", [True, False])
 async def test_stream_start_claims_run_before_pipeline_setup(monkeypatch, claimed):
-    """A lost claim still sets the pipeline up. The run is already terminal only
-    when an answered call's hangup callback won the race, and the pipeline's own
-    finalization is what records that call's disposition and fires its webhooks.
-    """
+    """A stream may still proceed after losing a claim on a nonterminal run."""
     workflow = SimpleNamespace(
         organization_id=7, workflow_configurations=None, user_id=99
     )
@@ -78,7 +76,7 @@ async def test_stream_start_claims_run_before_pipeline_setup(monkeypatch, claime
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.parametrize("recovered", [False, True, None])
 async def test_stream_start_after_terminal_notification_skips_the_pipeline(
     monkeypatch,
     recovered,
@@ -92,8 +90,13 @@ async def test_stream_start_after_terminal_notification_skips_the_pipeline(
         workflow_id=1,
         initial_context={},
         state="completed",
+        is_completed=recovered is None,
         gathered_context={
-            "call_disposition": "error" if recovered else "agent_not_started"
+            "call_disposition": {
+                True: "error",
+                False: "agent_not_started",
+                None: "completed",
+            }[recovered]
         },
         extra={"workflow_completion": {"integrations_only": True}} if recovered else {},
         definition=SimpleNamespace(workflow_configurations={}),
@@ -104,7 +107,12 @@ async def test_stream_start_after_terminal_notification_skips_the_pipeline(
     monkeypatch.setattr(
         run_pipeline_module.db_client,
         "get_workflow_run",
-        AsyncMock(return_value=workflow_run),
+        AsyncMock(
+            side_effect=[
+                SimpleNamespace(workflow_id=1, is_completed=False),
+                workflow_run,
+            ]
+        ),
     )
     monkeypatch.setattr(
         run_pipeline_module.db_client,
@@ -177,3 +185,14 @@ async def test_failed_reread_after_lost_claim_still_starts_the_pipeline(monkeypa
             call_id="call-1",
             transport_kwargs={},
         )
+
+
+async def test_missing_browser_workflow_does_not_claim_run(monkeypatch):
+    db = run_pipeline_module.db_client
+    monkeypatch.setattr(db, "get_workflow", AsyncMock(return_value=None))
+    claim = AsyncMock()
+    monkeypatch.setattr(db, "mark_workflow_run_running", claim)
+    with pytest.raises(HTTPException) as exc:
+        await run_pipeline_module._run_pipeline_smallwebrtc_impl(object(), 1, 44, 99)
+    assert exc.value.status_code == 404
+    claim.assert_not_awaited()

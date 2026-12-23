@@ -65,13 +65,20 @@ def terminal_call(monkeypatch, no_disposition_mapping):
             else None
         )
 
-    async def update_run(run_id, **updates):
+    async def update_run(
+        run_id, *, only_if_unfinished=False, expected_state=None, **updates
+    ):
         assert run_id == run.id
+        if expected_state is not None and run.state != expected_state:
+            return None
+        if only_if_unfinished and run.is_completed:
+            return None
         for key, value in updates.items():
             if isinstance(value, dict):
                 getattr(run, key).update(value)
             else:
                 setattr(run, key, value)
+        return run
 
     db = SimpleNamespace(
         get_workflow_run=AsyncMock(side_effect=get_run),

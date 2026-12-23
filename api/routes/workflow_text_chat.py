@@ -27,6 +27,7 @@ from api.services.workflow.text_chat_session_service import (
     default_text_chat_checkpoint,
     default_text_chat_session_data,
     execute_pending_text_chat_turn,
+    guard_chat_start,
     initialize_text_chat_session,
     normalize_text_chat_checkpoint,
     normalize_text_chat_session_data,
@@ -209,44 +210,39 @@ async def _prepare_text_chat_session(
         raise HTTPException(status_code=404, detail=str(e))
 
     set_current_run_id(workflow_run.id)
-    try:
+    async with guard_chat_start(workflow_run.id, user.selected_organization_id):
         await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
-    except Exception:
-        await db_client.close_unstarted_session(
-            workflow_run.id, user.selected_organization_id
-        )
-        raise
 
-    annotations = {
-        "tester": {
-            "source": "workflow_editor",
-            "modality": "text",
+        annotations = {
+            "tester": {
+                "source": "workflow_editor",
+                "modality": "text",
+            }
         }
-    }
-    if request.annotations:
-        annotations = {**annotations, **request.annotations}
-    if request.request_id:
-        annotations["text_chat_request_id"] = str(request.request_id)
-    workflow_run = await db_client.update_workflow_run(
-        workflow_run.id,
-        annotations=annotations,
-    )
-
-    text_session = await db_client.ensure_workflow_run_text_session(
-        workflow_run.id,
-        session_data=default_text_chat_session_data(),
-        checkpoint=default_text_chat_checkpoint(),
-    )
-
-    try:
-        text_session = await initialize_text_chat_session(
-            run_id=workflow_run.id,
-            text_session=text_session,
+        if request.annotations:
+            annotations = {**annotations, **request.annotations}
+        if request.request_id:
+            annotations["text_chat_request_id"] = str(request.request_id)
+        workflow_run = await db_client.update_workflow_run(
+            workflow_run.id,
+            annotations=annotations,
         )
-    except TextChatSessionRevisionConflictError as e:
-        raise HTTPException(status_code=409, detail=_revision_conflict_detail(e))
 
-    return text_session
+        text_session = await db_client.ensure_workflow_run_text_session(
+            workflow_run.id,
+            session_data=default_text_chat_session_data(),
+            checkpoint=default_text_chat_checkpoint(),
+        )
+
+        try:
+            text_session = await initialize_text_chat_session(
+                run_id=workflow_run.id,
+                text_session=text_session,
+            )
+        except TextChatSessionRevisionConflictError as e:
+            raise HTTPException(status_code=409, detail=_revision_conflict_detail(e))
+
+        return text_session
 
 
 @router.post(

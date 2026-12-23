@@ -244,6 +244,7 @@ class TelephonyProvider(ABC):
             TelephonyCallStatus.BUSY,
             TelephonyCallStatus.NO_ANSWER,
             TelephonyCallStatus.CANCELED,
+            TelephonyCallStatus.ERROR,
         }
 
     @abstractmethod

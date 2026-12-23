@@ -621,8 +621,8 @@ class CloudonixProvider(TelephonyProvider):
                 timeout=AGENT_STREAM_HANDSHAKE_TIMEOUT_S,
             )
             msg = json.loads(first_msg)
-            if msg.get("event") != "connected":
-                logger.error(f"Expected 'connected' event, got: {msg.get('event')}")
+            if not isinstance(msg, dict) or msg.get("event") != "connected":
+                logger.error("Expected Cloudonix connected event")
                 await websocket.close(code=4400, reason="Expected connected event")
                 return
 
@@ -655,7 +655,7 @@ class CloudonixProvider(TelephonyProvider):
             stream_sid = start["streamSid"]
             call_sid = start["callSid"]
             call_session = start["session"]
-            domain_id = provider._normalize_domain(start["accountSid"])
+            account_sid = start["accountSid"]
         except KeyError:
             logger.error(
                 "Missing streamSid, callSid, session, or accountSid in start message"
@@ -663,6 +663,11 @@ class CloudonixProvider(TelephonyProvider):
             await websocket.close(code=4400, reason="Missing stream identifiers")
             return
 
+        domain_id = (
+            provider._normalize_domain(account_sid)
+            if isinstance(account_sid, str)
+            else None
+        )
         if (
             not domain_id
             or call_session in (".", "..")

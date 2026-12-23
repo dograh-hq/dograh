@@ -3,6 +3,7 @@ Telephony routes - handles all telephony-related endpoints.
 Consolidated from split modules for easier maintenance.
 """
 
+import asyncio
 import uuid
 from typing import Optional
 
@@ -44,6 +45,7 @@ from api.services.telephony.inbound_routing import (
     NoInboundRouteError,
     find_signed_inbound_route,
 )
+from api.services.telephony.outbound_call import save_outbound_call
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -260,12 +262,19 @@ async def initiate_call(
 
     # Check Dograh quota after the run exists so hosted v2 can mint and store
     # the MPS correlation id before initiating the call.
-    quota_result = await authorize_workflow_run_start(
-        workflow_id=workflow.id,
-        organization_id=user.selected_organization_id,
-        workflow_run_id=workflow_run_id,
-        actor_user=user,
-    )
+    try:
+        quota_result = await authorize_workflow_run_start(
+            workflow_id=workflow.id,
+            organization_id=user.selected_organization_id,
+            workflow_run_id=workflow_run_id,
+            actor_user=user,
+        )
+    except (Exception, asyncio.CancelledError):
+        await mark_workflow_run_failed(
+            workflow_run_id, "Could not authorize call startup"
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run_id)
+        raise
     if not quota_result.has_quota:
         await mark_workflow_run_failed(
             workflow_run_id, quota_result.error_message or "Quota exceeded"
@@ -316,17 +325,20 @@ async def initiate_call(
     }
     # Merge caller_number into initial_context now that we know which number was used
     updated_initial_context = {
-        **(workflow_run.initial_context or {}),
         "called_number": phone_number,
         "direction": "outbound",
         "telephony_configuration_id": telephony_configuration_id,
     }
     if result.caller_number:
         updated_initial_context["caller_number"] = result.caller_number
-    await db_client.update_workflow_run(
-        run_id=workflow_run_id,
-        gathered_context=gathered_context,
-        initial_context=updated_initial_context,
+    await save_outbound_call(
+        db_client,
+        workflow_run_id,
+        result,
+        gathered_context,
+        updated_initial_context,
+        organization_id=user.selected_organization_id,
+        config_id=telephony_configuration_id,
     )
 
     return {"message": f"Call initiated successfully with run name {workflow_run_name}"}

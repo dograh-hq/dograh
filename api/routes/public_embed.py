@@ -55,6 +55,7 @@ from api.services.workflow.text_chat_session_service import (
     TextChatPendingTurnLostError,
     TextChatSessionExecutionError,
     TextChatSessionRevisionConflictError,
+    guard_chat_start,
 )
 from api.services.workflow.text_chat_stream import TextChatEventStreamResponse
 
@@ -420,7 +421,7 @@ async def _initialize_embed_session(
     chat_session = None
     if is_chat:
         set_current_run_id(workflow_run.id)
-        try:
+        async with guard_chat_start(workflow_run.id, embed_token.organization_id):
             quota_result = await authorize_embed_workflow_run_start(
                 embed_token=embed_token,
                 workflow_run_id=workflow_run.id,
@@ -430,34 +431,37 @@ async def _initialize_embed_session(
                     status_code=getattr(quota_result, "status_code", 402),
                     detail="The agent is unavailable right now",
                 )
-        except Exception:
-            await db_client.close_unstarted_session(
-                workflow_run.id, embed_token.organization_id
-            )
-            raise
-        try:
-            text_session = await start_embed_text_chat(
-                workflow_id=embed_token.workflow_id,
-                run_id=workflow_run.id,
-                defer_execution=stream_response,
-            )
-        except (
-            TextChatSessionRevisionConflictError,
-            TextChatPendingTurnLostError,
-            TextChatSessionExecutionError,
-        ) as e:
-            # Public surface: log the specifics, return a generic detail.
-            logger.error(f"Embed chat greeting failed for run {workflow_run.id}: {e}")
-            raise HTTPException(status_code=500, detail="Assistant failed to respond")
-        if stream_response:
-            response = TextChatEventStreamResponse(
-                stream_embed_text_chat_turn(text_session, session_token=session_token),
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-            )
-            if origin:
-                _allow_embed_origin(response, origin)
-            return response
-        chat_session = build_public_chat_session_response(text_session)
+            try:
+                text_session = await start_embed_text_chat(
+                    workflow_id=embed_token.workflow_id,
+                    run_id=workflow_run.id,
+                    defer_execution=stream_response,
+                )
+            except (
+                TextChatSessionRevisionConflictError,
+                TextChatPendingTurnLostError,
+                TextChatSessionExecutionError,
+            ) as e:
+                # Public surface: log the specifics, return a generic detail.
+                logger.error(
+                    f"Embed chat greeting failed for run {workflow_run.id}: {e}"
+                )
+                raise HTTPException(
+                    status_code=500, detail="Assistant failed to respond"
+                )
+            if stream_response:
+                response = TextChatEventStreamResponse(
+                    stream_embed_text_chat_turn(
+                        text_session,
+                        session_token=session_token,
+                        startup_organization_id=embed_token.organization_id,
+                    ),
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
+                if origin:
+                    _allow_embed_origin(response, origin)
+                return response
+            chat_session = build_public_chat_session_response(text_session)
 
     # Prepare configuration
     config = {

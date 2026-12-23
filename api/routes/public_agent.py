@@ -4,6 +4,7 @@ These endpoints are accessible with API key authentication and allow
 external systems to programmatically trigger phone calls.
 """
 
+import asyncio
 import random
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
@@ -26,6 +27,7 @@ from api.services.call_concurrency import (
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.factory import get_telephony_provider_by_id
+from api.services.telephony.outbound_call import save_outbound_call
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -329,12 +331,19 @@ async def _execute_resolved_target(
 
     # Check Dograh quota after the run exists so hosted v2 can mint and store
     # the MPS correlation id before the provider starts the call.
-    quota_result = await authorize_workflow_run_start(
-        workflow_id=target.workflow.id,
-        organization_id=target.organization_id,
-        workflow_run_id=workflow_run.id,
-        actor_user=actor_user,
-    )
+    try:
+        quota_result = await authorize_workflow_run_start(
+            workflow_id=target.workflow.id,
+            organization_id=target.organization_id,
+            workflow_run_id=workflow_run.id,
+            actor_user=actor_user,
+        )
+    except (Exception, asyncio.CancelledError):
+        await mark_workflow_run_failed(
+            workflow_run.id, "Could not authorize call startup"
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run.id)
+        raise
     if not quota_result.has_quota:
         await mark_workflow_run_failed(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
@@ -406,17 +415,15 @@ async def _execute_resolved_target(
     if result.caller_number:
         telephony_context["caller_number"] = result.caller_number
 
-    try:
-        await db_client.update_workflow_run(
-            run_id=workflow_run.id,
-            gathered_context=gathered_context,
-            initial_context=telephony_context,
-        )
-    except Exception as e:
-        logger.warning(
-            f"Call initiated for workflow run {workflow_run.id}, but failed to "
-            f"persist call metadata and telephony context: {e}"
-        )
+    await save_outbound_call(
+        db_client,
+        workflow_run.id,
+        result,
+        gathered_context,
+        telephony_context,
+        organization_id=target.organization_id,
+        config_id=resolved_cfg_id,
+    )
 
     logger.info(
         f"Call initiated successfully for workflow run {workflow_run.id} "

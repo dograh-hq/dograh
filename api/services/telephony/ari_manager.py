@@ -755,6 +755,12 @@ class ARIConnection:
                         f"[ARI org={self.organization_id}] REST API error: "
                         f"{method} {path} {kwargs} -> {response.status}: {response_text}"
                     )
+                    # A successful answer/addChannel also has an empty body.
+                    # Surface setup failures to the caller's teardown path.
+                    if method == "POST":
+                        raise RuntimeError(
+                            f"ARI setup request failed ({response.status})"
+                        )
                     return {}
                 if response_text:
                     return json.loads(response_text)
@@ -914,12 +920,16 @@ class ARIConnection:
             logger.error(f"[ARI org={self.organization_id}] Failed to create bridge")
             return ""
 
-        # Add channels to bridge
-        await self._ari_request(
-            "POST",
-            f"/bridges/{bridge_id}/addChannel",
-            params={"channel": ",".join(channel_ids)},
-        )
+        try:
+            await self._ari_request(
+                "POST",
+                f"/bridges/{bridge_id}/addChannel",
+                params={"channel": ",".join(channel_ids)},
+            )
+        except Exception:
+            # StasisEnd cannot find a bridge that has not been saved yet.
+            await self._delete_bridge(bridge_id)
+            raise
         logger.info(
             f"[ARI org={self.organization_id}] Bridge {bridge_id} created with channels: {channel_ids}"
         )
@@ -1129,12 +1139,14 @@ class ARIConnection:
     ) -> None:
         """A validated caller has no media bridge and no pipeline to end its run."""
         run_id = int(workflow_run_id)
-        if await mark_workflow_run_failed(
-            run_id,
-            "Asterisk could not establish the media bridge",
-            only_if_unfinished=True,
-            organization_id=self.organization_id,
-        ):
+        try:
+            await mark_workflow_run_failed(
+                run_id,
+                "Asterisk could not establish the media bridge",
+                only_if_unfinished=True,
+                organization_id=self.organization_id,
+            )
+        finally:
             await call_concurrency.unregister_active_call(run_id)
             await self._delete_channel(caller_channel_id)
 

@@ -229,6 +229,66 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
                 run_pipeline.call_args.kwargs["access_token"], "valid_token"
             )
 
+    async def test_terminate_before_the_connect_commit_prevents_answer(self):
+        config = _build_mock_config()
+        redis = AsyncMock()
+        cache = {}
+
+        async def remember(key, value, **kwargs):
+            cache[key] = value
+            return True
+
+        redis.set.side_effect = remember
+        redis.get.side_effect = cache.get
+
+        async def commit(*args, **kwargs):
+            await routes._record_termination(config, "early")
+            return MagicMock(id=101)
+
+        with (
+            patch(f"{ROUTES}._get_redis", AsyncMock(return_value=redis)),
+            patch.object(
+                db_client, "get_telephony_webhook_run", AsyncMock(return_value=None)
+            ),
+            patch.object(
+                db_client, "telephony_call_exists", AsyncMock(return_value=False)
+            ),
+            patch.object(
+                db_client,
+                "list_phone_numbers_for_config",
+                AsyncMock(return_value=[_build_mock_phone()]),
+            ),
+            patch.object(
+                db_client,
+                "get_workflow",
+                AsyncMock(return_value=MagicMock(id=99, user_id=5, organization_id=10)),
+            ),
+            patch.object(
+                db_client, "create_workflow_run", AsyncMock(side_effect=commit)
+            ),
+            patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot")),
+            patch(f"{CONCURRENCY}.release_slot", AsyncMock()) as release,
+            patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()) as bind,
+            patch(
+                f"{ROUTES}.prepare_workflow_run_inputs",
+                AsyncMock(return_value=MagicMock(definition_id=1)),
+            ),
+            patch(f"{ROUTES}.mark_workflow_run_failed", AsyncMock()) as failure,
+        ):
+            await routes._answer_claimed_call(
+                "early", "+15559876543", "+15551234567", "123", {}, config
+            )
+            self.assertFalse(
+                await routes._terminated_during_connect(
+                    _build_mock_config(config_id=2), "early"
+                )
+            )
+        bind.assert_not_awaited()
+        release.assert_awaited_once_with("slot")
+        failure.assert_awaited_once_with(
+            101, "WhatsApp call ended before media setup", organization_id=10
+        )
+
     async def test_callback_not_dispatched_is_a_start_failure(self):
         payload = _build_webhook_payload([_call("connect", "not_dispatched")])
         client = AsyncMock()

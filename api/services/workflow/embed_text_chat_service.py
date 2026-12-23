@@ -259,6 +259,7 @@ def stream_embed_text_chat_turn(
     text_session: WorkflowRunTextSessionModel,
     *,
     session_token: str | None = None,
+    startup_organization_id: int | None = None,
 ) -> AsyncIterator[str]:
     """Stream only visitor-visible speech; keep tools and errors private."""
     initial = build_public_chat_session_response(text_session).model_copy(deep=True)
@@ -266,7 +267,10 @@ def stream_embed_text_chat_turn(
     turn_id = initial.turns[-1].id
     # Own execution before returning, including disconnects before the first byte.
     stream = TextChatTurnStream(
-        workflow_id=run.workflow_id, run_id=run.id, text_session=text_session
+        workflow_id=run.workflow_id,
+        run_id=run.id,
+        text_session=text_session,
+        startup_organization_id=startup_organization_id,
     )
 
     async def body() -> AsyncIterator[str]:

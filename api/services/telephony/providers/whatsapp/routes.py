@@ -703,6 +703,16 @@ async def _answer_claimed_call(
             recoverable_voice=True,
             definition_id=run_inputs.definition_id,
         )
+        # Read after commit. A terminate racing the insert either sees this run
+        # or has already written the signed event's marker for us to see.
+        if await _terminated_during_connect(config, call_id):
+            await mark_workflow_run_failed(
+                workflow_run.id,
+                "WhatsApp call ended before media setup",
+                organization_id=config.organization_id,
+            )
+            await call_concurrency.release_slot(concurrency_slot)
+            return
         await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
         slot_bound = True
 
@@ -864,10 +874,36 @@ async def _run_whatsapp_pipeline(
             )
 
 
+def _termination_key(config: TelephonyConfigurationModel, call_id: str) -> str:
+    return f"whatsapp:terminated:{config.organization_id}:{config.id}:{call_id}"
+
+
+async def _terminated_during_connect(
+    config: TelephonyConfigurationModel, call_id: str
+) -> bool:
+    try:
+        redis = await _get_redis()
+        return (
+            redis is not None
+            and await redis.get(_termination_key(config, call_id)) == "1"
+        )
+    except Exception:
+        logger.warning("Could not check for an early WhatsApp termination")
+        return False
+
+
 async def _record_termination(
     config: TelephonyConfigurationModel, call_id: str
 ) -> None:
     """Meta has no call status API. Retain the verified terminal signal for recovery."""
+    try:
+        redis = await _get_redis()
+        if redis is not None:
+            await redis.set(
+                _termination_key(config, call_id), "1", ex=CALL_CLAIM_TTL_SECONDS
+            )
+    except Exception:
+        logger.warning("Could not cache WhatsApp termination during connect")
     try:
         run = await db_client.get_telephony_webhook_run(
             "whatsapp", call_id=call_id, organization_id=config.organization_id

@@ -670,7 +670,10 @@ def test_trigger_route_still_returns_success_when_metadata_persistence_fails():
 
     assert response.status_code == 200
     provider.initiate_call.assert_awaited_once()
-    mock_db.update_workflow_run.assert_awaited_once()
+    assert mock_db.update_workflow_run.await_count == 2
+    assert mock_db.update_workflow_run.await_args.kwargs["gathered_context"] == {
+        "call_id": "CA123"
+    }
     mock_concurrency.release_workflow_run_slot.assert_not_awaited()
 
 
@@ -724,7 +727,7 @@ def test_trigger_route_rejects_when_concurrency_limit_reached():
     mock_db.create_workflow_run.assert_not_called()
 
 
-@pytest.mark.parametrize("status_code", [402, 422])
+@pytest.mark.parametrize("status_code", [402, 422, 503])
 def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
     app = _make_test_app()
     client = TestClient(app)
@@ -736,6 +739,10 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
             has_quota=False, error_message="Quota exceeded", status_code=status_code
         )
     )
+    if status_code == 503:
+        from fastapi import HTTPException
+
+        quota_mock.side_effect = HTTPException(status_code=503)
     mark_failed_mock = AsyncMock()
 
     with (
@@ -782,7 +789,10 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
         )
 
     assert response.status_code == status_code
-    mark_failed_mock.assert_awaited_once_with(501, "Quota exceeded")
+    mark_failed_mock.assert_awaited_once_with(
+        501,
+        "Could not authorize call startup" if status_code == 503 else "Quota exceeded",
+    )
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()
 

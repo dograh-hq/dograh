@@ -832,6 +832,7 @@ class WorkflowRunClient(BaseDBClient):
         extra: dict | None = None,
         model_configuration_snapshot: dict | None = None,
         only_if_unfinished: bool = False,
+        expected_state: str | None = None,
         expected_recovery_token: str | None = None,
         expected_voice_deadline: datetime | None = None,
         expected_call_id: str | None = None,
@@ -859,11 +860,22 @@ class WorkflowRunClient(BaseDBClient):
                 raise ValueError(f"Workflow run with ID {run_id} not found")
             if only_if_unfinished and run.is_completed:
                 return None
+            if expected_state is not None and run.state != expected_state:
+                return None
             if expected_voice_deadline is not None and (
                 run.voice_recovery_at != expected_voice_deadline
                 or run.is_completed
                 or run.campaign_id is not None
                 or (run.gathered_context or {}).get("call_id") != expected_call_id
+                or (
+                    expected_call_id is None
+                    and run.mode != WorkflowRunMode.SMALLWEBRTC.value
+                    and (
+                        run.state != WorkflowRunState.INITIALIZED.value
+                        or run.call_type != CallType.OUTBOUND.value
+                        or (run.gathered_context or {}).get("call_initiation_uncertain")
+                    )
+                )
                 or (run.initial_context or {}).get("telephony_configuration_id")
                 != expected_config_id
             ):

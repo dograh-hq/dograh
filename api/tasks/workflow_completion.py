@@ -96,7 +96,9 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
     for step, operation in operations:
         # Rejected or abandoned attempts notify the workflow's integrations
         # without initiating billing, extraction or PBX writeback.
-        if step in steps or (integrations_only and step != "integrations"):
+        if step in steps or (
+            integrations_only and step not in {"disposition", "integrations"}
+        ):
             continue
         try:
             await operation()

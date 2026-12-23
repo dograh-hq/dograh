@@ -248,7 +248,7 @@ class ExotelProvider(TelephonyProvider):
 
     async def call_has_ended(self, call_id: str) -> bool:
         response = await self.get_call_status(call_id)
-        status = (response.get("Call") or {}).get("Status")
+        status = str((response.get("Call") or response).get("Status") or "").lower()
         return status in {"completed", "busy", "failed", "no-answer", "canceled"}
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:

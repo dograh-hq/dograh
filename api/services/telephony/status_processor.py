@@ -202,12 +202,8 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
                     f"completed callback was being processed; pipeline "
                     f"finalization owns its outcome"
                 )
-        elif workflow_run.state != WorkflowRunState.COMPLETED.value:
-            await db_client.update_workflow_run(
-                run_id=workflow_run_id,
-                is_completed=True,
-                state=WorkflowRunState.COMPLETED.value,
-            )
+        # Once media has claimed the run, a hangup only ends the phone leg.
+        # The pipeline must still commit its result or its setup failure.
 
     elif normalized_status in TERMINAL_NOT_CONNECTED_STATUSES:
         logger.warning(
@@ -271,11 +267,14 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
 
         update_kwargs = {
             "run_id": workflow_run_id,
-            "is_completed": True,
-            "state": WorkflowRunState.COMPLETED.value,
             "gathered_context": gathered_context,
         }
         if should_run_post_call_integrations:
+            # Recheck state under the row lock in case media started while
+            # resolving the disposition. A running pipeline owns completion.
+            update_kwargs["expected_state"] = WorkflowRunState.INITIALIZED.value
+            update_kwargs["is_completed"] = True
+            update_kwargs["state"] = WorkflowRunState.COMPLETED.value
             update_kwargs["usage_info"] = {
                 "call_duration_seconds": _duration_seconds(status.duration)
             }

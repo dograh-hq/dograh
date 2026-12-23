@@ -21,6 +21,7 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -225,18 +226,14 @@ class ExotelProvider(TelephonyProvider):
                 try:
                     response_data = json.loads(body_text)
                 except json.JSONDecodeError as e:
-                    raise HTTPException(
-                        status_code=502,
-                        detail=f"Exotel returned non-JSON response: {body_text[:200]}",
+                    raise CallInitiationUncertainError(
+                        "Invalid placement response from Exotel"
                     ) from e
 
         call = response_data.get("Call") or response_data
         call_id = str(call.get("Sid") or "")
         if not call_id:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Exotel response missing Call Sid: {response_data}",
-            )
+            raise CallInitiationUncertainError("No call ID returned by Exotel")
 
         return CallInitiationResult(
             call_id=call_id,

@@ -27,6 +27,7 @@ from loguru import logger
 
 from api.constants import REDIS_URL
 from api.db import db_client
+from api.db.workflow_run_client import DuplicateInboundCall
 from api.enums import CallType, TelephonyCallStatus, WorkflowRunMode, WorkflowRunState
 from api.errors.failure import (
     DograhFailure,
@@ -41,9 +42,13 @@ from api.services.call_concurrency import (
     call_concurrency,
 )
 from api.services.organization_preferences import external_pbx_integrations_enabled
-from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
+from api.services.telephony.inbound_call import (
+    InboundCall,
+    InboundQuotaExceeded,
+    admit_inbound_call,
+)
 from api.services.telephony.providers.ari import channel_registry
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 from api.services.telephony.status_processor import (
@@ -54,7 +59,6 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
-from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.outbound_sessions import user_aiohttp_session, user_websocket
 
@@ -946,9 +950,6 @@ class ARIConnection:
         channel = event.get("channel", {})
         caller_number = channel.get("caller", {}).get("number", "unknown")
         called_number = channel.get("dialplan", {}).get("exten", "unknown")
-        concurrency_slot = None
-        workflow_run = None
-
         try:
             # 1. Resolve the workflow from the called extension via the
             #    telephony_phone_numbers row scoped to this connection's config.
@@ -992,106 +993,52 @@ class ARIConnection:
                 await self._delete_channel(channel_id)
                 return
 
-            user_id = workflow.user_id
+            async def pbx_context(definition_id: int | None) -> dict:
+                # Lead fields belong to the pinned definition.
+                lead_fields = []
+                if self.external_pbx_adapter is not None:
+                    settings = await db_client.get_definition_configurations(
+                        definition_id,
+                        organization_id=self.organization_id,
+                    )
+                    lead_fields = settings.get("external_pbx_lead_headers") or []
+                external_call = await self._capture_external_pbx_call(
+                    channel_id, channel.get("name", ""), lead_fields
+                )
+                return {"external_pbx_call": external_call}
 
-            try:
-                concurrency_slot = await call_concurrency.acquire_org_slot(
-                    self.organization_id,
-                    source="ari_inbound",
-                    timeout=0,
-                )
-            except CallConcurrencyLimitError:
-                logger.warning(
-                    f"[ARI org={self.organization_id}] Concurrent call limit "
-                    f"reached; hanging up inbound channel {channel_id}"
-                )
-                await self._delete_channel(channel_id)
-                return
-
-            # 3. Create workflow run
-            call_id = channel_id
-            run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
-            # Capture the configured external PBX identity from SIP headers.
-            # Lead fields come from the definition this run binds to, not from
-            # the workflow's draft-synced legacy column.
-            lead_fields = []
-            if self.external_pbx_adapter is not None:
-                workflow_configurations = await db_client.get_definition_configurations(
-                    run_inputs.definition_id,
-                    organization_id=self.organization_id,
-                )
-                lead_fields = (
-                    workflow_configurations.get("external_pbx_lead_headers") or []
-                )
-            external_pbx_call = await self._capture_external_pbx_call(
-                channel_id, channel.get("name", ""), lead_fields
-            )
-            workflow_run = await db_client.create_workflow_run(
-                name=f"ARI Inbound {caller_number}",
-                workflow_id=inbound_workflow_id,
-                mode=WorkflowRunMode.ARI.value,
-                user_id=user_id,
-                call_type=CallType.INBOUND,
+            call = InboundCall(
+                provider=WorkflowRunMode.ARI.value,
+                call_id=channel_id,
+                config_scoped_id=True,
                 initial_context={
                     "caller_number": caller_number,
                     "called_number": called_number,
-                    "direction": "inbound",
-                    "provider": "ari",
                     "telephony_configuration_id": self.telephony_configuration_id,
-                    "external_pbx_call": external_pbx_call,
                 },
-                gathered_context={
-                    "call_id": call_id,
-                },
-                organization_id=self.organization_id,
-                recoverable_voice=True,
-                definition_id=run_inputs.definition_id,
             )
-            await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
-
-            logger.info(
-                f"[ARI org={self.organization_id}] Created inbound workflow run "
-                f"{workflow_run.id} for channel {channel_id} "
-                f"(caller={caller_number}, called={called_number})"
-            )
-
-            # 4. Check quota after the run exists so hosted v2 can mint and
-            # store the MPS correlation id before the pipeline starts.
-            quota_result = await authorize_workflow_run_start(
-                workflow_id=inbound_workflow_id,
-                organization_id=self.organization_id,
-                workflow_run_id=workflow_run.id,
-            )
-            if not quota_result.has_quota:
-                logger.warning(
-                    f"[ARI org={self.organization_id}] Quota exceeded for user {user_id} "
-                    f"— hanging up inbound call {channel_id}"
+            async with admit_inbound_call(
+                db_client,
+                workflow,
+                self.organization_id,
+                call,
+                name=f"ARI Inbound {caller_number}",
+                source="ari_inbound",
+                prepare_context=pbx_context,
+            ) as run:
+                await self._answer_channel(channel_id)
+                await self._handle_stasis_start(
+                    channel_id,
+                    channel_state,
+                    str(run.id),
+                    str(inbound_workflow_id),
                 )
-                await mark_workflow_run_failed(
-                    workflow_run.id, quota_result.error_message or "Quota exceeded"
-                )
-                await call_concurrency.release_workflow_run_slot(workflow_run.id)
-                await self._delete_channel(channel_id)
-                return
-
-            # 5. Answer the inbound channel
-            await self._answer_channel(channel_id)
-
-            # 6. Delegate to the standard pipeline
-            await self._handle_stasis_start(
-                channel_id,
-                channel_state,
-                str(workflow_run.id),
-                str(inbound_workflow_id),
-            )
+        except DuplicateInboundCall:
+            # A duplicate StasisStart must not tear down the original channel.
+            return
+        except (CallConcurrencyLimitError, InboundQuotaExceeded):
+            await self._delete_channel(channel_id)
         except Exception as e:
-            if workflow_run:
-                await mark_workflow_run_failed(
-                    workflow_run.id, f"Inbound call failed to start: {e}"
-                )
-                await call_concurrency.release_workflow_run_slot(workflow_run.id)
-            elif concurrency_slot:
-                await call_concurrency.release_slot(concurrency_slot)
             logger.error(
                 f"[ARI org={self.organization_id}] Error handling inbound StasisStart "
                 f"for channel {channel_id}: {e}"

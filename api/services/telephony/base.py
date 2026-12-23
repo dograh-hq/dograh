@@ -82,10 +82,6 @@ class SIPConnectivityDetails:
 class CallInitiationUncertainError(ConnectionError):
     """The carrier may have placed the call despite an inconclusive response."""
 
-    def __init__(self, message: str, *, recovery_token: str | None = None):
-        super().__init__(message)
-        self.recovery_token = recovery_token
-
 
 class ProviderPhoneNumberLookupError(Exception):
     """The provider could not determine whether it owns a phone number.
@@ -204,6 +200,10 @@ class TelephonyProvider(ABC):
         if self.from_numbers:
             return random.choice(self.from_numbers)
         return None
+
+    # Adapters that can return a verified attempt identity consume the
+    # attempt_id keyword locally. Never forward it as an arbitrary API field.
+    SUPPORTS_ATTEMPT_ID = False
 
     @abstractmethod
     async def initiate_call(

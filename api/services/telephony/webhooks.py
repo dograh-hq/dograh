@@ -9,9 +9,84 @@ from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 
 from api.db import db_client
-from api.db.models import WorkflowRunModel
+from api.db.models import TelephonyConfigurationModel, WorkflowRunModel
+from api.db.workflow_run_client import matches_outbound_attempt
 from api.services.telephony.base import TelephonyProvider
 from api.services.telephony.factory import get_telephony_provider_for_run
+
+
+async def wait_for_call_binding(
+    db, provider: str, call_id: str, *, delays: tuple[float, ...]
+):
+    """Wait for an authoritative outbound response, never trust a media hint."""
+    for delay in (0, *delays):
+        if delay:
+            await asyncio.sleep(delay)
+        run = await db.get_telephony_webhook_run(provider, call_id=call_id)
+        if run is not None:
+            return run
+    return None
+
+
+async def resolve_early_outbound_call(
+    db,
+    *,
+    provider: str,
+    run_id: int,
+    call_id: str,
+    verified_configs: list[TelephonyConfigurationModel],
+    terminal_attempt_id: str | None,
+) -> WorkflowRunModel | None:
+    """Handle a verified provider event arriving before the placement response.
+
+    A run ID locates a candidate only. To attach a missing call ID we also
+    require proof from the provider's terminal record, an exact configuration
+    match and the same pending attempt under the run lock.
+    """
+    retry = False
+    for config in verified_configs:
+        pending = await db.get_telephony_webhook_run(
+            provider, run_id=run_id, organization_id=config.organization_id
+        )
+        if (
+            not pending
+            or pending.is_completed
+            or (pending.initial_context or {}).get("telephony_configuration_id")
+            != config.id
+        ):
+            continue
+        context = pending.gathered_context or {}
+        if context.get("call_id"):
+            break
+        if not context.get("call_initiation_uncertain"):
+            raise HTTPException(status_code=503, detail="Call initiation pending")
+        if terminal_attempt_id and matches_outbound_attempt(
+            pending, terminal_attempt_id
+        ):
+            retry = not await db.bind_verified_outbound_call(
+                run_id,
+                organization_id=config.organization_id,
+                provider=provider,
+                config_id=config.id,
+                attempt_id=terminal_attempt_id,
+                call_id=call_id,
+            )
+        break
+    # The original response or another callback may have won the race.
+    run = await db.get_telephony_webhook_run(provider, call_id=call_id)
+    if retry and run is None:
+        raise HTTPException(status_code=503, detail="Call recovery pending")
+    if (
+        run
+        and run.id == run_id
+        and any(
+            run.workflow.organization_id == c.organization_id
+            and (run.initial_context or {}).get("telephony_configuration_id") == c.id
+            for c in verified_configs
+        )
+    ):
+        return run
+    return None
 
 
 class WebhookRun(NamedTuple):

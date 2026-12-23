@@ -18,6 +18,7 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -102,14 +103,11 @@ class PlivoProvider(TelephonyProvider):
                 call_id = (
                     response_data.get("request_uuid")
                     or response_data.get("call_uuid")
-                    or response_data.get("call_uuids", [None])[0]
+                    or (response_data.get("call_uuids") or [None])[0]
                 )
 
                 if not call_id:
-                    raise HTTPException(
-                        status_code=500,
-                        detail=f"Plivo response missing call identifier: {response_data}",
-                    )
+                    raise CallInitiationUncertainError("No call ID returned by Plivo")
 
                 return CallInitiationResult(
                     call_id=call_id,

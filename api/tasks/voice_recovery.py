@@ -7,6 +7,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import CallType, TelephonyCallStatus, WorkflowRunMode, WorkflowRunState
+from api.services.call_concurrency import call_concurrency
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
@@ -26,17 +27,19 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
     terminated = (run.logs or {}).get("provider_terminated") is True
     if run.campaign_id and not terminated:
         return False
-    call_id = (run.gathered_context or {}).get("call_id")
-    # An interactive dial may lose its worker between reserving capacity
-    # and saving the carrier response. Only expire an unbound startup after
-    # both leases have elapsed. Dial's uncertain requests use their own token.
+    context = run.gathered_context or {}
+    call_id = context.get("call_id")
+    # Unconfirmed placements use the slot timeout. A worker lost before
+    # recording the outcome has the longer, original startup deadline. In
+    # both cases the claim rechecks state, deadline and binding under lock.
+    uncertain = context.get("call_initiation_uncertain") is True
     unbound_start = (
-        run.call_type == CallType.OUTBOUND.value
+        run.campaign_id is None
+        and run.call_type == CallType.OUTBOUND.value
         and run.state == WorkflowRunState.INITIALIZED.value
         and call_id is None
-        and (run.initial_context or {}).get("direction") == "outbound"
+        and ((run.initial_context or {}).get("direction") == "outbound" or uncertain)
         and (run.initial_context or {}).get("telephony_configuration_id")
-        and not (run.gathered_context or {}).get("call_initiation_uncertain")
     )
     if run.mode == WorkflowRunMode.SMALLWEBRTC.value:
         if run.state == WorkflowRunState.INITIALIZED.value:
@@ -104,6 +107,8 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
             "telephony_configuration_id"
         ),
     )
+    if closed and unbound_start and uncertain:
+        await call_concurrency.unregister_active_call(run_id)
     if closed and run.campaign_id:
         await notify_campaign_call_completed(run.campaign_id, run_id)
     return closed

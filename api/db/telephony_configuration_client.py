@@ -165,7 +165,10 @@ class TelephonyConfigurationClient(BaseDBClient):
             return int(result.scalar() or 0)
 
     async def list_active_telephony_configurations_by_provider(
-        self, provider: str
+        self,
+        provider: str,
+        *,
+        account_id: str | None = None,
     ) -> List[TelephonyConfigurationModel]:
         """List the non-deactivated configs of a given provider, across all orgs.
 
@@ -173,17 +176,20 @@ class TelephonyConfigurationClient(BaseDBClient):
         long-lived connections per config row, independent of any one org.
         Deactivated rows stay excluded until someone reactivates them.
         """
-        async with self.async_session() as session:
-            result = await session.execute(
-                select(TelephonyConfigurationModel).where(
-                    TelephonyConfigurationModel.provider == provider,
-                    TelephonyConfigurationModel.inactive.is_(False),
-                    TelephonyConfigurationModel.organization_id.in_(
-                        OrganizationModel.active_ids()
-                    ),
-                )
+        query = select(TelephonyConfigurationModel).where(
+            TelephonyConfigurationModel.provider == provider,
+            TelephonyConfigurationModel.inactive.is_(False),
+            TelephonyConfigurationModel.organization_id.in_(
+                OrganizationModel.active_ids()
+            ),
+        )
+        if account_id is not None:
+            query = query.where(
+                TelephonyConfigurationModel.credentials["account_id"].as_string()
+                == account_id
             )
-            return list(result.scalars().all())
+        async with self.async_session() as session:
+            return list((await session.scalars(query)).all())
 
     async def list_active_whatsapp_configurations_by_waba_id(
         self, waba_id: str

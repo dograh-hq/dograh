@@ -17,6 +17,7 @@ from api.errors.failure import redact_failure_message
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -127,6 +128,8 @@ class TwilioProvider(TelephonyProvider):
 
                 response_data = await response.json()
 
+                if not isinstance(response_data, dict) or not response_data.get("sid"):
+                    raise CallInitiationUncertainError("No call ID returned by Twilio")
                 return CallInitiationResult(
                     call_id=response_data["sid"],
                     status=response_data.get("status", "queued"),

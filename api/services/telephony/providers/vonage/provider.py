@@ -16,6 +16,7 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -139,6 +140,8 @@ class VonageProvider(TelephonyProvider):
                         detail=f"Failed to initiate Vonage call: {response_data}",
                     )
 
+                if not isinstance(response_data, dict) or not response_data.get("uuid"):
+                    raise CallInitiationUncertainError("No call ID returned by Vonage")
                 return CallInitiationResult(
                     call_id=response_data["uuid"],
                     status=response_data.get("status", "started"),

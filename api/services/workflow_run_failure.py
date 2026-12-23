@@ -27,30 +27,6 @@ from api.tasks.function_names import FunctionNames
 
 if TYPE_CHECKING:
     from api.db.campaign_client import CampaignRetryPlan
-    from api.services.telephony.base import CallInitiationUncertainError
-
-
-async def record_uncertain_outbound_call(
-    run_id: int,
-    provider_name: str,
-    config_id: int,
-    error: "CallInitiationUncertainError",
-) -> None:
-    """Retain the bound slot while waiting for the carrier's terminal callback."""
-    await db_client.update_workflow_run(
-        run_id=run_id,
-        only_if_unfinished=True,
-        initial_context={
-            "provider": provider_name,
-            "telephony_configuration_id": config_id,
-        },
-        gathered_context={
-            "call_initiation_uncertain": True,
-            "error": str(error),
-            "call_recovery_token": error.recovery_token,
-        },
-        logs={"outbound_uncertain_at": datetime.now(UTC).isoformat()},
-    )
 
 
 def build_run_failure_event(error_message: str) -> dict:
@@ -71,7 +47,6 @@ async def mark_workflow_run_failed(
     error_message: str,
     *,
     only_if_unfinished: bool = True,
-    expected_recovery_token: str | None = None,
     expected_voice_deadline: datetime | None = None,
     expected_call_id: str | None = None,
     expected_config_id: int | None = None,
@@ -124,7 +99,6 @@ async def mark_workflow_run_failed(
             expected_terminal_call=expected_terminal_call,
             campaign_retry=campaign_retry,
             preserve_run_history=True,
-            expected_recovery_token=expected_recovery_token,
             run_id=workflow_run_id,
             is_completed=True,
             state=WorkflowRunState.COMPLETED.value,

@@ -416,7 +416,8 @@ async def test_cloudonix_requires_the_configured_application_key():
         assert not await provider.verify_webhook_key("domain")
 
 
-async def test_dial_duplicate_rejected_at_insert(calls, async_session, db_session):
+@pytest.mark.parametrize("provider", ["dial", "twilio", "test-provider"])
+async def test_duplicate_rejected_at_insert(calls, async_session, db_session, provider):
     from api.db.workflow_run_client import DuplicateInboundCall
     from api.enums import CallType
 
@@ -424,7 +425,7 @@ async def test_dial_duplicate_rejected_at_insert(calls, async_session, db_sessio
         WorkflowRunModel(
             name="in",
             workflow_id=calls.workflow.id,
-            mode="dial",
+            mode=provider,
             gathered_context={"call_id": "duplicate"},
         )
     )
@@ -433,7 +434,7 @@ async def test_dial_duplicate_rejected_at_insert(calls, async_session, db_sessio
         await db_session.create_workflow_run(
             "duplicate",
             calls.workflow.id,
-            "dial",
+            provider,
             None,
             call_type=CallType.INBOUND,
             organization_id=calls.org.id,
@@ -507,3 +508,25 @@ async def test_legacy_plivo_upgrade_rechecks_eligibility_under_lock(
         legacy_plivo_config_id=99 if change == "configuration" else 12,
     )
     assert run.gathered_context["call_id"] == "request"
+
+
+async def test_configuration_lookup_only_loads_matching_active_accounts(
+    calls, async_session, db_session
+):
+    def config(account, inactive=False):
+        return TelephonyConfigurationModel(
+            organization_id=calls.org.id,
+            provider="example",
+            name=str(uuid4()),
+            credentials={"account_id": account},
+            inactive=inactive,
+        )
+
+    account = str(uuid4())
+    match = config(account)
+    async_session.add_all([match, config(account, inactive=True), config("different")])
+    await async_session.flush()
+    rows = await db_session.list_active_telephony_configurations_by_provider(
+        "example", account_id=account
+    )
+    assert [row.id for row in rows] == [match.id]

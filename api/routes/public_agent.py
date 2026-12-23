@@ -27,7 +27,7 @@ from api.services.call_concurrency import (
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.factory import get_telephony_provider_by_id
-from api.services.telephony.outbound_call import save_outbound_call
+from api.services.telephony.outbound_call import OutboundAttempt, save_outbound_call
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -35,10 +35,7 @@ from api.services.telephony.outbound_readiness import (
 )
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import (
-    mark_workflow_run_failed,
-    record_uncertain_outbound_call,
-)
+from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.common import get_backend_endpoints
 
 router = APIRouter(prefix="/public/agent", route_class=SecretSafeRoute)
@@ -288,6 +285,7 @@ async def _execute_resolved_target(
             detail="Concurrent call limit reached",
         )
 
+    attempt = OutboundAttempt()
     workflow_run = None
     try:
         run_inputs = await prepare_workflow_run_inputs(
@@ -305,6 +303,7 @@ async def _execute_resolved_target(
             user_id=api_key_created_by,
             organization_id=target.organization_id,
             recoverable_voice=True,
+            outbound_attempt_digest=attempt.digest,
             definition_id=run_inputs.definition_id,
             use_draft=run_inputs.use_draft,
             model_configuration_overrides=(
@@ -379,7 +378,10 @@ async def _execute_resolved_target(
     # (e.g. Telnyx, Cloudonix); without them the URL contains "None/None" and
     # the stream connection fails.
     try:
-        result = await provider.initiate_call(
+        result = await attempt.place_interactive(
+            db_client,
+            provider,
+            config_id=resolved_cfg_id,
             to_number=request.phone_number,
             webhook_url=webhook_url,
             workflow_run_id=workflow_run.id,
@@ -388,9 +390,6 @@ async def _execute_resolved_target(
             organization_id=target.organization_id,
         )
     except CallInitiationUncertainError as e:
-        await record_uncertain_outbound_call(
-            workflow_run.id, provider.PROVIDER_NAME, resolved_cfg_id, e
-        )
         raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         logger.warning(

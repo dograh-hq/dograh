@@ -17,6 +17,7 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -144,13 +145,7 @@ class VobizProvider(TelephonyProvider):
                 )
 
                 if not call_id:
-                    raise HTTPException(
-                        status_code=response.status,
-                        detail=f"Vobiz API response missing call identifier. Response: {response_data}"
-                        f"Vobiz API response missing call identifier. Response: {response_data}",
-                    )
-
-                logger.info(f"Vobiz call initiated successfully. Call ID: {call_id}")
+                    raise CallInitiationUncertainError("No call ID returned by Vobiz")
 
                 return CallInitiationResult(
                     call_id=call_id,

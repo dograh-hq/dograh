@@ -19,6 +19,7 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -291,7 +292,9 @@ class CloudonixProvider(TelephonyProvider):
                 subscriber_id = response_data.get("subscriberId")
 
                 if not session_token:
-                    raise Exception("No session token returned from Cloudonix")
+                    raise CallInitiationUncertainError(
+                        "No session token returned from Cloudonix"
+                    )
 
                 logger.info(
                     f"[Cloudonix] Call initiated successfully:\n"

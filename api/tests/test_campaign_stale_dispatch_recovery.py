@@ -246,12 +246,23 @@ async def test_dial_end_event_recovers_lost_placement_responses(
         gathered_context={},
         initial_context={"provider": "dial", "telephony_configuration_id": config.id},
     )
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    attempt = OutboundAttempt()
+    await db_client.update_workflow_run(
+        s.run.id, extra={"outbound_attempt_digest": attempt.digest}
+    )
     place = AsyncMock(side_effect=DialAPIError("lost response"))
     with (
         patch.object(DialClient, "make_call", place),
         pytest.raises(CallInitiationUncertainError) as exc,
     ):
-        await provider.initiate_call("+12025550123", "unused", s.run.id)
+        await attempt.place(
+            provider,
+            to_number="+12025550123",
+            webhook_url="unused",
+            workflow_run_id=s.run.id,
+        )
     assert place.await_count == 2
     await CampaignCallDispatcher()._finish_interrupted_dispatch(
         s.rows[0],
@@ -262,11 +273,21 @@ async def test_dial_end_event_recovers_lost_placement_responses(
         uncertain=True,
         attempted=True,
     )
-    assert not await db_client.bind_uncertain_dial_call(
-        s.run.id, s.org.id, config.id, "other", CALL_ID
+    assert not await db_client.bind_verified_outbound_call(
+        s.run.id,
+        organization_id=s.org.id,
+        provider="dial",
+        config_id=config.id,
+        attempt_id="other",
+        call_id=CALL_ID,
     )
-    assert not await db_client.bind_uncertain_dial_call(
-        s.run.id, s.org.id + 1, config.id, exc.value.recovery_token, CALL_ID
+    assert not await db_client.bind_verified_outbound_call(
+        s.run.id,
+        organization_id=s.org.id + 1,
+        provider="dial",
+        config_id=config.id,
+        attempt_id=attempt.token,
+        call_id=CALL_ID,
     )
     body, headers = _signed_event(
         {
@@ -320,16 +341,18 @@ async def test_dial_end_event_recovers_lost_placement_responses(
 async def test_interactive_uncertain_sweep_yields_to_webhook_binding(
     finished_campaign, sessions
 ):
-    from api.tasks.workflow_completion import sweep_workflow_completions
+    from api.tasks.voice_recovery import _recover
 
     s = finished_campaign
     run_ids = []
+    deadline = datetime.now(UTC) - timedelta(minutes=5)
     try:
         async with sessions() as session:
             for token in ["old-a", "old-b"]:
                 row = WorkflowRunModel(
                     workflow_id=s.campaign.workflow_id,
                     name="test call",
+                    voice_recovery_at=deadline,
                     mode="dial",
                     state="initialized",
                     initial_context={"telephony_configuration_id": 55},
@@ -348,31 +371,35 @@ async def test_interactive_uncertain_sweep_yields_to_webhook_binding(
                 run_ids.append(row.id)
             await session.commit()
         expired, answered = run_ids
-        candidates = await db_client.list_stale_uncertain_outbound_calls(
-            datetime.now(UTC)
-        )
-        assert (expired, "old-a") in candidates and (answered, "old-b") in candidates
-        assert await db_client.bind_uncertain_dial_call(
-            answered, s.org.id, 55, "old-b", "confirmed"
+        candidates = await db_client.due_voice_runs()
+        assert (expired, s.org.id, deadline) in candidates
+        assert (answered, s.org.id, deadline) in candidates
+        assert await db_client.bind_verified_outbound_call(
+            answered,
+            organization_id=s.org.id,
+            provider="dial",
+            config_id=55,
+            attempt_id="old-b",
+            call_id="confirmed",
         )
         with (
-            patch.object(
-                db_client,
-                "list_stale_uncertain_outbound_calls",
-                AsyncMock(return_value=candidates),
+            patch(
+                "api.tasks.voice_recovery.rate_limiter.has_workflow_slot",
+                AsyncMock(return_value=False),
             ),
-            patch.object(
-                db_client,
-                "get_overdue_workflow_completions",
-                AsyncMock(return_value=[]),
-            ),
+            patch(
+                "api.tasks.voice_recovery.get_telephony_provider_for_run",
+                new_callable=AsyncMock,
+            ) as resolve_provider,
             patch(
                 "api.services.call_concurrency.call_concurrency.unregister_active_call",
                 new_callable=AsyncMock,
             ) as release,
             patch("api.tasks.arq.enqueue_job", new_callable=AsyncMock),
         ):
-            await sweep_workflow_completions({})
+            await _recover(expired, s.org.id, deadline)
+            await _recover(answered, s.org.id, deadline)
+        resolve_provider.assert_not_awaited()
         release.assert_awaited_once_with(expired)
         assert (await db_client.get_workflow_run_by_id(expired)).is_completed
         assert not (await db_client.get_workflow_run_by_id(answered)).is_completed

@@ -190,6 +190,8 @@ class TelnyxProvider(TelephonyProvider):
                 response_data = await response.json()
                 data = response_data.get("data", {})
                 call_control_id = data.get("call_control_id", "")
+                if not call_control_id:
+                    raise CallInitiationUncertainError("No call ID returned by Telnyx")
                 call_leg_id = data.get("call_leg_id", "")
                 call_session_id = data.get("call_session_id", "")
 

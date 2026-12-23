@@ -12,9 +12,7 @@ same way ``/inbound/run`` does for webhook-driven carriers).
 Protocol: https://docs.getdial.ai/api-reference/self-hosted-audio-protocol
 """
 
-import asyncio
 import json
-import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -23,21 +21,25 @@ from pipecat.utils.run_context import set_current_run_id
 
 from api.db import db_client
 from api.db.workflow_run_client import DuplicateInboundCall
-from api.enums import CallType, WorkflowRunState
-from api.services.call_concurrency import (
-    CallConcurrencyLimitError,
-    call_concurrency,
-)
-from api.services.quota_service import authorize_workflow_run_start
+from api.enums import WorkflowRunState
+from api.services.call_concurrency import CallConcurrencyLimitError
 from api.services.telephony.factory import (
     get_telephony_provider_by_id,
     get_telephony_provider_for_run,
+)
+from api.services.telephony.inbound_call import (
+    InboundCall,
+    InboundQuotaExceeded,
+    admit_inbound_call,
 )
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
     _process_status_update,
 )
-from api.services.workflow.run_creation import prepare_workflow_run_inputs
+from api.services.telephony.webhooks import (
+    resolve_early_outbound_call,
+    wait_for_call_binding,
+)
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
 from .client import DialAPIError, DialClient
@@ -50,10 +52,8 @@ router = APIRouter()
 # Dial sends call_connected immediately after the socket opens.
 _HANDSHAKE_TIMEOUT_SECONDS = 10
 
-# An outbound call can be answered before the run that placed it has stored
-# the returned call id. Allow both 15 s REST attempts plus time for the write.
-_OUTBOUND_RUN_LOOKUP_ATTEMPTS = 36
-_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS = 1
+# Two idempotent 15s requests can finish after audio arrives.
+_OUTBOUND_LOOKUP_DELAYS = (0.1, 0.3, 0.6, 1, 2) + (4,) * 7 + (3,)
 
 _STATUS_EVENT_TYPES = frozenset({"call.ended", "call.status_changed"})
 
@@ -142,18 +142,14 @@ async def _find_run_for_call(call_id: str, instruction: object):
     returns, so a socket or a webhook can arrive for a call whose run does not
     know its id yet.
     """
-    attempts = (
-        _OUTBOUND_RUN_LOOKUP_ATTEMPTS
+    return await wait_for_call_binding(
+        db_client,
+        PROVIDER_NAME,
+        call_id,
+        delays=_OUTBOUND_LOOKUP_DELAYS
         if DialProvider.run_id_from_instruction(instruction)
-        else 1
+        else (),
     )
-    for attempt in range(attempts):
-        run = await db_client.get_telephony_webhook_run(PROVIDER_NAME, call_id=call_id)
-        if run:
-            return run
-        if attempt + 1 < attempts:
-            await asyncio.sleep(_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS)
-    return None
 
 
 async def _provider_for_run(run) -> Optional[DialProvider]:
@@ -266,72 +262,23 @@ async def _serve_inbound(
         return
 
     try:
-        slot = await call_concurrency.acquire_org_slot(
-            config.organization_id, source=f"inbound:{PROVIDER_NAME}", timeout=0
-        )
+        async with admit_inbound_call(
+            db_client,
+            workflow,
+            config.organization_id,
+            InboundCall.from_webhook(normalized, config.id, phone_row.id),
+        ) as run:
+            workflow_run_id = run.id
     except CallConcurrencyLimitError:
-        logger.warning(f"[Dial] org {config.organization_id} is at its call limit")
         await _hang_up(socket, 4429, "Concurrent call limit reached")
         return
-
-    workflow_run_id: Optional[int] = None
-    try:
-        run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
-        suffix = int(uuid.uuid4().hex[:8], 16) % 100000000
-        workflow_run = await db_client.create_workflow_run(
-            f"WR-TEL-IN-{suffix:08d}",
-            workflow.id,
-            PROVIDER_NAME,
-            user_id=workflow.user_id,
-            call_type=CallType.INBOUND,
-            initial_context={
-                "caller_number": normalized.from_number,
-                "called_number": normalized.to_number,
-                "direction": "inbound",
-                "provider": PROVIDER_NAME,
-                "telephony_configuration_id": config.id,
-            },
-            gathered_context={"call_id": call_id},
-            logs={
-                "inbound_webhook": {
-                    "account_id": account_id,
-                    "from_phone_number_id": phone_row.id,
-                    "raw_webhook_data": frame,
-                },
-            },
-            organization_id=config.organization_id,
-            recoverable_voice=True,
-            definition_id=run_inputs.definition_id,
-            use_draft=run_inputs.use_draft,
-        )
-        workflow_run_id = workflow_run.id
-        set_current_run_id(workflow_run_id)
-        await call_concurrency.bind_workflow_run(slot, workflow_run_id)
-
-        quota = await authorize_workflow_run_start(
-            workflow_id=workflow.id,
-            organization_id=config.organization_id,
-            workflow_run_id=workflow_run_id,
-        )
-        if not quota.has_quota:
-            await mark_workflow_run_failed(
-                workflow_run_id, quota.error_message or "Quota exceeded"
-            )
-            await call_concurrency.release_workflow_run_slot(workflow_run_id)
-            await _hang_up(socket, 4402, "Quota exceeded")
-            return
+    except InboundQuotaExceeded:
+        await _hang_up(socket, 4402, "Quota exceeded")
+        return
     except DuplicateInboundCall:
-        await call_concurrency.release_slot(slot)
         await _hang_up(socket, 4409, "Call already handled")
         return
-    except Exception as e:
-        if workflow_run_id:
-            await mark_workflow_run_failed(
-                workflow_run_id, f"Inbound call failed to start: {e}"
-            )
-            await call_concurrency.release_workflow_run_slot(workflow_run_id)
-        else:
-            await call_concurrency.release_slot(slot)
+    except Exception:
         await _hang_up(socket, 1011, "Inbound call failed to start")
         raise
 
@@ -379,10 +326,9 @@ async def _run_pipeline(
 
 
 async def _configs_for_account(account_id: str) -> List[Any]:
-    configs = await db_client.list_active_telephony_configurations_by_provider(
-        PROVIDER_NAME
+    return await db_client.list_active_telephony_configurations_by_provider(
+        PROVIDER_NAME, account_id=account_id
     )
-    return [c for c in configs if (c.credentials or {}).get("account_id") == account_id]
 
 
 @router.post("/dial/events/{account_id}")
@@ -425,7 +371,7 @@ async def dial_events(account_id: str, request: Request):
 
     data = event.get("data") or {}
     call_id = data.get("callId")
-    if not call_id:
+    if not isinstance(call_id, str) or not call_id:
         return {"status": "ignored"}
 
     run = await db_client.get_telephony_webhook_run(PROVIDER_NAME, call_id=call_id)
@@ -442,40 +388,18 @@ async def dial_events(account_id: str, request: Request):
         run_id = DialProvider.run_id_from_instruction(record.get("instruction"))
         if run_id is None:
             return {"status": "ignored"}
-        # Configs can share a Dial account. Match against a configuration in
-        # the authenticated account before asking the carrier to redeliver.
-        recovery_pending = False
-        for candidate in verified_configs:
-            pending = await db_client.get_telephony_webhook_run(
-                PROVIDER_NAME, run_id=run_id, organization_id=candidate.organization_id
-            )
-            if (
-                pending
-                and not pending.is_completed
-                and (pending.initial_context or {}).get("telephony_configuration_id")
-                == candidate.id
-                and not (pending.gathered_context or {}).get("call_id")
-            ):
-                if not (pending.gathered_context or {}).get(
-                    "call_initiation_uncertain"
-                ):
-                    raise HTTPException(
-                        status_code=503, detail="Call initiation pending"
-                    )
-                if event_type == "call.ended":
-                    token = record["instruction"].rsplit(".", 1)[-1]
-                    if not token or token != pending.gathered_context.get(
-                        "call_recovery_token"
-                    ):
-                        break
-                    recovery_pending = not await db_client.bind_uncertain_dial_call(
-                        run_id, candidate.organization_id, candidate.id, token, call_id
-                    )
-                break
-        # The call ID may have been committed during the remote lookup.
-        run = await db_client.get_telephony_webhook_run(PROVIDER_NAME, call_id=call_id)
-        if recovery_pending and run is None:
-            raise HTTPException(status_code=503, detail="Call recovery pending")
+        run = await resolve_early_outbound_call(
+            db_client,
+            provider=PROVIDER_NAME,
+            run_id=run_id,
+            call_id=call_id,
+            verified_configs=verified_configs,
+            terminal_attempt_id=(
+                record["instruction"].rsplit(".", 1)[-1]
+                if event_type == "call.ended"
+                else None
+            ),
+        )
     if not run:
         return {"status": "ignored"}
 

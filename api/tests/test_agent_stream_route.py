@@ -56,9 +56,12 @@ async def test_agent_stream_uses_provider_path_param_not_query_param():
         ) as pipeline,
         patch("api.routes.agent_stream.telephony_registry") as registry,
         patch("api.routes.agent_stream.db_client") as db_client,
-        patch("api.routes.agent_stream.call_concurrency") as mock_concurrency,
         patch(
-            "api.routes.agent_stream.authorize_workflow_run_start",
+            "api.services.telephony.inbound_call.call_concurrency"
+        ) as mock_concurrency,
+        patch("api.routes.agent_stream.call_concurrency", mock_concurrency),
+        patch(
+            "api.services.telephony.inbound_call.authorize_workflow_run_start",
             new=AsyncMock(
                 return_value=SimpleNamespace(has_quota=True, error_message=None)
             ),
@@ -129,9 +132,12 @@ async def test_agent_stream_marks_run_failed_when_quota_exceeded():
     with (
         patch("api.routes.agent_stream.telephony_registry") as registry,
         patch("api.routes.agent_stream.db_client") as db_client,
-        patch("api.routes.agent_stream.call_concurrency") as mock_concurrency,
         patch(
-            "api.routes.agent_stream.authorize_workflow_run_start",
+            "api.services.telephony.inbound_call.call_concurrency"
+        ) as mock_concurrency,
+        patch("api.routes.agent_stream.call_concurrency", mock_concurrency),
+        patch(
+            "api.services.telephony.inbound_call.authorize_workflow_run_start",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     has_quota=False, error_message="Quota exceeded"
@@ -139,7 +145,7 @@ async def test_agent_stream_marks_run_failed_when_quota_exceeded():
             ),
         ),
         patch(
-            "api.routes.agent_stream.mark_workflow_run_failed",
+            "api.services.telephony.inbound_call.mark_workflow_run_failed",
             new=mark_failed_mock,
         ),
     ):
@@ -154,7 +160,7 @@ async def test_agent_stream_marks_run_failed_when_quota_exceeded():
         await agent_stream_websocket(websocket, "cloudonix", "agent-uuid")
 
     mark_failed_mock.assert_awaited_once_with(
-        workflow_run.id, "Quota exceeded", only_if_unfinished=True
+        workflow_run.id, "Quota exceeded", organization_id=workflow.organization_id
     )
     mock_concurrency.unregister_active_call.assert_awaited_once_with(workflow_run.id)
     websocket.close.assert_awaited_once_with(code=1008, reason="Quota exceeded")
@@ -179,7 +185,10 @@ async def test_agent_stream_rejects_when_concurrency_limit_reached():
     with (
         patch("api.routes.agent_stream.telephony_registry") as registry,
         patch("api.routes.agent_stream.db_client") as db_client,
-        patch("api.routes.agent_stream.call_concurrency") as mock_concurrency,
+        patch(
+            "api.services.telephony.inbound_call.call_concurrency"
+        ) as mock_concurrency,
+        patch("api.routes.agent_stream.call_concurrency", mock_concurrency),
     ):
         registry.get_optional.return_value = spec
         db_client.get_workflow_by_uuid_unscoped = AsyncMock(return_value=workflow)
@@ -222,14 +231,16 @@ async def test_no_call_side_effects_before_verification(monkeypatch, outcome):
     db = AsyncMock()
     db.get_workflow_by_uuid_unscoped.return_value = SimpleNamespace(organization_id=7)
     monkeypatch.setattr(route, "db_client", db)
+    from api.services.telephony import inbound_call
+
     for name in (
         "call_concurrency",
         "authorize_workflow_run_start",
         "mark_workflow_run_failed",
     ):
-        monkeypatch.setattr(route, name, AsyncMock())
+        monkeypatch.setattr(inbound_call, name, AsyncMock())
     await route.agent_stream_websocket(ws, "stub", "workflow")
-    route.call_concurrency.acquire_org_slot.assert_not_awaited()
+    inbound_call.call_concurrency.acquire_org_slot.assert_not_awaited()
     db.create_workflow_run.assert_not_awaited()
-    route.authorize_workflow_run_start.assert_not_awaited()
-    route.mark_workflow_run_failed.assert_not_awaited()
+    inbound_call.authorize_workflow_run_start.assert_not_awaited()
+    inbound_call.mark_workflow_run_failed.assert_not_awaited()

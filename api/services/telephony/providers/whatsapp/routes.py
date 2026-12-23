@@ -519,6 +519,7 @@ async def handle_whatsapp_webhook(request: Request):
                             await _handle_call_terminate(
                                 phone_number_id, call_payload, call_id
                             )
+                            await _record_termination(config, call_id)
                     else:
                         logger.info(
                             f"[WhatsApp] Received call event {event!r} for call {call_id}"
@@ -699,8 +700,19 @@ async def _answer_claimed_call(
                 },
             },
             organization_id=config.organization_id,
+            recoverable_voice=True,
             definition_id=run_inputs.definition_id,
         )
+        # Read after commit. A terminate racing the insert either sees this run
+        # or has already written the signed event's marker for us to see.
+        if await _terminated_during_connect(config, call_id):
+            await mark_workflow_run_failed(
+                workflow_run.id,
+                "WhatsApp call ended before media setup",
+                organization_id=config.organization_id,
+            )
+            await call_concurrency.release_slot(concurrency_slot)
+            return
         await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
         slot_bound = True
 
@@ -735,15 +747,12 @@ async def _answer_claimed_call(
     # 4. Connect WebRTC via Pipecat's WhatsAppClient
     # Signature is already verified above in routes.py, so we pass app_secret=None
     # to avoid redundant double-verification in WhatsAppClient.
-    client = _get_or_create_whatsapp_client(
-        phone_number_id=phone_number_id,
-        access_token=access_token,
-        app_secret=None,
-    )
+    dispatched = False
 
     async def on_call_connected(
         connection: SmallWebRTCConnection, call: WhatsAppConnectCall
     ) -> None:
+        nonlocal dispatched
         logger.info(
             f"[WhatsApp] Call {call.id} connected! Starting voice pipeline for "
             f"workflow_run {workflow_run.id} in background"
@@ -766,23 +775,37 @@ async def _answer_claimed_call(
                 access_token=access_token,
             )
         )
+        dispatched = True
         _background_tasks.add(pipeline_task)
         pipeline_task.add_done_callback(_background_tasks.discard)
 
     try:
+        client = _get_or_create_whatsapp_client(
+            phone_number_id=phone_number_id,
+            access_token=access_token,
+            app_secret=None,
+        )
+
         await client.handle_webhook_request(
             request=WhatsAppWebhookRequest.model_validate(payload),
             connection_callback=on_call_connected,
         )
+        # Pipecat logs and swallows callback failures. Verify the handoff.
+        if not dispatched:
+            raise RuntimeError("WhatsApp pipeline was not dispatched")
         logger.info(
             f"[WhatsApp] Successfully accepted call {call_id} and dispatched pipeline"
         )
     except Exception as e:
+        if dispatched:
+            logger.warning("WhatsApp webhook ended after pipeline dispatch")
+            return
+        _owned_calls.discard(call_id)
         logger.error(
             f"[WhatsApp] Failed to establish WebRTC connection for call {call_id}: {e}"
         )
         await mark_workflow_run_failed(
-            workflow_run.id, f"WebRTC connection failed: {e}"
+            workflow_run.id, "WhatsApp media setup failed", only_if_unfinished=True
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
         await _reject_whatsapp_call(phone_number_id, call_id, access_token)
@@ -830,7 +853,9 @@ async def _run_whatsapp_pipeline(
                 workflow_run_id, organization_id=organization_id
             )
             if run and not run.is_completed:
-                await mark_workflow_run_failed(workflow_run_id, str(e))
+                await mark_workflow_run_failed(
+                    workflow_run_id, "WhatsApp pipeline failed", only_if_unfinished=True
+                )
         except Exception as mark_error:
             logger.warning(
                 f"[WhatsApp] Could not mark workflow_run {workflow_run_id} failed: {mark_error}"
@@ -849,14 +874,64 @@ async def _run_whatsapp_pipeline(
             )
 
 
+def _termination_key(config: TelephonyConfigurationModel, call_id: str) -> str:
+    return f"whatsapp:terminated:{config.organization_id}:{config.id}:{call_id}"
+
+
+async def _terminated_during_connect(
+    config: TelephonyConfigurationModel, call_id: str
+) -> bool:
+    try:
+        redis = await _get_redis()
+        return (
+            redis is not None
+            and await redis.get(_termination_key(config, call_id)) == "1"
+        )
+    except Exception:
+        logger.warning("Could not check for an early WhatsApp termination")
+        return False
+
+
+async def _record_termination(
+    config: TelephonyConfigurationModel, call_id: str
+) -> None:
+    """Meta has no call status API. Retain the verified terminal signal for recovery."""
+    try:
+        redis = await _get_redis()
+        if redis is not None:
+            await redis.set(
+                _termination_key(config, call_id), "1", ex=CALL_CLAIM_TTL_SECONDS
+            )
+    except Exception:
+        logger.warning("Could not cache WhatsApp termination during connect")
+    try:
+        run = await db_client.get_telephony_webhook_run(
+            "whatsapp", call_id=call_id, organization_id=config.organization_id
+        )
+        if (
+            run
+            and not run.is_completed
+            and (run.initial_context or {}).get("telephony_configuration_id")
+            == config.id
+        ):
+            await db_client.update_workflow_run(
+                run_id=run.id,
+                organization_id=config.organization_id,
+                only_if_unfinished=True,
+                logs={"provider_terminated": True},
+            )
+    except Exception:
+        logger.warning("Could not persist WhatsApp termination for recovery")
+
+
 async def _handle_call_terminate(
     phone_number_id: str, payload: Dict[str, Any], call_id: str
 ) -> None:
     """Close a call Meta reports ended, on whichever worker holds it.
 
     This worker tries first; the broadcast reaches the others. The pipeline
-    behind a closed connection winds down on its own and completes the run,
-    so nothing is written to the run here.
+    behind a closed connection normally completes the run. The separate
+    recovery marker lets another worker identify a lost pipeline.
     """
     logger.info(f"[WhatsApp] Processing terminate for call {call_id}")
     await _dispatch_terminate(phone_number_id, payload, call_id)

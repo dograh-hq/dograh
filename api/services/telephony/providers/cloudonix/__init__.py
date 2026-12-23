@@ -786,6 +786,7 @@ _UI_METADATA = ProviderUIMetadata(
 SPEC = ProviderSpec(
     name="cloudonix",
     provider_cls=CloudonixProvider,
+    prepare_agent_stream=CloudonixProvider.prepare_agent_stream,
     config_loader=_config_loader,
     transport_factory=create_transport,
     transport_sample_rate=8000,

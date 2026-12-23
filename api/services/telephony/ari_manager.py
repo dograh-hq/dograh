@@ -755,6 +755,12 @@ class ARIConnection:
                         f"[ARI org={self.organization_id}] REST API error: "
                         f"{method} {path} {kwargs} -> {response.status}: {response_text}"
                     )
+                    # A successful answer/addChannel also has an empty body.
+                    # Surface setup failures to the caller's teardown path.
+                    if method == "POST":
+                        raise RuntimeError(
+                            f"ARI setup request failed ({response.status})"
+                        )
                     return {}
                 if response_text:
                     return json.loads(response_text)
@@ -914,12 +920,16 @@ class ARIConnection:
             logger.error(f"[ARI org={self.organization_id}] Failed to create bridge")
             return ""
 
-        # Add channels to bridge
-        await self._ari_request(
-            "POST",
-            f"/bridges/{bridge_id}/addChannel",
-            params={"channel": ",".join(channel_ids)},
-        )
+        try:
+            await self._ari_request(
+                "POST",
+                f"/bridges/{bridge_id}/addChannel",
+                params={"channel": ",".join(channel_ids)},
+            )
+        except Exception:
+            # StasisEnd cannot find a bridge that has not been saved yet.
+            await self._delete_bridge(bridge_id)
+            raise
         logger.info(
             f"[ARI org={self.organization_id}] Bridge {bridge_id} created with channels: {channel_ids}"
         )
@@ -1034,6 +1044,7 @@ class ARIConnection:
                     "call_id": call_id,
                 },
                 organization_id=self.organization_id,
+                recoverable_voice=True,
                 definition_id=run_inputs.definition_id,
             )
             await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
@@ -1123,6 +1134,22 @@ class ARIConnection:
         ).warning("ARI event does not match the connection")
         return None
 
+    async def _fail_media_setup(
+        self, workflow_run_id: str, caller_channel_id: str
+    ) -> None:
+        """A validated caller has no media bridge and no pipeline to end its run."""
+        run_id = int(workflow_run_id)
+        try:
+            await mark_workflow_run_failed(
+                run_id,
+                "Asterisk could not establish the media bridge",
+                only_if_unfinished=True,
+                organization_id=self.organization_id,
+            )
+        finally:
+            await call_concurrency.unregister_active_call(run_id)
+            await self._delete_channel(caller_channel_id)
+
     async def _handle_stasis_start(
         self,
         channel_id: str,
@@ -1199,6 +1226,7 @@ class ARIConnection:
                     f"[ARI org={self.organization_id}] Failed to create external "
                     f"media for {channel_id} (ext_channel_id={ext_channel_id})"
                 )
+                await self._fail_media_setup(workflow_run_id, channel_id)
                 return
             if created_id != ext_channel_id:
                 # Asterisk ignored our channelId — pending state is stale and
@@ -1209,6 +1237,7 @@ class ARIConnection:
                     f"id {created_id} but we requested {ext_channel_id}; "
                     f"channelId may not be honored on this ARI version"
                 )
+                await self._fail_media_setup(workflow_run_id, channel_id)
                 return
 
             logger.info(
@@ -1219,6 +1248,7 @@ class ARIConnection:
         except Exception as e:
             if ext_channel_id:
                 await self._pop_pending_bridge(ext_channel_id)
+                await self._fail_media_setup(workflow_run_id, channel_id)
             logger.error(
                 f"[ARI org={self.organization_id}] Error handling StasisStart "
                 f"for channel {channel_id}: {e}"
@@ -1246,14 +1276,19 @@ class ARIConnection:
                 or context.get("ext_channel_id") != ext_channel_id
             ):
                 return
-            bridge_id = await self._create_bridge_and_add_channels(
-                [caller_channel_id, ext_channel_id]
-            )
+            try:
+                bridge_id = await self._create_bridge_and_add_channels(
+                    [caller_channel_id, ext_channel_id]
+                )
+            except Exception:
+                await self._fail_media_setup(workflow_run_id, caller_channel_id)
+                raise
             if not bridge_id:
                 logger.error(
                     f"[ARI org={self.organization_id}] Failed to bridge "
                     f"channels {caller_channel_id} <-> {ext_channel_id}"
                 )
+                await self._fail_media_setup(workflow_run_id, caller_channel_id)
                 return
             await db_client.update_workflow_run(
                 run_id=int(workflow_run_id),

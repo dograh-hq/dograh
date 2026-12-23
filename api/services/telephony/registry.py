@@ -31,7 +31,9 @@ from pydantic import BaseModel
 from api.errors.telephony_errors import log_telephony_error
 
 if TYPE_CHECKING:
-    from api.services.telephony.base import TelephonyProvider
+    from fastapi import WebSocket
+
+    from api.services.telephony.base import TelephonyProvider, VerifiedAgentStream
 
 
 @dataclass(frozen=True)
@@ -370,6 +372,13 @@ class ProviderSpec:
     transport_sample_rate: int
     config_request_cls: Type[BaseModel]
     ui_metadata: Optional[ProviderUIMetadata] = None
+    # Only providers able to verify a live session before creating a run opt in.
+    prepare_agent_stream: (
+        Callable[
+            [WebSocket, int, dict[str, str]], Awaitable[VerifiedAgentStream | None]
+        ]
+        | None
+    ) = None
     # Credential field that uniquely identifies the provider account. Used to
     # (a) match an inbound webhook to the right org config when multiple configs
     # exist for the same provider, and (b) reject duplicate-account saves.

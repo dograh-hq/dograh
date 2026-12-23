@@ -1,7 +1,7 @@
 """ARI events can only act on the connected configuration's call."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -185,3 +185,75 @@ async def test_legacy_pending_bridge_is_only_consumed_by_owner(call, monkeypatch
     call.run.initial_context["telephony_configuration_id"] = 42
     assert await pop(call.conn, "ext") == pending
     redis.eval.assert_awaited_once()
+
+
+@pytest.mark.parametrize("stage", ["media", "bridge"])
+async def test_failed_setup_closes_verified_call_and_releases_capacity(
+    call, monkeypatch, stage
+):
+    failure = AsyncMock(return_value=stage == "media")
+    monkeypatch.setattr(ari_manager, "mark_workflow_run_failed", failure)
+    call.run.gathered_context = {"call_id": "caller"}
+    if stage == "media":
+        call.conn._create_external_media.side_effect = None
+        call.conn._create_external_media.return_value = None
+        await call.conn._handle_stasis_start("caller", "Up", "8", "2")
+    else:
+        call.run.gathered_context["ext_channel_id"] = "media"
+        call.conn._create_bridge_and_add_channels.return_value = None
+        await call.conn._complete_bridge_after_ext_ready(
+            "media", {"caller_channel_id": "caller", "workflow_run_id": "8"}
+        )
+    failure.assert_awaited_once_with(
+        8,
+        "Asterisk could not establish the media bridge",
+        only_if_unfinished=True,
+        organization_id=3,
+    )
+    call.release.assert_awaited_once_with(8)
+    call.conn._delete_channel.assert_awaited_once_with("caller")
+
+
+@pytest.mark.parametrize("status", [204, 409])
+async def test_attach_channels_distinguishes_no_content_from_http_error(
+    call, monkeypatch, status
+):
+    monkeypatch.delattr(call.conn, "_create_bridge_and_add_channels")
+    delete = AsyncMock()
+    failure = AsyncMock(return_value=False)
+    monkeypatch.setattr(call.conn, "_delete_bridge", delete)
+    monkeypatch.setattr(ari_manager, "mark_workflow_run_failed", failure)
+    call.run.gathered_context = {"call_id": "caller", "ext_channel_id": "media"}
+    session = MagicMock()
+
+    def response(code, body):
+        ctx = MagicMock()
+        ctx.__aenter__.return_value = SimpleNamespace(
+            status=code, text=AsyncMock(return_value=body)
+        )
+        return ctx
+
+    session.request.side_effect = [
+        response(200, '{"id":"bridge"}'),
+        response(status, ""),
+    ]
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = session
+    monkeypatch.setattr(ari_manager, "user_aiohttp_session", factory)
+    await call.conn._complete_bridge_after_ext_ready(
+        "media", {"caller_channel_id": "caller", "workflow_run_id": "8"}
+    )
+    if status == 204:
+        delete.assert_not_awaited()
+        failure.assert_not_awaited()
+        assert (
+            call.db.update_workflow_run.await_args.kwargs["gathered_context"][
+                "bridge_id"
+            ]
+            == "bridge"
+        )
+    else:
+        delete.assert_awaited_once_with("bridge")
+        failure.assert_awaited_once()
+        call.release.assert_awaited_once_with(8)
+        call.conn._delete_channel.assert_awaited_once_with("caller")

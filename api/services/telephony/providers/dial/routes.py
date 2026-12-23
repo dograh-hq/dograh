@@ -300,6 +300,7 @@ async def _serve_inbound(
                 },
             },
             organization_id=config.organization_id,
+            recoverable_voice=True,
             definition_id=run_inputs.definition_id,
             use_draft=run_inputs.use_draft,
         )

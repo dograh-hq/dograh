@@ -11,7 +11,7 @@ from api.db.models import (
     WorkflowRunTextSessionModel,
 )
 from api.db.workflow_run_client import merge_run_extra
-from api.enums import WorkflowRunMode
+from api.enums import WorkflowRunMode, WorkflowRunState
 
 
 class WorkflowRunTextSessionRevisionConflictError(Exception):
@@ -105,9 +105,16 @@ class WorkflowRunTextSessionClient(BaseDBClient):
                     WorkflowRunModel.mode == WorkflowRunMode.TEXTCHAT.value,
                     WorkflowRunModel.annotations["text_chat_request_id"].as_string()
                     == request_id,
-                    # Do not expose the idle placeholder before the opening
-                    # turn is accepted by initialize_text_chat_session.
+                    # Preparing the first turn precedes quota admission.
+                    # Only expose the result of an executed greeting. Later
+                    # pending turns on running sessions remain recoverable.
                     WorkflowRunTextSessionModel.revision > 0,
+                    or_(
+                        WorkflowRunModel.state != WorkflowRunState.INITIALIZED.value,
+                        WorkflowRunTextSessionModel.session_data["status"]
+                        .as_string()
+                        .in_(["idle", "error", "completed"]),
+                    ),
                 )
                 .order_by(WorkflowRunTextSessionModel.workflow_run_id.desc())
                 .limit(1)

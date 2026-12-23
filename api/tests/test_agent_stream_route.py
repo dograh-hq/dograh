@@ -4,6 +4,21 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from api.services.call_concurrency import CallConcurrencyLimitError
+from api.services.telephony.base import VerifiedAgentStream
+
+
+def _spec():
+    return SimpleNamespace(
+        prepare_agent_stream=AsyncMock(
+            return_value=VerifiedAgentStream(
+                call_id="call-1",
+                initial_context={"direction": "inbound"},
+                gathered_context={},
+                logs={},
+                transport_kwargs={"private": "transport-only"},
+            )
+        )
+    )
 
 
 class _FakeWebSocket:
@@ -32,10 +47,13 @@ async def test_agent_stream_uses_provider_path_param_not_query_param():
         current_definition=None,
     )
     workflow_run = SimpleNamespace(id=44)
-    provider = SimpleNamespace(handle_external_websocket=AsyncMock())
-    spec = SimpleNamespace(provider_cls=lambda _config: provider)
+    spec = _spec()
 
     with (
+        patch(
+            "api.services.pipecat.run_pipeline.run_pipeline_telephony",
+            new_callable=AsyncMock,
+        ) as pipeline,
         patch("api.routes.agent_stream.telephony_registry") as registry,
         patch("api.routes.agent_stream.db_client") as db_client,
         patch("api.routes.agent_stream.call_concurrency") as mock_concurrency,
@@ -50,7 +68,7 @@ async def test_agent_stream_uses_provider_path_param_not_query_param():
         mock_concurrency.acquire_org_slot = AsyncMock(return_value=slot)
         mock_concurrency.bind_workflow_run = AsyncMock()
         mock_concurrency.release_slot = AsyncMock()
-        mock_concurrency.release_workflow_run_slot = AsyncMock()
+        mock_concurrency.unregister_active_call = AsyncMock()
         mock_concurrency.unregister_active_call = AsyncMock()
 
         registry.get_optional.return_value = spec
@@ -78,9 +96,16 @@ async def test_agent_stream_uses_provider_path_param_not_query_param():
         "direction": "inbound",
     }
     assert create_kwargs["definition_id"] == 55
-    provider.handle_external_websocket.assert_awaited_once()
-    _, provider_kwargs = provider.handle_external_websocket.await_args
-    assert provider_kwargs["params"] == {"custom": "value"}
+    spec.prepare_agent_stream.assert_awaited_once_with(
+        websocket, 33, {"custom": "value"}
+    )
+    assert create_kwargs["gathered_context"] == {"call_id": "call-1"}
+    assert "transport-only" not in str(create_kwargs)
+    pipeline.assert_awaited_once()
+    assert pipeline.await_args.kwargs["transport_kwargs"] == {
+        "private": "transport-only"
+    }
+    db_client.update_workflow_run.assert_not_awaited()
     websocket.close.assert_not_awaited()
 
 
@@ -98,7 +123,7 @@ async def test_agent_stream_marks_run_failed_when_quota_exceeded():
         current_definition=None,
     )
     workflow_run = SimpleNamespace(id=44)
-    spec = SimpleNamespace(provider_cls=lambda _config: object())
+    spec = _spec()
     mark_failed_mock = AsyncMock()
 
     with (
@@ -124,12 +149,14 @@ async def test_agent_stream_marks_run_failed_when_quota_exceeded():
         db_client.update_workflow_run = AsyncMock()
         mock_concurrency.acquire_org_slot = AsyncMock(return_value=object())
         mock_concurrency.bind_workflow_run = AsyncMock()
-        mock_concurrency.release_workflow_run_slot = AsyncMock()
+        mock_concurrency.unregister_active_call = AsyncMock()
 
         await agent_stream_websocket(websocket, "cloudonix", "agent-uuid")
 
-    mark_failed_mock.assert_awaited_once_with(workflow_run.id, "Quota exceeded")
-    mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(workflow_run.id)
+    mark_failed_mock.assert_awaited_once_with(
+        workflow_run.id, "Quota exceeded", only_if_unfinished=True
+    )
+    mock_concurrency.unregister_active_call.assert_awaited_once_with(workflow_run.id)
     websocket.close.assert_awaited_once_with(code=1008, reason="Quota exceeded")
     db_client.update_workflow_run.assert_not_awaited()
 
@@ -147,7 +174,7 @@ async def test_agent_stream_rejects_when_concurrency_limit_reached():
         released_definition=SimpleNamespace(id=55, template_context_variables={}),
         current_definition=None,
     )
-    spec = SimpleNamespace(provider_cls=lambda _config: object())
+    spec = _spec()
 
     with (
         patch("api.routes.agent_stream.telephony_registry") as registry,
@@ -173,3 +200,36 @@ async def test_agent_stream_rejects_when_concurrency_limit_reached():
         reason="Concurrent call limit reached",
     )
     db_client.create_workflow_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "outcome", ["unsupported", "rejected", "disconnected", "timeout"]
+)
+async def test_no_call_side_effects_before_verification(monkeypatch, outcome):
+    from api.routes import agent_stream as route
+
+    ws = _FakeWebSocket()
+    spec = _spec()
+    if outcome == "unsupported":
+        spec.prepare_agent_stream = None
+    elif outcome == "rejected":
+        spec.prepare_agent_stream.return_value = None
+    else:
+        spec.prepare_agent_stream.side_effect = (
+            route.WebSocketDisconnect() if outcome == "disconnected" else TimeoutError()
+        )
+    monkeypatch.setattr(route.telephony_registry, "get_optional", lambda _: spec)
+    db = AsyncMock()
+    db.get_workflow_by_uuid_unscoped.return_value = SimpleNamespace(organization_id=7)
+    monkeypatch.setattr(route, "db_client", db)
+    for name in (
+        "call_concurrency",
+        "authorize_workflow_run_start",
+        "mark_workflow_run_failed",
+    ):
+        monkeypatch.setattr(route, name, AsyncMock())
+    await route.agent_stream_websocket(ws, "stub", "workflow")
+    route.call_concurrency.acquire_org_slot.assert_not_awaited()
+    db.create_workflow_run.assert_not_awaited()
+    route.authorize_workflow_run_start.assert_not_awaited()
+    route.mark_workflow_run_failed.assert_not_awaited()

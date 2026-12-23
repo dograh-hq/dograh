@@ -35,6 +35,7 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
     tracked = bool((run.extra or {}).get("workflow_completion"))
     token = uuid.uuid4().hex
     steps = []
+    integrations_only = False
     if tracked:
         claim = await db_client.claim_workflow_completion(
             workflow_run_id, organization_id, token
@@ -62,7 +63,9 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
             return
         # A failed extraction is recorded and downstream processing continues;
         # a failed persistence raises so no consumer sees an uncommitted result.
-        await run_final_extraction(workflow_run_id, organization_id, token)
+        integrations_only = claim.get("integrations_only", False)
+        if not integrations_only:
+            await run_final_extraction(workflow_run_id, organization_id, token)
 
     run, _ = await db_client.get_workflow_run_with_context(workflow_run_id)
     disposition = (run.gathered_context or {}).get("mapped_call_disposition")
@@ -91,7 +94,11 @@ async def process_workflow_completion(_ctx, workflow_run_id: int):
     )
     failed_steps = []
     for step, operation in operations:
-        if step in steps:
+        # Rejected or abandoned attempts notify the workflow's integrations
+        # without initiating billing, extraction or PBX writeback.
+        if step in steps or (
+            integrations_only and step not in {"disposition", "integrations"}
+        ):
             continue
         try:
             await operation()

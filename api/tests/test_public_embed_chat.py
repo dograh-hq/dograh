@@ -11,6 +11,7 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -247,8 +248,7 @@ def _patch_db(monkeypatch):
         ("update_workflow_run", _update_workflow_run),
         ("get_workflow", _get_workflow),
         ("get_user_by_id", _get_user),
-        ("create_embed_session", _noop),
-        ("reserve_embed_token_usage", _allow),
+        ("close_unstarted_session", _noop),
     ]:
         monkeypatch.setattr(f"api.routes.public_embed.db_client.{target}", fake)
     monkeypatch.setattr(
@@ -372,10 +372,12 @@ def test_init_sanitizes_context_variables(_patch_db):
 
 def test_init_rejects_exhausted_usage_reservation(monkeypatch, _patch_db):
     async def _exhausted(*_args, **_kwargs):
-        return False
+        from api.db.embed_token_client import EmbedUsageUnavailable
+
+        raise EmbedUsageUnavailable()
 
     monkeypatch.setattr(
-        "api.routes.public_embed.db_client.reserve_embed_token_usage", _exhausted
+        "api.routes.public_embed.db_client.create_workflow_run", _exhausted
     )
 
     resp = client.post(
@@ -405,6 +407,11 @@ def test_init_chat_rate_limit_429(monkeypatch, _patch_db):
 
 
 def test_init_chat_quota_exhausted_402(monkeypatch):
+    close = AsyncMock(side_effect=RuntimeError("cleanup unavailable"))
+    monkeypatch.setattr(
+        "api.routes.public_embed.db_client.close_unstarted_session", close
+    )
+
     async def _authorize(**_kwargs):
         return _quota(False)
 
@@ -427,9 +434,15 @@ def test_init_chat_quota_exhausted_402(monkeypatch):
     assert resp.status_code == 402
     # Quota is checked before any LLM spend.
     assert started == []
+    assert close.await_count == 2
 
 
 def test_init_chat_greeting_failure_returns_generic_500(monkeypatch):
+    close = AsyncMock()
+    monkeypatch.setattr(
+        "api.routes.public_embed.db_client.close_unstarted_session", close
+    )
+
     async def _start_chat(**_kwargs):
         raise TextChatSessionExecutionError("Traceback: secret internals")
 
@@ -442,6 +455,7 @@ def test_init_chat_greeting_failure_returns_generic_500(monkeypatch):
     )
     assert resp.status_code == 500
     assert "secret" not in resp.text
+    close.assert_awaited_once_with(123, 11)
 
 
 # ---------------------------------------------------------------------------
@@ -754,10 +768,13 @@ def test_post_message_completed_run_400(monkeypatch, suffix):
 
 
 @pytest.mark.parametrize("suffix", ["", "/stream"])
-def test_post_message_completed_session_status_400(monkeypatch, suffix):
+@pytest.mark.parametrize(
+    "status,state", [("completed", "running"), ("error", "initialized")]
+)
+def test_post_message_completed_session_status_400(monkeypatch, suffix, status, state):
     _patch_chat_text_session(
         monkeypatch,
-        _text_session(status="completed", is_completed=False),
+        _text_session(status=status, state=state, is_completed=False),
     )
 
     resp = client.post(
@@ -1074,7 +1091,12 @@ async def test_public_stream_delivers_speech_before_tool_finishes(
     ] == ["Please wait…", "Your result is ready."]
 
 
-def test_public_stream_execution_error_is_generic(monkeypatch):
+@pytest.mark.parametrize("initializing", [False, True])
+def test_public_stream_execution_error_is_generic(monkeypatch, initializing):
+    close = AsyncMock()
+    monkeypatch.setattr(
+        "api.routes.public_embed.db_client.close_unstarted_session", close
+    )
     pending = _text_session(
         turns=[{**_SENSITIVE_TURN, "status": "pending", "assistant_message": None}]
     )
@@ -1093,11 +1115,18 @@ def test_public_stream_execution_error_is_generic(monkeypatch):
     monkeypatch.setattr(
         "api.services.workflow.text_chat_stream.execute_pending_text_chat_turn", execute
     )
+    monkeypatch.setattr("api.routes.public_embed.start_embed_text_chat", prepare)
     response = client.post(
-        "/api/v1/public/embed/chat/session-chat/messages/stream",
+        "/api/v1/public/embed/init/stream"
+        if initializing
+        else "/api/v1/public/embed/chat/session-chat/messages/stream",
         headers={"Origin": ORIGIN},
-        json={"text": "hello"},
+        json={"token": "chat"} if initializing else {"text": "hello"},
     )
+    if initializing:
+        close.assert_awaited_once_with(123, 11)
+    else:
+        close.assert_not_awaited()
     assert response.status_code == 200
     assert '"type":"error"' in response.text
     assert "Assistant failed to respond" in response.text

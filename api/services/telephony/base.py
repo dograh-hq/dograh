@@ -13,6 +13,17 @@ if TYPE_CHECKING:
     from fastapi import WebSocket
 
 
+@dataclass(frozen=True)
+class VerifiedAgentStream:
+    """Provider-verified metadata. Transport credentials stay in memory only."""
+
+    call_id: str
+    initial_context: dict
+    gathered_context: dict
+    logs: dict
+    transport_kwargs: dict = field(repr=False)
+
+
 @dataclass
 class CallInitiationResult:
     """Standardized response from initiate_call across all providers."""
@@ -219,6 +230,22 @@ class TelephonyProvider(ABC):
             CallInitiationResult with standardized call details
         """
         pass
+
+    async def call_has_ended(self, call_id: str) -> bool:
+        """Recovery requires positive evidence of a terminal provider status."""
+        from api.enums import TelephonyCallStatus
+
+        data = await self.get_call_status(call_id)
+        return TelephonyCallStatus.from_raw(
+            data.get("status") or data.get("call_status")
+        ) in {
+            TelephonyCallStatus.COMPLETED,
+            TelephonyCallStatus.FAILED,
+            TelephonyCallStatus.BUSY,
+            TelephonyCallStatus.NO_ANSWER,
+            TelephonyCallStatus.CANCELED,
+            TelephonyCallStatus.ERROR,
+        }
 
     @abstractmethod
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
@@ -467,30 +494,6 @@ class TelephonyProvider(ABC):
             FastAPI Response object (or dict/JSON-serializable value)
         """
         pass
-
-    async def handle_external_websocket(
-        self,
-        websocket: "WebSocket",
-        *,
-        organization_id: int,
-        workflow_id: int,
-        workflow_run_id: int,
-        params: Dict[str, str],
-    ) -> None:
-        """Handle the provider-specific agent-stream WebSocket.
-
-        Used by ``/api/v1/agent-stream/{provider_name}/{workflow_uuid}`` when
-        the caller carries a provider stream protocol. ``organization_id`` is
-        passed so providers can scope any config lookups to the workflow's org.
-        Default raises so providers that haven't opted in fail loudly.
-
-        The route holds an org concurrency slot while this runs, so
-        implementations must bound their pre-pipeline handshake reads with a
-        timeout — an idle socket must not hold the slot indefinitely.
-        """
-        raise NotImplementedError(
-            f"Agent-stream not supported for provider {self.PROVIDER_NAME}"
-        )
 
     async def configure_inbound(
         self, address: str, webhook_url: Optional[str]

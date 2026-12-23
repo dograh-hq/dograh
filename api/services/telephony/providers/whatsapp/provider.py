@@ -152,6 +152,10 @@ class WhatsAppProvider(TelephonyProvider):
     ) -> CallInitiationResult:
         raise HTTPException(status_code=400, detail=OUTBOUND_UNSUPPORTED_DETAIL)
 
+    async def call_has_ended(self, call_id: str) -> bool:
+        # The sweeper uses the signed termination event when one was received.
+        return False
+
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Meta pushes call state over the webhook; there is nothing to poll."""
         raise NotImplementedError("WhatsApp call state arrives on the webhook")

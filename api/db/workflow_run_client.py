@@ -1,19 +1,28 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import Float, String, case, cast, func, or_
+from sqlalchemy import Float, String, case, cast, delete, func, or_, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from api.db.base_client import BaseDBClient
+from api.db.campaign_client import CampaignRetryPlan
+from api.db.embed_token_client import (
+    EmbedReservation,
+    EmbedUsageUnavailable,
+    reserve_embed_use,
+)
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
+    EmbedSessionModel,
+    EmbedTokenModel,
     OrganizationModel,
     UserModel,
     WorkflowDefinitionModel,
     WorkflowModel,
     WorkflowRunModel,
+    WorkflowRunTextSessionModel,
 )
 from api.db.tenant_session import tenant_read
 from api.enums import CallType, StorageBackend, WorkflowRunMode, WorkflowRunState
@@ -161,6 +170,11 @@ class DuplicateInboundCall(Exception):
     """Another worker already persisted this provider call."""
 
 
+# Longer than the 20 minute hard call ceiling. A live worker renews this
+# deadline and the sweeper still checks capacity and provider state.
+VOICE_RECOVERY_GRACE = timedelta(minutes=30)
+
+
 class WorkflowRunClient(BaseDBClient):
     async def create_workflow_run(
         self,
@@ -179,6 +193,8 @@ class WorkflowRunClient(BaseDBClient):
         use_draft: bool = False,
         campaign_traffic_split: dict | None = None,
         model_configuration_overrides: dict | None = None,
+        recoverable_voice: bool = False,
+        embed: EmbedReservation | None = None,
     ) -> WorkflowRunModel:
         """Create a run scoped to a workspace or an explicitly supplied legacy user."""
         if organization_id is None and user_id is None:
@@ -246,7 +262,30 @@ class WorkflowRunClient(BaseDBClient):
             # Get the current storage backend based on ENABLE_AWS_S3 flag
             current_backend = StorageBackend.get_current_backend()
 
+            if embed and not await reserve_embed_use(
+                session,
+                embed.token_id,
+                organization_id,
+                workflow_id=workflow_id,
+                creator_id=user_id,
+            ):
+                raise EmbedUsageUnavailable()
+
+            deadline = None
+            if mode == WorkflowRunMode.SMALLWEBRTC.value:
+                deadline = (
+                    embed.expires_at
+                    if embed
+                    else datetime.now(UTC) + timedelta(hours=1)
+                )
+            elif recoverable_voice and not campaign_id:
+                deadline = datetime.now(UTC) + VOICE_RECOVERY_GRACE
+
             new_run = WorkflowRunModel(
+                voice_recovery_at=deadline,
+                annotations={"embed": {"source": "embed_widget", "modality": "text"}}
+                if embed and mode == WorkflowRunMode.TEXTCHAT.value
+                else {},
                 name=name,
                 workflow=workflow,
                 mode=mode,
@@ -269,6 +308,18 @@ class WorkflowRunClient(BaseDBClient):
                 },
             )
             session.add(new_run)
+            if embed:
+                session.add(
+                    EmbedSessionModel(
+                        workflow_run=new_run,
+                        session_token=embed.session_token,
+                        embed_token_id=embed.token_id,
+                        client_ip=embed.client_ip,
+                        user_agent=embed.user_agent,
+                        origin=embed.origin,
+                        expires_at=embed.expires_at,
+                    )
+                )
             try:
                 await session.commit()
             except Exception as e:
@@ -324,9 +375,126 @@ class WorkflowRunClient(BaseDBClient):
                 .with_for_update(of=WorkflowRunModel)
             )
             run = result.scalar_one_or_none()
-            if run is None or run.state != WorkflowRunState.INITIALIZED.value:
+            if (
+                run is None
+                or run.is_completed
+                or run.state != WorkflowRunState.INITIALIZED.value
+            ):
                 return False
             run.state = WorkflowRunState.RUNNING.value
+            if run.voice_recovery_at is not None:
+                run.voice_recovery_at = datetime.now(UTC) + VOICE_RECOVERY_GRACE
+            await session.commit()
+            return True
+
+    async def due_voice_runs(self, limit: int = 50):
+        """Cross-workspace worker queue. All writes recheck owner and deadline."""
+        async with self.async_session() as session:
+            rows = await session.execute(
+                select(
+                    WorkflowRunModel.id,
+                    WorkflowModel.organization_id,
+                    WorkflowRunModel.voice_recovery_at,
+                )
+                .join(WorkflowModel, WorkflowModel.id == WorkflowRunModel.workflow_id)
+                .where(
+                    WorkflowRunModel.is_completed.is_(False),
+                    WorkflowRunModel.voice_recovery_at <= func.now(),
+                    # Campaign runs have no deadline until the terminal
+                    # callback has been recorded. The handler may have exited
+                    # before closing an initialized run or saving a retry.
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
+                .order_by(WorkflowRunModel.voice_recovery_at, WorkflowRunModel.id)
+                .limit(limit)
+            )
+            return rows.all()
+
+    async def renew_voice_deadline(
+        self, run_id: int, organization_id: int, *, expected: datetime | None = None
+    ):
+        """Extend a live worker's lease or defer a specific failed recovery check."""
+        stmt = update(WorkflowRunModel).where(
+            WorkflowRunModel.id == run_id,
+            WorkflowRunModel.workflow.has(
+                WorkflowModel.organization_id == organization_id
+            ),
+            WorkflowRunModel.is_completed.is_(False),
+            WorkflowRunModel.voice_recovery_at.is_not(None),
+        )
+        if expected is not None:
+            stmt = stmt.where(WorkflowRunModel.voice_recovery_at == expected)
+        else:
+            stmt = stmt.where(WorkflowRunModel.state == WorkflowRunState.RUNNING.value)
+        async with self.async_session() as session:
+            await session.execute(
+                stmt.values(voice_recovery_at=datetime.now(UTC) + VOICE_RECOVERY_GRACE)
+            )
+            await session.commit()
+
+    async def close_unstarted_session(
+        self,
+        run_id: int,
+        organization_id: int,
+        *,
+        expected_deadline: datetime | None = None,
+    ) -> bool:
+        """Silently retire a denied chat or unused browser session and return its use once."""
+        async with self.async_session() as session:
+            run = await session.scalar(
+                select(WorkflowRunModel)
+                .where(
+                    WorkflowRunModel.id == run_id,
+                    WorkflowRunModel.workflow.has(
+                        WorkflowModel.organization_id == organization_id
+                    ),
+                    WorkflowRunModel.is_completed.is_(False),
+                    WorkflowRunModel.state == WorkflowRunState.INITIALIZED.value,
+                    WorkflowRunModel.mode
+                    == (
+                        WorkflowRunMode.SMALLWEBRTC.value
+                        if expected_deadline
+                        else WorkflowRunMode.TEXTCHAT.value
+                    ),
+                )
+                .with_for_update()
+            )
+            if run is None or (
+                expected_deadline and run.voice_recovery_at != expected_deadline
+            ):
+                return False
+            run.is_completed = True
+            run.state = WorkflowRunState.COMPLETED.value
+            run.gathered_context = {
+                **(run.gathered_context or {}),
+                "call_status": "canceled",
+                "call_disposition": "agent_not_started",
+            }
+            tokens = await session.scalars(
+                delete(EmbedSessionModel)
+                .where(EmbedSessionModel.workflow_run_id == run_id)
+                .returning(EmbedSessionModel.embed_token_id)
+            )
+            token_ids = list(tokens)
+            if not token_ids and run.mode == WorkflowRunMode.TEXTCHAT.value:
+                # A denied editor session has only a pending greeting. Do not
+                # expose it through the request-id recovery endpoint.
+                await session.execute(
+                    delete(WorkflowRunTextSessionModel).where(
+                        WorkflowRunTextSessionModel.workflow_run_id == run_id
+                    )
+                )
+            if token_ids:
+                await session.execute(
+                    update(EmbedTokenModel)
+                    .where(
+                        EmbedTokenModel.id.in_(token_ids),
+                        EmbedTokenModel.organization_id == organization_id,
+                        EmbedTokenModel.workflow_id == run.workflow_id,
+                        EmbedTokenModel.usage_count > 0,
+                    )
+                    .values(usage_count=EmbedTokenModel.usage_count - 1)
+                )
             await session.commit()
             return True
 
@@ -676,7 +844,14 @@ class WorkflowRunClient(BaseDBClient):
         extra: dict | None = None,
         model_configuration_snapshot: dict | None = None,
         only_if_unfinished: bool = False,
+        expected_state: str | None = None,
         expected_recovery_token: str | None = None,
+        expected_voice_deadline: datetime | None = None,
+        expected_call_id: str | None = None,
+        expected_config_id: int | None = None,
+        expected_terminal_call: dict | None = None,
+        campaign_retry: CampaignRetryPlan | None = None,
+        preserve_run_history: bool = False,
         organization_id: int | None = None,
     ) -> WorkflowRunModel | None:
         """Merge supplied fields under a row lock.
@@ -699,6 +874,31 @@ class WorkflowRunClient(BaseDBClient):
                 raise ValueError(f"Workflow run with ID {run_id} not found")
             if only_if_unfinished and run.is_completed:
                 return None
+            if expected_state is not None and run.state != expected_state:
+                return None
+            if expected_voice_deadline is not None and (
+                run.voice_recovery_at != expected_voice_deadline
+                or (run.logs or {}).get("terminal_call") != expected_terminal_call
+                or run.is_completed
+                or (
+                    run.campaign_id is not None
+                    and (run.logs or {}).get("provider_terminated") is not True
+                )
+                or (run.gathered_context or {}).get("call_id") != expected_call_id
+                or (
+                    expected_call_id is None
+                    and run.mode != WorkflowRunMode.SMALLWEBRTC.value
+                    and (run.logs or {}).get("provider_terminated") is not True
+                    and (
+                        run.state != WorkflowRunState.INITIALIZED.value
+                        or run.call_type != CallType.OUTBOUND.value
+                        or (run.gathered_context or {}).get("call_initiation_uncertain")
+                    )
+                )
+                or (run.initial_context or {}).get("telephony_configuration_id")
+                != expected_config_id
+            ):
+                return None
             if expected_recovery_token is not None and (
                 run.state != WorkflowRunState.INITIALIZED.value
                 or (run.gathered_context or {}).get("call_recovery_token")
@@ -706,6 +906,25 @@ class WorkflowRunClient(BaseDBClient):
                 or (run.gathered_context or {}).get("call_id")
             ):
                 return None
+            if campaign_retry is not None:
+                if (
+                    not is_completed
+                    or expected_voice_deadline is None
+                    or run.campaign_id != campaign_retry.campaign_id
+                    or run.queued_run_id != campaign_retry.queued_run_id
+                    or organization_id is None
+                ):
+                    return None
+                # The same transaction owns the validated recovery claim,
+                # retry decision, terminal state and notification intent.
+                await self.record_campaign_retry_decision(
+                    workflow_run_id=run.id,
+                    campaign_id=run.campaign_id,
+                    organization_id=organization_id,
+                    reason=campaign_retry.reason,
+                    scheduled_for=campaign_retry.scheduled_for,
+                    transaction=session,
+                )
             if model_configuration_snapshot:
                 # Replaced wholesale: the pre-call fetch re-resolves the run's
                 # whole setup, so a merge would mix two credential selections.
@@ -717,7 +936,11 @@ class WorkflowRunClient(BaseDBClient):
             if storage_backend:
                 run.storage_backend = storage_backend
             if usage_info:
-                run.usage_info = usage_info
+                run.usage_info = (
+                    {**usage_info, **(run.usage_info or {})}
+                    if preserve_run_history
+                    else usage_info
+                )
             if cost_info:
                 run.cost_info = cost_info
             if initial_context:
@@ -760,7 +983,27 @@ class WorkflowRunClient(BaseDBClient):
                 run.gathered_context = merged
             if logs:
                 # Lets merge the incoming logs key with existing ones
+                if preserve_run_history and "realtime_feedback_events" in logs:
+                    logs = {
+                        **logs,
+                        "realtime_feedback_events": [
+                            *((run.logs or {}).get("realtime_feedback_events") or []),
+                            *logs["realtime_feedback_events"],
+                        ],
+                    }
                 run.logs = {**run.logs, **logs}
+                if (
+                    logs.get("provider_terminated") is True
+                    and not run.is_completed
+                    and (
+                        run.campaign_id is not None
+                        or run.state == WorkflowRunState.RUNNING.value
+                    )
+                    and run.voice_recovery_at is None
+                ):
+                    # Arm once under the log write's row lock. Repeated hangups
+                    # must not postpone recovery or disturb a live heartbeat.
+                    run.voice_recovery_at = datetime.now(UTC) + VOICE_RECOVERY_GRACE
             if annotations:
                 run.annotations = {**run.annotations, **annotations}
             if extra:

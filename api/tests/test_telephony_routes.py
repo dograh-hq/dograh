@@ -124,8 +124,13 @@ def test_initiate_call_rejects_incomplete_setup_before_run_creation():
     provider.initiate_call.assert_not_awaited()
 
 
-@pytest.mark.parametrize("uncertain", [False, True])
-def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(uncertain):
+@pytest.mark.parametrize(
+    "outcome", ["success", "uncertain", "auth_error", "metadata_error"]
+)
+def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(outcome):
+    from fastapi import HTTPException
+
+    uncertain = outcome == "uncertain"
     from api.services.telephony.base import CallInitiationUncertainError
 
     app = _make_test_app()
@@ -186,12 +191,32 @@ def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(uncertain
             )
         )
         mock_db.update_workflow_run = AsyncMock()
+        if outcome == "auth_error":
+            quota_mock.side_effect = HTTPException(status_code=503)
+        if outcome == "metadata_error":
+            mock_db.update_workflow_run.side_effect = [
+                RuntimeError("write failed"),
+                None,
+            ]
 
         response = client.post(
             "/telephony/initiate-call",
             json={"workflow_id": workflow.id, "phone_number": "+15551234567"},
         )
 
+    if outcome == "auth_error":
+        assert response.status_code == 503
+        fail.assert_awaited_once_with(501, "Could not authorize call startup")
+        mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
+        provider.initiate_call.assert_not_awaited()
+        return
+    if outcome == "metadata_error":
+        assert mock_db.update_workflow_run.await_count == 2
+        assert mock_db.update_workflow_run.await_args.kwargs["gathered_context"] == {
+            "call_id": "call-123"
+        }
+        mock_concurrency.release_workflow_run_slot.assert_not_awaited()
+        fail.assert_not_awaited()
     if uncertain:
         assert response.status_code == 502
         update = failure_db.update_workflow_run.await_args.kwargs

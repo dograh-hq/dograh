@@ -2727,7 +2727,9 @@ async def test_text_chat_rewind_reuses_checkpoint_snapshot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/stream"])
 async def test_text_chat_session_is_not_accessible_from_another_org(
+    suffix,
     db_session,
     async_session,
     test_client_factory,
@@ -2807,11 +2809,19 @@ async def test_text_chat_session_is_not_accessible_from_another_org(
             ),
         ):
             create_response = await owner_client.post(
-                f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                f"/api/v1/workflow/{workflow.id}/text-chat/sessions{suffix}",
                 json={"request_id": request_id},
             )
             assert create_response.status_code == 200
-            created = create_response.json()
+            if suffix:
+                first = json.loads(
+                    create_response.text.splitlines()[0].removeprefix("data: ")
+                )
+                assert first["type"] == "session"
+                created = first["session"]
+            else:
+                created = create_response.json()
+            assert created["annotations"]["text_chat_request_id"] == request_id
         recovered = await owner_client.get(recovery_path)
         assert recovered.status_code == 200
         assert recovered.json()["workflow_run_id"] == created["workflow_run_id"]
@@ -2940,7 +2950,9 @@ async def test_text_chat_session_creation_requires_selected_org_scope(
 
 
 @pytest.mark.asyncio
-async def test_text_chat_session_creation_rejects_quota_before_creating_run(
+@pytest.mark.parametrize("setup_error", [False, True])
+async def test_text_chat_start_failure_closes_run_without_leaving_session(
+    setup_error,
     db_session,
     async_session,
     test_client_factory,
@@ -2970,28 +2982,55 @@ async def test_text_chat_session_creation_rejects_quota_before_creating_run(
         suffix="quota-create",
     )
 
+    request_id = str(uuid4())
+
+    async def deny(**kwargs):
+        assert (
+            await db_session.get_workflow_run_text_session_by_request_id(
+                workflow_id=workflow.id,
+                request_id=request_id,
+                organization_id=workflow.organization_id,
+            )
+            is None
+        )
+        return SimpleNamespace(has_quota=False, error_message="Quota exceeded")
+
+    authorize = AsyncMock(side_effect=deny)
     async with test_client_factory(user) as client:
         with patch(
-            "api.routes.workflow_text_chat.authorize_workflow_run_start",
-            new=AsyncMock(
-                return_value=SimpleNamespace(
-                    has_quota=False,
-                    error_message="Quota exceeded",
-                )
-            ),
+            "api.routes.workflow_text_chat.authorize_workflow_run_start", authorize
         ):
-            create_response = await client.post(
-                f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
-                json={},
-            )
+            if setup_error:
+                from api.services.workflow.text_chat_session_service import (
+                    TextChatSessionRevisionConflictError,
+                )
 
-    assert create_response.status_code == 402
-    assert create_response.json()["detail"] == "Quota exceeded"
+                with patch(
+                    "api.routes.workflow_text_chat.initialize_text_chat_session",
+                    side_effect=TextChatSessionRevisionConflictError(0, 1),
+                ):
+                    create_response = await client.post(
+                        f"/api/v1/workflow/{workflow.id}/text-chat/sessions", json={}
+                    )
+                assert create_response.status_code == 409
+                authorize.assert_not_awaited()
+            else:
+                create_response = await client.post(
+                    f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                    json={
+                        "request_id": request_id,
+                        "annotations": {"text_chat_request_id": request_id},
+                    },
+                )
+                assert create_response.status_code == 402
+                assert create_response.json()["detail"] == "Quota exceeded"
+                authorize.assert_awaited_once()
     runs, total_count = await db_session.get_workflow_runs_by_workflow_id(
         workflow.id,
         organization_id=workflow.organization_id,
     )
     assert total_count == 1
+    assert runs[0].is_completed
     text_session = await db_session.get_workflow_run_text_session(
         runs[0].id,
         organization_id=workflow.organization_id,

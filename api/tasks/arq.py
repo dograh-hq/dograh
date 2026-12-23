@@ -87,6 +87,7 @@ from api.tasks.text_chat_inactivity import (
     complete_inactive_text_chat_session,
     sweep_inactive_text_chat_sessions,
 )
+from api.tasks.voice_recovery import sweep_abandoned_voice_runs
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
 from api.tasks.workflow_builder import (
     process_builder_run,
@@ -194,6 +195,12 @@ class WorkerSettings:
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
         cron(sweep_builder_checkpoints, hour=3, minute=20),
+        cron(
+            sweep_abandoned_voice_runs,
+            minute=set(range(0, 60, 5)),
+            second=20,
+            timeout=150,
+        ),
         cron(
             sweep_workflow_completions,
             minute=set(range(0, 60, 15)),

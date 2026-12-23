@@ -17,6 +17,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -161,6 +162,13 @@ class VonageProvider(TelephonyProvider):
                     },  # Vonage needs UUID persisted for WebSocket
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        to = data.get("to")
+        destination = to.get("number") if isinstance(to, dict) else to
+        return CarrierCallRecord.from_status(
+            data.get("uuid"), destination, self.parse_status_callback(data)["status"]
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """

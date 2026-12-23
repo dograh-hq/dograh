@@ -49,7 +49,6 @@ class ARIProvider(TelephonyProvider):
     """
 
     PROVIDER_NAME = WorkflowRunMode.ARI.value
-    REQUIRES_BOUND_CONFIGURATION = True
     WEBHOOK_ENDPOINT = None  # ARI uses WebSocket events, not webhooks
 
     def __init__(self, config: Dict[str, Any]):

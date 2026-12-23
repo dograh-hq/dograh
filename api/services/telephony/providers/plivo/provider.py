@@ -19,6 +19,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -128,6 +129,13 @@ class PlivoProvider(TelephonyProvider):
                     },
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        return CarrierCallRecord.from_status(
+            data.get("call_uuid"),
+            data.get("to_number"),
+            data.get("call_status") or data.get("status"),
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         if not self.validate_config():

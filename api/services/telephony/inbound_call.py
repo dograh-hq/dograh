@@ -112,8 +112,9 @@ async def admit_inbound_call(
             call_type=CallType.INBOUND,
             initial_context={
                 **context,
-                "direction": "inbound",
                 **call.initial_context,
+                # An externally initiated agent stream can carry an outbound call.
+                "direction": call.initial_context.get("direction") or "inbound",
                 "provider": call.provider,
             },
             gathered_context={**call.gathered_context, "call_id": call.call_id},

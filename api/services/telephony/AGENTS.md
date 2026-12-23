@@ -19,7 +19,8 @@ read `providers/AGENTS.md` before changing a provider package.
   or media frame alone cannot establish a missing call binding.
 - For per-call status URLs, use `attempt_callback_url` at placement and
   `WebhookRun.verify_status` after authenticating the callback. Recovery
-  requires a terminal event and confirmation from the carrier account.
+  requires a terminal event and a carrier record confirming the call ID,
+  destination and terminal state via `parse_call_record`.
 - Use the indexed voice recovery deadline for interactive calls. Campaigns
   own their dispatch and retry policy. Keep provider-specific branching out of shared
   admission, timeout selection and completion jobs.

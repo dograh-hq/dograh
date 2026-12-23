@@ -1189,6 +1189,9 @@ def test_terminal_event_when_recovery_claim_fails(
         )
     else:
         db.bind_verified_outbound_call.assert_not_awaited()
+    db.get_telephony_webhook_run.assert_any_await(
+        "dial", run_id=901, organization_id=11
+    )
     db.get_telephony_webhook_run.assert_awaited_with(
         "dial", call_id=CALL_ID, run_id=901, organization_id=11
     )

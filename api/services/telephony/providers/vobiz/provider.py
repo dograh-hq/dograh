@@ -18,6 +18,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -162,6 +163,13 @@ class VobizProvider(TelephonyProvider):
                     },
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        return CarrierCallRecord.from_status(
+            data.get("call_uuid") or data.get("CallUUID"),
+            data.get("to_number") or data.get("to") or data.get("To"),
+            data.get("status") or data.get("call_status") or data.get("CallStatus"),
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """

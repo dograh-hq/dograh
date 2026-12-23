@@ -262,7 +262,9 @@ async def test_no_carrier_id_expires_only_unclaimed_interactive_dials(stale, cas
     stale.provider.call_has_ended.assert_not_awaited()
 
 
-@pytest.mark.parametrize("outcome", ["callback", "timeout", "live_slot"])
+@pytest.mark.parametrize(
+    "outcome", ["callback", "timeout", "live_slot", "destination_changed"]
+)
 async def test_uncertain_attempt_claim_is_scoped_and_atomic(
     stale, monkeypatch, outcome
 ):
@@ -279,7 +281,10 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
     winners = await asyncio.gather(
         *(
             stale.client.reserve_outbound_attempt(
-                stale.run, **scope, attempt_digest=a.digest
+                stale.run,
+                **scope,
+                attempt_digest=a.digest,
+                called_number="+15551234567",
             )
             for a in attempts
         )
@@ -309,6 +314,41 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
     assert not await bind(organization_id=stale.org + 1)
     assert not await bind(config_id=43)
     assert not await bind(attempt_id="wrong")
+    if outcome == "destination_changed":
+        from fastapi import HTTPException
+
+        from api.services.telephony import webhooks
+
+        monkeypatch.setattr(webhooks, "db_client", stale.client)
+        pending = await stale.client.get_telephony_webhook_run(
+            "twilio", run_id=stale.run, organization_id=stale.org
+        )
+
+        async def lookup(call_id):
+            # Change the stored destination while the carrier read is in flight.
+            async with stale.client.async_session() as session:
+                row = await session.get(WorkflowRunModel, stale.run)
+                row.initial_context = {
+                    **row.initial_context,
+                    "called_number": "+15551234568",
+                }
+                await session.commit()
+            return {"sid": call_id, "to": "+15551234567", "status": "completed"}
+
+        provider = TwilioProvider({})
+        monkeypatch.setattr(provider, "get_call_status", lookup)
+        with pytest.raises(HTTPException) as exc:
+            await webhooks.WebhookRun(pending, provider).verify_status(
+                SimpleNamespace(query_params={"attempt_token": attempt.token}),
+                {"call_id": "verified", "status": "completed"},
+            )
+        assert exc.value.status_code == 503
+        current = await stale.client.get_workflow_run(
+            stale.run, organization_id=stale.org
+        )
+        assert current.gathered_context["call_initiation_uncertain"]
+        assert "call_id" not in current.gathered_context
+        return
     release = AsyncMock()
     monkeypatch.setattr(
         voice_recovery.call_concurrency, "unregister_active_call", release
@@ -352,26 +392,26 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
         ({"direction": "inbound"}, False),
     ],
 )
+@pytest.mark.parametrize("provider", ["twilio", "ari"])
 async def test_first_placement_can_pin_configuration_only_on_fresh_runs(
-    stale, initial, allowed
+    stale, initial, allowed, provider
 ):
     from api.services.telephony.outbound_call import OutboundAttempt
 
     async with stale.client.async_session() as session:
         run = await session.get(WorkflowRunModel, stale.run)
         run.initial_context = initial
+        run.mode = provider
         run.gathered_context = {}
         await session.commit()
-    scope = dict(
-        provider="twilio",
-        config_id=42,
-        organization_id=stale.org,
-        attempt_digest=OutboundAttempt().digest,
-    )
-    assert not await stale.client.reserve_outbound_attempt(stale.run, **scope)
     assert (
         await stale.client.reserve_outbound_attempt(
-            stale.run, **scope, allow_unconfigured=True
+            stale.run,
+            provider=provider,
+            config_id=42,
+            organization_id=stale.org,
+            attempt_digest=OutboundAttempt().digest,
+            called_number="+15551234567",
         )
         == allowed
     )
@@ -379,7 +419,8 @@ async def test_first_placement_can_pin_configuration_only_on_fresh_runs(
     if allowed:
         assert run.initial_context == {
             "telephony_configuration_id": 42,
-            "provider": "twilio",
+            "called_number": "+15551234567",
+            "provider": provider,
             "direction": "outbound",
         }
     else:

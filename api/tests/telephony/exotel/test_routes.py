@@ -252,7 +252,9 @@ async def test_authenticated_terminal_callback_recovers_uncertain_placement():
         {"CallSid": "call-1", "Status": "completed"},
         query_string=f"exotel_auth={token}&attempt_token={attempt.token}".encode(),
     )
-    carrier_record = {"Call": {"Sid": "call-1", "Status": "completed"}}
+    carrier_record = {
+        "Call": {"Sid": "call-1", "Status": "completed", "From": "+919999999999"}
+    }
     with (
         mock_webhook_run(
             provider,
@@ -283,5 +285,6 @@ async def test_authenticated_terminal_callback_recovers_uncertain_placement():
         config_id=55,
         attempt_id=attempt.token,
         call_id="call-1",
+        expected_destination="+919999999999",
     )
     process.assert_awaited_once()

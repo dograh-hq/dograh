@@ -1195,7 +1195,7 @@ class WorkflowRunClient(BaseDBClient):
         provider: str,
         config_id: int,
         attempt_digest: str,
-        allow_unconfigured: bool = False,
+        called_number: str,
     ) -> bool:
         """Attach a single attempt to a caller-supplied run before dispatch."""
         async with self.async_session() as session:
@@ -1205,7 +1205,7 @@ class WorkflowRunClient(BaseDBClient):
                 organization_id,
                 provider,
                 config_id,
-                allow_unconfigured=allow_unconfigured,
+                allow_unconfigured=True,
             )
             if (
                 not run
@@ -1218,6 +1218,7 @@ class WorkflowRunClient(BaseDBClient):
             run.initial_context = {
                 **(run.initial_context or {}),
                 "telephony_configuration_id": config_id,
+                "called_number": called_number,
                 "direction": "outbound",
                 "provider": provider,
             }
@@ -1270,6 +1271,7 @@ class WorkflowRunClient(BaseDBClient):
         config_id: int,
         attempt_id: str,
         call_id: str,
+        expected_destination: str | None = None,
     ) -> bool:
         """Bind a verified carrier record exactly once, including for campaigns."""
         if not isinstance(call_id, str) or not call_id:
@@ -1279,6 +1281,12 @@ class WorkflowRunClient(BaseDBClient):
                 session, run_id, organization_id, provider, config_id
             )
             if not run or not matches_outbound_attempt(run, attempt_id):
+                return False
+            if (
+                expected_destination is not None
+                and (run.initial_context or {}).get("called_number")
+                != expected_destination
+            ):
                 return False
             context = dict(run.gathered_context or {})
             if not context.get("call_initiation_uncertain"):

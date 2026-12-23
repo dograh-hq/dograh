@@ -542,7 +542,11 @@ async def test_authenticated_terminal_callback_recovers_uncertain_placement():
         headers=_signed_headers(provider, url="https://example.test" + path),
     )
     request.scope["query_string"] = f"attempt_token={attempt.token}".encode()
-    carrier_record = {"call_uuid": "call-1", "status": "completed"}
+    carrier_record = {
+        "call_uuid": "call-1",
+        "status": "completed",
+        "to_number": "919999999999",
+    }
     with (
         mock_webhook_run(
             provider,
@@ -577,5 +581,6 @@ async def test_authenticated_terminal_callback_recovers_uncertain_placement():
         config_id=55,
         attempt_id=attempt.token,
         call_id="call-1",
+        expected_destination="+919999999999",
     )
     process.assert_awaited_once()

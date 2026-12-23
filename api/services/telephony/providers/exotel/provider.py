@@ -22,6 +22,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -249,10 +250,12 @@ class ExotelProvider(TelephonyProvider):
             raw_response=response_data,
         )
 
-    async def call_has_ended(self, call_id: str) -> bool:
-        response = await self.get_call_status(call_id)
-        status = str((response.get("Call") or response).get("Status") or "").lower()
-        return status in {"completed", "busy", "failed", "no-answer", "canceled"}
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        # Connect Voice AI dials the customer on the From leg.
+        call = data.get("Call") or data
+        return CarrierCallRecord.from_status(
+            call.get("Sid"), call.get("From"), call.get("Status")
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         if not self.validate_config():

@@ -30,6 +30,34 @@ TERMINAL_CALL_STATUSES = TERMINAL_NOT_CONNECTED_STATUSES | {
 
 
 @dataclass(frozen=True)
+class CarrierCallRecord:
+    """Facts returned by an authenticated carrier lookup, independent of the callback."""
+
+    call_id: str | None
+    destination: str | None
+    ended: bool
+
+    @classmethod
+    def from_status(cls, call_id: str | None, destination: str | None, status: object):
+        return cls(
+            call_id,
+            destination,
+            TelephonyCallStatus.from_raw(status) in TERMINAL_CALL_STATUSES,
+        )
+
+    def confirms(self, call_id: str, destination: str) -> bool:
+        # Compare the complete number. Never match by suffix or guess a country.
+        return (
+            self.ended
+            and self.call_id == call_id
+            and isinstance(self.destination, str)
+            and isinstance(destination, str)
+            and destination.removeprefix("+").isdigit()
+            and self.destination.removeprefix("+") == destination.removeprefix("+")
+        )
+
+
+@dataclass(frozen=True)
 class VerifiedAgentStream:
     """Provider-verified metadata. Transport credentials stay in memory only."""
 
@@ -237,7 +265,6 @@ class TelephonyProvider(ABC):
     # Adapters that can return a verified attempt identity consume the
     # attempt_id keyword locally. Never forward it as an arbitrary API field.
     SUPPORTS_ATTEMPT_ID = False
-    REQUIRES_BOUND_CONFIGURATION = False
 
     @abstractmethod
     async def initiate_call(
@@ -265,13 +292,15 @@ class TelephonyProvider(ABC):
         """
         pass
 
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        """Status alone can close an already bound call. It cannot create a binding."""
+        return CarrierCallRecord.from_status(
+            None, None, data.get("status") or data.get("call_status")
+        )
+
     async def call_has_ended(self, call_id: str) -> bool:
         """Recovery requires positive evidence of a terminal provider status."""
-        data = await self.get_call_status(call_id)
-        return (
-            TelephonyCallStatus.from_raw(data.get("status") or data.get("call_status"))
-            in TERMINAL_CALL_STATUSES
-        )
+        return self.parse_call_record(await self.get_call_status(call_id)).ended
 
     @abstractmethod
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:

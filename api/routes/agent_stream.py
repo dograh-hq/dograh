@@ -65,11 +65,11 @@ async def agent_stream_websocket(
     from api.services.pipecat.run_pipeline import run_pipeline_telephony
 
     call = InboundCall(
-        provider_name,
-        stream.call_id,
-        stream.initial_context,
-        stream.gathered_context,
-        stream.logs,
+        provider=provider_name,
+        call_id=stream.call_id,
+        initial_context=stream.initial_context,
+        gathered_context=stream.gathered_context,
+        logs=stream.logs,
     )
     try:
         async with admit_inbound_call(

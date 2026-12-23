@@ -114,20 +114,27 @@ class WebhookRun(NamedTuple):
     ) -> bool:
         # A URL capability authenticates delivery but may not cover the body.
         # Require the same attempt AND a terminal call in the carrier account.
-        config_id = (run.initial_context or {}).get("telephony_configuration_id")
+        initial = run.initial_context or {}
+        config_id = initial.get("telephony_configuration_id")
+        destination = initial.get("called_number")
         if (
             not config_id
+            or not isinstance(destination, str)
+            or not destination
             or not matches_outbound_attempt(run, token)
             or not re.fullmatch(r"[A-Za-z0-9_:+-][A-Za-z0-9_.:+=-]{0,511}", call_id)
         ):
             return False
         try:
             async with asyncio.timeout(4):
-                ended = await self.provider.call_has_ended(call_id)
+                data = await self.provider.get_call_status(call_id)
+                confirmed = self.provider.parse_call_record(data).confirms(
+                    call_id, destination
+                )
         except Exception:
             logger.warning("Could not verify terminal placement for run {}", run.id)
-            ended = False
-        if not ended:
+            confirmed = False
+        if not confirmed:
             raise HTTPException(
                 503, "Carrier confirmation pending", headers={"Retry-After": "1"}
             )
@@ -138,6 +145,7 @@ class WebhookRun(NamedTuple):
             config_id=config_id,
             attempt_id=token,
             call_id=call_id,
+            expected_destination=destination,
         )
 
     async def _reload(self) -> WorkflowRunModel | None:

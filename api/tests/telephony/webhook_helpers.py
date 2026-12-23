@@ -36,6 +36,7 @@ def mock_webhook_run(
     if attempt is not None:
         run.extra = {"outbound_attempt_digest": attempt.digest}
         run.initial_context["telephony_configuration_id"] = config_id
+        run.initial_context["called_number"] = "+919999999999"
 
     def resolve(expected, **filters):
         assert expected == run.mode

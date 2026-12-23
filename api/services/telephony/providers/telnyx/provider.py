@@ -26,6 +26,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -218,9 +219,11 @@ class TelnyxProvider(TelephonyProvider):
                     raw_response=response_data,
                 )
 
-    async def call_has_ended(self, call_id: str) -> bool:
-        response = await self.get_call_status(call_id)
-        return (response.get("data") or {}).get("is_alive") is False
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        call = data.get("data") or {}
+        return CarrierCallRecord(
+            call.get("call_control_id"), call.get("to"), call.get("is_alive") is False
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get the current status of a Telnyx call."""

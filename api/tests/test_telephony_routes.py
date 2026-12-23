@@ -410,7 +410,6 @@ def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
     provider = _provider()
     if ari:
         provider.PROVIDER_NAME = "ari"
-        provider.REQUIRES_BOUND_CONFIGURATION = True
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(has_quota=True, error_message="")
     )
@@ -450,7 +449,7 @@ def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
                 is_completed=False,
                 gathered_context={},
                 name="WR-TEL-OUT-00000044",
-                initial_context={},
+                initial_context={"telephony_configuration_id": 99},
             )
         )
 
@@ -465,10 +464,7 @@ def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
 
     if ari:
         assert response.status_code == 409
-        assert (
-            mock_db.reserve_outbound_attempt.await_args.kwargs["allow_unconfigured"]
-            is False
-        )
+        assert mock_db.reserve_outbound_attempt.await_args.kwargs["config_id"] == 55
     else:
         assert response.status_code == 400
         assert response.json()["detail"] == "workflow_run_workflow_mismatch"

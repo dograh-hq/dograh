@@ -18,6 +18,7 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -141,6 +142,11 @@ class TwilioProvider(TelephonyProvider):
                     provider_metadata={"call_id": response_data["sid"]},
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        return CarrierCallRecord.from_status(
+            data.get("sid"), data.get("to"), data.get("status")
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """

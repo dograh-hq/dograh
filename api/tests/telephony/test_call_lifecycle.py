@@ -171,6 +171,9 @@ async def test_disconnect_while_reserving_capacity_returns_the_slot(monkeypatch)
         "wrong_attempt",
         "nonterminal",
         "unconfirmed",
+        "wrong_id",
+        "wrong_destination",
+        "missing_destination",
         "no_config",
         "unsafe_id",
         "not_uncertain",
@@ -191,14 +194,21 @@ async def test_status_cannot_claim_a_run_without_verified_terminal_evidence(
         is_completed=False,
         initial_context={}
         if case == "no_config"
-        else {"telephony_configuration_id": 3},
+        else {"telephony_configuration_id": 3, "called_number": "+15551234567"},
         extra={"outbound_attempt_digest": attempt.digest},
         gathered_context={"call_initiation_uncertain": case != "not_uncertain"},
     )
-    provider = SimpleNamespace(
-        PROVIDER_NAME="example",
-        call_has_ended=AsyncMock(return_value=case != "unconfirmed"),
+    provider = registry.get("twilio").provider_cls({})
+    provider.get_call_status = AsyncMock(
+        return_value={
+            "sid": "other" if case == "wrong_id" else "real",
+            "to": None
+            if case == "missing_destination"
+            else ("+15551234568" if case == "wrong_destination" else "+15551234567"),
+            "status": "ringing" if case == "unconfirmed" else "completed",
+        }
     )
+    run.mode = provider.PROVIDER_NAME
     webhook = webhooks.WebhookRun(run, provider)
     request = SimpleNamespace(
         query_params={
@@ -225,8 +235,15 @@ async def test_status_cannot_claim_a_run_without_verified_terminal_evidence(
             await webhook.verify_status(request, parsed)
         assert err.value.status_code == 503
         db.bind_verified_outbound_call.assert_not_awaited()
-    assert provider.call_has_ended.await_count == int(
-        case in {"unconfirmed", "racing_callback"}
+    assert provider.get_call_status.await_count == int(
+        case
+        in {
+            "unconfirmed",
+            "racing_callback",
+            "wrong_destination",
+            "wrong_id",
+            "missing_destination",
+        }
     )
 
 
@@ -235,6 +252,7 @@ async def test_status_cannot_claim_a_run_without_verified_terminal_evidence(
     [
         ("vobiz", "hangup_url", 201, []),
         ("exotel", "StatusCallback", 200, {"Call": []}),
+        ("exotel", "StatusCallback", 200, []),
         ("twilio", "StatusCallback", 201, None),
         ("plivo", "hangup_url", 201, {"call_uuids": "invalid"}),
         ("telnyx", "webhook_url", 200, {"data": None}),
@@ -295,3 +313,44 @@ async def test_malformed_success_keeps_attempt_only_on_status_url(
         assert params["exotel_auth"] == [provider._status_callback_token(10)]
     assert attempt.token not in str(payload)
     assert attempt.token not in redact_token(url)
+
+
+@pytest.mark.parametrize(
+    "name, record",
+    [
+        (
+            "vonage",
+            {"uuid": "abc", "to": {"number": "15551234567"}, "status": "unanswered"},
+        ),
+        (
+            "vonage",
+            {"uuid": "abc", "to": {"number": "15551234567"}, "status": "rejected"},
+        ),
+        (
+            "plivo",
+            {
+                "call_uuid": "abc",
+                "to_number": "15551234567",
+                "call_status": "completed",
+            },
+        ),
+        (
+            "telnyx",
+            {
+                "data": {
+                    "call_control_id": "abc",
+                    "to": "+15551234567",
+                    "is_alive": False,
+                }
+            },
+        ),
+    ],
+)
+async def test_terminal_carrier_record_requires_exact_id_and_destination(name, record):
+    provider = registry.get(name).provider_cls({})
+    provider.get_call_status = AsyncMock(return_value=record)
+    assert await provider.call_has_ended("abc")
+    parsed = provider.parse_call_record(record)
+    assert parsed.confirms("abc", "+15551234567")
+    assert not parsed.confirms("xyz", "+15551234567")
+    assert not parsed.confirms("abc", "+15551234568")

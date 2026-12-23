@@ -29,7 +29,7 @@ class _FakeWebSocket:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+@pytest.mark.parametrize("direction", [None, "inbound", "outbound"])
 async def test_agent_stream_uses_provider_path_param_not_query_param(direction):
     from api.routes.agent_stream import agent_stream_websocket
 
@@ -49,7 +49,11 @@ async def test_agent_stream_uses_provider_path_param_not_query_param(direction):
     )
     workflow_run = SimpleNamespace(id=44)
     spec = _spec()
-    spec.prepare_agent_stream.return_value.initial_context["direction"] = direction
+    context = spec.prepare_agent_stream.return_value.initial_context
+    if direction is None:
+        context.pop("direction")
+    else:
+        context["direction"] = direction
 
     with (
         patch(
@@ -97,7 +101,7 @@ async def test_agent_stream_uses_provider_path_param_not_query_param(direction):
     assert create_kwargs["organization_id"] == workflow.organization_id
     assert create_kwargs["initial_context"] == {
         "provider": "cloudonix",
-        "direction": direction,
+        "direction": direction or "inbound",
     }
     assert create_kwargs["definition_id"] == 55
     spec.prepare_agent_stream.assert_awaited_once_with(

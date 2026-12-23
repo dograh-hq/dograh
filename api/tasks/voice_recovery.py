@@ -6,11 +6,12 @@ from datetime import datetime
 from loguru import logger
 
 from api.db import db_client
-from api.enums import CallType, WorkflowRunMode, WorkflowRunState
+from api.enums import CallType, TelephonyCallStatus, WorkflowRunMode, WorkflowRunState
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
 )
+from api.services.campaign.campaign_retry import schedule_campaign_retry
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
@@ -23,9 +24,7 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         return False
 
     terminated = (run.logs or {}).get("provider_terminated") is True
-    if run.campaign_id and (
-        not terminated or run.state != WorkflowRunState.RUNNING.value
-    ):
+    if run.campaign_id and not terminated:
         return False
     call_id = (run.gathered_context or {}).get("call_id")
     # An interactive dial may lose its worker between reserving capacity
@@ -62,6 +61,27 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         ):
             return False
 
+    terminal_call = (run.logs or {}).get("terminal_call")
+    provider_status = None
+    if terminated and terminal_call:
+        # Import here because the callback module also enqueues ARQ jobs.
+        from api.services.telephony.status_processor import (
+            RETRYABLE_NOT_CONNECTED_STATUSES,
+            TERMINAL_NOT_CONNECTED_STATUSES,
+        )
+
+        status = TelephonyCallStatus.from_raw(terminal_call.get("status"))
+        if status in TERMINAL_NOT_CONNECTED_STATUSES or (
+            status == TelephonyCallStatus.COMPLETED
+            and run.state == WorkflowRunState.INITIALIZED.value
+        ):
+            provider_status = status
+        if run.campaign_id and status in RETRYABLE_NOT_CONNECTED_STATUSES:
+            # The retry decision is serialized and idempotent per run.
+            await schedule_campaign_retry(
+                run, status.value.replace("-", "_"), organization_id=organization_id
+            )
+
     # A stream may have started, renewed or completed during the network call.
     # The deadline and call binding are checked again under the run row lock.
     if await rate_limiter.has_workflow_slot(run_id):
@@ -75,6 +95,8 @@ async def _recover(run_id: int, organization_id: int, deadline: datetime) -> boo
         organization_id=organization_id,
         expected_voice_deadline=deadline,
         expected_call_id=call_id,
+        expected_terminal_call=terminal_call,
+        provider_status=provider_status,
         expected_config_id=(run.initial_context or {}).get(
             "telephony_configuration_id"
         ),

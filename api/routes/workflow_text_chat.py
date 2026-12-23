@@ -219,8 +219,8 @@ async def _prepare_text_chat_session(
         }
         if request.annotations:
             annotations = {**annotations, **request.annotations}
-        if request.request_id:
-            annotations["text_chat_request_id"] = str(request.request_id)
+        # Never publish a caller-supplied recovery id before admission.
+        annotations.pop("text_chat_request_id", None)
         workflow_run = await db_client.update_workflow_run(
             workflow_run.id,
             organization_id=user.selected_organization_id,
@@ -244,6 +244,12 @@ async def _prepare_text_chat_session(
         # Charge calls.create only after local session setup succeeds, before
         # either response path can start the greeting or perform model work.
         await _ensure_text_chat_quota(user, workflow_id, workflow_run.id)
+        if request.request_id:
+            await db_client.update_workflow_run(
+                workflow_run.id,
+                organization_id=user.selected_organization_id,
+                annotations={"text_chat_request_id": str(request.request_id)},
+            )
         return text_session
 
 

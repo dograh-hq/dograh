@@ -2972,9 +2972,20 @@ async def test_text_chat_start_failure_closes_run_without_leaving_session(
         suffix="quota-create",
     )
 
-    authorize = AsyncMock(
-        return_value=SimpleNamespace(has_quota=False, error_message="Quota exceeded")
-    )
+    request_id = str(uuid4())
+
+    async def deny(**kwargs):
+        assert (
+            await db_session.get_workflow_run_text_session_by_request_id(
+                workflow_id=workflow.id,
+                request_id=request_id,
+                organization_id=workflow.organization_id,
+            )
+            is None
+        )
+        return SimpleNamespace(has_quota=False, error_message="Quota exceeded")
+
+    authorize = AsyncMock(side_effect=deny)
     async with test_client_factory(user) as client:
         with patch(
             "api.routes.workflow_text_chat.authorize_workflow_run_start", authorize
@@ -2995,7 +3006,11 @@ async def test_text_chat_start_failure_closes_run_without_leaving_session(
                 authorize.assert_not_awaited()
             else:
                 create_response = await client.post(
-                    f"/api/v1/workflow/{workflow.id}/text-chat/sessions", json={}
+                    f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                    json={
+                        "request_id": request_id,
+                        "annotations": {"text_chat_request_id": request_id},
+                    },
                 )
                 assert create_response.status_code == 402
                 assert create_response.json()["detail"] == "Quota exceeded"

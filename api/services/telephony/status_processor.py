@@ -138,6 +138,13 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
         # Persist the verified end of the phone leg independently of the
         # pipeline's result. The media worker may have exited without saving it.
         logs["provider_terminated"] = True
+        # Keep normalized fields separate from provider extras. A worker may
+        # stop before scheduling a retry or saving the final disposition.
+        logs["terminal_call"] = {
+            "status": normalized_status.value,
+            "duration": _duration_seconds(status.duration),
+            "call_id": status.call_id,
+        }
     await db_client.update_workflow_run(run_id=workflow_run_id, logs=logs)
 
     if normalized_status == TelephonyCallStatus.COMPLETED:

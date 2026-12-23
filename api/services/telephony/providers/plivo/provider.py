@@ -296,7 +296,10 @@ class PlivoProvider(TelephonyProvider):
             "ring": TelephonyCallStatus.RINGING,
             "completed": TelephonyCallStatus.COMPLETED,
             "hangup": TelephonyCallStatus.COMPLETED,
-            "stopstream": TelephonyCallStatus.COMPLETED,
+            # A stream can stop during transfer while the phone leg remains
+            # live. Only a hangup or an explicit terminal CallStatus ends it.
+            "stopstream": TelephonyCallStatus.IN_PROGRESS,
+            "stopped": TelephonyCallStatus.IN_PROGRESS,
             "busy": TelephonyCallStatus.BUSY,
             "no-answer": TelephonyCallStatus.NO_ANSWER,
             "cancel": TelephonyCallStatus.CANCELED,

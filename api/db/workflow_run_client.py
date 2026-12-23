@@ -399,12 +399,9 @@ class WorkflowRunClient(BaseDBClient):
                 .where(
                     WorkflowRunModel.is_completed.is_(False),
                     WorkflowRunModel.voice_recovery_at <= func.now(),
-                    # Campaign dispatch owns initialized attempts. Only a
-                    # terminal callback arms a deadline on a campaign run.
-                    or_(
-                        WorkflowRunModel.campaign_id.is_(None),
-                        WorkflowRunModel.state == WorkflowRunState.RUNNING.value,
-                    ),
+                    # Campaign runs have no deadline until the terminal
+                    # callback has been recorded. The handler may have exited
+                    # before closing an initialized run or saving a retry.
                     WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
                 )
                 .order_by(WorkflowRunModel.voice_recovery_at, WorkflowRunModel.id)
@@ -851,6 +848,7 @@ class WorkflowRunClient(BaseDBClient):
         expected_voice_deadline: datetime | None = None,
         expected_call_id: str | None = None,
         expected_config_id: int | None = None,
+        expected_terminal_call: dict | None = None,
         preserve_run_history: bool = False,
         organization_id: int | None = None,
     ) -> WorkflowRunModel | None:
@@ -878,13 +876,11 @@ class WorkflowRunClient(BaseDBClient):
                 return None
             if expected_voice_deadline is not None and (
                 run.voice_recovery_at != expected_voice_deadline
+                or (run.logs or {}).get("terminal_call") != expected_terminal_call
                 or run.is_completed
                 or (
                     run.campaign_id is not None
-                    and (
-                        run.state != WorkflowRunState.RUNNING.value
-                        or (run.logs or {}).get("provider_terminated") is not True
-                    )
+                    and (run.logs or {}).get("provider_terminated") is not True
                 )
                 or (run.gathered_context or {}).get("call_id") != expected_call_id
                 or (

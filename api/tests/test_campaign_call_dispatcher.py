@@ -1172,8 +1172,23 @@ async def test_claim_recovery_requires_running_campaign_and_matching_org(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state, status, expected",
+    [
+        ("running", "completed", "error"),
+        ("running", "busy", "busy"),
+        ("initialized", "no-answer", "no-answer"),
+        ("initialized", "completed", "agent_not_started"),
+    ],
+)
 async def test_hangup_arms_recovery_for_a_lost_campaign_worker(
-    campaign_data, sessions, monkeypatch, no_disposition_mapping
+    campaign_data,
+    sessions,
+    monkeypatch,
+    no_disposition_mapping,
+    state,
+    status,
+    expected,
 ):
     from api.services.telephony import status_processor
     from api.tasks import arq, voice_recovery
@@ -1185,7 +1200,7 @@ async def test_hangup_arms_recovery_for_a_lost_campaign_worker(
             workflow_id=campaign.workflow_id,
             mode="twilio",
             campaign_id=campaign.id,
-            state="running",
+            state=state,
             gathered_context={"call_id": "carrier"},
         )
         session.add(run)
@@ -1204,9 +1219,25 @@ async def test_hangup_arms_recovery_for_a_lost_campaign_worker(
     )
     monkeypatch.setattr(arq, "enqueue_job", enqueue)
     callback = status_processor.StatusCallbackRequest(
-        call_id="carrier", status="completed"
+        call_id="carrier", status=status, duration="3"
     )
-    await status_processor._process_status_update(run.id, callback)
+    retry = AsyncMock()
+    monkeypatch.setattr(voice_recovery, "schedule_campaign_retry", retry)
+
+    async def deliver():
+        if state == "initialized":
+            # Crash immediately after the verified terminal record commits.
+            with patch.object(
+                status_processor.campaign_call_dispatcher,
+                "release_call_slot",
+                side_effect=RuntimeError("worker stopped"),
+            ):
+                with pytest.raises(RuntimeError, match="worker stopped"):
+                    await status_processor._process_status_update(run.id, callback)
+        else:
+            await status_processor._process_status_update(run.id, callback)
+
+    await deliver()
     async with sessions() as session:
         current = await session.get(WorkflowRunModel, run.id)
         assert not current.is_completed and current.voice_recovery_at > datetime.now(
@@ -1217,15 +1248,26 @@ async def test_hangup_arms_recovery_for_a_lost_campaign_worker(
         await session.commit()
 
     # A redelivery must not postpone recovery. Only the winner fires the webhook.
-    await status_processor._process_status_update(run.id, callback)
+    await deliver()
     row = (run.id, campaign.organization_id, deadline)
     assert row in await db_client.due_voice_runs()
     await voice_recovery._recover(*row)
     await voice_recovery._recover(*row)
     notify.assert_awaited_once_with(campaign.id, run.id)
     enqueue.assert_awaited_once()
+    if status in {"busy", "no-answer"}:
+        retry.assert_awaited_once()
+        assert retry.await_args.args[1] == status.replace("-", "_")
+    else:
+        retry.assert_not_awaited()
     async with sessions() as session:
         current = await session.get(WorkflowRunModel, run.id)
+        assert current.gathered_context["call_disposition"] == expected
+        assert current.gathered_context["mapped_call_disposition"] == expected
+        assert current.usage_info["call_duration_seconds"] == 3
+        if expected != "error":
+            assert current.gathered_context["call_status"] == status
+            assert "error" not in current.gathered_context
         assert (
             current.is_completed
             and current.extra["workflow_completion"]["integrations_only"]

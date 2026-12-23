@@ -17,10 +17,15 @@ read `providers/AGENTS.md` before changing a provider package.
 - Use `OutboundAttempt` for outbound placement. An adapter that can return
   verifiable attempt metadata may consume `attempt_id` explicitly. A run ID
   or media frame alone cannot establish a missing call binding.
-- For per-call status URLs, use `attempt_callback_url` at placement and
-  `WebhookRun.verify_status` after authenticating the callback. Recovery
-  requires a terminal event and a carrier record confirming the call ID,
-  destination and terminal state via `parse_call_record`.
+- With per-call status URLs, send `attempt_callback_url` at placement and
+  call `WebhookRun.verify_status` after authenticating the callback. To bind
+  an uncertain placement through this path, require a terminal event, a
+  matching attempt token and a `parse_call_record` result confirming the
+  carrier call ID, destination and terminal state.
+- For account-wide events, `resolve_early_outbound_call` accepts the attempt
+  marker retrieved from the carrier record for the authenticated event.
+  For an already bound call, the deadline sweep uses `call_has_ended` when
+  it needs carrier confirmation.
 - Use the indexed voice recovery deadline for interactive calls. Campaigns
-  own their dispatch and retry policy. Keep provider-specific branching out of shared
-  admission, timeout selection and completion jobs.
+  own their dispatch and retry policy. Keep provider-specific branching out
+  of shared admission, timeout selection and completion jobs.

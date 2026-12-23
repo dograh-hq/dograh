@@ -8,7 +8,7 @@ exponential backoff -- up to ``max_attempts``, after which the delivery is parke
 as ``dead_letter`` for inspection. Permanent failures (most 4xx) dead-letter
 immediately instead of looping.
 
-A periodic :func:`sweep_webhook_deliveries` cron re-enqueues any ``pending``
+The periodic recovery sweep re-enqueues any ``pending``
 delivery whose attempt is overdue, so deliveries survive worker restarts / lost
 ARQ jobs. The DB row is the source of truth; this task is idempotent and only
 acts on a delivery that is still ``pending``.
@@ -397,14 +397,13 @@ async def sweep_webhook_deliveries(_ctx) -> None:
     no-op; it only re-injects genuinely lost work. ``deliver_webhook`` is idempotent.
     """
     page_size = 100
-    after_id = 0
+    # A retry scheduled while this sweep is running belongs to the next pass.
+    cutoff = datetime.now(UTC)
+    after = None
     total = 0
     while True:
-        # Re-enqueuing does not change a row's due state, so we cannot page by
-        # re-querying the first rows (we'd loop on the same page). Page by id
-        # instead to drain the whole backlog -- e.g. after a prolonged outage.
         due = await db_client.get_due_webhook_deliveries(
-            now=datetime.now(UTC), limit=page_size, after_id=after_id
+            now=cutoff, limit=page_size, after=after
         )
         if not due:
             break
@@ -422,7 +421,7 @@ async def sweep_webhook_deliveries(_ctx) -> None:
                 reclaim_token=reclaim_token,
             )
         total += len(due)
-        after_id = due[-1].id
+        after = (due[-1].scheduled_for, due[-1].id)
         if len(due) < page_size:
             break
 

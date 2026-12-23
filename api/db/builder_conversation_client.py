@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import array, insert
+from sqlalchemy.orm import load_only
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
@@ -308,9 +309,9 @@ class BuilderConversationClient(BaseDBClient):
             )
             await session.commit()
 
-    async def _delete_checkpoints(self, session, thread: str) -> None:
+    async def _delete_checkpoints(self, session, threads: list[str]) -> None:
         for table in (CheckpointWriteModel, CheckpointBlobModel, CheckpointModel):
-            await session.execute(delete(table).where(table.thread_id == thread))
+            await session.execute(delete(table).where(table.thread_id.in_(threads)))
 
     async def delete_builder_conversation(
         self, conversation_id: str, *, organization_id: int, user_id: int
@@ -342,7 +343,7 @@ class BuilderConversationClient(BaseDBClient):
             )
             if active:
                 raise ValueError("Stop the builder before deleting this conversation")
-            await self._delete_checkpoints(session, _thread(row))
+            await self._delete_checkpoints(session, [_thread(row)])
             await session.execute(
                 delete(BuilderRunModel).where(
                     BuilderRunModel.organization_id == organization_id,
@@ -362,8 +363,16 @@ class BuilderConversationClient(BaseDBClient):
             rows = (
                 await session.scalars(
                     select(BuilderConversationModel)
+                    .options(
+                        load_only(
+                            BuilderConversationModel.id,
+                            BuilderConversationModel.organization_id,
+                            BuilderConversationModel.user_id,
+                        )
+                    )
                     .where(
-                        BuilderConversationModel.status == "closed",
+                        # Match builder_conversation_retention_idx even on a generic plan.
+                        text("status = 'closed'"),
                         BuilderConversationModel.checkpoints_deleted_at.is_(None),
                         BuilderConversationModel.closed_at < closed_before,
                         # Without a stored transcript the checkpoint is the
@@ -384,9 +393,15 @@ class BuilderConversationClient(BaseDBClient):
                     .with_for_update(skip_locked=True)
                 )
             ).all()
-            for row in rows:
-                await self._delete_checkpoints(session, _thread(row))
-                row.checkpoints_deleted_at = datetime.now(UTC)
+            if not rows:
+                return 0
+            # Keep the row locks through all three deletes and the retention marker.
+            await self._delete_checkpoints(session, [_thread(row) for row in rows])
+            await session.execute(
+                update(BuilderConversationModel)
+                .where(BuilderConversationModel.id.in_([row.id for row in rows]))
+                .values(checkpoints_deleted_at=datetime.now(UTC))
+            )
             await session.commit()
             return len(rows)
 

@@ -256,3 +256,18 @@ async def test_stop_queued_run_finishes_without_worker_and_cannot_be_claimed(
         **owner, request={"request_id": str(uuid4())}
     )
     assert next_run["status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_recovery_only_selects_stale_active_runs_in_stable_order(run_client):
+    async with run_client.engine.begin() as conn:
+        await conn.execute(
+            text("""
+            INSERT INTO workflow_builder_runs (id, organization_id, user_id, session_id, request, status, updated_at)
+            VALUES ('b', 1, 3, 'b', '{}', 'running', now() - interval '2 minutes'),
+                   ('a', 1, 3, 'a', '{}', 'queued', now() - interval '2 minutes'),
+                   ('fresh', 1, 3, 'c', '{}', 'running', now()),
+                   ('done', 1, 3, 'd', '{}', 'completed', now() - interval '1 day')
+        """)
+        )
+    assert await run_client.recoverable_builder_runs() == ["a", "b"]

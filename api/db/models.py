@@ -654,6 +654,17 @@ class TelephonyTrunkModel(Base):
     )
 
 
+# Keep this predicate identical in the sweep and partial index, even on
+# generic plans. Older JSON documents can contain escaped NULs anywhere,
+# which PostgreSQL cannot extract. Substitute only in the lookup expression.
+_PHONE_JSON = r"replace(extra_metadata::text, '\u0000', '\ufffd')::json"
+OPEN_NUMBER_RENTALS = f"""
+    COALESCE({_PHONE_JSON} #>> '{{provider,rental,rental_id}}',
+             {_PHONE_JSON} #>> '{{provider,rental,idempotency_key}}') IS NOT NULL
+    AND COALESCE({_PHONE_JSON} #>> '{{provider,rental,status}}', '') NOT IN ('released', 'failed')
+"""
+
+
 class TelephonyPhoneNumberModel(Base):
     __tablename__ = "telephony_phone_numbers"
 
@@ -718,6 +729,12 @@ class TelephonyPhoneNumberModel(Base):
             name="uq_phone_numbers_org_address",
         ),
         Index("ix_phone_numbers_config", "telephony_configuration_id"),
+        Index(
+            "idx_phone_numbers_open_rentals",
+            "telephony_configuration_id",
+            "organization_id",
+            postgresql_where=text(OPEN_NUMBER_RENTALS),
+        ),
         Index(
             "ix_phone_numbers_workflow",
             "inbound_workflow_id",
@@ -939,6 +956,9 @@ class WorkflowTemplates(Base):
 INITIALIZED_CAMPAIGN_RUNS = "campaign_id IS NOT NULL AND state = 'initialized'"
 
 
+INCOMPLETE_TEXT_RUNS = "is_completed IS FALSE AND mode = 'textchat'"
+
+
 class WorkflowRunModel(Base):
     __tablename__ = "workflow_runs"
     id = Column(Integer, primary_key=True, index=True)
@@ -1002,6 +1022,11 @@ class WorkflowRunModel(Base):
 
     # Indexes
     __table_args__ = (
+        Index(
+            "idx_workflow_runs_incomplete_text",
+            "id",
+            postgresql_where=text(INCOMPLETE_TEXT_RUNS),
+        ),
         Index(
             "idx_voice_recovery",
             "voice_recovery_at",
@@ -1571,8 +1596,9 @@ class WebhookDeliveryModel(Base):
     __table_args__ = (
         # Sweeper lookup: due pending deliveries.
         Index(
-            "idx_webhook_deliveries_pending_scheduled",
+            "idx_webhook_deliveries_pending_due",
             "scheduled_for",
+            "id",
             postgresql_where=text("status = 'pending'"),
         ),
         Index("idx_webhook_deliveries_run", "workflow_run_id"),

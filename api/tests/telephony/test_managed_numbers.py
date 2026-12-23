@@ -262,6 +262,29 @@ async def test_cannot_pay_again_for_a_released_row_before_removing_it(org, mps):
     mps.buy.assert_awaited_once()
 
 
+async def test_polling_pages_distinct_configurations_with_open_rentals(org):
+    async def add(suffix, **rental):
+        return await org.db.create_phone_number(
+            organization_id=org.id,
+            telephony_configuration_id=org.config.id,
+            address=f"+141555501{suffix:02d}",
+            extra_metadata={"legacy": "\x00", "provider": {"rental": rental}},
+        )
+
+    async def matches(after=0):
+        configs = await org.db.managed_rental_configurations(after)
+        return [c.id for c in configs if c.id == org.config.id]
+
+    await add(1, rental_id="one", status="released")
+    await add(2, idempotency_key="two", status="failed")
+    assert await matches() == []
+    await add(3, idempotency_key="three")
+    assert await matches() == [org.config.id]
+    await add(4, rental_id="four", status="active")
+    assert await matches() == [org.config.id]
+    assert await matches(after=org.config.id) == []
+
+
 async def test_polling_skips_managed_configurations_without_rentals(org):
     configs = await org.db.managed_rental_configurations()
     assert org.config.id not in [c.id for c in configs]

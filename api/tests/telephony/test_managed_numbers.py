@@ -262,27 +262,42 @@ async def test_cannot_pay_again_for_a_released_row_before_removing_it(org, mps):
     mps.buy.assert_awaited_once()
 
 
-async def test_polling_pages_distinct_configurations_with_open_rentals(org):
-    async def add(suffix, **rental):
-        return await org.db.create_phone_number(
-            organization_id=org.id,
-            telephony_configuration_id=org.config.id,
+async def test_polling_pages_distinct_configurations_with_open_rentals(
+    org, async_session
+):
+    async def add(config, suffix, **rental):
+        await org.db.create_phone_number(
+            organization_id=config.organization_id,
+            telephony_configuration_id=config.id,
             address=f"+141555501{suffix:02d}",
             extra_metadata={"legacy": "\x00", "provider": {"rental": rental}},
         )
 
     async def matches(after=0):
         configs = await org.db.managed_rental_configurations(after)
-        return [c.id for c in configs if c.id == org.config.id]
+        return [c.id for c in configs]
 
-    await add(1, rental_id="one", status="released")
-    await add(2, idempotency_key="two", status="failed")
+    first = org.config
+    await add(first, 1, rental_id="one", status="released")
+    await add(first, 2, idempotency_key="two", status="failed")
     assert await matches() == []
-    await add(3, idempotency_key="three")
-    assert await matches() == [org.config.id]
-    await add(4, rental_id="four", status="active")
-    assert await matches() == [org.config.id]
-    assert await matches(after=org.config.id) == []
+    await add(first, 3, idempotency_key="three")
+    assert await matches() == [first.id]
+    await add(first, 4, rental_id="four", status="active")
+
+    other = OrganizationModel(provider_id=f"managed-numbers-{uuid4()}")
+    async_session.add(other)
+    await async_session.flush()
+    second = await org.db.create_telephony_configuration(
+        organization_id=other.id,
+        name="Dograh Plivo",
+        provider="plivo",
+        credentials=dict(MANAGED),
+    )
+    await add(second, 5, rental_id="five", status="active")
+    assert await matches() == [first.id, second.id]
+    assert await matches(after=first.id) == [second.id]
+    assert await matches(after=second.id) == []
 
 
 async def test_polling_skips_managed_configurations_without_rentals(org):

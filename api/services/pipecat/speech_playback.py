@@ -23,6 +23,7 @@ from pipecat.frames.frames import (
     StopFrame,
     TextFrame,
     TTSAudioRawFrame,
+    TTSStoppedFrame,
     TTSTextFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -80,6 +81,7 @@ class SpeechPlayback:
         self.id = str(uuid.uuid4())
         self.mute_user = mute_user
         self.has_output = False
+        self.synthesis_failed = False
         self.started = False
         self.allow_interrupt = True
         self.interrupt_min_words = 2
@@ -331,7 +333,7 @@ class SpeechPlaybackTracker:
         if not speech.done and isinstance(frame, TTSTextFrame):
             frame.persist_to_logs = False
             text = frame.raw_text or frame.text
-            if frame.aggregated_by == "recording_router":
+            if frame.text_type == "recording_router":
                 from api.services.workflow.pipecat_engine_context_composer import (
                     RECORDING_MARKER,
                 )
@@ -344,7 +346,13 @@ class SpeechPlaybackTracker:
                 text,
                 includes_inter_part_spaces=frame.includes_inter_frame_spaces,
             )
-            if frame.pts is not None or frame.aggregated_by == "word":
+            if frame.estimated_word_end is not None:
+                # Estimates arrive after the word's audio has been written.
+                # Native word frames instead mark the start of the next word.
+                speech.timing_source = "estimated"
+                speech.text_parts.append(part)
+                speech._text_ends.append(speech.played_seconds)
+            elif frame.pts is not None or frame.text_type == "word":
                 speech.timing_source = "provider"
                 word_end = speech.played_seconds
                 if frame.pts is not None:
@@ -355,7 +363,7 @@ class SpeechPlaybackTracker:
                     speech.text_parts.append(speech._pending_word)
                     speech._text_ends.append(word_end)
                 speech._pending_word = part
-            elif frame.aggregated_by != "recording" and speech.has_output:
+            elif frame.text_type != "recording" and speech.has_output:
                 speech.timing_source = "segment"
                 if speech._pending_word is not None:
                     speech.text_parts.append(speech._pending_word)
@@ -409,9 +417,13 @@ class SpeechPlaybackTracker:
                     speech.queued_seconds += len(frame.audio) / (
                         frame.sample_rate * frame.num_channels * 2
                     )
-            elif isinstance(frame, TextFrame) and self._input_scopes:
-                if self.greeting and self._input_scopes[-1] == self.greeting.id:
-                    frame.metadata["dograh_greeting_id"] = self.greeting.id
+            elif (
+                isinstance(frame, TextFrame)
+                and self._input_scopes
+                and self.greeting
+                and self._input_scopes[-1] == self.greeting.id
+            ):
+                frame.metadata["dograh_greeting_id"] = self.greeting.id
 
     def _response_boundary(self, frame: Frame) -> SpeechBoundaryFrame | None:
         if not isinstance(frame, (LLMFullResponseStartFrame, LLMFullResponseEndFrame)):
@@ -468,6 +480,13 @@ class SpeechPlaybackTracker:
                         self._complete(speech)
                 if frame.speech_id in self._output_scopes:
                     self._output_scopes.remove(frame.speech_id)
+        elif (
+            isinstance(frame, TTSStoppedFrame)
+            and frame.synthesis_failed
+            and self._output_scopes
+        ):
+            if speech := self.pending.get(self._output_scopes[-1]):
+                speech.synthesis_failed = True
         elif self._output is None and isinstance(
             frame, (LLMFullResponseStartFrame, LLMFullResponseEndFrame)
         ):
@@ -520,5 +539,7 @@ class SpeechPlaybackTracker:
     @staticmethod
     def _complete(speech: SpeechPlayback) -> None:
         speech.finish(
-            PlaybackOutcome.PLAYED if speech.has_output else PlaybackOutcome.FAILED
+            PlaybackOutcome.PLAYED
+            if speech.has_output and not speech.synthesis_failed
+            else PlaybackOutcome.FAILED
         )

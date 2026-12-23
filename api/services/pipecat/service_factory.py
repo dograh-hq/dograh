@@ -1253,6 +1253,8 @@ def create_tts_service(
         return SarvamTTSService(
             api_key=user_config.tts.api_key,
             settings=SarvamTTSSettings(**settings_kwargs),
+            # New models may have native timing. Opt in only after checking playback.
+            estimate_word_timestamps=model in ("bulbul:v3", "bulbul:v4-flash"),
             skip_text_types=["recording_router", "recording"],
             silence_time_s=1.0,
         )

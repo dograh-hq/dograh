@@ -21,6 +21,7 @@ from api.services.telephony.base import (
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
@@ -35,6 +36,7 @@ class VonageProvider(TelephonyProvider):
     Uses JWT authentication and NCCO for call control.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.VONAGE.value
     WEBHOOK_ENDPOINT = "ncco"
 
@@ -87,6 +89,8 @@ class VonageProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """
@@ -118,7 +122,12 @@ class VonageProvider(TelephonyProvider):
             event_url = (
                 f"{backend_endpoint}/api/v1/telephony/vonage/events/{workflow_run_id}"
             )
-            data.update({"event_url": [event_url], "event_method": "POST"})
+            data.update(
+                {
+                    "event_url": [attempt_callback_url(event_url, attempt_id)],
+                    "event_method": "POST",
+                }
+            )
 
         data.update(kwargs)
 

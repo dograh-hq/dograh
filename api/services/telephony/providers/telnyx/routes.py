@@ -180,7 +180,7 @@ async def handle_telnyx_events(
 
     # Parse the callback data into generic format
     parsed_data = provider.parse_status_callback(event_data)
-    if not await webhook.verify_call(parsed_data["call_id"]):
+    if not await webhook.verify_status(request, parsed_data):
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
     status_update = StatusCallbackRequest(

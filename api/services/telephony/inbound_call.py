@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 
 from pipecat.utils.run_context import set_current_org_id, set_current_run_id
@@ -86,9 +86,19 @@ async def admit_inbound_call(
     """
     if not isinstance(call.call_id, str) or not call.call_id.strip():
         raise ValueError("Missing inbound call ID")
-    slot = await call_concurrency.acquire_org_slot(
-        organization_id, source=source or f"inbound:{call.provider}", timeout=0
+    # Redis may already have reserved capacity when the caller disconnects.
+    acquisition = asyncio.create_task(
+        call_concurrency.acquire_org_slot(
+            organization_id, source=source or f"inbound:{call.provider}", timeout=0
+        )
     )
+    try:
+        slot = await asyncio.shield(acquisition)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            slot = await acquisition
+            await call_concurrency.release_slot(slot)
+        raise
     run = None
     bound = False
     try:
@@ -102,8 +112,8 @@ async def admit_inbound_call(
             call_type=CallType.INBOUND,
             initial_context={
                 **context,
-                **call.initial_context,
                 "direction": "inbound",
+                **call.initial_context,
                 "provider": call.provider,
             },
             gathered_context={**call.gathered_context, "call_id": call.call_id},

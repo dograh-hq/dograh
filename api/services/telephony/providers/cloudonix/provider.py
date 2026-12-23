@@ -28,6 +28,7 @@ from api.services.telephony.base import (
     SIPTransportDetails,
     TelephonyProvider,
     VerifiedAgentStream,
+    placement_payload,
 )
 from api.services.telephony.sip import first_sip_string, normalize_sip_headers
 from api.services.workflow.initial_context import merge_external_initial_context
@@ -284,7 +285,7 @@ class CloudonixProvider(TelephonyProvider):
                         detail=f"Failed to initiate call via Cloudonix (HTTP {response_status}): {response_text}",
                     )
 
-                response_data = await response.json()
+                response_data = placement_payload(await response.json())
 
                 # Extract session token (call ID) and other metadata
                 session_token = response_data.get("token")

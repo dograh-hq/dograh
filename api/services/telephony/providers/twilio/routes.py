@@ -99,7 +99,8 @@ async def handle_twilio_status_callback(
         logger.warning(f"Invalid webhook signature for workflow run {workflow_run_id}")
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-    if not await webhook.verify_call(callback_data.get("CallSid")):
+    parsed_data = provider.parse_status_callback(callback_data)
+    if not await webhook.verify_status(request, parsed_data):
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     if callback_data.get("CallStatus") == "completed":
@@ -113,9 +114,6 @@ async def handle_twilio_status_callback(
             and transfer.introduction_audio_url
         ):
             await caller_left(manager, transfer, provider)
-
-    # Parse the callback data into generic format
-    parsed_data = provider.parse_status_callback(callback_data)
 
     # Create StatusCallbackRequest from parsed data
     status_update = StatusCallbackRequest(

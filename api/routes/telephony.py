@@ -241,6 +241,7 @@ async def initiate_call(
                 provider=workflow_run_mode,
                 config_id=telephony_configuration_id,
                 attempt_digest=attempt.digest,
+                allow_unconfigured=provider.REQUIRES_BOUND_CONFIGURATION is not True,
             ):
                 raise HTTPException(
                     409, "Run does not match the outbound configuration"

@@ -33,7 +33,10 @@
 
 See the [Plivo setup guide](docs/integrations/telephony/plivo.mdx).
 
-# Shared call lifecycle
+## Shared call lifecycle
+
+- [ ] Apply Alembic revision `68d28d77bef4` before switching off the previous
+      sweep so pending interactive calls have an indexed recovery deadline.
 
 - [x] Give outbound attempts a common identity, distinguish unknown outcomes
       from rejections and require verified evidence before binding a late call.

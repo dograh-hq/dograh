@@ -268,7 +268,7 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
 ):
     from api.services.telephony.outbound_call import OutboundAttempt
 
-    attempt = OutboundAttempt()
+    attempts = (OutboundAttempt(), OutboundAttempt())
     scope = dict(provider="twilio", config_id=42, organization_id=stale.org)
     async with stale.client.async_session() as session:
         run = await session.get(WorkflowRunModel, stale.run)
@@ -276,12 +276,16 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
         run.voice_recovery_at = None
         await session.commit()
 
-    assert await stale.client.reserve_outbound_attempt(
-        stale.run, **scope, attempt_digest=attempt.digest
+    winners = await asyncio.gather(
+        *(
+            stale.client.reserve_outbound_attempt(
+                stale.run, **scope, attempt_digest=a.digest
+            )
+            for a in attempts
+        )
     )
-    assert not await stale.client.reserve_outbound_attempt(
-        stale.run, **scope, attempt_digest=OutboundAttempt().digest
-    )
+    assert sum(winners) == 1
+    attempt = attempts[winners.index(True)]
     assert await stale.client.record_uncertain_outbound_call(
         stale.run,
         **scope,
@@ -322,8 +326,12 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
         voice_recovery.rate_limiter.has_workflow_slot.return_value = True
 
     args = stale.run, stale.org, stale.deadline
-    await voice_recovery._recover(*args)
-    await voice_recovery._recover(*args)
+    if outcome == "callback":
+        await voice_recovery._recover(*args)
+    else:
+        await asyncio.gather(
+            voice_recovery._recover(*args), voice_recovery._recover(*args)
+        )
     run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
     assert run.is_completed == (outcome == "timeout")
     assert release.await_count == stale.enqueue.await_count == int(outcome == "timeout")
@@ -333,3 +341,46 @@ async def test_uncertain_attempt_claim_is_scoped_and_atomic(
     if outcome != "live_slot":
         assert not await bind(call_id="replacement")
     stale.provider.call_has_ended.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "initial, allowed",
+    [
+        ({}, True),
+        ({"telephony_configuration_id": 43}, False),
+        ({"provider": "other"}, False),
+        ({"direction": "inbound"}, False),
+    ],
+)
+async def test_first_placement_can_pin_configuration_only_on_fresh_runs(
+    stale, initial, allowed
+):
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    async with stale.client.async_session() as session:
+        run = await session.get(WorkflowRunModel, stale.run)
+        run.initial_context = initial
+        run.gathered_context = {}
+        await session.commit()
+    scope = dict(
+        provider="twilio",
+        config_id=42,
+        organization_id=stale.org,
+        attempt_digest=OutboundAttempt().digest,
+    )
+    assert not await stale.client.reserve_outbound_attempt(stale.run, **scope)
+    assert (
+        await stale.client.reserve_outbound_attempt(
+            stale.run, **scope, allow_unconfigured=True
+        )
+        == allowed
+    )
+    run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
+    if allowed:
+        assert run.initial_context == {
+            "telephony_configuration_id": 42,
+            "provider": "twilio",
+            "direction": "outbound",
+        }
+    else:
+        assert run.initial_context == initial

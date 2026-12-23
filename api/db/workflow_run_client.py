@@ -1152,7 +1152,13 @@ class WorkflowRunClient(BaseDBClient):
 
     @staticmethod
     async def _lock_outbound_start(
-        session, run_id, organization_id, provider, config_id
+        session,
+        run_id,
+        organization_id,
+        provider,
+        config_id,
+        *,
+        allow_unconfigured=False,
     ):
         """Only the owning configuration may claim an unbound, unstarted run."""
         run = await session.scalar(
@@ -1168,13 +1174,16 @@ class WorkflowRunClient(BaseDBClient):
             )
             .with_for_update(of=WorkflowRunModel)
         )
+        if not run or not config_id or (run.gathered_context or {}).get("call_id"):
+            return None
+        initial = run.initial_context or {}
         if (
-            not run
-            or not config_id
-            or (run.initial_context or {}).get("telephony_configuration_id")
-            != config_id
-            or (run.gathered_context or {}).get("call_id")
+            initial.get("provider", provider) != provider
+            or initial.get("direction", "outbound") != "outbound"
         ):
+            return None
+        current = initial.get("telephony_configuration_id")
+        if current != config_id and not (allow_unconfigured and current is None):
             return None
         return run
 
@@ -1186,11 +1195,17 @@ class WorkflowRunClient(BaseDBClient):
         provider: str,
         config_id: int,
         attempt_digest: str,
+        allow_unconfigured: bool = False,
     ) -> bool:
         """Attach a single attempt to a caller-supplied run before dispatch."""
         async with self.async_session() as session:
             run = await self._lock_outbound_start(
-                session, run_id, organization_id, provider, config_id
+                session,
+                run_id,
+                organization_id,
+                provider,
+                config_id,
+                allow_unconfigured=allow_unconfigured,
             )
             if (
                 not run
@@ -1201,7 +1216,8 @@ class WorkflowRunClient(BaseDBClient):
                 return False
             run.extra = {**(run.extra or {}), "outbound_attempt_digest": attempt_digest}
             run.initial_context = {
-                **run.initial_context,
+                **(run.initial_context or {}),
+                "telephony_configuration_id": config_id,
                 "direction": "outbound",
                 "provider": provider,
             }

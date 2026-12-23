@@ -1,14 +1,16 @@
 """A new adapter gets the same lifecycle without provider-specific recovery."""
 
 import asyncio
+import json
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import HTTPException
 
-from api.services.telephony import inbound_call
+from api.services.telephony import inbound_call, registry
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
@@ -132,3 +134,164 @@ def test_provider_packages_delegate_admission_and_scheduling():
                     f"{source.relative_to(providers)}:{node.lineno} {name}"
                 )
     assert not violations
+
+
+async def test_disconnect_while_reserving_capacity_returns_the_slot(monkeypatch):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def reserve(*args, **kwargs):
+        started.set()
+        await finish.wait()
+        return "reservation"
+
+    slots = AsyncMock()
+    slots.acquire_org_slot.side_effect = reserve
+    monkeypatch.setattr(inbound_call, "call_concurrency", slots)
+    db = AsyncMock()
+
+    async def admit():
+        async with inbound_call.admit_inbound_call(
+            db, SimpleNamespace(), 5, inbound_call.InboundCall("test", "call", {})
+        ):
+            pytest.fail("disconnected")
+
+    task = asyncio.create_task(admit())
+    await started.wait()
+    task.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    slots.release_slot.assert_awaited_once_with("reservation")
+    db.create_workflow_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong_attempt",
+        "nonterminal",
+        "unconfirmed",
+        "no_config",
+        "unsafe_id",
+        "not_uncertain",
+        "racing_callback",
+    ],
+)
+async def test_status_cannot_claim_a_run_without_verified_terminal_evidence(
+    monkeypatch, case
+):
+    from api.services.telephony import webhooks
+
+    attempt = OutboundAttempt()
+    run = SimpleNamespace(
+        id=7,
+        workflow_id=13,
+        workflow=SimpleNamespace(organization_id=5),
+        mode="example",
+        is_completed=False,
+        initial_context={}
+        if case == "no_config"
+        else {"telephony_configuration_id": 3},
+        extra={"outbound_attempt_digest": attempt.digest},
+        gathered_context={"call_initiation_uncertain": case != "not_uncertain"},
+    )
+    provider = SimpleNamespace(
+        PROVIDER_NAME="example",
+        call_has_ended=AsyncMock(return_value=case != "unconfirmed"),
+    )
+    webhook = webhooks.WebhookRun(run, provider)
+    request = SimpleNamespace(
+        query_params={
+            "attempt_token": "wrong" if case == "wrong_attempt" else attempt.token
+        }
+    )
+    parsed = {
+        "call_id": "x/y" if case == "unsafe_id" else "real",
+        "status": "ringing" if case == "nonterminal" else "completed",
+    }
+    db = AsyncMock()
+    db.get_telephony_webhook_run.return_value = run
+    db.bind_verified_outbound_call.return_value = False
+    monkeypatch.setattr(webhooks, "db_client", db)
+    monkeypatch.setattr(webhooks.asyncio, "sleep", AsyncMock())
+    if case == "racing_callback":
+        db.get_telephony_webhook_run.return_value = SimpleNamespace(
+            initial_context=run.initial_context, gathered_context={"call_id": "real"}
+        )
+        assert await webhook.verify_status(request, parsed)
+        db.bind_verified_outbound_call.assert_awaited_once()
+    else:
+        with pytest.raises(HTTPException) as err:
+            await webhook.verify_status(request, parsed)
+        assert err.value.status_code == 503
+        db.bind_verified_outbound_call.assert_not_awaited()
+    assert provider.call_has_ended.await_count == int(
+        case in {"unconfirmed", "racing_callback"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "field", "http_status", "body"),
+    [
+        ("vobiz", "hangup_url", 201, []),
+        ("exotel", "StatusCallback", 200, {"Call": []}),
+        ("twilio", "StatusCallback", 201, None),
+        ("plivo", "hangup_url", 201, {"call_uuids": "invalid"}),
+        ("telnyx", "webhook_url", 200, {"data": None}),
+        ("vonage", "event_url", 201, []),
+    ],
+)
+async def test_malformed_success_keeps_attempt_only_on_status_url(
+    name, field, http_status, body, monkeypatch
+):
+    from api.services.telephony.ws_auth import redact_token
+
+    provider = registry.get(name).provider_cls(
+        dict(
+            from_numbers=["+918012345678"],
+            auth_id="test",
+            auth_token="test",
+            account_sid="test",
+            api_key="test",
+            api_token="test",
+            application_id="test",
+            connection_id="test",
+            private_key="test",
+        )
+    )
+    if name == "vonage":
+        monkeypatch.setattr(provider, "_generate_jwt", lambda: "test")
+    response = MagicMock(status=http_status)
+    response.text = AsyncMock(return_value=json.dumps(body))
+    response.json = AsyncMock(return_value=body)
+    session = MagicMock()
+    session.post.return_value.__aenter__.return_value = response
+    attempt = OutboundAttempt()
+    with (
+        patch("aiohttp.ClientSession") as http,
+        patch(
+            type(provider).__module__ + ".get_backend_endpoints",
+            AsyncMock(return_value=("https://example.test", "wss://example.test")),
+        ),
+        pytest.raises(CallInitiationUncertainError),
+    ):
+        http.return_value.__aenter__.return_value = session
+        await attempt.place(
+            provider,
+            workflow_run_id=10,
+            workflow_id=7,
+            organization_id=3,
+            to_number="+919999999999",
+            webhook_url="https://example.test/answer",
+        )
+    kwargs = session.post.call_args.kwargs
+    payload = dict(kwargs.get("data") or kwargs["json"])
+    url = payload.pop(field)
+    if isinstance(url, list):
+        url = url[0]
+    params = parse_qs(urlsplit(url).query)
+    assert params["attempt_token"] == [attempt.token]
+    if name == "exotel":
+        assert params["exotel_auth"] == [provider._status_callback_token(10)]
+    assert attempt.token not in str(payload)
+    assert attempt.token not in redact_token(url)

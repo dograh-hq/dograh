@@ -238,3 +238,50 @@ async def test_status_callback_missing_run_ignored():
         result = await handle_exotel_status_callback(99, request)
 
     assert result == {"status": "ignored", "reason": "workflow_run_not_found"}
+
+
+async def test_authenticated_terminal_callback_recovers_uncertain_placement():
+    from api.services.telephony import webhooks
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    provider = _provider()
+    attempt = OutboundAttempt()
+    token = provider._status_callback_token(42)
+    request = _form_request(
+        "/api/v1/telephony/exotel/status-callback/42",
+        {"CallSid": "call-1", "Status": "completed"},
+        query_string=f"exotel_auth={token}&attempt_token={attempt.token}".encode(),
+    )
+    carrier_record = {"Call": {"Sid": "call-1", "Status": "completed"}}
+    with (
+        mock_webhook_run(
+            provider,
+            run_id=42,
+            attempt=attempt,
+            config_id=55,
+            gathered_context={"call_initiation_uncertain": True},
+        ),
+        patch.object(
+            provider, "get_call_status", AsyncMock(return_value=carrier_record)
+        ) as lookup,
+        patch.object(
+            webhooks.db_client,
+            "bind_verified_outbound_call",
+            AsyncMock(return_value=True),
+        ) as bind,
+        patch(
+            "api.services.telephony.providers.exotel.routes._process_status_update",
+            new_callable=AsyncMock,
+        ) as process,
+    ):
+        await handle_exotel_status_callback(42, request)
+    lookup.assert_awaited_once_with("call-1")
+    bind.assert_awaited_once_with(
+        42,
+        organization_id=11,
+        provider="exotel",
+        config_id=55,
+        attempt_id=attempt.token,
+        call_id="call-1",
+    )
+    process.assert_awaited_once()

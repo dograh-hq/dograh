@@ -51,7 +51,7 @@ async def handle_exotel_status_callback(workflow_run_id: int, request: Request):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     parsed = provider.parse_status_callback(callback_data)
-    if not await webhook.verify_call(parsed.get("call_id")):
+    if not await webhook.verify_status(request, parsed):
         raise HTTPException(status_code=403, detail="CallSid mismatch")
 
     await _process_status_update(

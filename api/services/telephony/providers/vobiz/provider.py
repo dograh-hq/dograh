@@ -22,6 +22,8 @@ from api.services.telephony.base import (
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
@@ -36,6 +38,7 @@ class VobizProvider(TelephonyProvider):
     Vobiz uses Plivo-compatible API and WebSocket protocol.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.VOBIZ.value
     WEBHOOK_ENDPOINT = "vobiz-xml"
 
@@ -69,6 +72,8 @@ class VobizProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """
@@ -107,7 +112,7 @@ class VobizProvider(TelephonyProvider):
             ring_url = f"{backend_endpoint}/api/v1/telephony/vobiz/ring-callback/{workflow_run_id}"
             data.update(
                 {
-                    "hangup_url": hangup_url,
+                    "hangup_url": attempt_callback_url(hangup_url, attempt_id),
                     "hangup_method": "POST",
                     "ring_url": ring_url,
                     "ring_method": "POST",
@@ -133,8 +138,7 @@ class VobizProvider(TelephonyProvider):
                         detail=f"Failed to initiate Vobiz call: {error_data}",
                     )
 
-                response_data = await response.json()
-                logger.info(f"Vobiz API response: {response_data}")
+                response_data = placement_payload(await response.json())
 
                 # Extract call_uuid with multiple fallback options
                 call_id = (

@@ -26,6 +26,8 @@ from api.services.telephony.base import (
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
 )
 from api.services.telephony.providers.exotel.config import ALLOWED_API_BASE_URLS
 from api.utils.common import get_backend_endpoints
@@ -39,6 +41,7 @@ _STATUS_CALLBACK_PATH_RE = re.compile(r"/api/v1/telephony/exotel/status-callback
 
 
 class ExotelProvider(TelephonyProvider):
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.EXOTEL.value
     WEBHOOK_ENDPOINT = "exotel"
 
@@ -162,6 +165,8 @@ class ExotelProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """Initiate an outbound call via Exotel Connect Voice AI.
@@ -199,8 +204,9 @@ class ExotelProvider(TelephonyProvider):
             "StreamType": "bidirectional",
         }
         if workflow_run_id:
-            form["StatusCallback"] = self.build_status_callback_url(
-                backend_endpoint, workflow_run_id
+            form["StatusCallback"] = attempt_callback_url(
+                self.build_status_callback_url(backend_endpoint, workflow_run_id),
+                attempt_id,
             )
             form["StatusCallbackEvents[]"] = "terminal"
 
@@ -224,15 +230,15 @@ class ExotelProvider(TelephonyProvider):
                         detail=f"Exotel Calls/connect failed: {body_text}",
                     )
                 try:
-                    response_data = json.loads(body_text)
+                    response_data = placement_payload(json.loads(body_text))
                 except json.JSONDecodeError as e:
                     raise CallInitiationUncertainError(
                         "Invalid placement response from Exotel"
                     ) from e
 
-        call = response_data.get("Call") or response_data
-        call_id = str(call.get("Sid") or "")
-        if not call_id:
+        call = placement_payload(response_data.get("Call", response_data))
+        call_id = call.get("Sid")
+        if not isinstance(call_id, str) or not call_id.strip():
             raise CallInitiationUncertainError("No call ID returned by Exotel")
 
         return CallInitiationResult(

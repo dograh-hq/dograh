@@ -1178,5 +1178,18 @@ def test_terminal_event_when_recovery_claim_fails(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
     assert response.status_code == expected
-    assert db.bind_verified_outbound_call.await_count == int(matching_token)
+    if matching_token:
+        db.bind_verified_outbound_call.assert_awaited_once_with(
+            901,
+            organization_id=11,
+            provider="dial",
+            config_id=55,
+            attempt_id=token,
+            call_id=CALL_ID,
+        )
+    else:
+        db.bind_verified_outbound_call.assert_not_awaited()
+    db.get_telephony_webhook_run.assert_awaited_with(
+        "dial", call_id=CALL_ID, run_id=901, organization_id=11
+    )
     assert process.await_count == int(concurrently_bound)

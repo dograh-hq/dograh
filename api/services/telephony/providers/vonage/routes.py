@@ -83,7 +83,8 @@ async def _handle_vonage_event_request(request: Request, workflow_run_id: int | 
     if not signature_valid:
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-    if not await webhook.verify_call(call_id):
+    parsed_data = provider.parse_status_callback(event_data)
+    if not await webhook.verify_status(request, parsed_data):
         return {"status": "ok"}
 
     from api.services.telephony.status_processor import (
@@ -91,7 +92,6 @@ async def _handle_vonage_event_request(request: Request, workflow_run_id: int | 
         _process_status_update,
     )
 
-    parsed_data = provider.parse_status_callback(event_data)
     status_update = StatusCallbackRequest(
         call_id=parsed_data["call_id"],
         status=parsed_data["status"],

@@ -23,6 +23,8 @@ from api.services.telephony.base import (
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
 )
 from api.services.telephony.providers.plivo.billing import notify_managed_call
 from api.services.telephony.registry import MANAGED_BY
@@ -38,6 +40,7 @@ class PlivoProvider(TelephonyProvider):
     Plivo implementation of TelephonyProvider.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.PLIVO.value
     WEBHOOK_ENDPOINT = "plivo-xml"
 
@@ -60,6 +63,8 @@ class PlivoProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         if not self.validate_config():
@@ -80,7 +85,10 @@ class PlivoProvider(TelephonyProvider):
             backend_endpoint, _ = await get_backend_endpoints()
             data.update(
                 {
-                    "hangup_url": f"{backend_endpoint}/api/v1/telephony/plivo/hangup-callback/{workflow_run_id}",
+                    "hangup_url": attempt_callback_url(
+                        f"{backend_endpoint}/api/v1/telephony/plivo/hangup-callback/{workflow_run_id}",
+                        attempt_id,
+                    ),
                     "hangup_method": "POST",
                     "ring_url": f"{backend_endpoint}/api/v1/telephony/plivo/ring-callback/{workflow_run_id}",
                     "ring_method": "POST",
@@ -99,11 +107,12 @@ class PlivoProvider(TelephonyProvider):
                         detail=f"Failed to initiate Plivo call: {response_text}",
                     )
 
-                response_data = json.loads(response_text)
+                response_data = placement_payload(json.loads(response_text))
+                uuids = response_data.get("call_uuids")
                 call_id = (
                     response_data.get("request_uuid")
                     or response_data.get("call_uuid")
-                    or (response_data.get("call_uuids") or [None])[0]
+                    or (uuids[0] if isinstance(uuids, list) and uuids else None)
                 )
 
                 if not call_id:
@@ -307,7 +316,10 @@ class PlivoProvider(TelephonyProvider):
 
         call_status = (data.get("CallStatus") or data.get("Event") or "").lower()
         return {
-            "call_id": data.get("CallUUID", "") or data.get("RequestUUID", ""),
+            "call_id": data.get("CallUUID")
+            or data.get("call_uuid")
+            or data.get("RequestUUID")
+            or data.get("request_uuid", ""),
             "status": status_map.get(call_status, call_status),
             "from_number": data.get("From"),
             "to_number": data.get("To"),

@@ -256,6 +256,172 @@ async def test_no_carrier_id_expires_only_unclaimed_interactive_dials(stale, cas
 
     await voice_recovery._recover(stale.run, stale.org, stale.deadline)
     run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
-    assert run.is_completed == (case == "abandoned")
-    assert stale.enqueue.await_count == int(case == "abandoned")
+    expected = case in {"abandoned", "uncertain"}
+    assert run.is_completed == expected
+    assert stale.enqueue.await_count == int(expected)
     stale.provider.call_has_ended.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "outcome", ["callback", "timeout", "live_slot", "destination_changed"]
+)
+async def test_uncertain_attempt_claim_is_scoped_and_atomic(
+    stale, monkeypatch, outcome
+):
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    attempts = (OutboundAttempt(), OutboundAttempt())
+    scope = dict(provider="twilio", config_id=42, organization_id=stale.org)
+    async with stale.client.async_session() as session:
+        run = await session.get(WorkflowRunModel, stale.run)
+        run.gathered_context = {}
+        run.voice_recovery_at = None
+        await session.commit()
+
+    winners = await asyncio.gather(
+        *(
+            stale.client.reserve_outbound_attempt(
+                stale.run,
+                **scope,
+                attempt_digest=a.digest,
+                called_number="+15551234567",
+            )
+            for a in attempts
+        )
+    )
+    assert sum(winners) == 1
+    attempt = attempts[winners.index(True)]
+    assert await stale.client.record_uncertain_outbound_call(
+        stale.run,
+        **scope,
+        attempt_digest=attempt.digest,
+        error="timeout",
+        started_at=stale.deadline - timedelta(minutes=20),
+        deadline=stale.deadline,
+    )
+    assert (stale.run, stale.org, stale.deadline) in await stale.client.due_voice_runs()
+
+    async def bind(**overrides):
+        params = {
+            **scope,
+            "attempt_id": attempt.token,
+            "call_id": "verified",
+            **overrides,
+        }
+        return await stale.client.bind_verified_outbound_call(stale.run, **params)
+
+    assert not await bind(provider="another")
+    assert not await bind(organization_id=stale.org + 1)
+    assert not await bind(config_id=43)
+    assert not await bind(attempt_id="wrong")
+    if outcome == "destination_changed":
+        from fastapi import HTTPException
+
+        from api.services.telephony import webhooks
+
+        monkeypatch.setattr(webhooks, "db_client", stale.client)
+        pending = await stale.client.get_telephony_webhook_run(
+            "twilio", run_id=stale.run, organization_id=stale.org
+        )
+
+        async def lookup(call_id):
+            # Change the stored destination while the carrier read is in flight.
+            async with stale.client.async_session() as session:
+                row = await session.get(WorkflowRunModel, stale.run)
+                row.initial_context = {
+                    **row.initial_context,
+                    "called_number": "+15551234568",
+                }
+                await session.commit()
+            return {"sid": call_id, "to": "+15551234567", "status": "completed"}
+
+        provider = TwilioProvider({})
+        monkeypatch.setattr(provider, "get_call_status", lookup)
+        with pytest.raises(HTTPException) as exc:
+            await webhooks.WebhookRun(pending, provider).verify_status(
+                SimpleNamespace(query_params={"attempt_token": attempt.token}),
+                {"call_id": "verified", "status": "completed"},
+            )
+        assert exc.value.status_code == 503
+        current = await stale.client.get_workflow_run(
+            stale.run, organization_id=stale.org
+        )
+        assert current.gathered_context["call_initiation_uncertain"]
+        assert "call_id" not in current.gathered_context
+        return
+    release = AsyncMock()
+    monkeypatch.setattr(
+        voice_recovery.call_concurrency, "unregister_active_call", release
+    )
+    if outcome == "callback":
+        # The callback wins between the sweep's read and terminal write.
+        fail = voice_recovery.mark_workflow_run_failed
+
+        async def raced(*args, **kwargs):
+            assert await bind()
+            return await fail(*args, **kwargs)
+
+        monkeypatch.setattr(voice_recovery, "mark_workflow_run_failed", raced)
+    elif outcome == "live_slot":
+        voice_recovery.rate_limiter.has_workflow_slot.return_value = True
+
+    args = stale.run, stale.org, stale.deadline
+    if outcome == "callback":
+        await voice_recovery._recover(*args)
+    else:
+        await asyncio.gather(
+            voice_recovery._recover(*args), voice_recovery._recover(*args)
+        )
+    run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
+    assert run.is_completed == (outcome == "timeout")
+    assert release.await_count == stale.enqueue.await_count == int(outcome == "timeout")
+    if outcome == "callback":
+        assert run.gathered_context["call_id"] == "verified"
+        assert run.voice_recovery_at > stale.deadline
+    if outcome != "live_slot":
+        assert not await bind(call_id="replacement")
+    stale.provider.call_has_ended.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "initial, allowed",
+    [
+        ({}, True),
+        ({"telephony_configuration_id": 43}, False),
+        ({"provider": "other"}, False),
+        ({"direction": "inbound"}, False),
+    ],
+)
+@pytest.mark.parametrize("provider", ["twilio", "ari"])
+async def test_first_placement_can_pin_configuration_only_on_fresh_runs(
+    stale, initial, allowed, provider
+):
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    async with stale.client.async_session() as session:
+        run = await session.get(WorkflowRunModel, stale.run)
+        run.initial_context = initial
+        run.mode = provider
+        run.gathered_context = {}
+        await session.commit()
+    assert (
+        await stale.client.reserve_outbound_attempt(
+            stale.run,
+            provider=provider,
+            config_id=42,
+            organization_id=stale.org,
+            attempt_digest=OutboundAttempt().digest,
+            called_number="+15551234567",
+        )
+        == allowed
+    )
+    run = await stale.client.get_workflow_run(stale.run, organization_id=stale.org)
+    if allowed:
+        assert run.initial_context == {
+            "telephony_configuration_id": 42,
+            "called_number": "+15551234567",
+            "provider": provider,
+            "direction": "outbound",
+        }
+    else:
+        assert run.initial_context == initial

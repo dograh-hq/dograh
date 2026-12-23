@@ -17,6 +17,8 @@ def mock_webhook_run(
     organization_id=11,
     gathered_context=None,
     required_scope=(),
+    attempt=None,
+    config_id=None,
 ):
     if gathered_context is None:
         gathered_context = {"call_id": call_id} if call_id else {}
@@ -30,6 +32,11 @@ def mock_webhook_run(
         logs={},
         is_completed=False,
     )
+
+    if attempt is not None:
+        run.extra = {"outbound_attempt_digest": attempt.digest}
+        run.initial_context["telephony_configuration_id"] = config_id
+        run.initial_context["called_number"] = "+919999999999"
 
     def resolve(expected, **filters):
         assert expected == run.mode

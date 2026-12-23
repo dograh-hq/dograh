@@ -20,19 +20,11 @@ from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
 )
 from api.services.campaign.campaign_retry import schedule_campaign_retry
+from api.services.telephony.base import TERMINAL_NOT_CONNECTED_STATUSES
 from api.services.workflow.disposition_mapping import map_disposition
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 
-TERMINAL_NOT_CONNECTED_STATUSES = frozenset(
-    {
-        TelephonyCallStatus.FAILED,
-        TelephonyCallStatus.BUSY,
-        TelephonyCallStatus.NO_ANSWER,
-        TelephonyCallStatus.CANCELED,
-        TelephonyCallStatus.ERROR,
-    }
-)
 IN_FLIGHT_STATUSES = frozenset(
     {
         TelephonyCallStatus.INITIATED,

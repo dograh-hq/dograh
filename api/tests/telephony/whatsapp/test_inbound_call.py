@@ -202,11 +202,11 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot1")),
             patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(return_value=MagicMock(definition_id=1)),
             ),
             patch(
-                f"{ROUTES}.authorize_workflow_run_start",
+                "api.services.telephony.inbound_call.authorize_workflow_run_start",
                 AsyncMock(return_value=MagicMock(has_quota=True)),
             ),
             patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=mock_client),
@@ -270,10 +270,13 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{CONCURRENCY}.release_slot", AsyncMock()) as release,
             patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()) as bind,
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(return_value=MagicMock(definition_id=1)),
             ),
-            patch(f"{ROUTES}.mark_workflow_run_failed", AsyncMock()) as failure,
+            patch(
+                "api.services.telephony.inbound_call.mark_workflow_run_failed",
+                AsyncMock(),
+            ) as failure,
         ):
             await routes._answer_claimed_call(
                 "early", "+15559876543", "+15551234567", "123", {}, config
@@ -315,24 +318,27 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             ),
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot")),
             patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
-            patch(f"{CONCURRENCY}.release_workflow_run_slot", AsyncMock()) as release,
+            patch(f"{CONCURRENCY}.unregister_active_call", AsyncMock()) as release,
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(return_value=MagicMock(definition_id=1)),
             ),
             patch(
-                f"{ROUTES}.authorize_workflow_run_start",
+                "api.services.telephony.inbound_call.authorize_workflow_run_start",
                 AsyncMock(return_value=MagicMock(has_quota=True)),
             ),
             patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=client),
             patch(f"{ROUTES}._reject_whatsapp_call", AsyncMock()),
-            patch(f"{ROUTES}.mark_workflow_run_failed", AsyncMock()) as failure,
+            patch(
+                "api.services.telephony.inbound_call.mark_workflow_run_failed",
+                AsyncMock(),
+            ) as failure,
         ):
             await handle_whatsapp_webhook(
                 _build_request(payload, app_secret="test_app_secret")
             )
         failure.assert_awaited_once_with(
-            101, "WhatsApp media setup failed", only_if_unfinished=True
+            101, "Inbound call failed to start", organization_id=10
         )
         release.assert_awaited_once_with(101)
 
@@ -502,11 +508,11 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot1")),
             patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(return_value=MagicMock(definition_id=1)),
             ),
             patch(
-                f"{ROUTES}.authorize_workflow_run_start",
+                "api.services.telephony.inbound_call.authorize_workflow_run_start",
                 AsyncMock(return_value=MagicMock(has_quota=True)),
             ),
             patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=mock_client),
@@ -554,7 +560,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             ),
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot1")),
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(side_effect=RuntimeError("inputs failed")),
             ),
             patch(f"{CONCURRENCY}.release_slot", AsyncMock()) as mock_release_slot,

@@ -33,20 +33,20 @@ from starlette.responses import PlainTextResponse
 from api.constants import ENABLE_COTURN, FORCE_TURN_RELAY, REDIS_URL
 from api.db import db_client
 from api.db.models import TelephonyConfigurationModel, TelephonyPhoneNumberModel
-from api.enums import CallType
+from api.db.workflow_run_client import DuplicateInboundCall
 from api.routes.turn_credentials import (
     TURN_HOST,
     TURN_PORT,
     TURN_SECRET,
     generate_turn_credentials,
 )
-from api.services.call_concurrency import (
-    CallConcurrencyLimitError,
-    call_concurrency,
-)
+from api.services.call_concurrency import call_concurrency
 from api.services.pipecat.run_pipeline import run_pipeline_smallwebrtc
-from api.services.quota_service import authorize_workflow_run_start
-from api.services.workflow.run_creation import prepare_workflow_run_inputs
+from api.services.telephony.inbound_call import (
+    InboundCall,
+    InboundCallEnded,
+    admit_inbound_call,
+)
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -655,95 +655,58 @@ async def _answer_claimed_call(
         await _reject_whatsapp_call(phone_number_id, call_id, access_token)
         return
 
-    # 3. Concurrency slot & workflow run creation
-    try:
-        concurrency_slot = await call_concurrency.acquire_org_slot(
-            config.organization_id,
-            source="inbound:whatsapp",
-            timeout=0,
-        )
-    except CallConcurrencyLimitError:
-        logger.warning(
-            f"[WhatsApp] Concurrency limit exceeded for org {config.organization_id}"
-        )
-        await _reject_whatsapp_call(phone_number_id, call_id, access_token)
-        return
-
-    workflow_run = None
-    slot_bound = False
-    try:
-        run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
-        workflow_run_name = f"Inbound WhatsApp call from {normalized_from}"
-
-        workflow_run = await db_client.create_workflow_run(
-            workflow_run_name,
-            workflow_id,
-            "whatsapp",
-            user_id=workflow.user_id,
-            call_type=CallType.INBOUND,
-            initial_context={
-                "caller_number": normalized_from,
-                "called_number": normalized_to,
-                "direction": "inbound",
-                "provider": "whatsapp",
-                "telephony_configuration_id": config.id,
-            },
-            gathered_context={
-                "call_id": call_id,
-            },
-            logs={
-                "inbound_webhook": {
-                    "account_id": phone_number_id,
-                    "from_number": normalized_from,
-                    "to_number": normalized_to,
-                    "from_phone_number_id": phone_row.id,
-                },
-            },
-            organization_id=config.organization_id,
-            recoverable_voice=True,
-            definition_id=run_inputs.definition_id,
-        )
-        # Read after commit. A terminate racing the insert either sees this run
-        # or has already written the signed event's marker for us to see.
+    async def check_termination() -> None:
+        # A signed terminate racing the insert either sees the committed run
+        # or has written the marker before this read.
         if await _terminated_during_connect(config, call_id):
-            await mark_workflow_run_failed(
-                workflow_run.id,
-                "WhatsApp call ended before media setup",
-                organization_id=config.organization_id,
-            )
-            await call_concurrency.release_slot(concurrency_slot)
-            return
-        await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
-        slot_bound = True
+            raise InboundCallEnded("WhatsApp call ended before media setup")
 
-        quota_result = await authorize_workflow_run_start(
-            workflow_id=workflow_id,
-            organization_id=config.organization_id,
-            workflow_run_id=workflow_run.id,
-        )
-        if not quota_result.has_quota:
-            logger.warning(
-                f"[WhatsApp] Org {config.organization_id} has exceeded quota: "
-                f"{quota_result.error_message}"
+    call = InboundCall(
+        provider="whatsapp",
+        call_id=call_id,
+        initial_context={
+            "caller_number": normalized_from,
+            "called_number": normalized_to,
+            "telephony_configuration_id": config.id,
+        },
+        logs={
+            "inbound_webhook": {
+                "account_id": phone_number_id,
+                "from_number": normalized_from,
+                "to_number": normalized_to,
+                "from_phone_number_id": phone_row.id,
+            }
+        },
+    )
+    try:
+        async with admit_inbound_call(
+            db_client,
+            workflow,
+            config.organization_id,
+            call,
+            name=f"Inbound WhatsApp call from {normalized_from}",
+            before_bind=check_termination,
+        ) as workflow_run:
+            await _connect_whatsapp_media(
+                call_id,
+                phone_number_id,
+                payload,
+                config,
+                workflow,
+                workflow_run,
             )
-            await mark_workflow_run_failed(
-                workflow_run.id, quota_result.error_message or "Quota exceeded"
-            )
-            await call_concurrency.release_workflow_run_slot(workflow_run.id)
-            await _reject_whatsapp_call(phone_number_id, call_id, access_token)
-            return
-
-    except Exception as e:
-        logger.error(f"[WhatsApp] Failed to initialize workflow run: {e}")
-        if workflow_run:
-            await mark_workflow_run_failed(workflow_run.id, str(e))
-        if slot_bound:
-            await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        else:
-            await call_concurrency.release_slot(concurrency_slot)
-        await _reject_whatsapp_call(phone_number_id, call_id, access_token)
+    except (InboundCallEnded, DuplicateInboundCall):
         return
+    except Exception as exc:
+        logger.error(f"[WhatsApp] Call setup failed: {type(exc).__name__}")
+        await _reject_whatsapp_call(phone_number_id, call_id, access_token)
 
+
+async def _connect_whatsapp_media(
+    call_id, phone_number_id, payload, config, workflow, workflow_run
+) -> None:
+    access_token = (config.credentials or {}).get("access_token")
+    workflow_id = workflow.id
     # 4. Connect WebRTC via Pipecat's WhatsAppClient
     # Signature is already verified above in routes.py, so we pass app_secret=None
     # to avoid redundant double-verification in WhatsAppClient.
@@ -804,11 +767,7 @@ async def _answer_claimed_call(
         logger.error(
             f"[WhatsApp] Failed to establish WebRTC connection for call {call_id}: {e}"
         )
-        await mark_workflow_run_failed(
-            workflow_run.id, "WhatsApp media setup failed", only_if_unfinished=True
-        )
-        await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        await _reject_whatsapp_call(phone_number_id, call_id, access_token)
+        raise
 
 
 async def _run_whatsapp_pipeline(

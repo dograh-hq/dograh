@@ -263,7 +263,7 @@ async def test_rate_admission_follows_capacity_and_preparation(setup_call):
 
     async def dial(**kwargs):
         events.append("dial")
-        return SimpleNamespace(provider_metadata={})
+        return SimpleNamespace(provider_metadata={}, call_id="call")
 
     s.dispatcher.acquire_concurrent_slot.side_effect = acquire
     s.db.create_workflow_run.side_effect = create
@@ -366,7 +366,7 @@ async def test_failed_dial_does_not_cancel_an_independent_contact(setup_call):
     ]
     s.provider.initiate_call.side_effect = [
         HTTPException(400, "provider rejected call"),
-        SimpleNamespace(provider_metadata={}),
+        SimpleNamespace(provider_metadata={}, call_id="call"),
     ]
     assert await s.dispatcher.process_batch(48) == 1
     assert s.provider.initiate_call.await_count == 2
@@ -548,7 +548,7 @@ async def test_actual_dial_starts_remain_limited_after_a_long_capacity_wait(setu
 
     async def dial(**kwargs):
         starts.append(time.monotonic())
-        return SimpleNamespace(provider_metadata={})
+        return SimpleNamespace(provider_metadata={}, call_id="call")
 
     s.dispatcher.acquire_concurrent_slot.side_effect = capacity
     s.provider.initiate_call.side_effect = dial
@@ -608,7 +608,7 @@ async def test_actual_dial_starts_remain_limited_after_slow_campaign_reads(setup
 
     async def dial(**kwargs):
         starts.append(time.monotonic())
-        return SimpleNamespace(provider_metadata={})
+        return SimpleNamespace(provider_metadata={}, call_id="call")
 
     s.db.get_campaign.side_effect = read_campaign
     s.db.create_workflow_run.side_effect = create_run

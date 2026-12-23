@@ -139,16 +139,15 @@ def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(outcome):
     workflow = _workflow()
     provider = _provider()
     if uncertain:
-        provider.PROVIDER_NAME = "dial"
+        provider.PROVIDER_NAME = "twilio"
         provider.initiate_call.side_effect = CallInitiationUncertainError(
-            "unknown outcome", recovery_token="test-token"
+            "unknown outcome"
         )
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(has_quota=True, error_message="")
     )
 
     with (
-        patch("api.services.workflow_run_failure.db_client") as failure_db,
         patch(
             "api.routes.telephony.mark_workflow_run_failed", new_callable=AsyncMock
         ) as fail,
@@ -167,7 +166,7 @@ def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(outcome):
             new=AsyncMock(return_value=("https://api.example.com", "wss://ignored")),
         ),
     ):
-        failure_db.update_workflow_run = AsyncMock()
+        mock_db.record_uncertain_outbound_call = AsyncMock()
         slot = object()
         mock_concurrency.acquire_org_slot = AsyncMock(return_value=slot)
         mock_concurrency.bind_workflow_run = AsyncMock()
@@ -219,11 +218,14 @@ def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(outcome):
         fail.assert_not_awaited()
     if uncertain:
         assert response.status_code == 502
-        update = failure_db.update_workflow_run.await_args.kwargs
-        assert update["run_id"] == 501
-        assert update["only_if_unfinished"]
-        assert update["gathered_context"]["call_recovery_token"] == "test-token"
-        assert update["gathered_context"]["call_initiation_uncertain"]
+        update = mock_db.record_uncertain_outbound_call.await_args
+        assert update.args == (501,)
+        assert (
+            update.kwargs["attempt_digest"]
+            == mock_db.create_workflow_run.await_args.kwargs["outbound_attempt_digest"]
+        )
+        assert update.kwargs["organization_id"] == workflow.organization_id
+        assert update.kwargs["provider"] == provider.PROVIDER_NAME
         fail.assert_not_awaited()
         mock_concurrency.release_workflow_run_slot.assert_not_awaited()
         return
@@ -437,6 +439,7 @@ def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
         )
         _stub_outbound_setup_lookup(mock_db)
         mock_db.get_workflow = AsyncMock(return_value=workflow)
+        mock_db.reserve_outbound_attempt = AsyncMock(return_value=False)
         mock_db.get_workflow_run = AsyncMock(
             return_value=SimpleNamespace(
                 id=501,
@@ -446,7 +449,7 @@ def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
                 is_completed=False,
                 gathered_context={},
                 name="WR-TEL-OUT-00000044",
-                initial_context={},
+                initial_context={"telephony_configuration_id": 99},
             )
         )
 
@@ -461,6 +464,7 @@ def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
 
     if ari:
         assert response.status_code == 409
+        assert mock_db.reserve_outbound_attempt.await_args.kwargs["config_id"] == 55
     else:
         assert response.status_code == 400
         assert response.json()["detail"] == "workflow_run_workflow_mismatch"
@@ -529,6 +533,8 @@ async def test_inbound_run_routes_exotel_without_account_id_by_called_number():
         account_id=None,
         call_id="call-1",
         raw_data={},
+        sip_call_id=None,
+        sip_headers={},
     )
     config = SimpleNamespace(
         id=55,
@@ -568,19 +574,14 @@ async def test_inbound_run_routes_exotel_without_account_id_by_called_number():
             ),
         ),
         patch(
-            "api.routes.telephony.authorize_workflow_run_start",
+            "api.services.telephony.inbound_call.authorize_workflow_run_start",
             new=AsyncMock(),
         ),
         patch(
-            "api.routes.telephony.prepare_workflow_run_inputs",
-            new=AsyncMock(return_value={}),
-        ),
-        patch("api.routes.telephony.call_concurrency") as mock_concurrency,
-        patch(
-            "api.routes.telephony._create_inbound_workflow_run",
-            new=AsyncMock(return_value=999),
-        ),
+            "api.services.telephony.inbound_call.call_concurrency"
+        ) as mock_concurrency,
     ):
+        mock_db.create_workflow_run = AsyncMock(return_value=SimpleNamespace(id=999))
         mock_db.find_inbound_route_by_account = AsyncMock()
         mock_db.find_inbound_route_by_called_number = AsyncMock(
             return_value=(config, phone_row)
@@ -620,6 +621,8 @@ async def test_inbound_run_rejects_when_concurrency_limit_reached():
         account_id="acct-1",
         call_id="call-1",
         raw_data={},
+        sip_call_id=None,
+        sip_headers={},
     )
     config = SimpleNamespace(
         id=55,
@@ -651,7 +654,9 @@ async def test_inbound_run_rejects_when_concurrency_limit_reached():
             "api.routes.telephony.get_telephony_provider_by_id",
             new=AsyncMock(return_value=provider_instance),
         ),
-        patch("api.routes.telephony.call_concurrency") as mock_concurrency,
+        patch(
+            "api.services.telephony.inbound_call.call_concurrency"
+        ) as mock_concurrency,
     ):
         mock_db.find_inbound_route_by_account = AsyncMock(
             return_value=(config, phone_row)
@@ -692,7 +697,9 @@ async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_runni
 
     with (
         patch("api.routes.telephony.db_client") as mock_db,
-        patch("api.routes.telephony.call_concurrency") as mock_concurrency,
+        patch(
+            "api.services.telephony.inbound_call.call_concurrency"
+        ) as mock_concurrency,
         patch(
             "api.routes.telephony.get_telephony_provider_for_run",
             new=provider_lookup,

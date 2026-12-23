@@ -164,7 +164,14 @@ class ARIProvider(TelephonyProvider):
                             detail=f"Failed to create ARI channel: {response_text}",
                         )
 
-                    response_data = json.loads(response_text)
+                    # Asterisk accepted the channel ID we reserved before POST.
+                    # Missing optional metadata must not lose that binding.
+                    try:
+                        response_data = json.loads(response_text)
+                    except json.JSONDecodeError:
+                        response_data = {}
+                    if not isinstance(response_data, dict):
+                        response_data = {}
 
                     logger.info(
                         f"[ARI] Channel created: {channel_id} "

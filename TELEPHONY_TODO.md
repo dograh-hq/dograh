@@ -32,3 +32,17 @@
       with a new key. Only a confirmed failure permits a new attempt.
 
 See the [Plivo setup guide](docs/integrations/telephony/plivo.mdx).
+
+## Shared call lifecycle
+
+- [ ] Apply Alembic revision `68d28d77bef4` before switching off the previous
+      sweep so pending interactive calls have an indexed recovery deadline.
+
+- [x] Give outbound attempts a common identity, distinguish unknown outcomes
+      from rejections and require verified evidence before binding a late call.
+- [x] Recover uncertain interactive calls through the indexed voice deadline.
+      Preserve pending calls during the rollout and keep campaign retry ownership.
+- [x] Share inbound admission, duplicate prevention, quota and slot cleanup
+      across HTTP, Dial, WhatsApp and ARI.
+- [x] Filter configurations by account in the database and bound early media lookups.
+- [x] Exercise callback, cancellation, duplicate and timeout races in tests.

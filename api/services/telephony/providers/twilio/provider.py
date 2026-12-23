@@ -17,10 +17,13 @@ from api.errors.failure import redact_failure_message
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
 )
 from api.services.telephony.providers.twilio.introduction import introduction_urls
 from api.services.telephony.sip import first_sip_string, normalize_sip_headers
@@ -49,6 +52,7 @@ class TwilioProvider(TelephonyProvider):
     Accepts configuration and works the same regardless of OSS/SaaS mode.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.TWILIO.value
     WEBHOOK_ENDPOINT = "twiml"
 
@@ -79,6 +83,8 @@ class TwilioProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """
@@ -102,7 +108,7 @@ class TwilioProvider(TelephonyProvider):
             callback_url = f"{backend_endpoint}/api/v1/telephony/twilio/status-callback/{workflow_run_id}"
             data.update(
                 {
-                    "StatusCallback": callback_url,
+                    "StatusCallback": attempt_callback_url(callback_url, attempt_id),
                     "StatusCallbackEvent": [
                         "initiated",
                         "ringing",
@@ -127,6 +133,8 @@ class TwilioProvider(TelephonyProvider):
 
                 response_data = await response.json()
 
+                if not isinstance(response_data, dict) or not response_data.get("sid"):
+                    raise CallInitiationUncertainError("No call ID returned by Twilio")
                 return CallInitiationResult(
                     call_id=response_data["sid"],
                     status=response_data.get("status", "queued"),
@@ -134,6 +142,11 @@ class TwilioProvider(TelephonyProvider):
                     provider_metadata={"call_id": response_data["sid"]},
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        return CarrierCallRecord.from_status(
+            data.get("sid"), data.get("to"), data.get("status")
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """
@@ -364,7 +377,7 @@ class TwilioProvider(TelephonyProvider):
         ):
             # Ensure AccountSid looks like Twilio (starts with AC, not a domain)
             account_sid = webhook_data.get("AccountSid", "")
-            if account_sid.startswith("AC") and not "." in account_sid:
+            if account_sid.startswith("AC") and "." not in account_sid:
                 return True
 
         return False

@@ -26,10 +26,13 @@ from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
 )
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.common import get_backend_endpoints
@@ -94,6 +97,7 @@ class TelnyxProvider(TelephonyProvider):
     Uses the Call Control API v2 with inline WebSocket streaming for audio.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.TELNYX.value
     WEBHOOK_ENDPOINT = "telnyx/webhook"
 
@@ -122,6 +126,8 @@ class TelnyxProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """Initiate an outbound call via Telnyx Call Control API."""
@@ -163,7 +169,7 @@ class TelnyxProvider(TelephonyProvider):
             "stream_track": "inbound_track",
             "stream_bidirectional_mode": "rtp",
             "stream_bidirectional_codec": "PCMU",
-            "webhook_url": events_url,
+            "webhook_url": attempt_callback_url(events_url, attempt_id),
             "webhook_url_method": "POST",
         }
 
@@ -187,9 +193,11 @@ class TelnyxProvider(TelephonyProvider):
                         status_code=response.status, detail=json.dumps(error_data)
                     )
 
-                response_data = await response.json()
-                data = response_data.get("data", {})
+                response_data = placement_payload(await response.json())
+                data = placement_payload(response_data.get("data"))
                 call_control_id = data.get("call_control_id", "")
+                if not call_control_id:
+                    raise CallInitiationUncertainError("No call ID returned by Telnyx")
                 call_leg_id = data.get("call_leg_id", "")
                 call_session_id = data.get("call_session_id", "")
 
@@ -211,9 +219,11 @@ class TelnyxProvider(TelephonyProvider):
                     raw_response=response_data,
                 )
 
-    async def call_has_ended(self, call_id: str) -> bool:
-        response = await self.get_call_status(call_id)
-        return (response.get("data") or {}).get("is_alive") is False
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        call = data.get("data") or {}
+        return CarrierCallRecord(
+            call.get("call_control_id"), call.get("to"), call.get("is_alive") is False
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get the current status of a Telnyx call."""

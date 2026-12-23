@@ -527,3 +527,60 @@ async def test_xml_requires_signed_matching_call(signed, call_id, expected):
                 await handle_vobiz_xml_webhook(7, 123, 11, request)
             assert exc.value.status_code == expected
             provider.get_webhook_response.assert_not_awaited()
+
+
+async def test_authenticated_terminal_callback_recovers_uncertain_placement():
+    from api.services.telephony import webhooks
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    provider = _provider()
+    attempt = OutboundAttempt()
+    path = "/api/v1/telephony/vobiz/hangup-callback/42"
+    request = _request(
+        path=path,
+        form_data={"CallUUID": "call-1", "CallStatus": "completed"},
+        headers=_signed_headers(provider, url="https://example.test" + path),
+    )
+    request.scope["query_string"] = f"attempt_token={attempt.token}".encode()
+    carrier_record = {
+        "call_uuid": "call-1",
+        "status": "completed",
+        "to_number": "919999999999",
+    }
+    with (
+        mock_webhook_run(
+            provider,
+            run_id=42,
+            attempt=attempt,
+            config_id=55,
+            gathered_context={"call_initiation_uncertain": True},
+        ),
+        patch.object(
+            provider, "get_call_status", AsyncMock(return_value=carrier_record)
+        ) as lookup,
+        patch.object(
+            webhooks.db_client,
+            "bind_verified_outbound_call",
+            AsyncMock(return_value=True),
+        ) as bind,
+        patch(
+            "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
+            AsyncMock(return_value=("https://example.test", "wss://example.test")),
+        ),
+        patch(
+            "api.services.telephony.providers.vobiz.routes._process_status_update",
+            new_callable=AsyncMock,
+        ) as process,
+    ):
+        await handle_vobiz_hangup_callback(42, request)
+    lookup.assert_awaited_once_with("call-1")
+    bind.assert_awaited_once_with(
+        42,
+        organization_id=11,
+        provider="vobiz",
+        config_id=55,
+        attempt_id=attempt.token,
+        call_id="call-1",
+        expected_destination="+919999999999",
+    )
+    process.assert_awaited_once()

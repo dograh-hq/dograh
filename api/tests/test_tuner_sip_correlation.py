@@ -126,8 +126,8 @@ async def test_runtime_snapshot_uses_stored_sip_identifier(sip_call_id):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider_name", ["twilio", "cloudonix", "plivo"])
 async def test_inbound_metadata_survives_run_creation_and_tuner_delivery(provider_name):
-    from api.routes.telephony import _create_inbound_workflow_run
     from api.services.telephony import registry
+    from api.services.telephony.inbound_call import InboundCall, admit_inbound_call
 
     webhook = {
         "CallSid": "carrier-id",
@@ -147,31 +147,20 @@ async def test_inbound_metadata_survives_run_creation_and_tuner_delivery(provide
         },
     }
     normalized = registry.get(provider_name).provider_cls.parse_inbound_webhook(webhook)
-    workflow = SimpleNamespace(id=33, organization_id=11)
-    run_inputs = SimpleNamespace(definition_id=77, use_draft=False)
+    workflow = SimpleNamespace(id=33, user_id=7, organization_id=11)
     create_run = AsyncMock(return_value=SimpleNamespace(id=42))
+    call = InboundCall.from_webhook(normalized, 55, None)
     with (
+        patch("api.services.telephony.inbound_call.call_concurrency", AsyncMock()),
         patch(
-            "api.routes.telephony.db_client.get_workflow",
-            AsyncMock(return_value=workflow),
+            "api.services.telephony.inbound_call.authorize_workflow_run_start",
+            AsyncMock(return_value=SimpleNamespace(has_quota=True)),
         ),
-        patch(
-            "api.routes.telephony.prepare_workflow_run_inputs",
-            AsyncMock(return_value=run_inputs),
-        ),
-        patch("api.routes.telephony.db_client.create_workflow_run", create_run),
     ):
-        run_id = await asyncio.wait_for(
-            _create_inbound_workflow_run(
-                workflow_id=33,
-                user_id=7,
-                organization_id=11,
-                provider=provider_name,
-                normalized_data=normalized,
-                telephony_configuration_id=55,
-            ),
-            timeout=5,
-        )
+        async with admit_inbound_call(
+            SimpleNamespace(create_workflow_run=create_run), workflow, 11, call
+        ) as run:
+            run_id = run.id
 
     stored = create_run.await_args.kwargs
     assert run_id == 42

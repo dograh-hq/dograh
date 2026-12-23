@@ -176,13 +176,15 @@ async def test_inbound_run_uses_only_the_v3_signer(
 ):
     config, phone = shared_plivo_number[signer]
     with (
-        patch("api.routes.telephony.call_concurrency", new=AsyncMock()) as slots,
         patch(
-            "api.routes.telephony._create_inbound_workflow_run", return_value=123
+            "api.services.telephony.inbound_call.call_concurrency", new=AsyncMock()
+        ) as slots,
+        patch(
+            "api.routes.telephony.db_client.create_workflow_run",
+            return_value=SimpleNamespace(id=123),
         ) as create,
-        patch("api.routes.telephony.set_current_run_id"),
         patch(
-            "api.routes.telephony.authorize_workflow_run_start",
+            "api.services.telephony.inbound_call.authorize_workflow_run_start",
             return_value=SimpleNamespace(has_quota=True),
         ),
         patch(
@@ -204,11 +206,11 @@ async def test_inbound_run_uses_only_the_v3_signer(
     )
     create.assert_awaited_once()
     args, kwargs = create.await_args
-    assert args[0] == phone.inbound_workflow_id
-    assert args[2] == config.organization_id
-    assert args[4].account_id == auth_id
-    assert kwargs["telephony_configuration_id"] == config.id
-    assert kwargs["from_phone_number_id"] == phone.id
+    assert args[1] == phone.inbound_workflow_id
+    assert kwargs["organization_id"] == config.organization_id
+    assert kwargs["logs"]["inbound_webhook"]["account_id"] == auth_id
+    assert kwargs["initial_context"]["telephony_configuration_id"] == config.id
+    assert kwargs["logs"]["inbound_webhook"]["from_phone_number_id"] == phone.id
 
 
 @pytest.mark.asyncio

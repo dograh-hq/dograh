@@ -597,15 +597,13 @@ def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
             "api.services.telephony.providers.dial.routes.get_telephony_provider_by_id",
             AsyncMock(return_value=_provider()),
         ),
+        patch("api.services.telephony.inbound_call.call_concurrency") as concurrency,
         patch(
-            "api.services.telephony.providers.dial.routes.call_concurrency"
-        ) as concurrency,
-        patch(
-            "api.services.telephony.providers.dial.routes.prepare_workflow_run_inputs",
+            "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
             AsyncMock(return_value=SimpleNamespace(definition_id=5, use_draft=False)),
         ),
         patch(
-            "api.services.telephony.providers.dial.routes.authorize_workflow_run_start",
+            "api.services.telephony.inbound_call.authorize_workflow_run_start",
             AsyncMock(return_value=SimpleNamespace(has_quota=True)),
         ),
         patch("api.services.pipecat.run_pipeline.run_pipeline_telephony", pipeline),
@@ -628,6 +626,9 @@ def test_inbound_socket_creates_a_run_and_starts_the_pipeline():
         ) as ws:
             ws.send_json(_connected("inbound"))
 
+    db.list_active_telephony_configurations_by_provider.assert_awaited_once_with(
+        "dial", account_id=ACCOUNT_ID
+    )
     route_kwargs = db.find_inbound_route_by_account.await_args.kwargs
     assert route_kwargs["account_id"] == ACCOUNT_ID
     assert route_kwargs["to_number"] == "+14155559876"
@@ -1109,7 +1110,7 @@ async def test_socket_limit_ends_call_and_discards_queue(
 async def test_early_answer_waits_for_idempotent_replay(monkeypatch):
     import api.services.telephony.providers.dial.routes as routes
 
-    monkeypatch.setattr(routes, "_OUTBOUND_RUN_LOOKUP_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(routes, "_OUTBOUND_LOOKUP_DELAYS", (0, 0))
     run = _run()
     lookup = AsyncMock(side_effect=[None, None, run])
     monkeypatch.setattr(routes.db_client, "get_telephony_webhook_run", lookup)
@@ -1172,10 +1173,26 @@ def test_terminal_event_when_recovery_claim_fails(
         db.get_telephony_webhook_run = AsyncMock(
             side_effect=[None, pending, _run() if concurrently_bound else None]
         )
-        db.bind_uncertain_dial_call = AsyncMock(return_value=False)
+        db.bind_verified_outbound_call = AsyncMock(return_value=False)
         response = TestClient(_app()).post(
             f"/api/v1/telephony/dial/events/{ACCOUNT_ID}", content=body, headers=headers
         )
     assert response.status_code == expected
-    assert db.bind_uncertain_dial_call.await_count == int(matching_token)
+    if matching_token:
+        db.bind_verified_outbound_call.assert_awaited_once_with(
+            901,
+            organization_id=11,
+            provider="dial",
+            config_id=55,
+            attempt_id=token,
+            call_id=CALL_ID,
+        )
+    else:
+        db.bind_verified_outbound_call.assert_not_awaited()
+    db.get_telephony_webhook_run.assert_any_await(
+        "dial", run_id=901, organization_id=11
+    )
+    db.get_telephony_webhook_run.assert_awaited_with(
+        "dial", call_id=CALL_ID, run_id=901, organization_id=11
+    )
     assert process.await_count == int(concurrently_bound)

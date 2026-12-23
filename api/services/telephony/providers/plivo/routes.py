@@ -80,7 +80,15 @@ async def _handle_plivo_status_callback(
         logger.warning(f"[run {workflow_run_id}] Invalid Plivo webhook signature")
         return {"status": "error", "reason": "invalid_signature"}
 
-    if not await _matches_plivo_call(webhook, callback_data):
+    parsed_data = provider.parse_status_callback(callback_data)
+    if hangup and (callback_data.get("CallUUID") or callback_data.get("call_uuid")):
+        request_id = callback_data.get("RequestUUID") or callback_data.get(
+            "request_uuid"
+        )
+        matches = await webhook.verify_status(request, parsed_data, request_id)
+    else:
+        matches = await _matches_plivo_call(webhook, callback_data)
+    if not matches:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     # Inbound streams also post start events to the hangup URL.
@@ -98,7 +106,6 @@ async def _handle_plivo_status_callback(
             workflow_run_id,
         )
 
-    parsed_data = provider.parse_status_callback(callback_data)
     status_update = StatusCallbackRequest(
         call_id=parsed_data["call_id"],
         status=parsed_data["status"],

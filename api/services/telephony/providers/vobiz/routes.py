@@ -144,15 +144,20 @@ async def handle_vobiz_hangup_callback(
         log_prefix=f"[run {workflow_run_id}]",
     )
 
-    if not await _matches_vobiz_call(webhook, callback_data):
+    parsed_data = provider.parse_status_callback(callback_data)
+    if callback_data.get("CallUUID") or callback_data.get("call_uuid"):
+        request_id = callback_data.get("RequestUUID") or callback_data.get(
+            "request_uuid"
+        )
+        matches = await webhook.verify_status(request, parsed_data, request_id)
+    else:
+        matches = await _matches_vobiz_call(webhook, callback_data)
+    if not matches:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     logger.debug(
         f"[run {workflow_run_id}] Processing Vobiz hangup with provider: {provider.PROVIDER_NAME}"
     )
-
-    # Parse the callback data into generic format
-    parsed_data = provider.parse_status_callback(callback_data)
 
     # Create StatusCallbackRequest from parsed data
     status_update = StatusCallbackRequest(

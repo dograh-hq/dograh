@@ -397,7 +397,7 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = 1 cent` : "1 credit = 1 cent"}
+                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = USD $0.01` : "1 credit = USD $0.01"}
                         </p>
                     </CardContent>
                 </Card>

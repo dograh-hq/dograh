@@ -336,7 +336,7 @@ describe("workspace credits", () => {
     it("names the workspace the balance belongs to", async () => {
         mocks.access = { workspace: acme, workspaces: [acme] };
         render(<BillingPage />);
-        expect(await screen.findByText("For Acme · 1 credit = 1 cent")).toBeDefined();
+        expect(await screen.findByText("For Acme · 1 credit = USD $0.01")).toBeDefined();
         expect(screen.queryByText("Credits are per workspace")).toBeNull();
     });
 
@@ -363,7 +363,7 @@ describe("workspace credits", () => {
         render(<BillingPage />);
         await screen.findByText("Credits remaining");
         expect(screen.queryByText("Credits are per workspace")).toBeNull();
-        expect(screen.getByText("1 credit = 1 cent")).toBeDefined();
+        expect(screen.getByText("1 credit = USD $0.01")).toBeDefined();
     });
 
     it("names the connected Dograh account whose balance a self-hosted workspace sees", async () => {

@@ -128,7 +128,7 @@ export default function PlansPage() {
                             <p className="text-sm text-muted-foreground">Your plan</p>
                             <CardTitle className="text-2xl">Pay as you go</CardTitle>
                             <p className="text-sm text-muted-foreground">
-                                No monthly fee. Usage comes out of your credits, and 1 credit = 1 cent.
+                                No monthly fee. Usage comes out of your credits, and 1 credit = USD $0.01.
                             </p>
                         </CardHeader>
                     </Card>

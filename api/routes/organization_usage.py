@@ -546,13 +546,12 @@ class BillingRateResponse(BaseModel):
 
 
 class AIMessagePriceResponse(BaseModel):
-    """Price of one AI reply in a text chat, and the limits that go with it."""
+    """Price of one AI response in a text chat, and the limits that go with it."""
 
     price_per_message: float
     currency: str
     # Longer input counts as one message per started block of this many tokens.
     input_tokens_per_message: int
-    free_steps_per_message: int
     concurrent_requests: int
 
 

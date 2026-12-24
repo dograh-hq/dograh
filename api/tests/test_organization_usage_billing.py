@@ -486,7 +486,6 @@ AI_MESSAGE = {
     "price_per_message": 0.005,
     "currency": "USD",
     "input_tokens_per_message": 16000,
-    "free_steps_per_message": 5,
     "concurrent_requests": 20,
 }
 

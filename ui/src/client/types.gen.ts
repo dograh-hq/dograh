@@ -7,7 +7,7 @@ export type ClientOptions = {
 /**
  * AIMessagePriceResponse
  *
- * Price of one AI reply in a text chat, and the limits that go with it.
+ * Price of one AI response in a text chat, and the limits that go with it.
  */
 export type AiMessagePriceResponse = {
     /**
@@ -22,10 +22,6 @@ export type AiMessagePriceResponse = {
      * Input Tokens Per Message
      */
     input_tokens_per_message: number;
-    /**
-     * Free Steps Per Message
-     */
-    free_steps_per_message: number;
     /**
      * Concurrent Requests
      */

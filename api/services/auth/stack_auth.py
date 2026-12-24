@@ -45,7 +45,7 @@ class StackAuth:
 
         access_token = self._strip_bearer(access_token)
 
-        url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/users/me"
+        url = _stack_setting("STACK_AUTH_API_URL") + "/api/v1/users/me"
         headers = {
             "x-stack-access-type": "server",
             "x-stack-project-id": self.project_id,
@@ -53,15 +53,22 @@ class StackAuth:
             "x-stack-access-token": access_token,
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, headers=headers) as response:
-                response = await response.json()
-                if response.get("is_restricted") or response.get("restricted_by_admin"):
-                    return None
-                if "id" in response:
-                    return response
-                else:
-                    return None
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    url, headers=headers, timeout=aiohttp.ClientTimeout(total=3)
+                ) as response:
+                    if response.status in (400, 401, 403, 404):
+                        return None
+                    response.raise_for_status()
+                    identity = await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            raise HTTPException(503, "Account check unavailable.") from None
+        if not isinstance(identity, dict) or not identity.get("id"):
+            raise HTTPException(503, "Account check unavailable.")
+        if identity.get("is_restricted") or identity.get("restricted_by_admin"):
+            return None
+        return identity
 
     async def impersonate(self, stack_user_id: str):
         url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/auth/sessions"
@@ -142,6 +149,10 @@ class StackAuth:
         already_done: str | None = None,
     ) -> dict:
         """Use the caller's Stack permissions when a client access token is supplied."""
+        if method == "POST" and path == "/teams":
+            from api.services.account_policy import require_provisioning
+
+            await require_provisioning((body or {}).get("creator_user_id"))
         headers = {"x-stack-project-id": self.project_id}
         if token:
             headers.update(
@@ -182,9 +193,11 @@ class StackAuth:
                         if already_done and data.get("code") == already_done:
                             return {}
                         raise HTTPException(
-                            status_code=response.status
-                            if response.status in (400, 401, 403, 404, 409, 429)
-                            else 502,
+                            status_code=(
+                                response.status
+                                if response.status in (400, 401, 403, 404, 409, 429)
+                                else 502
+                            ),
                             detail=data.get("message")
                             or "Stack could not update the workspace.",
                         )

@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, literal, select, text, update
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
@@ -266,11 +266,14 @@ class BuilderRunClient(BaseDBClient):
                     await session.scalars(
                         select(BuilderRunModel.id)
                         .where(
-                            BuilderRunModel.status.in_(ACTIVE),
+                            # Literal statuses let generic plans use builder_run_active_idx.
+                            BuilderRunModel.status.in_(
+                                [literal(s, literal_execute=True) for s in ACTIVE]
+                            ),
                             BuilderRunModel.updated_at
                             < datetime.now(UTC) - timedelta(minutes=1),
                         )
-                        .order_by(BuilderRunModel.updated_at)
+                        .order_by(BuilderRunModel.updated_at, BuilderRunModel.id)
                         .limit(100)
                     )
                 ).all()

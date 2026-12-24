@@ -4,18 +4,14 @@ Mounted under ``/api/v1/telephony`` by ``api.routes.telephony`` via the
 provider registry — see ProviderSpec.router.
 """
 
-import json
 from typing import Annotated
 from xml.sax.saxutils import escape
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse
 
-from api.db import db_client
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
-from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.providers.plivo.billing import notify_managed_call
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
@@ -25,6 +21,7 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.webhooks import WebhookRun, resolve_webhook_run
 
 router = APIRouter()
 
@@ -49,33 +46,30 @@ def _conference_xml_response(conference_name: str) -> HTMLResponse:
     return HTMLResponse(content=xml, media_type="application/xml")
 
 
+async def _matches_plivo_call(
+    webhook: WebhookRun, data: dict, *, answer: bool = False
+) -> bool:
+    request_id = data.get("RequestUUID") or data.get("request_uuid")
+    call_id = data.get("CallUUID") or data.get("call_uuid") or request_id
+    return await webhook.verify_call(
+        call_id, request_id, plivo_answer_to=data.get("To") if answer else None
+    )
+
+
 async def _handle_plivo_status_callback(
     workflow_run_id: int,
     request: Request,
     *,
     hangup: bool = False,
 ):
-    set_current_run_id(workflow_run_id)
-
     form_data = await request.form()
     callback_data = dict(form_data)
-    logger.info(
-        f"[run {workflow_run_id}] Received Plivo callback: {json.dumps(callback_data)}"
-    )
+    logger.info(f"[run {workflow_run_id}] Received Plivo callback")
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        logger.warning(f"Workflow run {workflow_run_id} not found for Plivo callback")
+    webhook = await resolve_webhook_run("plivo", run_id=workflow_run_id)
+    if not webhook:
         return {"status": "ignored", "reason": "workflow_run_not_found"}
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        logger.warning(f"Workflow {workflow_run.workflow_id} not found")
-        return {"status": "ignored", "reason": "workflow_not_found"}
-
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
+    provider = webhook.provider
 
     is_valid = await provider.verify_inbound_signature(
         str(request.url),
@@ -85,6 +79,17 @@ async def _handle_plivo_status_callback(
     if not is_valid:
         logger.warning(f"[run {workflow_run_id}] Invalid Plivo webhook signature")
         return {"status": "error", "reason": "invalid_signature"}
+
+    parsed_data = provider.parse_status_callback(callback_data)
+    if hangup and (callback_data.get("CallUUID") or callback_data.get("call_uuid")):
+        request_id = callback_data.get("RequestUUID") or callback_data.get(
+            "request_uuid"
+        )
+        matches = await webhook.verify_status(request, parsed_data, request_id)
+    else:
+        matches = await _matches_plivo_call(webhook, callback_data)
+    if not matches:
+        return {"status": "ignored", "reason": "workflow_run_not_found"}
 
     # Inbound streams also post start events to the hangup URL.
     event = str(callback_data.get("Event", "")).lower()
@@ -96,12 +101,11 @@ async def _handle_plivo_status_callback(
     ):
         await notify_managed_call(
             provider,
-            workflow.organization_id,
+            webhook.run.workflow.organization_id,
             callback_data.get("CallUUID"),
             workflow_run_id,
         )
 
-    parsed_data = provider.parse_status_callback(callback_data)
     status_update = StatusCallbackRequest(
         call_id=parsed_data["call_id"],
         status=parsed_data["status"],
@@ -127,9 +131,15 @@ async def handle_plivo_xml_webhook(
     Handle initial webhook from Plivo when an outbound call is answered.
     Returns Plivo XML response with Stream element.
     """
-    set_current_run_id(workflow_run_id)
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    provider = await get_telephony_provider_for_run(workflow_run, organization_id)
+    webhook = await resolve_webhook_run(
+        "plivo",
+        run_id=workflow_run_id,
+        workflow_id=workflow_id,
+        organization_id=organization_id,
+    )
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    provider = webhook.provider
 
     form_data = await request.form()
     callback_data = dict(form_data)
@@ -145,11 +155,8 @@ async def handle_plivo_xml_webhook(
             "invalid_signature", "Invalid webhook signature."
         )
 
-    call_id = callback_data.get("CallUUID") or callback_data.get("RequestUUID")
-    if call_id:
-        await db_client.update_workflow_run(
-            run_id=workflow_run_id, gathered_context={"call_id": call_id}
-        )
+    if not await _matches_plivo_call(webhook, callback_data, answer=True):
+        raise HTTPException(status_code=404, detail="Workflow run not found")
 
     response_content = await provider.get_webhook_response(
         workflow_id, organization_id, workflow_run_id
@@ -211,18 +218,12 @@ async def handle_plivo_transfer_xml(
         )
         return _hangup_xml_response()
 
-    workflow_run_id = transfer_context.workflow_run_id
-
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
-        return _hangup_xml_response()
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        return _hangup_xml_response()
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
+    webhook = await resolve_webhook_run(
+        "plivo", run_id=transfer_context.workflow_run_id
     )
+    if not webhook:
+        return _hangup_xml_response()
+    provider = webhook.provider
 
     is_valid = await provider.verify_inbound_signature(
         str(request.url), data, dict(request.headers)
@@ -295,20 +296,12 @@ async def handle_plivo_transfer_result(
     elif workflow_run_id is None:
         return {"status": "error", "reason": "invalid_transfer_id"}
 
-    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
-    if not workflow_run:
+    webhook = await resolve_webhook_run("plivo", run_id=workflow_run_id)
+    if not webhook:
         return {"status": "error", "reason": "invalid_run"}
-
-    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
-    if not workflow:
-        return {"status": "error", "reason": "invalid_workflow"}
-    provider = await get_telephony_provider_for_run(
-        workflow_run, workflow.organization_id
-    )
-
-    if not transfer_context and (
-        provider.PROVIDER_NAME != "plivo" or not provider.is_managed
-    ):
+    workflow_run, provider = webhook
+    organization_id = workflow_run.workflow.organization_id
+    if not transfer_context and not provider.is_managed:
         return {"status": "error", "reason": "invalid_transfer_id"}
 
     is_valid = await provider.verify_inbound_signature(
@@ -322,7 +315,10 @@ async def handle_plivo_transfer_result(
         return {"status": "pending"}
 
     await notify_managed_call(
-        provider, workflow.organization_id, destination_call_uuid, workflow_run_id
+        provider,
+        organization_id,
+        destination_call_uuid,
+        workflow_run_id,
     )
 
     if not transfer_context:
@@ -330,7 +326,7 @@ async def handle_plivo_transfer_result(
         if hangup_cause == "NORMAL_CLEARING":
             await notify_managed_call(
                 provider,
-                workflow.organization_id,
+                organization_id,
                 (workflow_run.gathered_context or {}).get("call_id"),
                 workflow_run_id,
             )
@@ -353,7 +349,10 @@ async def handle_plivo_transfer_result(
     elif hangup_cause == "NORMAL_CLEARING":
         # An inbound stream can stop long before the conference ends.
         await notify_managed_call(
-            provider, workflow.organization_id, original_call_uuid, workflow_run_id
+            provider,
+            organization_id,
+            original_call_uuid,
+            workflow_run_id,
         )
         # Call answered and then the conference was exited (both legs done)
         # Pipeline already torn down — nothing to do

@@ -18,13 +18,21 @@ def fake_call_concurrency(monkeypatch):
 
 class _FakeDbClient:
     def __init__(self, gathered_context):
-        self.workflow_run = SimpleNamespace(gathered_context=gathered_context)
+        self.workflow_run = SimpleNamespace(
+            mode="ari",
+            initial_context={"telephony_configuration_id": 10},
+            gathered_context=gathered_context,
+        )
         self.updated_contexts = []
 
-    async def get_workflow_run_by_id(self, run_id: int):
+    async def get_workflow_run(self, run_id: int, *, organization_id: int):
+        assert organization_id == 1
         return deepcopy(self.workflow_run)
 
-    async def update_workflow_run(self, run_id: int, gathered_context: dict):
+    async def update_workflow_run(
+        self, run_id: int, gathered_context: dict, *, organization_id: int
+    ):
+        assert organization_id == 1
         self.updated_contexts.append((run_id, dict(gathered_context)))
         self.workflow_run.gathered_context.update(gathered_context)
 

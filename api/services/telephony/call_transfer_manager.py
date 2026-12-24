@@ -111,7 +111,7 @@ class CallTransferManager:
             logger.error(f"Failed to remove transfer context: {e}")
 
     async def store_transfer_channel_mapping(
-        self, channel_id: str, transfer_id: str
+        self, channel_id: str, transfer_id: str, configuration_id: int
     ) -> None:
         """Store channel->transfer mapping in Redis for event correlation.
 
@@ -122,7 +122,9 @@ class CallTransferManager:
         try:
             redis = await self._get_redis()
             await redis.setex(
-                f"ari:transfer_channel:{channel_id}", 300, transfer_id
+                f"ari:transfer_channel:{configuration_id}:{channel_id}",
+                300,
+                transfer_id,
             )  # 5 minute TTL
             logger.debug(
                 f"[Transfer Manager] Stored channel mapping: channel={channel_id}, transfer_id={transfer_id}"
@@ -244,7 +246,19 @@ class CallTransferManager:
             except Exception as e:
                 logger.error(f"Error closing pubsub connection: {e}")
 
-    async def find_transfer_context_for_call(self, caller_channel_id: str):
+    async def store_ari_caller_mapping(
+        self, configuration_id: int, caller_channel_id: str, transfer_id: str
+    ):
+        redis = await self._get_redis()
+        await redis.setex(
+            f"ari:transfer_caller:{configuration_id}:{caller_channel_id}",
+            300,
+            transfer_id,
+        )
+
+    async def find_transfer_context_for_call(
+        self, caller_channel_id: str, *, ari_configuration_id: int | None = None
+    ):
         """Find the active transfer context for this caller channel.
 
         Resolves via the original_call_sid -> transfer_id secondary index
@@ -253,10 +267,19 @@ class CallTransferManager:
         """
         try:
             redis = await self._get_redis()
-            index_key = TransferRedisChannels.transfer_context_by_call_sid_key(
-                caller_channel_id
-            )
-            transfer_id = await redis.get(index_key)
+            transfer_id = None
+            if ari_configuration_id is not None:
+                transfer_id = await redis.get(
+                    f"ari:transfer_caller:{ari_configuration_id}:{caller_channel_id}"
+                )
+            if not transfer_id:
+                # Older ARI workers wrote only the shared caller index. The
+                # bridge strategy checks the candidate against its scoped run.
+                transfer_id = await redis.get(
+                    TransferRedisChannels.transfer_context_by_call_sid_key(
+                        caller_channel_id
+                    )
+                )
             if not transfer_id:
                 return None
 

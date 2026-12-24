@@ -116,9 +116,7 @@ export const handleCloudonixTransferResultApiV1TelephonyCloudonixTransferResultT
 /**
  * Handle Cloudonix Status Callback
  *
- * Handle Cloudonix-specific status callbacks.
- *
- * Cloudonix sends call status updates to the callback URL specified during call initiation.
+ * Accept updates for an existing Cloudonix session with a configured key.
  */
 export const handleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPost = <ThrowOnError extends boolean = false>(options: Options<HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostData, ThrowOnError>): RequestResult<HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostResponses, HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostErrors, ThrowOnError> => (options.client ?? client).post<HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostResponses, HandleCloudonixStatusCallbackApiV1TelephonyCloudonixStatusCallbackWorkflowRunIdPostErrors, ThrowOnError>({ url: '/api/v1/telephony/cloudonix/status-callback/{workflow_run_id}', ...options });
 
@@ -773,9 +771,9 @@ export const duplicateWorkflowTemplateApiV1WorkflowTemplatesDuplicatePost = <Thr
 });
 
 /**
- * Get a presigned URL to upload a custom ambient noise audio file
+ * Get a signed POST form for ambient audio
  *
- * Generate a presigned PUT URL for uploading a custom ambient noise file.
+ * Upload a custom ambient noise file with the returned POST form.
  */
 export const getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostData, ThrowOnError>): RequestResult<GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostResponses, GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostResponses, GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/workflow/ambient-noise/upload-url',
@@ -1666,45 +1664,25 @@ export const previewModelConfiguration = <ThrowOnError extends boolean = false>(
 /**
  * Generate a signed S3 URL
  *
- * Return a short-lived signed URL for a file stored on S3 / MinIO.
+ * Sign workspace uploads and workflow run artifacts.
  *
- * Access Control:
- * * Known org-scoped keys (for example ``campaigns/{org_id}/...``,
- * ``ambient-noise/{org_id}/{workflow_id}/...``, and
- * ``recordings/{org_id}/{recording_id}/...``) are authorized by matching the
- * org_id against the requesting user's organization.
- * * Legacy keys (``recordings/{run_id}.wav``, ``transcripts/{run_id}.txt``)
- * are authorized via the workflow run they belong to.
- * * Superusers can request any key.
+ * Call content in both layouts requires access to the owning workflow run.
  */
 export const getSignedUrlApiV1S3SignedUrlGet = <ThrowOnError extends boolean = false>(options: Options<GetSignedUrlApiV1S3SignedUrlGetData, ThrowOnError>): RequestResult<GetSignedUrlApiV1S3SignedUrlGetResponses, GetSignedUrlApiV1S3SignedUrlGetErrors, ThrowOnError> => (options.client ?? client).get<GetSignedUrlApiV1S3SignedUrlGetResponses, GetSignedUrlApiV1S3SignedUrlGetErrors, ThrowOnError>({ url: '/api/v1/s3/signed-url', ...options });
 
 /**
  * Get file metadata for debugging
  *
- * Get file metadata including creation timestamp for debugging.
- *
- * Access Control:
- * * Superusers can request any key.
- * * Regular users can only request resources belonging to **their** workflow runs.
+ * Get metadata for a call artifact in either supported layout.
  */
 export const getFileMetadataApiV1S3FileMetadataGet = <ThrowOnError extends boolean = false>(options: Options<GetFileMetadataApiV1S3FileMetadataGetData, ThrowOnError>): RequestResult<GetFileMetadataApiV1S3FileMetadataGetResponses, GetFileMetadataApiV1S3FileMetadataGetErrors, ThrowOnError> => (options.client ?? client).get<GetFileMetadataApiV1S3FileMetadataGetResponses, GetFileMetadataApiV1S3FileMetadataGetErrors, ThrowOnError>({ url: '/api/v1/s3/file-metadata', ...options });
 
 /**
- * Generate a presigned URL for direct CSV upload
+ * Get a signed POST form for a campaign CSV
  *
- * Generate a presigned PUT URL for direct CSV file upload to S3/MinIO.
+ * POST the signed fields followed by the CSV file to upload_url.
  *
- * This endpoint enables browser-to-storage uploads without passing through the backend
- *
- * Access Control:
- * * All authenticated users can upload CSV files scoped to their organization.
- * * Files are stored with organization-scoped keys for multi-tenancy.
- *
- * Returns:
- * * upload_url: Presigned URL (valid for 15 minutes) for PUT request
- * * file_key: Unique storage key to use as source_id in campaign creation
- * * expires_in: URL expiration time in seconds
+ * Use file_key as the campaign source_id after storage accepts the upload.
  */
 export const getPresignedUploadUrlApiV1S3PresignedUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostData, ThrowOnError>): RequestResult<GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostResponses, GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostResponses, GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/s3/presigned-upload-url',
@@ -2223,20 +2201,9 @@ export const createOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPost = <Th
 });
 
 /**
- * Get presigned URL for document upload
+ * Get a signed POST form for a document
  *
- * Generate a presigned PUT URL for uploading a document.
- *
- * This endpoint:
- * 1. Generates a unique document UUID for organizing the S3 key
- * 2. Generates a presigned S3/MinIO URL for uploading the file
- * 3. Returns the upload URL and document metadata
- *
- * After uploading to the returned URL, call /process-document to create
- * the document record and trigger processing.
- *
- * Access Control:
- * * All authenticated users can upload documents scoped to their organization.
+ * Upload the document with the returned form, then call /process-document.
  */
 export const getUploadUrlApiV1KnowledgeBaseUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetUploadUrlApiV1KnowledgeBaseUploadUrlPostData, ThrowOnError>): RequestResult<GetUploadUrlApiV1KnowledgeBaseUploadUrlPostResponses, GetUploadUrlApiV1KnowledgeBaseUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetUploadUrlApiV1KnowledgeBaseUploadUrlPostResponses, GetUploadUrlApiV1KnowledgeBaseUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/knowledge-base/upload-url',
@@ -2252,7 +2219,7 @@ export const getUploadUrlApiV1KnowledgeBaseUploadUrlPost = <ThrowOnError extends
  *
  * Trigger asynchronous processing of an uploaded document.
  *
- * This endpoint should be called after successfully uploading a file to the presigned URL.
+ * This endpoint should be called after a successful multipart POST to storage.
  * It will:
  * 1. Create a document record in the database with the specified UUID
  * 2. Enqueue a background task to process the document (chunking and embedding)
@@ -2356,9 +2323,9 @@ export const searchChunksApiV1KnowledgeBaseSearchPost = <ThrowOnError extends bo
 });
 
 /**
- * Get presigned URLs for recording uploads
+ * Get signed POST forms for recording uploads
  *
- * Generate presigned PUT URLs for uploading one or more audio recordings.
+ * Return one signed POST form per file, in request order.
  */
 export const getUploadUrlsApiV1WorkflowRecordingsUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostData, ThrowOnError>): RequestResult<GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostResponses, GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostResponses, GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/workflow-recordings/upload-url',

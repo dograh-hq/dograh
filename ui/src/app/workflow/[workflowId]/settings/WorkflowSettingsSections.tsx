@@ -26,6 +26,7 @@ import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from "@/lib/directUpload";
 import logger from "@/lib/logger";
 import {
     type AmbientNoiseConfiguration,
@@ -233,8 +234,6 @@ function ReportSection({ workflowId }: { workflowId: number }) {
 // Section: General
 // ---------------------------------------------------------------------------
 
-const MAX_AMBIENT_NOISE_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-
 function GeneralSection({
     workflowConfigurations,
     defaultCallDispositions,
@@ -337,8 +336,8 @@ function GeneralSection({
     useUnsavedChanges("general", isDirty);
 
     const handleAmbientFileUpload = async (file: File) => {
-        if (file.size > MAX_AMBIENT_NOISE_FILE_SIZE) {
-            setAudioUploadError(`File too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Maximum is 10MB.`);
+        if (file.size > MAX_UPLOAD_BYTES.ambientNoise) {
+            setAudioUploadError(`File too large (${(file.size / (1024 * 1024)).toFixed(1)} MiB). Maximum is ${uploadLimitLabel('ambientNoise')}.`);
             return;
         }
 
@@ -346,7 +345,7 @@ function GeneralSection({
         setAudioUploadError(null);
 
         try {
-            // 1. Get presigned upload URL
+            // 1. Get signed upload form
             const res = await getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost({
                 body: {
                     workflow_id: Number(workflowId),
@@ -363,14 +362,7 @@ function GeneralSection({
             const data = res.data;
 
             // 2. Upload file to storage
-            const uploadRes = await fetch(data.upload_url, {
-                method: "PUT",
-                body: file,
-                headers: { "Content-Type": file.type || "audio/wav" },
-            });
-            if (!uploadRes.ok) {
-                throw new Error("File upload failed");
-            }
+            await uploadToStorage(data, file);
 
             // 3. Update config with storage reference
             setAmbientNoiseConfig((prev) => ({
@@ -567,7 +559,7 @@ function GeneralSection({
                                             ) : (
                                                 <Upload className="w-4 h-4 mr-2" />
                                             )}
-                                            {isUploadingAudio ? "Uploading..." : "Upload audio file (max 10MB)"}
+                                            {isUploadingAudio ? "Uploading..." : `Upload audio file (max ${uploadLimitLabel('ambientNoise')})`}
                                         </Button>
                                     </div>
                                 )}

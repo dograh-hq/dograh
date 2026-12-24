@@ -37,6 +37,7 @@ from api.services.tool_management import (
     create_tool_for_user,
     enforce_tool_authoring_limit,
     refresh_mcp_tool_for_user,
+    unarchive_tool_for_user,
     update_tool_for_user,
 )
 from api.services.tool_management import (
@@ -410,14 +411,7 @@ async def unarchive_tool(
     Returns:
         The unarchived tool
     """
-    if not user.selected_organization_id:
-        raise HTTPException(
-            status_code=400, detail="No organization selected for the user"
-        )
-
-    tool = await db_client.unarchive_tool(tool_uuid, user.selected_organization_id)
-
-    if not tool:
-        raise HTTPException(status_code=404, detail="Tool not found")
-
-    return build_tool_response(tool)
+    try:
+        return await unarchive_tool_for_user(tool_uuid, user)
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

@@ -22,9 +22,13 @@ from api.schemas.workflow_recording import (
 from api.sdk_expose import sdk_expose
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
+from api.services.direct_uploads import create_upload_form
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
+from api.utils.request_actor import actor_fields
+from api.utils.storage_keys import is_organization_recording_key, is_plain_filename
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
@@ -63,61 +67,34 @@ def _build_response(rec) -> RecordingResponseSchema:
 @router.post(
     "/upload-url",
     response_model=BatchRecordingUploadResponseSchema,
-    summary="Get presigned URLs for recording uploads",
+    summary="Get signed POST forms for recording uploads",
 )
 async def get_upload_urls(
     request: BatchRecordingUploadRequestSchema,
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Generate presigned PUT URLs for uploading one or more audio recordings."""
-    try:
-        items = []
-        for fd in request.files:
-            recording_id = await _generate_unique_recording_id(
-                user.selected_organization_id
-            )
+    """Return one signed POST form per file, in request order."""
+    if not all(is_plain_filename(fd.filename) for fd in request.files):
+        raise HTTPException(status_code=400, detail="Invalid filename")
 
-            storage_key = (
-                f"recordings/{user.selected_organization_id}"
-                f"/{recording_id}"
-                f"/{fd.filename}"
-            )
-
-            upload_url = await storage_fs.aget_presigned_put_url(
-                file_path=storage_key,
-                expiration=1800,
-                content_type=fd.mime_type,
-                max_size=5_242_880,
-            )
-
-            if not upload_url:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Failed to generate presigned upload URL for {fd.filename}",
-                )
-
-            items.append(
-                RecordingUploadResponseSchema(
-                    upload_url=upload_url,
-                    recording_id=recording_id,
-                    storage_key=storage_key,
-                )
-            )
-
-        logger.info(
-            f"Generated {len(items)} recording upload URL(s), "
-            f"org {user.selected_organization_id}"
+    org_id = user.selected_organization_id
+    items = []
+    for fd in request.files:
+        recording_id = await _generate_unique_recording_id(org_id)
+        storage_key = f"recordings/{org_id}/{recording_id}/{fd.filename}"
+        form = await create_upload_form(
+            storage_fs,
+            organization_id=org_id,
+            key=storage_key,
+            content_type=fd.mime_type,
+            file_size=fd.file_size,
         )
-
-        return BatchRecordingUploadResponseSchema(items=items)
-
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(f"Error generating recording upload URLs: {exc}")
-        raise HTTPException(
-            status_code=500, detail="Failed to generate upload URLs"
-        ) from exc
+        items.append(
+            RecordingUploadResponseSchema(
+                **form.model_dump(), recording_id=recording_id, storage_key=storage_key
+            )
+        )
+    return BatchRecordingUploadResponseSchema(items=items)
 
 
 @router.post(
@@ -130,6 +107,20 @@ async def create_recordings(
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Create one or more recording records after audio files have been uploaded."""
+    # The key comes back from the client, so it must still be the caller's own.
+    if not all(
+        is_organization_recording_key(
+            rec.storage_key,
+            user.selected_organization_id,
+            initial_recording_id=rec.recording_id,
+        )
+        for rec in request.recordings
+    ):
+        logger.bind(security_event="foreign_upload_key", **actor_fields()).warning(
+            f"Rejected recording with mismatched storage key: "
+            f"user {user.id}, org {user.selected_organization_id}"
+        )
+        raise HTTPException(status_code=400, detail="Invalid recording storage key")
     committed = False
     try:
         backend = StorageBackend.get_current_backend()
@@ -205,11 +196,14 @@ async def list_recordings(
             tts_voice_id=tts_voice_id,
         )
 
+        await record_access(user, "recording", [r.id for r in recordings])
         return RecordingListResponseSchema(
             recordings=[_build_response(r) for r in recordings],
             total=len(recordings),
         )
 
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"Error listing recordings: {exc}")
         raise HTTPException(

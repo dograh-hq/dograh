@@ -18,6 +18,7 @@ from api.services.authz.context import AuthContext, get_auth_context, require
 from api.services.authz.permissions import Perm
 from api.services.authz.redaction import redact_runs
 from api.services.call_concurrency import call_concurrency
+from api.services.content_access import record_access, record_runs
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.reports import generate_usage_runs_report_csv
 from api.utils.artifacts import artifact_url
@@ -750,7 +751,8 @@ async def get_usage_history(
             )
             run.pop("extra", None)
 
-        runs = redact_runs(runs, context)
+        await record_runs(user, context, runs)
+        runs = await redact_runs(runs, context)
 
         return {
             "runs": runs,
@@ -761,6 +763,8 @@ async def get_usage_history(
             "limit": limit,
             "total_pages": total_pages,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -795,6 +799,9 @@ async def download_usage_runs_report(
         except json.JSONDecodeError:
             raise HTTPException(status_code=400, detail="Invalid filters format")
 
+    await record_access(
+        user, "organization", [user.selected_organization_id], action="export"
+    )
     output, filename = await generate_usage_runs_report_csv(
         user.selected_organization_id,
         start_date=start_dt,

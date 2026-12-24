@@ -15,7 +15,6 @@ from the markup-response carriers:
 
 import json
 import re
-import secrets
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -55,6 +54,7 @@ class DialProvider(TelephonyProvider):
     """Places and receives calls through Dial's Self-Hosted audio mode."""
 
     PROVIDER_NAME = PROVIDER_NAME
+    SUPPORTS_ATTEMPT_ID = True
     # Never fetched: Dial dials our media socket directly. Set so the shared
     # initiate-call route can still format the (unused) webhook_url argument.
     WEBHOOK_ENDPOINT = "dial/unused"
@@ -82,6 +82,8 @@ class DialProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """Place a call via ``POST /api/v1/calls``.
@@ -104,10 +106,9 @@ class DialProvider(TelephonyProvider):
             f"dograh-run-{workflow_run_id}" if workflow_run_id is not None else None
         )
 
-        recovery_token = secrets.token_hex(16)
         if workflow_run_id is not None:
             body["outboundInstruction"] = (
-                f"{_OUTBOUND_INSTRUCTION} Run {workflow_run_id}.{recovery_token}"
+                f"{_OUTBOUND_INSTRUCTION} Run {workflow_run_id}.{attempt_id or ''}"
             )
 
         client = self._client()
@@ -125,12 +126,11 @@ class DialProvider(TelephonyProvider):
                     ) from exc
                 if attempt + 1 == attempts:
                     raise CallInitiationUncertainError(
-                        "Dial call outcome is uncertain", recovery_token=recovery_token
+                        "Dial call outcome is uncertain"
                     ) from exc
         else:
             raise CallInitiationUncertainError(
                 "Dial call outcome is uncertain: no call id returned",
-                recovery_token=recovery_token,
             )
 
         logger.info(f"Dial call {call_id} placed for workflow run {workflow_run_id}")

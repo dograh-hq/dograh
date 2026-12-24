@@ -9,6 +9,7 @@ from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
 from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
 
 
 @traced_tool
@@ -70,6 +71,9 @@ async def list_credentials() -> list[dict]:
     credentials = await db_client.get_credentials_for_organization(
         organization_id=user.selected_organization_id,
     )
+    await record_access(
+        user, "credential_metadata", [c.credential_uuid for c in credentials]
+    )
     return [
         {
             "credential_uuid": c.credential_uuid,
@@ -98,6 +102,7 @@ async def list_recordings(workflow_id: int | None = None) -> list[dict]:
         organization_id=user.selected_organization_id,
         workflow_id=workflow_id,
     )
+    await record_access(user, "recording", [r.id for r in recordings])
     return [
         {
             "id": r.id,

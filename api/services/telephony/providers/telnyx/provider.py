@@ -18,6 +18,26 @@ import nacl.signing
 from fastapi import HTTPException, WebSocketDisconnect
 from loguru import logger
 
+from api.db import db_client
+from api.enums import TelephonyCallStatus, WorkflowRunMode
+from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
+from api.services.call_concurrency import call_concurrency
+from api.services.telephony import ws_auth
+from api.services.telephony.base import (
+    CallInitiationResult,
+    CallInitiationUncertainError,
+    CarrierCallRecord,
+    NormalizedInboundData,
+    ProviderPhoneNumberLookupError,
+    ProviderSyncResult,
+    TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
+)
+from api.services.workflow_run_failure import mark_workflow_run_failed
+from api.utils.common import get_backend_endpoints
+from api.utils.telephony_address import normalize_telephony_address
+
 # 5-min replay window — matches Telnyx SDKs (Python/Node/Go/Ruby/PHP);
 # Source: github.com/team-telnyx/telnyx-python src/telnyx/lib/webhook_verification.py
 TELNYX_TIMESTAMP_TOLERANCE_SECONDS = 300
@@ -34,26 +54,17 @@ STREAM_START_TIMEOUT_SECONDS = 5.0
 # timeout has to run from the answer, which arrives on a different request.
 STREAM_START_POLL_SECONDS = 1.0
 
-from api.db import db_client
-from api.enums import TelephonyCallStatus, WorkflowRunMode
-from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
-from api.services.telephony import ws_auth
-from api.services.telephony.base import (
-    CallInitiationResult,
-    NormalizedInboundData,
-    ProviderPhoneNumberLookupError,
-    ProviderSyncResult,
-    TelephonyProvider,
-)
-from api.utils.common import get_backend_endpoints
-from api.utils.telephony_address import normalize_telephony_address
-
 _ANSWERED_STATUSES = frozenset(
     {TelephonyCallStatus.IN_PROGRESS.value, TelephonyCallStatus.ANSWERED.value}
 )
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
+
+
+def transfer_client_state(transfer_id: str) -> str:
+    """Put the transfer ID in the signed event payload, even if the call control ID changes."""
+    return base64.b64encode(transfer_id.encode()).decode("ascii")
 
 
 def normalize_event_type(event_type: str) -> str:
@@ -86,6 +97,7 @@ class TelnyxProvider(TelephonyProvider):
     Uses the Call Control API v2 with inline WebSocket streaming for audio.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.TELNYX.value
     WEBHOOK_ENDPOINT = "telnyx/webhook"
 
@@ -114,6 +126,8 @@ class TelnyxProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """Initiate an outbound call via Telnyx Call Control API."""
@@ -155,7 +169,7 @@ class TelnyxProvider(TelephonyProvider):
             "stream_track": "inbound_track",
             "stream_bidirectional_mode": "rtp",
             "stream_bidirectional_codec": "PCMU",
-            "webhook_url": events_url,
+            "webhook_url": attempt_callback_url(events_url, attempt_id),
             "webhook_url_method": "POST",
         }
 
@@ -179,9 +193,11 @@ class TelnyxProvider(TelephonyProvider):
                         status_code=response.status, detail=json.dumps(error_data)
                     )
 
-                response_data = await response.json()
-                data = response_data.get("data", {})
+                response_data = placement_payload(await response.json())
+                data = placement_payload(response_data.get("data"))
                 call_control_id = data.get("call_control_id", "")
+                if not call_control_id:
+                    raise CallInitiationUncertainError("No call ID returned by Telnyx")
                 call_leg_id = data.get("call_leg_id", "")
                 call_session_id = data.get("call_session_id", "")
 
@@ -202,6 +218,12 @@ class TelnyxProvider(TelephonyProvider):
                     },
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        call = data.get("data") or {}
+        return CarrierCallRecord(
+            call.get("call_control_id"), call.get("to"), call.get("is_alive") is False
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get the current status of a Telnyx call."""
@@ -676,6 +698,10 @@ class TelnyxProvider(TelephonyProvider):
                         f"Failed to answer Telnyx call {call_control_id}: "
                         f"status={response.status}, response={error_data}"
                     )
+                    if response.status >= 500 or response.status == 408:
+                        raise CallInitiationUncertainError(
+                            "Telnyx could not confirm answer"
+                        )
                     raise Exception(
                         f"Failed to answer Telnyx call: {response.status} {error_data}"
                     )
@@ -937,8 +963,19 @@ class TelnyxProvider(TelephonyProvider):
                 stream_url=websocket_url,
                 webhook_url=events_url,
             )
+        except (TimeoutError, aiohttp.ClientError, CallInitiationUncertainError) as e:
+            # The carrier may have answered before the response was lost.
+            # Keep the slot and let media, a callback or recovery decide.
+            logger.warning(f"Telnyx answer outcome uncertain: {e}")
+            return self.generate_error_response("ANSWER_FAILED", "Answer not confirmed")
         except Exception as e:
             logger.error(f"Failed to answer Telnyx inbound call: {e}")
+            await mark_workflow_run_failed(
+                workflow_run_id,
+                "Telnyx failed to answer the call",
+                only_if_unfinished=True,
+            )
+            await call_concurrency.unregister_active_call(workflow_run_id)
             return self.generate_error_response(
                 "ANSWER_FAILED", "Failed to answer call"
             )
@@ -1003,6 +1040,7 @@ class TelnyxProvider(TelephonyProvider):
             "webhook_url_method": "POST",
         }
         payload.update(kwargs)
+        payload["client_state"] = transfer_client_state(transfer_id)
 
         endpoint = f"{self.TELNYX_API_BASE}/calls"
 

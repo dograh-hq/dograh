@@ -896,15 +896,96 @@ def check_prereqs() -> None:
         warn(f"Node {have} found, repo expects {want} (.nvmrc); continuing")
 
 
+def local_pipecat() -> str:
+    """Git directory of the original clone's pipecat, when this is a linked
+    worktree and that clone has the full history to copy. Otherwise ""."""
+    main = out(["git", "worktree", "list", "--porcelain"]).split("\n", 1)[0]
+    src = Path(main.removeprefix("worktree ")) / "pipecat"
+    # Without its own .git, git would answer for the enclosing dograh repo.
+    if src == ROOT / "pipecat" or not (src / ".git").exists():
+        return ""
+    # Ask git: it may be a plain clone rather than live under .git/modules.
+    gitdir = out(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=src
+    )
+    shallow = out(["git", "rev-parse", "--is-shallow-repository"], cwd=src)
+    partial = out(["git", "config", "--get-regexp", r"^remote\..*\.promisor$"], cwd=src)
+    return gitdir if shallow == "false" and not partial else ""
+
+
 def ensure_submodule() -> None:
     status = out(["git", "submodule", "status", "pipecat"])
     if status.startswith("-") or not (ROOT / "pipecat" / "pyproject.toml").exists():
-        step("Fetching the pipecat submodule")
-        run(["git", "submodule", "update", "--init", "--recursive", "--", "pipecat"])
+        update = ["git", "submodule", "update", "--init", "--recursive"]
+        source = local_pipecat()
+        if source:
+            step(
+                "Copying the pipecat submodule from the clone this worktree belongs to"
+            )
+            # --dissociate: the copy must survive changes to the original clone.
+            fast = ["--reference", source, "--dissociate"]
+        else:
+            step("Fetching the pipecat submodule")
+            # All commits and tags; old file contents download when needed.
+            fast = ["--filter=blob:none"]
+        if run([*update, *fast, "--", "pipecat"], check=False).returncode != 0:
+            # e.g. git older than 2.36 has no --filter here.
+            warn("that did not work; fetching pipecat in full")
+            run([*update, "--", "pipecat"])
     elif status.startswith("+"):
         warn(
             "pipecat is checked out at a different commit than this branch records (left as is)"
         )
+
+
+def fetch_private_submodule(name: str) -> bool:
+    """Check out a private submodule at its pin. False when the developer's git
+    credentials cannot read it."""
+    url = out(["git", "config", "-f", ".gitmodules", f"submodule.{name}.url"])
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        reachable = (
+            bool(url)
+            and subprocess.run(
+                ["git", "ls-remote", "--exit-code", url, "HEAD"],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                timeout=20,
+            ).returncode
+            == 0
+        )
+    except subprocess.TimeoutExpired:
+        reachable = False
+    if not reachable:
+        return False
+    step(f"Fetching the private {name} submodule")
+    # .gitmodules marks it `update = none` so public clones skip it;
+    # --checkout is how to ask for it by name.
+    run(["git", "submodule", "update", "--init", "--checkout", "--", name])
+    return True
+
+
+def ensure_cloud(edition: str) -> None:
+    """Link the private `cloud/` submodule's package into the checkout root,
+    where DEPLOYMENT_MODE=saas imports it from, for developers who can read it.
+    The Cloud image has the same layout."""
+    link = ROOT / "dograh_cloud"
+    package = ROOT / "cloud" / "dograh_cloud"
+    if edition == "community" or not (
+        package.exists() or fetch_private_submodule("cloud")
+    ):
+        if link.is_symlink():
+            link.unlink()
+        return
+    if out(["git", "submodule", "status", "--", "cloud"]).startswith("+"):
+        warn(
+            "cloud/ is not at the commit this checkout pins (left as is). "
+            "`git submodule update --checkout -- cloud` moves it to the pin."
+        )
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(Path("cloud") / "dograh_cloud", target_is_directory=True)
 
 
 def ensure_enterprise(edition: str) -> None:
@@ -930,23 +1011,7 @@ def ensure_enterprise(edition: str) -> None:
         return
     marker = ROOT / "ee" / "api" / "ee" / "__init__.py"
     if not marker.exists():
-        url = out(["git", "config", "-f", ".gitmodules", "submodule.ee.url"])
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        try:
-            reachable = (
-                bool(url)
-                and subprocess.run(
-                    ["git", "ls-remote", "--exit-code", url, "HEAD"],
-                    cwd=str(ROOT),
-                    env=env,
-                    capture_output=True,
-                    timeout=20,
-                ).returncode
-                == 0
-            )
-        except subprocess.TimeoutExpired:
-            reachable = False
-        if not reachable:
+        if not fetch_private_submodule("ee"):
             if edition == "enterprise":
                 die(
                     "the private ee/ repository is not readable with your git credentials"
@@ -955,10 +1020,6 @@ def ensure_enterprise(edition: str) -> None:
             # from what it staged.
             ensure_enterprise("community")
             return
-        step("Fetching the private ee submodule")
-        # .gitmodules marks ee `update = none` so public clones skip it;
-        # --checkout is how to ask for it by name.
-        run(["git", "submodule", "update", "--init", "--checkout", "--", "ee"])
     if out(["git", "submodule", "status", "--", "ee"]).startswith("+"):
         warn(
             "ee/ is not at the commit this checkout pins; staging what is checked out. "
@@ -1324,7 +1385,9 @@ def _setup(args) -> dict:
     th = threading.Thread(target=_infra, daemon=True)
     th.start()
     ensure_submodule()
-    ensure_enterprise(getattr(args, "edition", "auto"))
+    edition = getattr(args, "edition", "auto")
+    ensure_enterprise(edition)
+    ensure_cloud(edition)
     ensure_python()
     ensure_node()
     th.join()
@@ -1501,14 +1564,27 @@ class _FilesRoute(http.server.BaseHTTPRequestHandler):
     upstream = 9000
 
     def _deny(self, code: int = 403) -> None:
+        # A rejected upload can leave unread body bytes on the socket.
+        self.close_connection = True
         self.send_response(code)
+        self.send_header("Connection", "close")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def _forward(self) -> None:
         path, _, query = self.path.partition("?")
         prefix = f"/{self.bucket}/"
-        if query or not path.startswith(prefix) or path == prefix or ".." in path:
+        if query or not path.startswith(prefix) or ".." in path:
+            return self._deny()
+        # Signed form uploads POST to the bucket root. Never expose a
+        # bucket listing or accept arbitrary object writes through the tunnel.
+        if self.command == "POST":
+            if (
+                path != prefix
+                or self.headers.get_content_type() != "multipart/form-data"
+            ):
+                return self._deny()
+        elif path == prefix and self.command != "OPTIONS":
             return self._deny()
         if self.headers.get("Transfer-Encoding"):
             return self._deny(411)
@@ -1553,12 +1629,12 @@ class _FilesRoute(http.server.BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    do_GET = do_HEAD = do_PUT = do_OPTIONS = _forward
+    do_GET = do_HEAD = do_POST = do_OPTIONS = _forward
 
     def do_DELETE(self) -> None:
         self._deny()
 
-    do_POST = do_PATCH = do_DELETE
+    do_PUT = do_PATCH = do_DELETE
 
     def log_message(self, *_) -> None:
         pass

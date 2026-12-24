@@ -1,23 +1,17 @@
-"""Reusable estimated word boundaries for prepared recordings."""
+"""Match Pipecat word ends to the original text of prepared recordings."""
 
 import re
 from functools import lru_cache
 
+from pipecat.utils.text.word_timestamp_utils import estimate_word_end_times
+
 
 @lru_cache(maxsize=512)
 def estimate_word_ends(text: str, duration: float) -> tuple[tuple[int, float], ...]:
-    """Return original-text end offsets and estimated audio end times."""
+    """Cache original-text offsets and estimated audio ends for prepared recordings."""
     words = list(re.finditer(r"\S+", text))
-    if not words or duration <= 0:
-        return ()
-    weights = [max(1, sum(char.isalnum() for char in word.group())) for word in words]
-    total = sum(weights)
-    cumulative = 0
-    ends = []
-    for word, weight in zip(words, weights):
-        cumulative += weight
-        ends.append((word.end(), duration * cumulative / total))
-    return tuple(ends)
+    ends = estimate_word_end_times([word.group() for word in words], duration)
+    return tuple((word.end(), end) for word, end in zip(words, ends))
 
 
 def recording_prefix(text: str, duration: float, played: float) -> str:

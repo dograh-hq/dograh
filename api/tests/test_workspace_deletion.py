@@ -101,7 +101,9 @@ async def test_soft_delete_retains_data_and_blocks_access(
         recording_url="recordings/sample.wav",
     )
     public_token = await db.ensure_public_access_token(run.id)
-    embed = await db.create_embed_token(workflow.id, org.id, owner.id)
+    embed, _ = await db.publish_embed_token(
+        workflow.id, org.id, owner.id, authorize_creation=AsyncMock()
+    )
     await db.create_embed_session("embed-session", embed.id, run.id)
 
     response = await delete(client, owner, org)

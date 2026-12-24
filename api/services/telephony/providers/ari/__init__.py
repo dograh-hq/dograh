@@ -231,6 +231,8 @@ _UI_METADATA = ProviderUIMetadata(
 SPEC = ProviderSpec(
     name="ari",
     provider_cls=ARIProvider,
+    # The PBX channel namespace belongs to the row.
+    needs_configuration_identity=True,
     config_loader=_config_loader,
     transport_factory=create_transport,
     transport_sample_rate=8000,
@@ -250,6 +252,20 @@ SPEC = ProviderSpec(
     # configuration response, and this one has to stay readable so the customer
     # can paste it into their own extensions.conf.
     preprocess_credentials_on_save=_preprocess_credentials_on_save,
+    endpoint_credentials=(
+        ("ari_endpoint", ("app_password",)),
+        (
+            "external_pbx.agent_api.url",
+            ("external_pbx.agent_api.username", "external_pbx.agent_api.password"),
+        ),
+        (
+            "external_pbx.non_agent_api.url",
+            (
+                "external_pbx.non_agent_api.username",
+                "external_pbx.non_agent_api.password",
+            ),
+        ),
+    ),
 )
 
 

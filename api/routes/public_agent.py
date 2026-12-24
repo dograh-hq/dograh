@@ -4,6 +4,7 @@ These endpoints are accessible with API key authentication and allow
 external systems to programmatically trigger phone calls.
 """
 
+import asyncio
 import random
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
@@ -13,6 +14,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from api.db import db_client
+from api.db.models import UserModel
 from api.enums import TriggerState, WorkflowStatus
 from api.routes.secret_safe import SecretSafeRoute
 from api.schemas.model_connections import ModelConfigurationOverride
@@ -25,6 +27,7 @@ from api.services.call_concurrency import (
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.factory import get_telephony_provider_by_id
+from api.services.telephony.outbound_call import OutboundAttempt, save_outbound_call
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -32,10 +35,7 @@ from api.services.telephony.outbound_readiness import (
 )
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import (
-    mark_workflow_run_failed,
-    record_uncertain_outbound_call,
-)
+from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.common import get_backend_endpoints
 
 router = APIRouter(prefix="/public/agent", route_class=SecretSafeRoute)
@@ -93,22 +93,13 @@ async def _validate_api_key(x_api_key: str):
     api_key = await db_client.validate_api_key(x_api_key)
     if not api_key:
         raise HTTPException(status_code=401, detail="Invalid API key")
-    await ensure_api_key_permission(api_key, Perm.CALLS_CREATE)
-    return api_key
+    actor = await ensure_api_key_permission(api_key, Perm.CALLS_CREATE)
+    return api_key, actor
 
 
 def _ensure_workflow_is_active(workflow) -> None:
     if workflow.status != WorkflowStatus.ACTIVE.value:
         raise HTTPException(status_code=404, detail="Workflow is not active")
-
-
-def _get_execution_user_id(workflow) -> int:
-    if workflow.user_id is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Workflow has no execution owner",
-        )
-    return workflow.user_id
 
 
 async def _get_workflow_definition_for_execution(workflow, *, use_draft: bool) -> dict:
@@ -198,9 +189,9 @@ async def _execute_resolved_target(
     use_draft: bool,
     api_key_id: int | None,
     api_key_created_by: int | None,
+    actor_user: UserModel | None = None,
 ) -> TriggerCallResponse:
     """Shared execution path once the target workflow has been resolved."""
-    execution_user_id = _get_execution_user_id(target.workflow)
 
     # An explicit config remains authoritative. Legacy callers that omit it
     # get the first active configuration that passes outbound pre-flight.
@@ -294,6 +285,8 @@ async def _execute_resolved_target(
             detail="Concurrent call limit reached",
         )
 
+    attempt = OutboundAttempt()
+    workflow_run = None
     try:
         run_inputs = await prepare_workflow_run_inputs(
             db_client,
@@ -307,8 +300,10 @@ async def _execute_resolved_target(
             workflow_id=target.workflow.id,
             mode=workflow_run_mode,
             initial_context=run_inputs.initial_context,
-            user_id=execution_user_id,
+            user_id=api_key_created_by,
             organization_id=target.organization_id,
+            recoverable_voice=True,
+            outbound_attempt_digest=attempt.digest,
             definition_id=run_inputs.definition_id,
             use_draft=run_inputs.use_draft,
             model_configuration_overrides=(
@@ -319,6 +314,10 @@ async def _execute_resolved_target(
         )
         await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run.id)
     except Exception:
+        if workflow_run is not None:
+            await mark_workflow_run_failed(
+                workflow_run.id, "Could not reserve call capacity"
+            )
         await call_concurrency.release_slot(concurrency_slot)
         raise
 
@@ -331,11 +330,19 @@ async def _execute_resolved_target(
 
     # Check Dograh quota after the run exists so hosted v2 can mint and store
     # the MPS correlation id before the provider starts the call.
-    quota_result = await authorize_workflow_run_start(
-        workflow_id=target.workflow.id,
-        organization_id=target.organization_id,
-        workflow_run_id=workflow_run.id,
-    )
+    try:
+        quota_result = await authorize_workflow_run_start(
+            workflow_id=target.workflow.id,
+            organization_id=target.organization_id,
+            workflow_run_id=workflow_run.id,
+            actor_user=actor_user,
+        )
+    except (Exception, asyncio.CancelledError):
+        await mark_workflow_run_failed(
+            workflow_run.id, "Could not authorize call startup"
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run.id)
+        raise
     if not quota_result.has_quota:
         await mark_workflow_run_failed(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
@@ -350,6 +357,11 @@ async def _execute_resolved_target(
     try:
         backend_endpoint, _ = await get_backend_endpoints()
     except Exception:
+        await mark_workflow_run_failed(
+            workflow_run.id,
+            "Could not resolve the call callback URL",
+            only_if_unfinished=True,
+        )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
         raise
     webhook_endpoint = provider.WEBHOOK_ENDPOINT
@@ -366,7 +378,10 @@ async def _execute_resolved_target(
     # (e.g. Telnyx, Cloudonix); without them the URL contains "None/None" and
     # the stream connection fails.
     try:
-        result = await provider.initiate_call(
+        result = await attempt.place_interactive(
+            db_client,
+            provider,
+            config_id=resolved_cfg_id,
             to_number=request.phone_number,
             webhook_url=webhook_url,
             workflow_run_id=workflow_run.id,
@@ -375,9 +390,6 @@ async def _execute_resolved_target(
             organization_id=target.organization_id,
         )
     except CallInitiationUncertainError as e:
-        await record_uncertain_outbound_call(
-            workflow_run.id, provider.PROVIDER_NAME, resolved_cfg_id, e
-        )
         raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         logger.warning(
@@ -402,17 +414,15 @@ async def _execute_resolved_target(
     if result.caller_number:
         telephony_context["caller_number"] = result.caller_number
 
-    try:
-        await db_client.update_workflow_run(
-            run_id=workflow_run.id,
-            gathered_context=gathered_context,
-            initial_context=telephony_context,
-        )
-    except Exception as e:
-        logger.warning(
-            f"Call initiated for workflow run {workflow_run.id}, but failed to "
-            f"persist call metadata and telephony context: {e}"
-        )
+    await save_outbound_call(
+        db_client,
+        workflow_run.id,
+        result,
+        gathered_context,
+        telephony_context,
+        organization_id=target.organization_id,
+        config_id=resolved_cfg_id,
+    )
 
     logger.info(
         f"Call initiated successfully for workflow run {workflow_run.id} "
@@ -435,7 +445,7 @@ async def _initiate_call(
     target_resolver: Callable[..., Awaitable[ResolvedAgentTarget]],
 ) -> TriggerCallResponse:
     """Resolve the requested public target, then execute the common call flow."""
-    api_key = await _validate_api_key(x_api_key)
+    api_key, actor_user = await _validate_api_key(x_api_key)
     target = await target_resolver(
         identifier,
         api_key.organization_id,
@@ -447,6 +457,7 @@ async def _initiate_call(
         use_draft=use_draft,
         api_key_id=api_key.id,
         api_key_created_by=api_key.created_by,
+        actor_user=actor_user,
     )
 
 

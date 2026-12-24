@@ -51,7 +51,14 @@ beforeEach(() => {
             logs: { realtime_feedback_events: mocks.events },
         },
     }));
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ arrayBuffer: async () => new ArrayBuffer(0) }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+        ok: true,
+        blob: async () => ({ name: url, arrayBuffer: async () => new ArrayBuffer(0) }),
+    })));
+    vi.stubGlobal('URL', class extends URL {
+        static createObjectURL = vi.fn((blob: Blob | MediaSource) => 'blob:' + (blob as File).name);
+        static revokeObjectURL = vi.fn();
+    });
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
         // Native playback restarts an ended track, which would desynchronize shorter recordings.
         if (this.currentTime >= this.duration) this.currentTime = 0;
@@ -174,6 +181,26 @@ it('aborts the previous request on navigation and keeps the current run visible'
     expect(screen.queryByText('Run Details Unavailable')).toBeNull();
 });
 
+it('hides View Trace when the backend omits the link', async () => {
+    mocks.getRun.mockResolvedValueOnce({ data: { is_completed: true, gathered_context: {} } });
+    render(<WorkflowRunPage />);
+
+    await screen.findByText('Run Metrics');
+    expect(screen.queryByRole('link', { name: 'View Trace' })).toBeNull();
+});
+
+it('opens the trace from the connected Langfuse project', async () => {
+    const url = 'https://example.com/project/ours/traces/abc';
+    mocks.getRun.mockResolvedValueOnce({
+        data: { is_completed: true, gathered_context: { trace_url: url } },
+    });
+    render(<WorkflowRunPage />);
+
+    const link = await screen.findByRole('link', { name: 'View Trace' });
+    expect(link.getAttribute('href')).toBe(url);
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+});
+
 it('preserves the unavailable view when a phone run has not completed', async () => {
     mocks.getRun.mockResolvedValueOnce({ data: { mode: 'twilio', is_completed: false } });
     render(<WorkflowRunPage />);
@@ -214,7 +241,7 @@ async function renderPlayer() {
     const view = render(<WorkflowRunPage />);
     await screen.findByRole('button', { name: 'Play split tracks' });
     const [user, bot] = Array.from(view.container.querySelectorAll('audio'));
-    await waitFor(() => expect(bot.getAttribute('src')).toBe('/bot.wav'));
+    await waitFor(() => expect(bot.getAttribute('src')).toBe('blob:/bot.wav'));
     return { user, bot };
 }
 
@@ -246,6 +273,32 @@ function holdNextPlay() {
 }
 
 describe('split track seeking', () => {
+    it('keeps the other track playable when one download fails', async () => {
+        vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+        const { user, bot } = await renderPlayer();
+        expect(user.hasAttribute('src')).toBe(false);
+        await clickPlayback('Play bot track only');
+        await clickPlayback('Play bot track');
+        expect(bot.play).toHaveBeenCalledOnce();
+        expect(user.paused).toBe(true);
+    });
+
+    it('uses native playback when storage blocks cross-origin reads', async () => {
+        vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        const { user } = await renderPlayer();
+        expect(user.getAttribute('src')).toBe('/user.wav');
+        expect(user.preload).toBe('auto');
+        await clickPlayback('Play split tracks');
+        expect(user.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('revokes downloaded recordings on unmount', async () => {
+        await renderPlayer();
+        cleanup();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:/user.wav');
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:/bot.wav');
+    });
+
     it('waits for both track durations, then skips and scrubs both tracks while paused', async () => {
         const { user, bot } = await renderPlayer();
         const slider = screen.getByRole('slider') as HTMLInputElement;

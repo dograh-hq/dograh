@@ -28,7 +28,7 @@ if SENTRY_DSN and (
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -37,6 +37,7 @@ from api.constants import REDIS_URL
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE, MPSUnavailableError
 from api.mcp_server import mcp
 from api.routes.main import router as main_router
+from api.services.content_access import audit_context
 from api.services.entitlements import ERROR_CODE_HEADER
 from api.services.pipecat.prompt_cache import close_prompt_cache
 from api.services.pipecat.recording_audio_cache import handle_recording_cache_sync
@@ -69,15 +70,13 @@ async def _finish_pending_work() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from api.services import account_policy
+
     async with mcp_app.lifespan(app):
         # warmup arq pool
         await get_arq_redis()
 
-        # Pre-register all org-specific Langfuse exporters so they're ready
-        # before any pipeline runs, without per-call DB lookups.
-        await load_all_org_langfuse_credentials()
-
-        # Start cross-worker sync manager so config changes propagate to all workers
+        # Subscribe before the initial snapshot so changes during startup are heard.
         sync_manager = WorkerSyncManager(REDIS_URL)
         sync_manager.register(
             WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
@@ -86,6 +85,11 @@ async def lifespan(app: FastAPI):
             WorkerSyncEventType.RECORDINGS, handle_recording_cache_sync
         )
         await sync_manager.start()
+        try:
+            await load_all_org_langfuse_credentials()
+        except BaseException:
+            await sync_manager.stop()
+            raise
         set_worker_sync_manager(sync_manager)
 
         from api.services.observability import (
@@ -117,9 +121,11 @@ async def lifespan(app: FastAPI):
         loop_exceptions.install()
 
         try:
+            await account_policy.start()
             yield  # Run app
         finally:
             logger.info("Starting graceful shutdown...")
+            await account_policy.stop()
             await _finish_pending_work()
             await call_event_delivery.shutdown()
             await mps_voice.shutdown()
@@ -205,7 +211,7 @@ def _add_public_embed_cors_middleware() -> None:
 
 _add_public_embed_cors_middleware()
 
-api_router = APIRouter()
+api_router = APIRouter(dependencies=[Depends(audit_context)])
 
 # include subrouters here
 api_router.include_router(main_router)

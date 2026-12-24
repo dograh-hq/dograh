@@ -411,6 +411,13 @@ class RateLimiter:
             logger.error(f"Error storing workflow slot mapping if absent: {e}")
             return False
 
+    async def has_workflow_slot(self, workflow_run_id: int) -> bool:
+        """Recovery must distinguish a missing slot from an unavailable Redis."""
+        redis_client = await self._get_redis()
+        return bool(
+            await redis_client.exists(f"workflow_slot_mapping:{workflow_run_id}")
+        )
+
     async def get_workflow_slot_mapping(
         self, workflow_run_id: int
     ) -> Optional[tuple[int, str, str | None]]:

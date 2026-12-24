@@ -323,6 +323,10 @@ async def _normalize_with_phone_numbers(
     raw = dict(row.credentials or {})
     raw["provider"] = row.provider
     base = spec.config_loader(raw)
+    if spec.needs_configuration_identity:
+        # Taken from the row, never from user input.
+        base["telephony_configuration_id"] = row.id
+        base["organization_id"] = row.organization_id
 
     addresses = await db_client.list_active_normalized_addresses_for_config(row.id)
     base["from_numbers"] = addresses

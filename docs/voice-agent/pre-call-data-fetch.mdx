@@ -63,6 +63,8 @@ The endpoint URL, custom header values, and request body are rendered for each c
 
 A variable that has no value renders as an empty string in the body, header values, and URL query string. In the URL path or host, a missing value skips the request instead, so the call continues without fetched data rather than calling a different endpoint. Values in the URL are URL-encoded. In the body, a value that is exactly one placeholder keeps its type, so `"{{workflow_run_id}}"` is sent as a number and an object stays an object.
 
+On Dograh Cloud, the endpoint URL must use a fixed hostname that resolves to a public IP address. Placeholders work in the path and query string only, and a workflow whose pre-call fetch URL has a placeholder in the hostname fails validation when you save it. Self-hosted deployments can also use placeholders in the hostname and call private addresses.
+
 For example, for a campaign CSV with `id_zona` and `id_campagna` columns, a GET request could use:
 
 ```text

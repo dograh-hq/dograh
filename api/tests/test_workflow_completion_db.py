@@ -11,7 +11,7 @@ from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from api.db.models import WorkflowModel
+from api.db.models import WorkflowModel, WorkflowRunModel
 from api.db.workflow_completion_client import MAX_COMPLETION_ATTEMPTS
 from api.services.telephony import ari_manager, external_pbx_writeback
 from api.services.telephony.providers.ari.external_pbx import create_adapter
@@ -295,6 +295,11 @@ async def test_transfer_cleanup_preserves_extraction_committed_after_its_read(
     completion_db, monkeypatch, transfer_state, channel_id, expected_state
 ):
     client, organization_id, run_id = completion_db
+    async with client.async_session() as session:
+        run = await session.get(WorkflowRunModel, run_id)
+        run.mode = "ari"
+        run.initial_context = {"telephony_configuration_id": 10}
+        await session.commit()
     await prepare(client, run_id)
     await client.update_workflow_run(
         run_id,
@@ -309,8 +314,10 @@ async def test_transfer_cleanup_preserves_extraction_committed_after_its_read(
     )
     await client.claim_workflow_completion(run_id, organization_id, "owner")
 
-    async def read_before_extraction_commit(run_id):
-        snapshot = await client.get_workflow_run_by_id(run_id)
+    async def read_before_extraction_commit(run_id, *, organization_id):
+        snapshot = await client.get_workflow_run(
+            run_id, organization_id=organization_id
+        )
         assert await client.finish_final_extraction(
             run_id,
             organization_id,
@@ -330,7 +337,7 @@ async def test_transfer_cleanup_preserves_extraction_committed_after_its_read(
         ari_manager,
         "db_client",
         SimpleNamespace(
-            get_workflow_run_by_id=read_before_extraction_commit,
+            get_workflow_run=read_before_extraction_commit,
             update_workflow_run=client.update_workflow_run,
         ),
     )

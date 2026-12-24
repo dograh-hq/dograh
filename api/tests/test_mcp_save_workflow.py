@@ -379,3 +379,34 @@ async def test_unknown_workflow_raises_404(authed_user: MagicMock):
         with pytest.raises(HTTPException) as exc_info:
             await save_workflow(workflow_id=999, code=_valid_code())
         assert exc_info.value.status_code == 404
+
+
+async def test_hosted_save_rejects_nonpublic_webhook_before_any_write(
+    mock_backends, monkeypatch
+):
+    from api.mcp_server.ts_bridge import parse_code
+
+    save, rename = mock_backends
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    parsed = await parse_code(_valid_code(name="changed"))
+    parsed["workflow"]["nodes"].append(
+        {
+            "id": "hook",
+            "type": "webhook",
+            "position": {"x": 0, "y": 0},
+            "data": {
+                "name": "Hook",
+                "enabled": True,
+                "endpoint_url": "https://127.0.0.1",
+            },
+        }
+    )
+    with patch(
+        "api.mcp_server.tools.save_workflow.parse_code", AsyncMock(return_value=parsed)
+    ):
+        result = await save_workflow(workflow_id=1, code="ignored")
+    assert result["saved"] is False
+    assert result["error_code"] == "graph_validation"
+    assert result["errors"][0]["field"] == "data.endpoint_url"
+    save.assert_not_awaited()
+    rename.assert_not_awaited()

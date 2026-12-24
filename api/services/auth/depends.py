@@ -9,6 +9,7 @@ from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE, DOGRAH_DEPLOYMENT_ID
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent
+from api.services import account_policy
 from api.services.auth.stack_auth import stackauth
 from api.services.authz.permissions import Role
 from api.services.mps_billing import ensure_signup_grant
@@ -16,6 +17,7 @@ from api.services.organization_bootstrap import ensure_organization_bootstrapped
 from api.services.posthog_client import capture_event, set_person_properties
 from api.services.posthog_tenant import identify_account, tenant_groups
 from api.utils.auth import decode_jwt_token
+from api.utils.request_actor import clear_actor, set_actor
 
 # Set on the user object returned by ``get_user``: the caller's role in their
 # selected organization (None when they have no workspace). Read by
@@ -64,6 +66,13 @@ async def get_workspace_user(
 
 
 async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
+    clear_actor()
+    user = await _resolve_user(authorization, x_api_key, allow_teamless=allow_teamless)
+    set_actor(user)
+    return user
+
+
+async def _resolve_user(authorization, x_api_key, *, allow_teamless):
     workspace_session.set(None)
     # ------------------------------------------------------------------
     # Check if API key is provided (takes precedence)
@@ -93,6 +102,7 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
     if not selected_team_id and stack_user.get("selected_team"):
         selected_team_id = stack_user["selected_team"].get("id")
 
+    await account_policy.require_session(stack_user, selected_team_id)
     if not selected_team_id and not allow_teamless:
         raise HTTPException(status_code=400, detail="No team selected")
 
@@ -148,7 +158,11 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
             organization,
             org_was_created,
         ) = await db_client.get_or_create_organization_by_provider_id(
-            org_provider_id=selected_team_id, user_id=user_model.id
+            org_provider_id=selected_team_id,
+            user_id=user_model.id,
+            authorize_registration=lambda: account_policy.require_provisioning(
+                stack_user["id"], selected_team_id
+            ),
         )
         # Stack can still select a team after the workspace was deleted in
         # Dograh. Never rejoin, provision or issue grants for that workspace.
@@ -234,7 +248,7 @@ async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
         created_by=str(stack_user["id"]),
     )
 
-    # Preserve the hosted signup trial without requiring email verification.
+    # Only admitted accounts reach trial provisioning.
     # Retry on later authenticated requests if MPS was unavailable at signup.
     await ensure_signup_grant(organization.id, created_by=str(stack_user["id"]))
 
@@ -300,6 +314,7 @@ async def get_verified_stack_identity(
     team_id = identity.get("selected_team_id") or (
         identity.get("selected_team") or {}
     ).get("id")
+    await account_policy.require_session(identity, team_id)
     organization = await db_client.get_organization_by_id(user.selected_organization_id)
     if not team_id or not organization or organization.provider_id != team_id:
         raise HTTPException(
@@ -486,6 +501,9 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
     user = await db_client.get_user_by_id(api_key_model.created_by)
     if not user:
         raise HTTPException(status_code=401, detail="API key owner not found")
+    await account_policy.require_creator(
+        api_key_model.created_by, api_key_model.organization_id, owner=user
+    )
 
     # An API key acts as the person who created it, with the role they hold
     # in the key's organization *now*. Once they leave the organization (or
@@ -501,7 +519,9 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
                 detail="API key owner is no longer a member of this organization",
             )
 
-    # Set the organization context to the API key's organization
+    # A workspace credential only carries permissions in its own workspace.
+    user.is_superuser = False
+    user.api_key_id = getattr(api_key_model, "id", None)
     user.selected_organization_id = api_key_model.organization_id
     setattr(user, ORGANIZATION_ROLE_ATTR, role)
 
@@ -521,7 +541,9 @@ async def get_superuser(
     Dependency to check if the authenticated user is a superuser.
     Raises HTTPException if user is not authenticated or not a superuser.
     """
-    user = await get_user(authorization, x_api_key)
+    if x_api_key:
+        raise HTTPException(403, "A superuser session is required.")
+    user = await get_user(authorization)
 
     if not user.is_superuser:
         raise HTTPException(

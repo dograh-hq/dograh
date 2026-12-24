@@ -1,17 +1,19 @@
 from datetime import datetime
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_, text
 from sqlalchemy.future import select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager, joinedload, load_only
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
+    INCOMPLETE_TEXT_RUNS,
+    WorkflowDefinitionModel,
     WorkflowModel,
     WorkflowRunModel,
     WorkflowRunTextSessionModel,
 )
 from api.db.workflow_run_client import merge_run_extra
-from api.enums import WorkflowRunMode
+from api.enums import WorkflowRunMode, WorkflowRunState
 
 
 class WorkflowRunTextSessionRevisionConflictError(Exception):
@@ -105,9 +107,16 @@ class WorkflowRunTextSessionClient(BaseDBClient):
                     WorkflowRunModel.mode == WorkflowRunMode.TEXTCHAT.value,
                     WorkflowRunModel.annotations["text_chat_request_id"].as_string()
                     == request_id,
-                    # Do not expose the idle placeholder before the opening
-                    # turn is accepted by initialize_text_chat_session.
+                    # Preparing the first turn precedes quota admission.
+                    # Only expose the result of an executed greeting. Later
+                    # pending turns on running sessions remain recoverable.
                     WorkflowRunTextSessionModel.revision > 0,
+                    or_(
+                        WorkflowRunModel.state != WorkflowRunState.INITIALIZED.value,
+                        WorkflowRunTextSessionModel.session_data["status"]
+                        .as_string()
+                        .in_(["idle", "error", "completed"]),
+                    ),
                 )
                 .order_by(WorkflowRunTextSessionModel.workflow_run_id.desc())
                 .limit(1)
@@ -129,42 +138,47 @@ class WorkflowRunTextSessionClient(BaseDBClient):
         organization ownership during downstream completion processing.
         """
         page_size = max(1, min(limit, 500))
-        inactive_filter = and_(
-            WorkflowRunModel.is_completed.is_(False),
-            or_(
-                and_(
-                    WorkflowRunTextSessionModel.updated_at >= active_since,
-                    WorkflowRunTextSessionModel.updated_at <= inactive_before,
-                ),
-                and_(
-                    WorkflowRunTextSessionModel.updated_at.is_(None),
-                    WorkflowRunTextSessionModel.created_at >= active_since,
-                    WorkflowRunTextSessionModel.created_at <= inactive_before,
-                ),
-                and_(
-                    WorkflowRunTextSessionModel.updated_at.is_(None),
-                    WorkflowRunTextSessionModel.created_at.is_(None),
-                    WorkflowRunModel.created_at >= active_since,
-                    WorkflowRunModel.created_at <= inactive_before,
-                ),
-            ),
+        # Keep updated_at indexable when old, unfinished chats outnumber
+        # recent sessions. Legacy rows fall back to session or run creation.
+        updated_at = WorkflowRunTextSessionModel.updated_at
+        created_at = func.coalesce(
+            WorkflowRunTextSessionModel.created_at, WorkflowRunModel.created_at
         )
         async with self.async_session() as session:
             result = await session.execute(
                 select(WorkflowRunTextSessionModel)
+                # The completion job reloads the session through its organization.
+                # Don't copy transcripts, checkpoints or workflow graphs into cron.
                 .options(
-                    joinedload(WorkflowRunTextSessionModel.workflow_run).joinedload(
-                        WorkflowRunModel.definition
+                    load_only(
+                        WorkflowRunTextSessionModel.revision,
+                        WorkflowRunTextSessionModel.created_at,
+                        WorkflowRunTextSessionModel.updated_at,
                     ),
-                    joinedload(WorkflowRunTextSessionModel.workflow_run).joinedload(
-                        WorkflowRunModel.workflow
+                    contains_eager(WorkflowRunTextSessionModel.workflow_run)
+                    .load_only(WorkflowRunModel.created_at)
+                    .options(
+                        joinedload(WorkflowRunModel.definition).load_only(
+                            WorkflowDefinitionModel.workflow_configurations
+                        ),
+                        joinedload(WorkflowRunModel.workflow).load_only(
+                            WorkflowModel.workflow_configurations
+                        ),
                     ),
                 )
                 .join(WorkflowRunTextSessionModel.workflow_run)
-                .where(WorkflowRunModel.mode == WorkflowRunMode.TEXTCHAT.value)
-                .where(inactive_filter)
-                .where(WorkflowRunTextSessionModel.workflow_run_id > after_run_id)
-                .order_by(WorkflowRunTextSessionModel.workflow_run_id)
+                .where(
+                    text(INCOMPLETE_TEXT_RUNS),
+                    WorkflowRunModel.id > after_run_id,
+                    or_(
+                        updated_at.between(active_since, inactive_before),
+                        and_(
+                            updated_at.is_(None),
+                            created_at.between(active_since, inactive_before),
+                        ),
+                    ),
+                )
+                .order_by(WorkflowRunModel.id)
                 .limit(page_size)
             )
             return list(result.scalars().all())

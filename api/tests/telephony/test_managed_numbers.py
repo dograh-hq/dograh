@@ -83,6 +83,7 @@ def mps(monkeypatch):
 
 @pytest.fixture
 async def org(async_session, db_session, monkeypatch):
+    monkeypatch.setattr(managed_numbers, "NUMBER_RENTALS_ENABLED", True)
     monkeypatch.setattr(routes, "db_client", db_session)
     monkeypatch.setattr(managed_numbers, "db_client", db_session)
     # Provider-side inbound wiring is covered elsewhere and talks to Plivo.
@@ -139,6 +140,66 @@ def test_only_managed_configurations_of_a_renting_provider_can_buy(
     )
 
     assert (managed_numbers.number_purchase_spec(configuration) is not None) is can_buy
+
+
+@pytest.mark.parametrize("application_id", [APPLICATION_ID, None])
+async def test_new_rentals_are_paused(mps, monkeypatch, application_id):
+    config = SimpleNamespace(
+        id=1,
+        credentials={**MANAGED, "application_id": application_id},
+        provider="plivo",
+        inactive=False,
+    )
+    reserve = AsyncMock(return_value=None)
+    monkeypatch.setattr(managed_numbers.db_client, "reserve_number_purchase", reserve)
+    with pytest.raises(managed_numbers.ManagedNumberError) as search:
+        await managed_numbers.search_numbers(
+            config,
+            organization_id=1,
+            created_by="user",
+            country_iso="US",
+            number_type="local",
+            pattern=None,
+        )
+    with pytest.raises(managed_numbers.ManagedNumberError) as buy:
+        await managed_numbers.buy_number(
+            config,
+            organization_id=1,
+            created_by="user",
+            number=NUMBER,
+            idempotency_key=KEY,
+        )
+    for error in (search, buy):
+        assert error.value.status_code == 403
+        assert "coming soon" in str(error.value)
+    assert reserve.await_args.kwargs["allow_new"] is False
+    mps.search.assert_not_awaited()
+    mps.buy.assert_not_awaited()
+
+
+async def test_paused_rentals_allow_matching_pending_retry(mps, monkeypatch):
+    config = SimpleNamespace(
+        id=1, credentials=MANAGED, provider="plivo", inactive=False
+    )
+    pending = SimpleNamespace(
+        id=2,
+        telephony_configuration_id=1,
+        extra_metadata={
+            "provider": {"rental": {"status": "purchasing", "idempotency_key": KEY}}
+        },
+    )
+    reserve = AsyncMock(return_value=pending)
+    saved = SimpleNamespace(id=pending.id)
+    apply = AsyncMock(return_value=saved)
+    monkeypatch.setattr(managed_numbers.db_client, "reserve_number_purchase", reserve)
+    monkeypatch.setattr(managed_numbers.db_client, "apply_rental_snapshot", apply)
+    result = await managed_numbers.buy_number(
+        config, organization_id=1, created_by="user", number=NUMBER, idempotency_key=KEY
+    )
+    assert result is saved
+    assert reserve.await_args.kwargs["allow_new"] is False
+    assert mps.buy.await_args.kwargs["idempotency_key"] == KEY
+    apply.assert_awaited_once_with(1, 1, RENTAL, reservation_id=pending.id)
 
 
 async def test_search_returns_mps_numbers_with_their_price(org, mps):
@@ -199,6 +260,44 @@ async def test_cannot_pay_again_for_a_released_row_before_removing_it(org, mps):
         await _buy(org, key="different-purchase")
     assert error.value.status_code == 409
     mps.buy.assert_awaited_once()
+
+
+async def test_polling_pages_distinct_configurations_with_open_rentals(
+    org, async_session
+):
+    async def add(config, suffix, **rental):
+        await org.db.create_phone_number(
+            organization_id=config.organization_id,
+            telephony_configuration_id=config.id,
+            address=f"+141555501{suffix:02d}",
+            extra_metadata={"legacy": "\x00", "provider": {"rental": rental}},
+        )
+
+    async def matches(after=0):
+        configs = await org.db.managed_rental_configurations(after)
+        return [c.id for c in configs]
+
+    first = org.config
+    await add(first, 1, rental_id="one", status="released")
+    await add(first, 2, idempotency_key="two", status="failed")
+    assert await matches() == []
+    await add(first, 3, idempotency_key="three")
+    assert await matches() == [first.id]
+    await add(first, 4, rental_id="four", status="active")
+
+    other = OrganizationModel(provider_id=f"managed-numbers-{uuid4()}")
+    async_session.add(other)
+    await async_session.flush()
+    second = await org.db.create_telephony_configuration(
+        organization_id=other.id,
+        name="Dograh Plivo",
+        provider="plivo",
+        credentials=dict(MANAGED),
+    )
+    await add(second, 5, rental_id="five", status="active")
+    assert await matches() == [first.id, second.id]
+    assert await matches(after=first.id) == [second.id]
+    assert await matches(after=second.id) == []
 
 
 async def test_polling_skips_managed_configurations_without_rentals(org):

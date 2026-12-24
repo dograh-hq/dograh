@@ -534,3 +534,39 @@ async def test_fallback_reference_guard_checks_tenant_and_prevents_archive(db_se
     )
     with pytest.raises(ModelCatalogConflict):
         await db_session.archive_provider_connection(org, backup.uuid)
+
+
+async def test_hosted_archived_endpoint_can_be_repaired_without_reactivation(
+    db_session, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from api.schemas.model_connections import ProviderConnectionUpdate
+
+    org = await create_org(db_session)
+    row = await db_session.create_provider_connection(
+        org,
+        name="Repair",
+        provider="openai",
+        credentials={"api_key": "previous", "credentials": ""},
+        connection_settings={"base_url": "http://localhost"},
+    )
+    await db_session.archive_provider_connection(org, row.uuid)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(routes, "db_client", db_session)
+    monkeypatch.setattr(routes, "validate_provider_connection_credentials", AsyncMock())
+    user = SimpleNamespace(selected_organization_id=org, provider_id="user")
+    new = ProviderConnectionUpdate(
+        connection_settings={"base_url": "https://8.8.8.8/v1"},
+        credentials={"api_key": "new"},
+    )
+    repaired = await routes.update_connection(row.uuid, new, user)
+    assert not repaired.is_active
+    assert repaired.connection_settings == new.connection_settings
+    assert await db_session.get_provider_connection(org, row.uuid) is None
+    archived = await db_session.get_provider_connection(
+        org, row.uuid, active_only=False
+    )
+    assert archived is not None
+    assert archived.is_active is False
+    assert archived.connection_settings == new.connection_settings

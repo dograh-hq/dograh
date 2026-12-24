@@ -20,19 +20,11 @@ from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
 )
 from api.services.campaign.campaign_retry import schedule_campaign_retry
+from api.services.telephony.base import TERMINAL_NOT_CONNECTED_STATUSES
 from api.services.workflow.disposition_mapping import map_disposition
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 
-TERMINAL_NOT_CONNECTED_STATUSES = frozenset(
-    {
-        TelephonyCallStatus.FAILED,
-        TelephonyCallStatus.BUSY,
-        TelephonyCallStatus.NO_ANSWER,
-        TelephonyCallStatus.CANCELED,
-        TelephonyCallStatus.ERROR,
-    }
-)
 IN_FLIGHT_STATUSES = frozenset(
     {
         TelephonyCallStatus.INITIATED,
@@ -130,10 +122,22 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
     }
     telephony_callback_logs.append(telephony_callback_log)
 
-    await db_client.update_workflow_run(
-        run_id=workflow_run_id,
-        logs={"telephony_status_callbacks": telephony_callback_logs},
-    )
+    logs = {"telephony_status_callbacks": telephony_callback_logs}
+    if (
+        normalized_status == TelephonyCallStatus.COMPLETED
+        or normalized_status in TERMINAL_NOT_CONNECTED_STATUSES
+    ):
+        # Persist the verified end of the phone leg independently of the
+        # pipeline's result. The media worker may have exited without saving it.
+        logs["provider_terminated"] = True
+        # Keep normalized fields separate from provider extras. A worker may
+        # stop before scheduling a retry or saving the final disposition.
+        logs["terminal_call"] = {
+            "status": normalized_status.value,
+            "duration": _duration_seconds(status.duration),
+            "call_id": status.call_id,
+        }
+    await db_client.update_workflow_run(run_id=workflow_run_id, logs=logs)
 
     if normalized_status == TelephonyCallStatus.COMPLETED:
         logger.info(
@@ -202,12 +206,8 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
                     f"completed callback was being processed; pipeline "
                     f"finalization owns its outcome"
                 )
-        elif workflow_run.state != WorkflowRunState.COMPLETED.value:
-            await db_client.update_workflow_run(
-                run_id=workflow_run_id,
-                is_completed=True,
-                state=WorkflowRunState.COMPLETED.value,
-            )
+        # Once media has claimed the run, a hangup only ends the phone leg.
+        # The pipeline must still commit its result or its setup failure.
 
     elif normalized_status in TERMINAL_NOT_CONNECTED_STATUSES:
         logger.warning(
@@ -271,18 +271,25 @@ async def _process_status_update(workflow_run_id: int, status: StatusCallbackReq
 
         update_kwargs = {
             "run_id": workflow_run_id,
-            "is_completed": True,
-            "state": WorkflowRunState.COMPLETED.value,
             "gathered_context": gathered_context,
         }
         if should_run_post_call_integrations:
+            # Recheck state under the row lock in case media started while
+            # resolving the disposition. A running pipeline owns completion.
+            update_kwargs["expected_state"] = WorkflowRunState.INITIALIZED.value
+            update_kwargs["is_completed"] = True
+            update_kwargs["state"] = WorkflowRunState.COMPLETED.value
             update_kwargs["usage_info"] = {
                 "call_duration_seconds": _duration_seconds(status.duration)
             }
 
-        await db_client.update_workflow_run(**update_kwargs)
+        # A startup failure or recovery may have claimed the outcome while
+        # this callback was resolving the disposition. Leave its webhook intact.
+        updated = await db_client.update_workflow_run(
+            **update_kwargs, only_if_unfinished=True
+        )
 
-        if should_run_post_call_integrations:
+        if updated is not None and should_run_post_call_integrations:
             await _enqueue_integrations_for_unconnected_run(
                 workflow_run_id, normalized_status.value
             )

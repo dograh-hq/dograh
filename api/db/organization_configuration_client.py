@@ -238,7 +238,7 @@ class OrganizationConfigurationClient(BaseDBClient):
     async def get_all_configurations_by_key(self, key: str) -> list[dict[str, Any]]:
         """Get all organization configurations for a given key.
 
-        Returns a list of dicts with organization_id and the config value.
+        Include empty values so callers can distinguish invalid rows from absent ones.
         """
         async with self.async_session() as session:
             result = await session.execute(
@@ -252,7 +252,6 @@ class OrganizationConfigurationClient(BaseDBClient):
                     "value": config.value,
                 }
                 for config in result.scalars().all()
-                if config.value
             ]
 
     async def get_configurations_by_provider(

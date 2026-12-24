@@ -26,7 +26,11 @@ from api.utils.template_renderer import (
     render_template,
     render_url_template,
 )
-from api.utils.url_security import effective_http_timeout, user_http_client
+from api.utils.url_security import (
+    effective_http_timeout,
+    user_http_client,
+    validate_outbound_headers,
+)
 
 # Map tool parameter types to JSON schema types
 TYPE_MAP = {
@@ -473,6 +477,7 @@ async def execute_http_tool(
             f"Resolved preset parameters for '{tool.name}': {list(preset_arguments.keys())}"
         )
     try:
+        validate_outbound_headers(headers)
         async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,

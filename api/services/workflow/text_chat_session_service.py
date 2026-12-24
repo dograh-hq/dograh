@@ -1,7 +1,9 @@
 """Service helpers for text-chat session lifecycle orchestration."""
 
+import asyncio
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -32,6 +34,28 @@ from api.tasks.function_names import FunctionNames
 from api.utils.transcript import generate_transcript_text
 
 TEXT_CHAT_SESSION_VERSION = 1
+
+
+async def close_failed_chat_start(run_id: int, organization_id: int) -> None:
+    """Retry the idempotent close once without masking the startup error."""
+    for attempt in (1, 2):
+        try:
+            await db_client.close_unstarted_session(run_id, organization_id)
+            return
+        except Exception:
+            logger.exception(
+                "Could not close unstarted text run {} (attempt {})", run_id, attempt
+            )
+
+
+@asynccontextmanager
+async def guard_chat_start(run_id: int, organization_id: int):
+    """A new session must be usable before its embed reservation is consumed."""
+    try:
+        yield
+    except (Exception, asyncio.CancelledError):
+        await close_failed_chat_start(run_id, organization_id)
+        raise
 
 
 class TextChatSessionRevisionConflictError(Exception):

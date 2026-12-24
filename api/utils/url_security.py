@@ -1,13 +1,24 @@
+"""Outbound destination policy for customer-supplied URLs.
+
+Configuration checks give early feedback. Each guarded transport must enforce
+the policy independently on the final request and own its DNS result.
+"""
+
 import asyncio
 import ipaddress
-import socket
-from urllib.parse import urlparse
+import re
+from enum import Enum
 
+import dns.asyncresolver
+import dns.resolver
 import httpx
+import httpx2
+from dns.exception import DNSException
 from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
-from api.errors import BlockedOutboundDestination
+from api.errors import BlockedOutboundDestination, BlockedOutboundHeader
+from api.utils.request_actor import actor_fields
 
 _TRANSLATION_NETWORKS = tuple(
     ipaddress.ip_network(cidr)
@@ -22,61 +33,161 @@ _TRANSLATION_NETWORKS = tuple(
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
-def validate_user_configured_service_url(
-    url: str,
-    *,
-    field_name: str,
-) -> None:
-    """Restrict user-configured service URLs in hosted deployments.
+class Destination(Enum):
+    """Select the allowed URL syntax before any DNS lookup."""
 
-    OSS deployments commonly point model services at localhost or private LAN
-    hosts. SaaS deployments must not allow users to make Dograh infrastructure
-    connect to private/internal network locations.
-    """
-    if DEPLOYMENT_MODE == "oss":
-        return
+    HTTP = "http"
+    HTTP_TEMPLATE = "http_template"
+    MCP = "mcp"
+    MODEL = "model"
+    WEBSOCKET = "websocket"
 
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname:
-        raise ValueError(f"{field_name} must be an http, https, ws, or wss URL")
 
-    hostname = parsed.hostname
-    if hostname.lower() == "localhost":
+_DNS_TIMEOUT = 5.0
+
+
+def hosted() -> bool:
+    return DEPLOYMENT_MODE != "oss"
+
+
+def parse_destination(
+    value: str | httpx.URL | httpx2.URL, purpose: Destination, field_name: str = "URL"
+) -> httpx.URL | httpx2.URL:
+    """Parse with the dialing client's parser. Never send a template to DNS."""
+    invalid = f"Invalid {field_name} destination"
+    if isinstance(value, str):
+        if "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise BlockedOutboundDestination(invalid)
+        if purpose is Destination.HTTP_TEMPLATE:
+            authority = value.partition("://")[2].split("/", 1)[0].split("?", 1)[0]
+            if "{" in authority or "}" in authority:
+                raise BlockedOutboundDestination(
+                    f"{field_name} requires a fixed hostname resolving to a public IP address"
+                )
+            # Fallback values may contain '?' or '#'. They are percent-encoded
+            # by the renderer and must not become URL delimiters here.
+            value = re.sub(r"\{\{[^{}]*\}\}", "_", value)
+        parser = httpx2.URL if purpose is Destination.MCP else httpx.URL
+        try:
+            url = parser(value)
+        except (httpx.InvalidURL, httpx2.InvalidURL, ValueError) as exc:
+            raise BlockedOutboundDestination(invalid) from exc
+    elif isinstance(value, (httpx.URL, httpx2.URL)):
+        url = value
+    else:
+        raise BlockedOutboundDestination(invalid)
+
+    schemes = {"http", "https"}
+    if purpose is Destination.MODEL:
+        schemes.update(("ws", "wss"))
+        # Model connection settings are public. Provider parameters such as
+        # Azure api_version are supplied separately by the SDK.
+        if url.query:
+            raise BlockedOutboundDestination(invalid)
+    elif purpose is Destination.WEBSOCKET:
+        schemes = {"ws", "wss"}
+    if url.scheme not in schemes or not url.raw_host:
+        if purpose is Destination.MODEL:
+            raise BlockedOutboundDestination(
+                f"{field_name} must be an http, https, ws, or wss URL"
+            )
+        raise BlockedOutboundDestination(invalid)
+    if (
+        url.userinfo
+        or url.fragment
+        or (url.port is not None and not 1 <= url.port <= 65535)
+        or any(c in url.raw_host for c in b"%{}\\")
+        or (
+            purpose is not Destination.HTTP_TEMPLATE
+            and isinstance(value, str)
+            and "{{" in value
+        )
+    ):
+        raise BlockedOutboundDestination(invalid)
+    return url
+
+
+def resolve_destination_sync(
+    value: str, purpose: Destination, field_name: str = "URL"
+) -> list[str] | None:
+    """Bound synchronous SDK and exporter lookups using the same resolver."""
+    if not hosted():
+        return None
+    url = parse_destination(value, purpose, field_name)
+    hostname = url.raw_host.decode("ascii")
+    literal = _literal(hostname, field_name)
+    if literal is not None:
+        return _public_addresses([literal], field_name)
+    try:
+        answer = dns.resolver.resolve_name(
+            hostname, lifetime=_DNS_TIMEOUT, search=False
+        )
+    except (DNSException, OSError) as exc:
+        raise DestinationResolutionError(
+            "Could not resolve service URL hostname"
+        ) from exc
+    return _public_addresses(answer.addresses(), field_name)
+
+
+class DestinationResolutionError(ValueError):
+    """A name failed to resolve, distinct from a prohibited address."""
+
+
+def validate_user_configured_service_url(url: str, *, field_name: str) -> None:
+    """Compatibility entry point for model factories and credential checks."""
+    resolve_destination_sync(url, Destination.MODEL, field_name)
+
+
+async def resolve_destination(
+    value: str | httpx.URL | httpx2.URL, purpose: Destination, field_name: str = "URL"
+) -> list[str] | None:
+    """Return approved dial addresses. Only OSS permits unrestricted dialing."""
+    if not hosted():
+        return None
+    url = parse_destination(value, purpose, field_name)
+    return await public_addresses(url.raw_host.decode("ascii"), field_name)
+
+
+async def public_addresses(hostname: str, field_name: str = "URL") -> list[str]:
+    """Cancel DNS I/O at the deadline, without occupying a getaddrinfo worker."""
+    literal = _literal(hostname, field_name)
+    if literal is not None:
+        return _public_addresses([literal], field_name)
+    try:
+        async with asyncio.timeout(_DNS_TIMEOUT):
+            answer = await dns.asyncresolver.resolve_name(
+                hostname, lifetime=_DNS_TIMEOUT, search=False
+            )
+    except (DNSException, OSError) as exc:
+        raise DestinationResolutionError(
+            "Could not resolve service URL hostname"
+        ) from exc
+    return _public_addresses(answer.addresses(), field_name)
+
+
+def _literal(hostname: str, field_name: str) -> str | None:
+    if hostname.rstrip(".").lower() == "localhost":
         raise BlockedOutboundDestination(
             f"{field_name} cannot point to localhost in SaaS mode"
         )
+    try:
+        return str(ipaddress.ip_address(hostname))
+    except ValueError:
+        return None
 
-    _public_addresses(hostname, parsed.port, field_name)
 
-
-def _public_addresses(
-    hostname: str, port: int | None, field_name: str
-) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    addresses = _resolve_hostname_ips(hostname, port)
-    if not addresses or any(_is_blocked_saas_service_ip(ip) for ip in addresses):
-        logger.bind(security_event="blocked_outbound_destination").warning(
-            "Blocked outbound request to a non-public address"
-        )
+def _public_addresses(answers, field_name: str) -> list[str]:
+    addresses = list(dict.fromkeys(answers))
+    if not addresses or any(
+        _is_blocked_saas_service_ip(ipaddress.ip_address(ip)) for ip in addresses
+    ):
+        logger.bind(
+            security_event="blocked_outbound_destination", **actor_fields()
+        ).warning("Blocked outbound request to a non-public address")
         raise BlockedOutboundDestination(
             f"{field_name} must resolve to a public IP address in SaaS mode"
         )
-    return list(dict.fromkeys(addresses))
-
-
-def _resolve_hostname_ips(
-    hostname: str, port: int | None
-) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    try:
-        return [ipaddress.ip_address(hostname)]
-    except ValueError:
-        pass
-
-    try:
-        addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as e:
-        raise ValueError("Could not resolve service URL hostname") from e
-
-    return [ipaddress.ip_address(addr_info[4][0]) for addr_info in addr_infos]
+    return addresses
 
 
 def _is_blocked_saas_service_ip(
@@ -106,7 +217,7 @@ class OutboundResponseBodyError(ValueError):
 
 
 def effective_http_timeout(timeout: float) -> float:
-    return timeout if DEPLOYMENT_MODE == "oss" else min(60.0, timeout)
+    return timeout if not hosted() else min(60.0, timeout)
 
 
 class _PublicHTTPTransport(httpx.AsyncBaseTransport):
@@ -127,19 +238,15 @@ class _PublicHTTPTransport(httpx.AsyncBaseTransport):
 
     async def _send(self, request: httpx.Request, deadline: float) -> httpx.Response:
         url = request.url
-        if url.scheme not in {"http", "https"} or not url.raw_host:
-            raise ValueError("Expected an absolute HTTP(S) URL")
-        hostname = url.raw_host.decode("ascii")
         try:
-            addresses = await asyncio.to_thread(
-                _public_addresses, hostname, url.port, "URL"
-            )
-        except ValueError as exc:
-            if isinstance(exc.__cause__, socket.gaierror):
-                raise EndpointResolutionError(
-                    "Could not resolve endpoint", request=request
-                ) from exc
-            raise
+            addresses = await resolve_destination(url, Destination.HTTP)
+            if not addresses:
+                raise BlockedOutboundDestination("No approved address")
+            hostname = url.raw_host.decode("ascii")
+        except DestinationResolutionError as exc:
+            raise EndpointResolutionError(
+                "Could not resolve endpoint", request=request
+            ) from exc
         headers = request.headers.copy()
         headers["Host"] = url.netloc.decode("ascii")
         headers["Accept-Encoding"] = "identity"
@@ -198,11 +305,121 @@ class _PublicHTTPTransport(httpx.AsyncBaseTransport):
 
 
 def user_http_client(*, timeout: float) -> httpx.AsyncClient:
-    if DEPLOYMENT_MODE == "oss":
+    if not hosted():
         return httpx.AsyncClient(timeout=timeout)
     return httpx.AsyncClient(
         transport=_PublicHTTPTransport(timeout),
         trust_env=False,
         follow_redirects=False,
         timeout=timeout,
+    )
+
+
+def validate_outbound_headers(headers) -> None:
+    """The HTTP client owns framing and routing, including any credential headers."""
+    if not hosted():
+        return
+    reserved = {
+        "host",
+        "connection",
+        "content-length",
+        "transfer-encoding",
+        "proxy-authorization",
+        "proxy-connection",
+        "upgrade",
+        "te",
+        "trailer",
+    }
+    if any(key.strip().lower() in reserved for key in (headers or {})):
+        raise BlockedOutboundHeader("Unsupported outbound routing or framing header")
+
+
+def pinned_requests(request, endpoint, addresses):
+    """Preserve HTTP authority and TLS identity while dialing numeric addresses."""
+    url = request.url
+    if (url.scheme, url.netloc) != (endpoint.scheme, endpoint.netloc):
+        raise BlockedOutboundDestination("Outbound origin changed")
+    headers = request.headers.copy()
+    headers["Host"] = url.netloc.decode("ascii")
+    for address in addresses:
+        timeouts = dict(request.extensions.get("timeout", {}))
+        if timeouts.get("connect") is not None:
+            timeouts["connect"] /= len(addresses)
+        yield type(request)(
+            request.method,
+            url.copy_with(host=str(address)),
+            headers=headers,
+            stream=request.stream,
+            extensions={
+                **request.extensions,
+                "sni_hostname": url.raw_host.decode("ascii"),
+                "timeout": timeouts,
+            },
+        )
+
+
+class _PinnedStreamMixin:
+    """Isolate one streaming pool per origin, across both HTTPX SDK versions."""
+
+    def __init__(self, endpoint, addresses=None):
+        super().__init__(trust_env=False)
+        self.endpoint = endpoint
+        self.addresses = addresses
+
+    async def handle_async_request(self, request):
+        addresses = self.addresses or await resolve_destination(
+            self.endpoint, Destination.HTTP
+        )
+        if not addresses:
+            raise BlockedOutboundDestination("No approved address")
+        for index, pinned in enumerate(
+            pinned_requests(request, self.endpoint, addresses)
+        ):
+            try:
+                response = await super().handle_async_request(pinned)
+            except (
+                httpx.ConnectError,
+                httpx.ConnectTimeout,
+                httpx2.ConnectError,
+                httpx2.ConnectTimeout,
+            ):
+                if index == len(addresses) - 1:
+                    raise
+                continue
+            # Some SDKs follow redirects independently of the client setting.
+            if response.has_redirect_location:
+                await response.aclose()
+                raise BlockedOutboundDestination("Outbound redirects are disabled")
+            return response
+
+
+class PinnedStreamTransport(_PinnedStreamMixin, httpx.AsyncHTTPTransport):
+    pass
+
+
+class PinnedStreamTransportV2(_PinnedStreamMixin, httpx2.AsyncHTTPTransport):
+    pass
+
+
+async def mcp_http_client(
+    *, url: str, headers: dict[str, str] | None, timeout: float, read_timeout: float
+) -> httpx2.AsyncClient:
+    """The MCP v2 SDK takes an httpx2 client and needs unbuffered streams."""
+    addresses = await resolve_destination(url, Destination.MCP, "MCP URL")
+    timeouts = httpx2.Timeout(effective_http_timeout(timeout), read=read_timeout)
+    if addresses is None:
+        return httpx2.AsyncClient(
+            headers=headers, timeout=timeouts, follow_redirects=True
+        )
+    # Host is always overwritten by the transport, even for existing credentials.
+    headers = {
+        key: value for key, value in (headers or {}).items() if key.lower() != "host"
+    }
+    validate_outbound_headers(headers)
+    return httpx2.AsyncClient(
+        headers=headers,
+        timeout=timeouts,
+        transport=PinnedStreamTransportV2(httpx2.URL(url), addresses),
+        trust_env=False,
+        follow_redirects=False,
     )

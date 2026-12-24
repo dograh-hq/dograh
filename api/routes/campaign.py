@@ -35,6 +35,8 @@ from api.services.campaign.traffic_split import (
     traffic_stats,
     validate_variant_templates,
 )
+from api.services.content_access import record_access, record_runs
+from api.services.filesystem.errors import storage_error_details
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.reports import generate_campaign_report_csv
 from api.services.storage import storage_fs
@@ -43,6 +45,11 @@ from api.services.telephony.outbound_readiness import (
     OutboundSetupIncompleteError,
     requires_e164_destinations,
     resolve_outbound_configuration_id,
+)
+from api.utils.storage_keys import (
+    CAMPAIGNS_PREFIX,
+    download_expiration,
+    is_organization_storage_key,
 )
 
 router = APIRouter(prefix="/campaign")
@@ -453,7 +460,9 @@ async def _authorize_campaign_variants(campaign, user) -> None:
             **({"definition_id": definition_id} if definition_id is not None else {}),
         )
         if not result.has_quota:
-            raise HTTPException(status_code=402, detail=result.error_message)
+            raise HTTPException(
+                status_code=result.status_code, detail=result.error_message
+            )
 
 
 @router.get("/{campaign_id}/traffic-stats")
@@ -959,8 +968,9 @@ async def get_campaign_runs(
 
     total_pages = (total_count + limit - 1) // limit
 
+    await record_runs(user, context, runs)
     return CampaignRunsResponse(
-        runs=[run.model_dump() for run in redact_runs(runs, context)],
+        runs=[run.model_dump() for run in await redact_runs(runs, context)],
         total_count=total_count,
         page=page,
         limit=limit,
@@ -1170,31 +1180,35 @@ async def get_campaign_source_download_url(
 
     # Verify the file key belongs to the user's organization
     # File key format: campaigns/{org_id}/{uuid}_{filename}.csv
-    if not campaign.source_id.startswith(f"campaigns/{user.selected_organization_id}/"):
+    if not is_organization_storage_key(
+        campaign.source_id, user.selected_organization_id, CAMPAIGNS_PREFIX
+    ):
         raise HTTPException(
             status_code=403,
             detail="Access denied: Source file does not belong to your organization",
         )
 
-    # Generate presigned download URL
+    await record_access(
+        user, "campaign_source", [campaign.id], action="signed_download"
+    )
+    expires_in = download_expiration()
     try:
         download_url = await storage_fs.aget_signed_url(
-            campaign.source_id,
-            expiration=3600,  # 1 hour
+            campaign.source_id, expiration=expires_in
         )
-
-        if not download_url:
-            raise HTTPException(
-                status_code=500, detail="Failed to generate download URL"
-            )
-
-        return CampaignSourceDownloadResponse(
-            download_url=download_url, expires_in=3600
+    except Exception as exc:
+        logger.error(
+            "Failed to sign campaign source for campaign {} ({})",
+            campaign_id,
+            storage_error_details(exc),
         )
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to generate download URL: {str(e)}"
-        )
+        raise HTTPException(500, "Failed to generate download URL") from None
+    if not download_url:
+        logger.error("Storage returned no download URL for campaign {}", campaign_id)
+        raise HTTPException(500, "Failed to generate download URL")
+    return CampaignSourceDownloadResponse(
+        download_url=download_url, expires_in=expires_in
+    )
 
 
 @router.get("/{campaign_id}/report")
@@ -1213,6 +1227,7 @@ async def download_campaign_report(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
 
+    await record_access(user, "campaign", [campaign_id], action="export")
     output, filename = await generate_campaign_report_csv(
         campaign_id, start_date=start_date, end_date=end_date
     )

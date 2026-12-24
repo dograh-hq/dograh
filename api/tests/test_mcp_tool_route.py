@@ -425,6 +425,48 @@ def _mcp_tool_model(org_id=1):
     return t
 
 
+@pytest.mark.parametrize("operation", ["create", "update", "refresh"])
+async def test_hosted_mcp_rejects_nonpublic_destination_before_discovery(
+    monkeypatch, operation
+):
+    from api.services import tool_management as service
+
+    tool = _mcp_tool_model()
+    tool.definition["config"]["url"] = "https://server.example/mcp"
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        "dns.asyncresolver.resolve_name",
+        AsyncMock(return_value=MagicMock(addresses=lambda: ["8.8.8.8", "10.0.0.2"])),
+    )
+    monkeypatch.setattr(service, "enforce_tool_authoring_limit", AsyncMock())
+    monkeypatch.setattr(
+        service.db_client, "get_tool_by_uuid", AsyncMock(return_value=tool)
+    )
+    monkeypatch.setattr(service.db_client, "create_tool", AsyncMock())
+    monkeypatch.setattr(service.db_client, "update_tool", AsyncMock())
+    monkeypatch.setattr(service, "discover_mcp_tools", AsyncMock())
+    with pytest.raises(service.ToolManagementError) as error:
+        if operation == "create":
+            await service.create_tool_for_user(
+                CreateToolRequest(
+                    name="Example", category="mcp", definition=tool.definition
+                ),
+                _fake_user(),
+            )
+        elif operation == "update":
+            await service.update_tool_for_user(
+                tool.tool_uuid,
+                UpdateToolRequest(definition=tool.definition),
+                _fake_user(),
+            )
+        else:
+            await service.refresh_mcp_tool_for_user(tool.tool_uuid, _fake_user())
+    assert (error.value.status_code, error.value.error_code) == (400, "invalid_mcp_url")
+    service.discover_mcp_tools.assert_not_awaited()
+    service.db_client.create_tool.assert_not_awaited()
+    service.db_client.update_tool.assert_not_awaited()
+
+
 def _http_tool_model(method="GET"):
     t = MagicMock()
     t.tool_uuid = "tu-http"

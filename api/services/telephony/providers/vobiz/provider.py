@@ -17,10 +17,14 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
@@ -35,6 +39,7 @@ class VobizProvider(TelephonyProvider):
     Vobiz uses Plivo-compatible API and WebSocket protocol.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.VOBIZ.value
     WEBHOOK_ENDPOINT = "vobiz-xml"
 
@@ -68,6 +73,8 @@ class VobizProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """
@@ -106,7 +113,7 @@ class VobizProvider(TelephonyProvider):
             ring_url = f"{backend_endpoint}/api/v1/telephony/vobiz/ring-callback/{workflow_run_id}"
             data.update(
                 {
-                    "hangup_url": hangup_url,
+                    "hangup_url": attempt_callback_url(hangup_url, attempt_id),
                     "hangup_method": "POST",
                     "ring_url": ring_url,
                     "ring_method": "POST",
@@ -132,8 +139,7 @@ class VobizProvider(TelephonyProvider):
                         detail=f"Failed to initiate Vobiz call: {error_data}",
                     )
 
-                response_data = await response.json()
-                logger.info(f"Vobiz API response: {response_data}")
+                response_data = placement_payload(await response.json())
 
                 # Extract call_uuid with multiple fallback options
                 call_id = (
@@ -144,21 +150,26 @@ class VobizProvider(TelephonyProvider):
                 )
 
                 if not call_id:
-                    raise HTTPException(
-                        status_code=response.status,
-                        detail=f"Vobiz API response missing call identifier. Response: {response_data}"
-                        f"Vobiz API response missing call identifier. Response: {response_data}",
-                    )
-
-                logger.info(f"Vobiz call initiated successfully. Call ID: {call_id}")
+                    raise CallInitiationUncertainError("No call ID returned by Vobiz")
 
                 return CallInitiationResult(
                     call_id=call_id,
                     status="queued",  # Vobiz returns "message": "call fired"
                     caller_number=from_number,
-                    provider_metadata={"call_id": call_id},
+                    provider_metadata={
+                        "call_id": call_id,
+                        "vobiz_request_uuid": response_data.get("request_uuid")
+                        or response_data.get("RequestUUID"),
+                    },
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        return CarrierCallRecord.from_status(
+            data.get("call_uuid") or data.get("CallUUID"),
+            data.get("to_number") or data.get("to") or data.get("To"),
+            data.get("status") or data.get("call_status") or data.get("CallStatus"),
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """
@@ -336,7 +347,10 @@ class VobizProvider(TelephonyProvider):
         """
         call_status = data.get("CallStatus", "")
         return {
-            "call_id": data.get("CallUUID", ""),
+            "call_id": data.get("CallUUID")
+            or data.get("call_uuid")
+            or data.get("RequestUUID")
+            or data.get("request_uuid", ""),
             "status": TelephonyCallStatus.from_raw(call_status) or call_status,
             "from_number": data.get("From"),
             "to_number": data.get("To"),

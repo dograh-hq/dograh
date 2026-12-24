@@ -7,10 +7,10 @@ A PBX dials extensions, SIP URIs and dial strings naming a trunk, and demanding
 E.164 there rejects the only addresses its customer has.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 
 from api.services.campaign.source_sync import CampaignSourceSyncService
@@ -97,29 +97,25 @@ def test_blank_rows_are_skipped_not_rejected():
     ids=["phone_number_first", "context_column_first"],
 )
 async def test_utf8_bom_is_ignored_in_campaign_csv(csv_content, monkeypatch):
-    file_key = "campaigns/contacts.csv"
-    signed_url = "https://storage.example.test/contacts.csv"
-    get_signed_url = AsyncMock(return_value=signed_url)
-    monkeypatch.setattr(csv_source.storage_fs, "aget_signed_url", get_signed_url)
+    file_key = "campaigns/7/contacts.csv"
 
-    async def serve_csv(request):
-        assert str(request.url) == signed_url
-        return httpx.Response(200, content=csv_content.encode("utf-8-sig"))
+    async def download(key, path):
+        assert key == file_key
+        Path(path).write_bytes(csv_content.encode("utf-8-sig"))
+        return True
 
-    transport = httpx.MockTransport(serve_csv)
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        csv_source.httpx, "AsyncClient", lambda: real_async_client(transport=transport)
-    )
+    monkeypatch.setattr(csv_source.storage_fs, "adownload_file", download)
     db = SimpleNamespace(
-        get_campaign_by_id=AsyncMock(return_value=SimpleNamespace(source_id=file_key)),
+        get_campaign_by_id=AsyncMock(
+            return_value=SimpleNamespace(source_id=file_key, organization_id=7)
+        ),
         bulk_create_queued_runs=AsyncMock(),
         update_campaign=AsyncMock(),
     )
     monkeypatch.setattr(csv_source, "db_client", db)
     service = csv_source.CSVSyncService()
 
-    result = await service.validate_source(file_key)
+    result = await service.validate_source(file_key, 7)
     assert result.is_valid, result.error
     assert set(result.headers) == {"phone_number", "customer_name"}
     assert await service.sync_source_data(42) == 1
@@ -168,7 +164,9 @@ async def test_unknown_configuration_keeps_the_strict_rule():
 async def test_csv_preserves_spelling_and_matches_required_columns(monkeypatch):
     db = SimpleNamespace(
         get_campaign_by_id=AsyncMock(
-            return_value=SimpleNamespace(source_id="contacts")
+            return_value=SimpleNamespace(
+                source_id="campaigns/7/contacts", organization_id=7
+            )
         ),
         bulk_create_queued_runs=AsyncMock(),
         update_campaign=AsyncMock(),
@@ -186,7 +184,7 @@ async def test_csv_preserves_spelling_and_matches_required_columns(monkeypatch):
         ["+14155550100", "Jane", "Main", "text", "Hello {{FIRSTNAME}}"],
     ]
     service._fetch_csv_data = AsyncMock(return_value=data)
-    result = await service.validate_source("contacts")
+    result = await service.validate_source("campaigns/7/contacts", 7)
     assert result.is_valid
     assert service.validate_template_columns(
         result.headers, result.rows, {"firstName", "firstname", "FIRSTNAME", "STRASSE"}

@@ -20,6 +20,7 @@ from api.schemas.workflow_configurations import (
     get_default_call_disposition_options,
     get_default_workflow_configurations,
 )
+from api.services import account_policy
 from api.services.auth.depends import get_user
 from api.services.authz.context import (
     AuthContext,
@@ -249,6 +250,9 @@ async def validate_user_configurations(
     user: UserModel = Depends(require(Perm.SETTINGS_READ)),
 ) -> APIKeyStatusResponse:
     """Check the organization's default model credentials with their providers."""
+    await account_policy.consume(
+        "models.test", user.selected_organization_id, user=user
+    )
     resolved_config = await get_resolved_ai_model_configuration(
         organization_id=user.selected_organization_id,
     )
@@ -321,6 +325,9 @@ async def create_api_key(
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
+    await account_policy.consume(
+        "api_key.create", user.selected_organization_id, user=user
+    )
     api_key, raw_key = await db_client.create_api_key(
         organization_id=user.selected_organization_id,
         name=request.name,

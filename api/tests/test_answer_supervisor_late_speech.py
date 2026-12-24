@@ -1787,7 +1787,9 @@ async def test_partially_delivered_greeting_matches_context_and_transcript(
         greeting_type,
         supervised=supervised,
         opening_text="Hi there.",
-        hold_after_chunks=1,
+        # In the 120 ms recording, "Hi" ends at about 46 ms. Interrupt
+        # after the second 40 ms chunk, with the last chunk still queued.
+        hold_after_chunks=2 if greeting_type == "audio" else 1,
     ) as call:
         assert call.speech.has_output
         if greeting_type != "audio":
@@ -1818,3 +1820,23 @@ async def test_partially_delivered_greeting_matches_context_and_transcript(
             if event["type"] in {"rtf-user-transcription", "rtf-bot-text"}
         ]
         assert transcripts[:2] == ["Hi", "Wait please."]
+
+
+@pytest.mark.asyncio
+async def test_recorded_greeting_interrupted_during_first_word(simple_workflow):
+    async with late_call(
+        simple_workflow, "audio", opening_text="Hi there.", hold_after_chunks=1
+    ) as call:
+        assert call.speech.played_seconds == pytest.approx(0.04)
+        await call.say("Wait please.")
+        await asyncio.wait_for(call.action, 3)
+        await until(lambda: call.llm.get_current_step() == 1)
+        assert await call.engine.drain_call_pipeline()
+        assert call.speech.outcome is PlaybackOutcome.INTERRUPTED
+        assert call.generation_messages[-1] == [
+            {"role": "user", "content": "Wait please."}
+        ]
+        assert not any(
+            event.get("payload", {}).get("speech_id") == call.speech.id
+            for event in await call.persisted()
+        )

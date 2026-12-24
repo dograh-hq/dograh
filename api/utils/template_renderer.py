@@ -17,6 +17,7 @@ from api.utils.jinja_engine import (
 )
 from api.utils.template_clock import template_clock as template_clock
 from api.utils.template_clock import template_now
+from api.utils.url_security import Destination, hosted, parse_destination
 
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
@@ -344,13 +345,15 @@ def render_url_template(
 
     Values are resolved by the same logic used by :func:`render_template`, then
     percent-encoded before substitution. Template variables may be used in the
-    hostname and path, but the configured URL scheme must remain unchanged.
+    path and query. Only OSS allows hostname substitution.
 
     With ``allow_missing_in_query`` a variable without a value in the query
     string or fragment renders as an empty string instead of raising. The
     scheme, host and path still require every value, so a missing id can never
     turn ``/accounts/{{id}}`` into a request to ``/accounts/``.
     """
+
+    configured = parse_destination(url, Destination.HTTP_TEMPLATE) if hosted() else None
 
     if url.count("{{") != url.count("}}"):
         if url.count("{{") > url.count("}}"):
@@ -412,6 +415,11 @@ def render_url_template(
 
     if "{{" in rendered_url or "}}" in rendered_url:
         raise ValueError("Malformed URL template: invalid placeholder syntax.")
+
+    if configured is not None:
+        rendered = parse_destination(rendered_url, Destination.HTTP)
+        if (configured.scheme, configured.netloc) != (rendered.scheme, rendered.netloc):
+            raise ValueError("URL placeholders cannot change the configured origin.")
 
     original_parsed = urlparse(url)
     rendered_parsed = urlparse(rendered_url)

@@ -1,13 +1,65 @@
 import asyncio
 import io
 import json
+from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatchcase
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from loguru import logger
 from minio import Minio
+from minio.datatypes import PostPolicy
 from minio.error import S3Error
 
-from .base import AsyncReadable, BaseFileSystem
+from .base import AsyncReadable, BaseFileSystem, PresignedPost
+from .errors import storage_error_details
+
+
+def _legacy_public_policy(policy: dict, resource: str) -> bool:
+    statements = policy.get("Statement", [])
+    if not isinstance(statements, list) or len(statements) != 2:
+        return False
+    expected = {
+        resource: {"s3:ListBucket"},
+        f"{resource}/*": {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
+    }
+    for statement in statements:
+        if (
+            set(statement) != {"Effect", "Principal", "Action", "Resource"}
+            or statement["Effect"] != "Allow"
+            or statement["Principal"] not in ({"AWS": "*"}, {"AWS": ["*"]})
+            or len(statement["Resource"]) != 1
+            or expected.pop(statement["Resource"][0], None) != set(statement["Action"])
+        ):
+            return False
+    return not expected
+
+
+def _may_allow_anonymous_writes(policy: dict) -> bool:
+    """Reject potentially public writes, including conditional or wildcard grants.
+
+    This deliberately does not try to evaluate IAM conditions or prove that
+    another statement cancels a grant. Custom policies stay operator-managed.
+    """
+    statements = policy["Statement"]
+    if isinstance(statements, dict):
+        statements = [statements]
+    for statement in statements:
+        if statement["Effect"] != "Allow":
+            continue
+        principal = statement.get("Principal", "*")
+        if isinstance(principal, dict):
+            principal = principal.get("AWS", [])
+        if isinstance(principal, str):
+            principal = [principal]
+        if "*" not in principal:
+            continue
+        actions = statement.get("Action", "*")
+        if isinstance(actions, str):
+            actions = [actions]
+        if any(fnmatchcase("s3:putobject", action.lower()) for action in actions):
+            return True
+    return False
 
 
 class MinioFileSystem(BaseFileSystem):
@@ -54,41 +106,54 @@ class MinioFileSystem(BaseFileSystem):
             endpoint, access_key=access_key, secret_key=secret_key, secure=secure
         )
 
-        # Ensure bucket exists and configure anonymous access (using internal client)
+        self._bucket_ready = False
         try:
-            if not self.client.bucket_exists(self.bucket_name):
-                self.client.make_bucket(self.bucket_name)
+            self._configure_bucket()
+            self._bucket_ready = True
+        except Exception as exc:
+            # Some deployments use an externally managed bucket. Never
+            # fall back to an unsigned upload when setup fails.
+            logger.warning(
+                "MinIO bucket setup failed. Check that anonymous writes are disabled ({})",
+                storage_error_details(exc),
+            )
 
-            # Set public read/write policy for local development
-            # This allows:
-            # 1. Anonymous downloads (s3:GetObject)
-            # 2. Anonymous uploads (s3:PutObject) - bypasses presigned URL signature issues
-            # 3. List bucket contents (s3:ListBucket) for debugging
-            # Note: This is set on every initialization to ensure policy is correct
-            # WARNING: Only use in local development, not production!
-            policy = {
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Effect": "Allow",
-                        "Principal": {"AWS": "*"},
-                        "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-                        "Resource": [f"arn:aws:s3:::{self.bucket_name}/*"],
-                    },
-                    {
-                        "Effect": "Allow",
-                        "Principal": {"AWS": "*"},
-                        "Action": ["s3:ListBucket"],
-                        "Resource": [f"arn:aws:s3:::{self.bucket_name}"],
-                    },
-                ],
-            }
+    def _configure_bucket(self) -> None:
+        resource = f"arn:aws:s3:::{self.bucket_name}"
+        if self.client.bucket_exists(self.bucket_name):
+            try:
+                current = json.loads(self.client.get_bucket_policy(self.bucket_name))
+            except S3Error as exc:
+                if exc.code == "NoSuchBucketPolicy":
+                    return  # Never add public access to a private bucket.
+                raise
+            # Only migrate the exact policy installed by older Dograh versions.
+            # Leave operator-managed policies and conditional grants intact.
+            if not _legacy_public_policy(current, resource):
+                if _may_allow_anonymous_writes(current):
+                    raise RuntimeError("Unsafe anonymous MinIO write grant")
+                return
+        else:
+            self.client.make_bucket(self.bucket_name)
 
-            self.client.set_bucket_policy(self.bucket_name, json.dumps(policy))
-        except Exception as e:
-            # Bucket might already exist or we might be in a restricted environment
-            logger.debug(f"Bucket setup note: {e}")
-            pass
+        # Existing MinIO downloads use public object URLs. Writes use signed
+        # POST exclusively. Listing and deleting require credentials.
+        self.client.set_bucket_policy(
+            self.bucket_name,
+            json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Effect": "Allow",
+                            "Principal": {"AWS": ["*"]},
+                            "Action": ["s3:GetObject"],
+                            "Resource": [f"{resource}/*"],
+                        }
+                    ],
+                }
+            ),
+        )
 
     async def acreate_file(self, file_path: str, content: AsyncReadable) -> bool:
         try:
@@ -132,9 +197,9 @@ class MinioFileSystem(BaseFileSystem):
                 base = f"{protocol}://{self.endpoint}"
             else:
                 base = self.public_endpoint
-            return f"{base}/{self.bucket_name}/{file_path}"
-        except Exception as e:
-            logger.error(f"Error generating MinIO URL: {e}")
+            return f"{base}/{self.bucket_name}/{quote(file_path)}"
+        except Exception as exc:
+            logger.error("MinIO URL signing failed ({})", storage_error_details(exc))
             return None
 
     async def aget_file_metadata(self, file_path: str) -> Optional[Dict[str, Any]]:
@@ -156,29 +221,27 @@ class MinioFileSystem(BaseFileSystem):
         except S3Error:
             return None
 
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration: int = 900,
-        content_type: str = "text/csv",
-        max_size: int = 10_485_760,
-    ) -> Optional[str]:
-        """Generate an unsigned URL for direct file upload.
-
-        For local MinIO development with anonymous upload enabled, we return
-        a simple unsigned URL instead of a presigned URL. This avoids signature
-        mismatch issues when the internal endpoint (minio:9000) differs from
-        the public endpoint (localhost:9000).
-
-        The bucket policy allows anonymous s3:PutObject, so no signature is needed.
-        """
-        try:
-            url = f"{self.public_endpoint}/{self.bucket_name}/{file_path}"
-            logger.debug(f"Generated unsigned upload URL: {url}")
-            return url
-        except Exception as e:
-            logger.error(f"Error generating MinIO upload URL: {e}")
-            return None
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
+    ) -> PresignedPost:
+        # Setup can race other workers during startup. Retry before signing,
+        # so a failed migration of a legacy public-write policy is visible.
+        if not self._bucket_ready:
+            await asyncio.to_thread(self._configure_bucket)
+            self._bucket_ready = True
+        policy = PostPolicy(
+            self.bucket_name, datetime.now(UTC) + timedelta(seconds=expiration)
+        )
+        policy.add_equals_condition("key", file_path)
+        policy.add_equals_condition("Content-Type", content_type)
+        policy.add_content_length_range_condition(1, max_size)
+        fields = await asyncio.to_thread(self.client.presigned_post_policy, policy)
+        # The MinIO SDK returns only signature fields. The browser must
+        # submit the two exact-match fields as well, to the public endpoint.
+        return {
+            "url": f"{self.public_endpoint}/{self.bucket_name}/",
+            "fields": {**fields, "key": file_path, "Content-Type": content_type},
+        }
 
     async def adownload_file(self, source_path: str, local_path: str) -> bool:
         """Download a file from MinIO to local path."""
@@ -189,7 +252,8 @@ class MinioFileSystem(BaseFileSystem):
 
             await asyncio.to_thread(_fget)
             return True
-        except S3Error:
+        except S3Error as exc:
+            logger.error("MinIO download failed ({})", storage_error_details(exc))
             return False
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:

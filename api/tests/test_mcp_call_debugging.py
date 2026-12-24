@@ -984,6 +984,16 @@ async def test_get_call_returns_every_section_in_one_read(world, as_user):
 # ---------------------------------------------------------------------------
 
 
+async def test_transcript_for_another_run_is_unavailable(world, as_user, async_session):
+    as_user(world.user)
+    world.good.transcript_url = f"transcripts/{world.foreign_call.id}.txt"
+    await async_session.flush()
+    with pytest.raises(HTTPException) as error:
+        await get_call_transcript(call_id=world.good.id)
+    assert error.value.status_code == 404
+    assert error.value.detail == "Transcript not found"
+
+
 async def test_transcript_checks_agent_ownership_when_given(
     world, as_user, monkeypatch
 ):

@@ -162,9 +162,14 @@ function buildWaveformPeaks(audioBuffer: AudioBuffer) {
     });
 }
 
-async function loadWaveformPeaks(url: string) {
-    const response = await fetch(url);
-    const audioData = await response.arrayBuffer();
+async function fetchTrack(url: string, signal: AbortSignal) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error('Recording download failed');
+    return response.blob();
+}
+
+async function loadWaveformPeaks(track: Blob) {
+    const audioData = await track.arrayBuffer();
     const AudioContextConstructor =
         window.AudioContext ||
         (window as typeof window & { webkitAudioContext?: typeof AudioContext })
@@ -243,7 +248,7 @@ function SplitTracksSection({
 }) {
     const userAudioRef = useRef<HTMLAudioElement | null>(null);
     const botAudioRef = useRef<HTMLAudioElement | null>(null);
-    const [signedUrls, setSignedUrls] = useState<{ user: string | null; bot: string | null }>({
+    const [playbackUrls, setPlaybackUrls] = useState<{ user: string | null; bot: string | null }>({
         user: null,
         bot: null,
     });
@@ -277,45 +282,51 @@ function SplitTracksSection({
 
         userAudio?.pause();
         botAudio?.pause();
-        setSignedUrls({ user: null, bot: null });
+        setPlaybackUrls({ user: null, bot: null });
         setPeaks({ user: null, bot: null });
         setIsPlaying(false);
         setTimeline({ duration: 0, currentTime: 0 });
         setPlaybackMode('both');
         setIsLoading(true);
 
-        async function loadTracks() {
+        const controller = new AbortController();
+        const objectUrls: string[] = [];
+        async function loadTrack(track: 'user' | 'bot', key: string) {
+            const url = await getSignedUrl(key, true);
+            if (!isActive || !url) return;
+
+            let recording: Blob;
             try {
-                const [userUrl, botUrl] = await Promise.all([
-                    getSignedUrl(userRecordingUrl, true),
-                    getSignedUrl(botRecordingUrl, true),
-                ]);
-                if (!isActive) return;
-
-                setSignedUrls({ user: userUrl, bot: botUrl });
-                if (!userUrl || !botUrl) return;
-
-                const [userPeaks, botPeaks] = await Promise.all([
-                    loadWaveformPeaks(userUrl),
-                    loadWaveformPeaks(botUrl),
-                ]);
-
-                if (isActive) {
-                    setPeaks({ user: userPeaks, bot: botPeaks });
-                }
+                recording = await fetchTrack(url, controller.signal);
             } catch (error) {
-                console.error('Error loading split track waveforms:', error);
-            } finally {
-                if (isActive) {
-                    setIsLoading(false);
+                // Browsers allow native media playback from storage that
+                // disallows cross-origin JS reads. Preload while signed.
+                if (isActive && error instanceof TypeError) {
+                    setPlaybackUrls((prev) => ({ ...prev, [track]: url }));
                 }
+                return;
             }
+            if (!isActive) return;
+
+            // Reuse the waveform download after the storage signature expires.
+            const playbackUrl = URL.createObjectURL(recording);
+            objectUrls.push(playbackUrl);
+            setPlaybackUrls((prev) => ({ ...prev, [track]: playbackUrl }));
+            const waveform = await loadWaveformPeaks(recording);
+            if (isActive) setPeaks((prev) => ({ ...prev, [track]: waveform }));
         }
 
-        void loadTracks();
+        void Promise.allSettled([
+            loadTrack('user', userRecordingUrl),
+            loadTrack('bot', botRecordingUrl),
+        ]).then(() => {
+            if (isActive) setIsLoading(false);
+        });
 
         return () => {
             isActive = false;
+            controller.abort();
+            objectUrls.forEach((url) => URL.revokeObjectURL(url));
             userAudio?.pause();
             botAudio?.pause();
         };
@@ -473,10 +484,10 @@ function SplitTracksSection({
 
     const canPlay =
         playbackMode === 'both'
-            ? Boolean(signedUrls.user && signedUrls.bot)
+            ? Boolean(playbackUrls.user && playbackUrls.bot)
             : playbackMode === 'user'
-                ? Boolean(signedUrls.user)
-                : Boolean(signedUrls.bot);
+                ? Boolean(playbackUrls.user)
+                : Boolean(playbackUrls.bot);
     const canSeek = canPlay && timeline.duration > 0 && getPlaybackAudios(playbackMode)
         .every((audio) => getAudioDuration(audio) > 0);
     const currentTime = Math.min(timeline.currentTime, timeline.duration);
@@ -489,8 +500,8 @@ function SplitTracksSection({
         <Card className="border-border">
             <audio
                 ref={userAudioRef}
-                src={signedUrls.user ?? undefined}
-                preload="metadata"
+                src={playbackUrls.user ?? undefined}
+                preload="auto"
                 className="hidden"
                 onEnded={handleTrackEnded}
                 onLoadedMetadata={updateTimeline}
@@ -498,8 +509,8 @@ function SplitTracksSection({
             />
             <audio
                 ref={botAudioRef}
-                src={signedUrls.bot ?? undefined}
-                preload="metadata"
+                src={playbackUrls.bot ?? undefined}
+                preload="auto"
                 className="hidden"
                 onEnded={handleTrackEnded}
                 onLoadedMetadata={updateTimeline}
@@ -515,6 +526,7 @@ function SplitTracksSection({
                             type="button"
                             variant="outline"
                             size="sm"
+                            disabled={!playbackUrls[playbackMode === 'user' ? 'bot' : 'user']}
                             aria-pressed={userTrackActive}
                             aria-label={playbackMode === 'user' ? 'Play both tracks' : 'Play user track only'}
                             onClick={() => handleTrackButtonClick('user')}
@@ -533,6 +545,7 @@ function SplitTracksSection({
                             type="button"
                             variant="outline"
                             size="sm"
+                            disabled={!playbackUrls[playbackMode === 'bot' ? 'user' : 'bot']}
                             aria-pressed={botTrackActive}
                             aria-label={playbackMode === 'bot' ? 'Play both tracks' : 'Play bot track only'}
                             onClick={() => handleTrackButtonClick('bot')}
@@ -828,6 +841,7 @@ export default function WorkflowRunPage() {
     const userSplitRecordingUrl = workflowRun?.user_recording_url ?? null;
     const botSplitRecordingUrl = workflowRun?.bot_recording_url ?? null;
     const hasSplitTracks = Boolean(userSplitRecordingUrl && botSplitRecordingUrl);
+    const traceUrl = workflowRun?.gathered_context?.trace_url;
     const workflowId = String(params.workflowId);
     const runId = String(params.runId);
 
@@ -957,7 +971,7 @@ export default function WorkflowRunPage() {
                                         </div>
                                     </>
                                 )}
-                                {workflowRun?.gathered_context?.trace_url && (
+                                {typeof traceUrl === 'string' && traceUrl && (
                                     <div className={`flex items-center gap-2 ${isTextChatRun ? '' : 'border-l border-border pl-4'}`}>
                                         <span className="text-sm text-muted-foreground">Trace:</span>
                                         <Button
@@ -967,7 +981,7 @@ export default function WorkflowRunPage() {
                                             className="gap-2"
                                         >
                                             <a
-                                                href={String(workflowRun.gathered_context.trace_url)}
+                                                href={traceUrl}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
                                             >

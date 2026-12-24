@@ -8,6 +8,7 @@ from api.db.models import UserModel
 from api.services.auth.depends import _handle_api_key_auth
 from api.services.authz.context import ensure_permission, resolve_auth_context
 from api.services.authz.permissions import Perm
+from api.utils.request_actor import clear_actor, set_actor
 
 # Set only by the authenticated, in-process builder relay. Never populated from
 # request headers or model arguments; ContextVar keeps concurrent users isolated.
@@ -33,7 +34,9 @@ async def authenticate_mcp_request(*permissions: Perm) -> UserModel:
     use the default project for external clients. Builder calls join the
     organization-scoped builder trace.
     """
+    clear_actor()
     if (user := builder_mcp_user.get()) is not None:
+        set_actor(user)
         await _authorize(user, permissions)
         _stamp_identity(user)
         return user
@@ -51,6 +54,7 @@ async def authenticate_mcp_request(*permissions: Perm) -> UserModel:
             detail="Missing API key — send X-API-Key or Authorization: Bearer <key>",
         )
     user = await _handle_api_key_auth(api_key)
+    set_actor(user)
     await _authorize(user, permissions)
 
     _stamp_identity(user)

@@ -19,12 +19,14 @@ from api.services.call_concurrency import (
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.campaign.circuit_breaker import circuit_breaker
 from api.services.campaign.errors import (
+    CampaignAdmissionDeferred,
     CampaignDispatchPaused,
     CampaignRateLimitTimeout,
     ConcurrentSlotAcquisitionError,
 )
 from api.services.campaign.traffic_split import campaign_split, pick_variant
 from api.services.quota_service import authorize_workflow_run_start
+from api.services.telephony.outbound_call import OutboundAttempt
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import build_run_failure_event
@@ -340,7 +342,9 @@ class CampaignCallDispatcher:
             run_inputs = await prepare_workflow_run_inputs(
                 db_client, workflow, definition_id=variant["workflow_definition_id"]
             )
+            attempt = OutboundAttempt()
             workflow_run = await db_client.create_workflow_run(
+                outbound_attempt_digest=attempt.digest,
                 name=f"WR-CAMPAIGN-{campaign.id}-{queued_run.id}",
                 workflow_id=workflow_id,
                 mode=provider.PROVIDER_NAME,
@@ -370,6 +374,25 @@ class CampaignCallDispatcher:
                 workflow_run_id=workflow_run.id,
             )
             if not quota.has_quota:
+                if quota.status_code in (429, 503):
+                    raise CampaignAdmissionDeferred(
+                        quota.error_message, quota.retry_after or 30
+                    )
+                if quota.status_code == 403 and quota.error_code == "admission_denied":
+                    try:
+                        await db_client.pause_running_campaign(
+                            campaign.id, campaign.organization_id
+                        )
+                    except Exception as exc:
+                        logger.exception(
+                            "Could not pause campaign {} after denial", campaign.id
+                        )
+                        # The pause did not persist. Back off before retrying the
+                        # denial instead of immediately reclaiming the contact.
+                        raise CampaignAdmissionDeferred(
+                            "Campaign pause unavailable", 60
+                        ) from exc
+                    raise CampaignDispatchPaused(quota.error_message)
                 raise ValueError(quota.error_message or "Quota exceeded")
 
             backend_endpoint, _ = await get_backend_endpoints()
@@ -388,7 +411,8 @@ class CampaignCallDispatcher:
             # No DB read or other wait after the final rate admission.
             attempted = True
             try:
-                call_result = await provider.initiate_call(
+                call_result = await attempt.place(
+                    provider,
                     to_number=phone_number,
                     webhook_url=webhook_url,
                     workflow_run_id=workflow_run.id,
@@ -413,6 +437,7 @@ class CampaignCallDispatcher:
                 run_id=workflow_run.id,
                 gathered_context={
                     "provider": provider.PROVIDER_NAME,
+                    "call_id": call_result.call_id,
                     **(call_result.provider_metadata or {}),
                 },
             )
@@ -478,11 +503,7 @@ class CampaignCallDispatcher:
             # that it stops counting after the stale-call timeout, when stale
             # recovery also fails the run. Save the run first in case updating
             # the queue fails.
-            from api.services.telephony.base import CallInitiationUncertainError
-
             context = {"error": message, "call_initiation_uncertain": True}
-            if isinstance(error, CallInitiationUncertainError) and error.recovery_token:
-                context["call_recovery_token"] = error.recovery_token
             uncertain_at = datetime.now(UTC)
             await db_client.update_workflow_run(
                 run_id=workflow_run.id,
@@ -540,9 +561,15 @@ class CampaignCallDispatcher:
                     CampaignDispatchPaused,
                 ),
             ):
+                schedule = {}
+                if isinstance(error, CampaignAdmissionDeferred):
+                    schedule["scheduled_for"] = datetime.now(UTC) + timedelta(
+                        seconds=error.retry_after
+                    )
                 await db_client.update_queued_run(
                     queued_run_id=queued_run.id,
                     state="queued",
+                    **schedule,
                 )
         finally:
             # Also release the raw slot if cancellation interrupted mapping it.

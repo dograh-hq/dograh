@@ -1169,3 +1169,184 @@ async def test_claim_recovery_requires_running_campaign_and_matching_org(
         legacy = await session.get(QueuedRunModel, s.rows[1].id)
     assert expired.state == legacy.state == "processing"
     assert legacy.claimed_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state, status, expected",
+    [
+        ("running", "completed", "error"),
+        ("running", "busy", "busy"),
+        ("initialized", "no-answer", "no-answer"),
+        ("initialized", "completed", "agent_not_started"),
+    ],
+)
+async def test_hangup_arms_recovery_for_a_lost_campaign_worker(
+    campaign_data,
+    sessions,
+    monkeypatch,
+    no_disposition_mapping,
+    state,
+    status,
+    expected,
+):
+    from api.services.telephony import status_processor
+    from api.tasks import arq, voice_recovery
+
+    campaign = campaign_data.campaign
+    async with sessions() as session:
+        run = WorkflowRunModel(
+            name="campaign media",
+            workflow_id=campaign.workflow_id,
+            mode="twilio",
+            campaign_id=campaign.id,
+            queued_run_id=campaign_data.rows[0].id,
+            state=state,
+            gathered_context={"call_id": "carrier"},
+        )
+        session.add(run)
+        await session.commit()
+    assert run.voice_recovery_at is None
+
+    notify = AsyncMock()
+    enqueue = AsyncMock()
+    monkeypatch.setattr(
+        status_processor.campaign_call_dispatcher, "release_call_slot", AsyncMock()
+    )
+    monkeypatch.setattr(status_processor, "notify_campaign_call_completed", AsyncMock())
+    monkeypatch.setattr(voice_recovery, "notify_campaign_call_completed", notify)
+    monkeypatch.setattr(
+        voice_recovery.rate_limiter, "has_workflow_slot", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(arq, "enqueue_job", enqueue)
+    callback = status_processor.StatusCallbackRequest(
+        call_id="carrier", status=status, duration="3"
+    )
+
+    async def deliver():
+        if state == "initialized":
+            # Crash immediately after the verified terminal record commits.
+            with patch.object(
+                status_processor.campaign_call_dispatcher,
+                "release_call_slot",
+                side_effect=RuntimeError("worker stopped"),
+            ):
+                with pytest.raises(RuntimeError, match="worker stopped"):
+                    await status_processor._process_status_update(run.id, callback)
+        else:
+            await status_processor._process_status_update(run.id, callback)
+
+    await deliver()
+    async with sessions() as session:
+        current = await session.get(WorkflowRunModel, run.id)
+        assert not current.is_completed and current.voice_recovery_at > datetime.now(
+            UTC
+        )
+        deadline = datetime.now(UTC) - timedelta(minutes=5)
+        current.voice_recovery_at = deadline
+        await session.commit()
+
+    # A redelivery must not postpone recovery. Only the winner fires the webhook.
+    await deliver()
+    row = (run.id, campaign.organization_id, deadline)
+    assert row in await db_client.due_voice_runs()
+    await voice_recovery._recover(*row)
+    await voice_recovery._recover(*row)
+    notify.assert_awaited_once_with(campaign.id, run.id)
+    enqueue.assert_awaited_once()
+    async with sessions() as session:
+        current = await session.get(WorkflowRunModel, run.id)
+        retries = list(
+            await session.scalars(
+                select(QueuedRunModel).where(
+                    QueuedRunModel.parent_queued_run_id == run.queued_run_id
+                )
+            )
+        )
+        if status in {"busy", "no-answer"}:
+            assert len(retries) == 1
+            assert retries[0].retry_reason == status.replace("-", "_")
+            assert (
+                current.logs["campaign_retry_decision"]["retry_run_id"] == retries[0].id
+            )
+        else:
+            assert not retries
+        assert current.gathered_context["call_disposition"] == expected
+        assert current.gathered_context["mapped_call_disposition"] == expected
+        assert current.usage_info["call_duration_seconds"] == 3
+        if expected != "error":
+            assert current.gathered_context["call_status"] == status
+            assert "error" not in current.gathered_context
+        assert (
+            current.is_completed
+            and current.extra["workflow_completion"]["integrations_only"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("race", ["media", "slot", "abort"])
+async def test_lost_recovery_cannot_publish_a_campaign_retry(
+    campaign_data, sessions, monkeypatch, no_disposition_mapping, race
+):
+    from api.tasks import arq, voice_recovery
+
+    campaign = campaign_data.campaign
+    deadline = datetime.now(UTC) - timedelta(minutes=5)
+    async with sessions() as session:
+        run = WorkflowRunModel(
+            name="interrupted campaign",
+            workflow_id=campaign.workflow_id,
+            mode="twilio",
+            campaign_id=campaign.id,
+            queued_run_id=campaign_data.rows[0].id,
+            state="initialized",
+            gathered_context={"call_id": "carrier"},
+            logs={
+                "provider_terminated": True,
+                "terminal_call": {"status": "busy", "call_id": "carrier"},
+            },
+            voice_recovery_at=deadline,
+        )
+        session.add(run)
+        await session.commit()
+    enqueue = AsyncMock()
+    monkeypatch.setattr(arq, "enqueue_job", enqueue)
+    monkeypatch.setattr(
+        voice_recovery.rate_limiter,
+        "has_workflow_slot",
+        AsyncMock(side_effect=[False, race == "slot"]),
+    )
+    plan_retry = voice_recovery.plan_campaign_retry
+
+    async def plan(*args, **kwargs):
+        decision = await plan_retry(*args, **kwargs)
+        assert decision is not None
+        if race == "media":
+            assert await db_client.mark_workflow_run_running(
+                run.id, campaign.organization_id
+            )
+        return decision
+
+    monkeypatch.setattr(voice_recovery, "plan_campaign_retry", plan)
+    if race == "abort":
+        persist = db_client.record_campaign_retry_decision
+
+        async def interrupt(**kwargs):
+            assert await persist(**kwargs)
+            raise RuntimeError("abort after inserting retry")
+
+        monkeypatch.setattr(db_client, "record_campaign_retry_decision", interrupt)
+    assert not await voice_recovery._recover(run.id, campaign.organization_id, deadline)
+    enqueue.assert_not_awaited()
+    async with sessions() as session:
+        current = await session.get(WorkflowRunModel, run.id)
+        assert not current.is_completed
+        assert "campaign_retry_decision" not in current.logs
+        assert (
+            await session.scalar(
+                select(QueuedRunModel.id).where(
+                    QueuedRunModel.parent_queued_run_id == run.queued_run_id
+                )
+            )
+            is None
+        )

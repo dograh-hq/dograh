@@ -21,10 +21,14 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
+    placement_payload,
 )
 from api.services.telephony.providers.exotel.config import ALLOWED_API_BASE_URLS
 from api.utils.common import get_backend_endpoints
@@ -38,6 +42,7 @@ _STATUS_CALLBACK_PATH_RE = re.compile(r"/api/v1/telephony/exotel/status-callback
 
 
 class ExotelProvider(TelephonyProvider):
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.EXOTEL.value
     WEBHOOK_ENDPOINT = "exotel"
 
@@ -161,6 +166,8 @@ class ExotelProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """Initiate an outbound call via Exotel Connect Voice AI.
@@ -198,8 +205,9 @@ class ExotelProvider(TelephonyProvider):
             "StreamType": "bidirectional",
         }
         if workflow_run_id:
-            form["StatusCallback"] = self.build_status_callback_url(
-                backend_endpoint, workflow_run_id
+            form["StatusCallback"] = attempt_callback_url(
+                self.build_status_callback_url(backend_endpoint, workflow_run_id),
+                attempt_id,
             )
             form["StatusCallbackEvents[]"] = "terminal"
 
@@ -223,20 +231,16 @@ class ExotelProvider(TelephonyProvider):
                         detail=f"Exotel Calls/connect failed: {body_text}",
                     )
                 try:
-                    response_data = json.loads(body_text)
+                    response_data = placement_payload(json.loads(body_text))
                 except json.JSONDecodeError as e:
-                    raise HTTPException(
-                        status_code=502,
-                        detail=f"Exotel returned non-JSON response: {body_text[:200]}",
+                    raise CallInitiationUncertainError(
+                        "Invalid placement response from Exotel"
                     ) from e
 
-        call = response_data.get("Call") or response_data
-        call_id = str(call.get("Sid") or "")
-        if not call_id:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Exotel response missing Call Sid: {response_data}",
-            )
+        call = placement_payload(response_data.get("Call", response_data))
+        call_id = call.get("Sid")
+        if not isinstance(call_id, str) or not call_id.strip():
+            raise CallInitiationUncertainError("No call ID returned by Exotel")
 
         return CallInitiationResult(
             call_id=call_id,
@@ -244,6 +248,13 @@ class ExotelProvider(TelephonyProvider):
             caller_number=from_number,
             provider_metadata={"call_id": call_id},
             raw_response=response_data,
+        )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        # Connect Voice AI dials the customer on the From leg.
+        call = data.get("Call") or data
+        return CarrierCallRecord.from_status(
+            call.get("Sid"), call.get("From"), call.get("Status")
         )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:

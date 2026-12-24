@@ -283,3 +283,16 @@ async def test_inbound_session_settles_without_stop_callback(monkeypatch, discon
         123,
         _job_id=f"managed-call:plivo:11:{call_id}",
     )
+
+
+@pytest.mark.parametrize(
+    "data, status",
+    [
+        ({"Event": "StopStream"}, "in-progress"),
+        ({"Event": "Stopped"}, "in-progress"),
+        ({"Event": "Hangup"}, "completed"),
+        ({"Event": "StopStream", "CallStatus": "completed"}, "completed"),
+    ],
+)
+def test_only_phone_leg_termination_is_terminal(data, status):
+    assert PlivoProvider({}).parse_status_callback(data)["status"] == status

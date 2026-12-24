@@ -3,6 +3,8 @@ Cloudonix implementation of the TelephonyProvider interface.
 """
 
 import asyncio
+import hashlib
+import hmac
 import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -17,6 +19,7 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
@@ -24,23 +27,22 @@ from api.services.telephony.base import (
     SIPRegionDetails,
     SIPTransportDetails,
     TelephonyProvider,
+    VerifiedAgentStream,
+    placement_payload,
 )
 from api.services.telephony.sip import first_sip_string, normalize_sip_headers
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
-from .config import normalize_cloudonix_domain
+from .application_keys import allow_key_lookup, fetch_application_keys
+from .config import CLOUDONIX_API_BASE_URL, normalize_cloudonix_domain
 from .regions import CLOUDONIX_REGIONS, CloudonixRegion
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
-CLOUDONIX_API_BASE_URL = "https://api.cloudonix.io"
-
-# Cloudonix sends the connected/start handshake immediately after the media
-# stream opens. The agent-stream route holds an org concurrency slot while we
-# wait, so an idle socket must not be able to hold it indefinitely.
+# Bound idle sockets even before the run and its slot exist.
 AGENT_STREAM_HANDSHAKE_TIMEOUT_S = 10
 
 
@@ -48,7 +50,7 @@ def _key_tail(key: str | None) -> str:
     """Last 8 characters of an API key, for logs that compare two keys."""
     if not key:
         return "MISSING"
-    return key[-8:] if len(key) > 8 else "SHORT_KEY"
+    return key[-8:] if len(key) > 16 else "SHORT_KEY"
 
 
 def _inbound_transports(
@@ -93,6 +95,9 @@ class CloudonixProvider(TelephonyProvider):
         Args:
             config: Dictionary containing:
                 - bearer_token: Cloudonix API Bearer Token
+                - api_key: webhook key the customer entered by hand, if any
+                - application_keys: keys copied from the domain's Voice
+                    Applications, see ``application_keys.py``
                 - domain_id: Configured Cloudonix domain name
                 - domain_uuid: UUID returned by Cloudonix's domainGet API
                 - application_name: Cloudonix Voice Application name whose
@@ -104,6 +109,20 @@ class CloudonixProvider(TelephonyProvider):
                 - from_numbers: List of phone numbers to use (optional, fetched from API if not provided)
         """
         self.bearer_token = config.get("bearer_token")
+        self._webhook_key = (
+            self.bearer_token if config.get("api_key") is None else config["api_key"]
+        )
+        self._application_keys = [
+            entry.get("key")
+            for entry in config.get("application_keys") or []
+            if isinstance(entry, dict)
+        ]
+        # As stored, before normalization: what the application keys belong to.
+        self._key_source = {
+            field: config.get(field) for field in ("bearer_token", "domain_id")
+        }
+        self.telephony_configuration_id = config.get("telephony_configuration_id")
+        self.organization_id = config.get("organization_id")
         self.domain_id = self._normalize_domain(config.get("domain_id"))
         self.domain_uuid = config.get("domain_uuid")
         self.application_name = config.get("application_name")
@@ -225,8 +244,9 @@ class CloudonixProvider(TelephonyProvider):
         # some persistent logging system instead of transcational database.
         # Add status callback if workflow_run_id provided
         # if workflow_run_id:
-        #     callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/status-callback/{workflow_run_id}"
-        #     data["callback"] = callback_url
+        #     data["callback"] = self.build_callback_url(
+        #         backend_endpoint, "status-callback", workflow_run_id
+        #     )
 
         # Merge any additional kwargs
         data.update(kwargs)
@@ -265,7 +285,7 @@ class CloudonixProvider(TelephonyProvider):
                         detail=f"Failed to initiate call via Cloudonix (HTTP {response_status}): {response_text}",
                     )
 
-                response_data = await response.json()
+                response_data = placement_payload(await response.json())
 
                 # Extract session token (call ID) and other metadata
                 session_token = response_data.get("token")
@@ -273,7 +293,9 @@ class CloudonixProvider(TelephonyProvider):
                 subscriber_id = response_data.get("subscriberId")
 
                 if not session_token:
-                    raise Exception("No session token returned from Cloudonix")
+                    raise CallInitiationUncertainError(
+                        "No session token returned from Cloudonix"
+                    )
 
                 logger.info(
                     f"[Cloudonix] Call initiated successfully:\n"
@@ -296,6 +318,18 @@ class CloudonixProvider(TelephonyProvider):
                     },
                     raw_response=response_data,
                 )
+
+    async def call_has_ended(self, call_id: str) -> bool:
+        # The live-session endpoint removes a session on hangup. Treat a
+        # transport/auth failure as unknown, never as a missing session.
+        if not self.domain_id or not self.bearer_token:
+            return False
+        url = f"{self.base_url}/customers/self/domains/{self.domain_id}/sessions/{quote(call_id, safe='')}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url, headers=self._get_auth_headers(), allow_redirects=False
+            ) as response:
+                return response.status in (404, 410)
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """
@@ -518,8 +552,8 @@ class CloudonixProvider(TelephonyProvider):
             msg = json.loads(first_msg)
             logger.debug(f"Received first message: {msg}")
 
-            if msg.get("event") != "connected":
-                logger.error(f"Expected 'connected' event, got: {msg.get('event')}")
+            if not isinstance(msg, dict) or msg.get("event") != "connected":
+                logger.error("Expected Cloudonix connected event")
                 await websocket.close(code=4400, reason="Expected connected event")
                 return
 
@@ -579,194 +613,162 @@ class CloudonixProvider(TelephonyProvider):
             logger.error(f"Error in Cloudonix WebSocket handler: {e}")
             raise
 
-    async def handle_external_websocket(
-        self,
-        websocket: "WebSocket",
-        *,
-        organization_id: int,
-        workflow_id: int,
-        workflow_run_id: int,
-        params: Dict[str, str],
-    ) -> None:
-        """Agent-stream entry point.
-
-        The Cloudonix domain is read from the ``start.accountSid`` field
-        in the start message. The bearer token comes from the stored
-        Cloudonix telephony configuration matched by ``domain_id`` within
-        the workflow's organization — never from the URL or stream payload.
-        The websocket handshake (connected / start) is identical to the
-        standard inbound flow.
-
-        Before starting the pipeline we (a) require an existing Cloudonix
-        telephony configuration for the stream's ``domain_id`` and (b)
-        validate the call session with Cloudonix using the bearer token
-        from that configuration. Either failure closes the socket with
-        4400.
-        """
-        from api.services.pipecat.run_pipeline import run_pipeline_telephony
-
+    @classmethod
+    async def prepare_agent_stream(
+        cls, websocket: "WebSocket", organization_id: int, params: Dict[str, str]
+    ) -> VerifiedAgentStream | None:
+        """Accept only a live session on this organization's Cloudonix domain."""
+        provider = cls({})
         try:
-            try:
-                first_msg = await asyncio.wait_for(
+            first_msg = await asyncio.wait_for(
+                websocket.receive_text(),
+                timeout=AGENT_STREAM_HANDSHAKE_TIMEOUT_S,
+            )
+            msg = json.loads(first_msg)
+            if not isinstance(msg, dict) or msg.get("event") != "connected":
+                logger.error("Expected Cloudonix connected event")
+                await websocket.close(code=4400, reason="Expected connected event")
+                return
+
+            start_msg = json.loads(
+                await asyncio.wait_for(
                     websocket.receive_text(),
                     timeout=AGENT_STREAM_HANDSHAKE_TIMEOUT_S,
                 )
-                msg = json.loads(first_msg)
-                if msg.get("event") != "connected":
-                    logger.error(f"Expected 'connected' event, got: {msg.get('event')}")
-                    await websocket.close(code=4400, reason="Expected connected event")
-                    return
+            )
+        except json.JSONDecodeError:
+            await websocket.close(code=4400, reason="Invalid stream message")
+            return
+        except asyncio.TimeoutError:
+            logger.warning("Cloudonix agent-stream handshake timed out")
+            await websocket.close(code=4408, reason="Handshake timeout")
+            return
 
-                start_msg = json.loads(
-                    await asyncio.wait_for(
-                        websocket.receive_text(),
-                        timeout=AGENT_STREAM_HANDSHAKE_TIMEOUT_S,
-                    )
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    f"Cloudonix agent-stream handshake timed out for workflow_run "
-                    f"{workflow_run_id}"
-                )
-                await websocket.close(code=4408, reason="Handshake timeout")
-                return
+        if not isinstance(start_msg, dict) or start_msg.get("event") != "start":
+            logger.error("Expected 'start' event second")
+            await websocket.close(code=4400, reason="Expected start event")
+            return
 
-            if start_msg.get("event") != "start":
-                logger.error("Expected 'start' event second")
-                await websocket.close(code=4400, reason="Expected start event")
-                return
+        start = start_msg.get("start")
+        if not isinstance(start, dict):
+            logger.error("Cloudonix agent-stream start message missing start object")
+            await websocket.close(code=4400, reason="Missing start metadata")
+            return
 
-            start = start_msg.get("start")
-            if not isinstance(start, dict):
-                logger.error(
-                    "Cloudonix agent-stream start message missing start object"
-                )
-                await websocket.close(code=4400, reason="Missing start metadata")
-                return
+        try:
+            stream_sid = start["streamSid"]
+            call_sid = start["callSid"]
+            call_session = start["session"]
+            account_sid = start["accountSid"]
+        except KeyError:
+            logger.error(
+                "Missing streamSid, callSid, session, or accountSid in start message"
+            )
+            await websocket.close(code=4400, reason="Missing stream identifiers")
+            return
 
-            try:
-                stream_sid = start["streamSid"]
-                call_sid = start["callSid"]
-                call_session = start["session"]
-                domain_id = self._normalize_domain(start["accountSid"])
-            except KeyError:
-                logger.error(
-                    "Missing streamSid, callSid, session, or accountSid in start message"
-                )
-                await websocket.close(code=4400, reason="Missing stream identifiers")
-                return
+        domain_id = (
+            provider._normalize_domain(account_sid)
+            if isinstance(account_sid, str)
+            else None
+        )
+        if (
+            not domain_id
+            or call_session in (".", "..")
+            or not all(
+                isinstance(value, str) and value.strip()
+                for value in (call_session, call_sid, stream_sid)
+            )
+        ):
+            logger.error("Invalid Cloudonix stream identifiers")
+            await websocket.close(
+                code=4400, reason="Invalid Cloudonix stream identifiers"
+            )
+            return
 
-            if not domain_id:
-                logger.error("Cloudonix agent-stream start message missing accountSid")
-                await websocket.close(
-                    code=4400, reason="Missing Cloudonix domain in start message"
-                )
-                return
+        config = await provider._find_config_by_domain(organization_id, domain_id)
+        if not config:
+            logger.error(
+                f"Cloudonix agent-stream: no telephony configuration found "
+                f"for domain_id={domain_id}"
+            )
+            await websocket.close(
+                code=4400, reason=f"Unknown Cloudonix domain: {domain_id}"
+            )
+            return
 
-            config = await self._find_config_by_domain(organization_id, domain_id)
-            if not config:
-                logger.error(
-                    f"Cloudonix agent-stream: no telephony configuration found "
-                    f"for domain_id={domain_id}"
-                )
-                await websocket.close(
-                    code=4400, reason=f"Unknown Cloudonix domain: {domain_id}"
-                )
-                return
+        bearer_token = (config.credentials or {}).get("bearer_token")
+        if not bearer_token:
+            logger.error(
+                f"Cloudonix agent-stream: telephony configuration {config.id} "
+                f"is missing bearer_token in credentials"
+            )
+            await websocket.close(
+                code=4400, reason="Cloudonix configuration missing bearer_token"
+            )
+            return
 
-            bearer_token = (config.credentials or {}).get("bearer_token")
-            if not bearer_token:
-                logger.error(
-                    f"Cloudonix agent-stream: telephony configuration {config.id} "
-                    f"is missing bearer_token in credentials"
-                )
-                await websocket.close(
-                    code=4400, reason="Cloudonix configuration missing bearer_token"
-                )
-                return
+        if not await provider._validate_session(domain_id, call_session, bearer_token):
+            await websocket.close(
+                code=4400, reason="Cloudonix session validation failed"
+            )
+            return
 
-            if not await self._validate_session(domain_id, call_session, bearer_token):
-                await websocket.close(
-                    code=4400, reason="Cloudonix session validation failed"
-                )
-                return
-
-            start_context = start.get("context")
-            custom_parameters = start.get("customParameters")
-            builtin_context = {
-                "caller_number": start.get("from"),
-                "called_number": start.get("to"),
-                "direction": (
-                    "outbound" if start_context == "outbound-api" else "inbound"
-                ),
-                "cloudonix_context": start_context,
-            }
-            await db_client.update_workflow_run(
-                run_id=workflow_run_id,
-                initial_context={
-                    # Flatten customParameters, but never let them overwrite a
-                    # built-in key even when the built-in's value is None.
-                    key: value
-                    for key, value in {
-                        **{
-                            k: v
-                            for k, v in merge_external_initial_context(
-                                {},
-                                custom_parameters
-                                if isinstance(custom_parameters, dict)
-                                else {},
-                            ).items()
-                            if k not in builtin_context
-                        },
-                        **builtin_context,
-                    }.items()
-                    if value is not None
-                },
-                gathered_context={
-                    "call_id": call_session,
-                    "cloudonix_call_sid": call_sid,
-                    "cloudonix_stream_sid": stream_sid,
-                },
-                logs={
-                    "inbound_webhook": {
-                        "domain": domain_id,
-                        "session": call_session,
-                        "callSid": call_sid,
-                        "streamSid": stream_sid,
-                        "from": start.get("from"),
-                        "to": start.get("to"),
-                        "context": start_context,
-                        "tracks": start.get("tracks"),
-                        "mediaFormat": start.get("mediaFormat"),
+        start_context = start.get("context")
+        custom_parameters = start.get("customParameters")
+        builtin_context = {
+            "caller_number": start.get("from"),
+            "called_number": start.get("to"),
+            "direction": ("outbound" if start_context == "outbound-api" else "inbound"),
+            "cloudonix_context": start_context,
+            "telephony_configuration_id": config.id,
+        }
+        return VerifiedAgentStream(
+            call_id=call_session,
+            transport_kwargs={
+                "call_id": call_session,
+                "stream_sid": stream_sid,
+                "bearer_token": bearer_token,
+                "domain_id": domain_id,
+            },
+            initial_context={
+                # Flatten customParameters, but never let them overwrite a
+                # built-in key even when the built-in's value is None.
+                key: value
+                for key, value in {
+                    **{
+                        k: v
+                        for k, v in merge_external_initial_context(
+                            {},
+                            custom_parameters
+                            if isinstance(custom_parameters, dict)
+                            else {},
+                        ).items()
+                        if k not in builtin_context
                     },
+                    **builtin_context,
+                }.items()
+                if value is not None
+            },
+            gathered_context={
+                "call_id": call_session,
+                "cloudonix_call_sid": call_sid,
+                "cloudonix_stream_sid": stream_sid,
+            },
+            logs={
+                "inbound_webhook": {
+                    "domain": domain_id,
+                    "session": call_session,
+                    "callSid": call_sid,
+                    "streamSid": stream_sid,
+                    "from": start.get("from"),
+                    "to": start.get("to"),
+                    "context": start_context,
+                    "tracks": start.get("tracks"),
+                    "mediaFormat": start.get("mediaFormat"),
                 },
-            )
-
-            logger.info(
-                f"Cloudonix agent-stream connected for workflow_run "
-                f"{workflow_run_id} stream_sid={stream_sid} call_sid={call_sid} "
-                f"session={call_session} "
-                f"telephony_configuration_id={config.id}"
-            )
-
-            await run_pipeline_telephony(
-                websocket,
-                provider_name=self.PROVIDER_NAME,
-                workflow_id=workflow_id,
-                workflow_run_id=workflow_run_id,
-                organization_id=organization_id,
-                call_id=call_session,
-                transport_kwargs={
-                    "call_id": call_session,
-                    "stream_sid": stream_sid,
-                    "bearer_token": bearer_token,
-                    "domain_id": domain_id,
-                },
-            )
-
-        except Exception as e:
-            logger.error(f"Error in Cloudonix agent-stream handler: {e}")
-            raise
+            },
+        )
 
     async def _validate_session(
         self, domain_id: str, call_session: str, bearer_token: str
@@ -777,14 +779,18 @@ class CloudonixProvider(TelephonyProvider):
         with the supplied bearer token. A 200 response means both the
         token is valid and the session exists.
         """
-        endpoint = f"{self.base_url}/customers/self/domains/{domain_id}/sessions/{call_session}"
+        endpoint = f"{self.base_url}/customers/self/domains/{domain_id}/sessions/{quote(call_session, safe='')}"
         headers = {
             "Authorization": f"Bearer {bearer_token}",
             "Content-Type": "application/json",
         }
         try:
-            async with aiohttp.ClientSession() as http:
-                async with http.get(endpoint, headers=headers) as response:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=AGENT_STREAM_HANDSHAKE_TIMEOUT_S)
+            ) as http:
+                async with http.get(
+                    endpoint, headers=headers, allow_redirects=False
+                ) as response:
                     if response.status == 200:
                         return True
                     body = await response.text()
@@ -959,6 +965,98 @@ class CloudonixProvider(TelephonyProvider):
             webhook_account_id
         ) == CloudonixProvider._normalize_domain(stored_domain)
 
+    async def verify_webhook_key(
+        self, key: str | None, *, allow_domain_key: bool = False
+    ) -> bool:
+        """Check ``x-cx-apikey``, re-reading the domain's keys if it is unknown.
+
+        ``allow_domain_key`` is for callbacks that carry no URL token, where
+        Cloudonix does not document which of the domain's keys it sends.
+        """
+        known = [self._webhook_key, *self._application_keys]
+        if allow_domain_key:
+            known.append(self.bearer_token)
+        if self._matches_any(key, known):
+            return True
+        if key and self._matches_any(key, await self._refresh_application_keys()):
+            return True
+
+        logger.warning(
+            f"Cloudonix x-cx-apikey rejected: received ...{_key_tail(key)}, "
+            f"known {['...' + _key_tail(k) for k in known if isinstance(k, str)]} "
+            f"(config={self.telephony_configuration_id}, domain={self.domain_id})"
+        )
+        return False
+
+    @staticmethod
+    def _matches_any(key: Any, known: list[Any]) -> bool:
+        if not isinstance(key, str) or not key:
+            return False
+        return any(
+            hmac.compare_digest(key.encode(), candidate.encode())
+            for candidate in known
+            if isinstance(candidate, str) and candidate
+        )
+
+    async def _refresh_application_keys(self) -> list[str]:
+        """Replace the stored application keys with Cloudonix's current ones."""
+        config_id, organization_id = (
+            self.telephony_configuration_id,
+            self.organization_id,
+        )
+        if not config_id or not organization_id:
+            return []
+        if not await allow_key_lookup(config_id):
+            logger.warning(f"Cloudonix key lookup limit reached for config={config_id}")
+            return []
+        entries = await fetch_application_keys(self.bearer_token, self.domain_id)
+        if entries is None:
+            return []
+
+        self._application_keys = [entry["key"] for entry in entries]
+        try:
+            await db_client.set_server_managed_credential(
+                config_id,
+                organization_id,
+                "application_keys",
+                entries,
+                unless_changed=self._key_source,
+            )
+        except Exception as e:
+            # Cloudonix has already vouched for the keys; only the copy is lost.
+            logger.error(
+                f"Failed to store Cloudonix application keys for "
+                f"config={config_id}: {type(e).__name__}"
+            )
+        return self._application_keys
+
+    def _callback_token(self, route: str, resource_id: int | str) -> str:
+        """HMAC proving Dograh issued a callback URL for this call or transfer."""
+        message = f"cloudonix-{route}:{self.domain_id}:{resource_id}".encode()
+        return hmac.new(
+            (self.bearer_token or "").encode(), message, hashlib.sha256
+        ).hexdigest()
+
+    def build_callback_url(
+        self, backend_endpoint: str, route: str, resource_id: int | str
+    ) -> str:
+        """Callback URL carrying its own proof of origin.
+
+        Cloudonix does not send the application key on these requests. The
+        token is a path segment because carriers may drop query strings.
+        """
+        return (
+            f"{backend_endpoint}/api/v1/telephony/cloudonix/{route}/{resource_id}"
+            f"/{self._callback_token(route, resource_id)}"
+        )
+
+    def verify_callback_token(
+        self, route: str, resource_id: int | str, token: str
+    ) -> bool:
+        return bool(self.bearer_token) and hmac.compare_digest(
+            self._callback_token(route, resource_id).encode(), token.encode()
+        )
+
     async def verify_inbound_signature(
         self,
         url: str,
@@ -966,45 +1064,8 @@ class CloudonixProvider(TelephonyProvider):
         headers: Dict[str, str],
         body: str = "",
     ) -> bool:
-        """
-        Verify the API key of an inbound Cloudonix webhook for security.
-
-        Cloudonix uses ``x-cx-apikey`` header validation instead of signature
-        verification. The API key from the webhook should match the
-        bearer_token in our configuration.
-        """
-        api_key = headers.get("x-cx-apikey", "")
-        if not api_key:
-            logger.warning("No x-cx-apikey provided in Cloudonix webhook")
-            return False
-
-        # The bearer_token in config is the same as x-cx-apikey header value
-        if not self.bearer_token:
-            logger.warning("No bearer_token configured for Cloudonix provider")
-            return False
-
-        # Compare the API keys
-        is_valid = api_key == self.bearer_token
-
-        if is_valid:
-            logger.info(
-                f"Cloudonix x-cx-apikey validation successful for "
-                f"domain={self.domain_id}"
-            )
-        else:
-            # A mismatch here usually means the config this request resolved to
-            # is not the one Cloudonix called: the key belongs to whichever
-            # domain took the call, the expected key to whatever the inbound
-            # route matched. Print both tails so the two can be told apart.
-            logger.warning(
-                f"Cloudonix x-cx-apikey validation failed. Received key ending "
-                f"with ...{_key_tail(api_key)}, expected key ending with "
-                f"...{_key_tail(self.bearer_token)} "
-                f"(matched config domain={self.domain_id}, "
-                f"application={self.application_name})"
-            )
-
-        return True  # TODO: update this post clarification from cloudonix
+        """Check the application key Cloudonix sends with the call."""
+        return await self.verify_webhook_key(headers.get("x-cx-apikey"))
 
     async def configure_inbound(
         self, address: str, webhook_url: Optional[str]
@@ -1448,7 +1509,9 @@ class CloudonixProvider(TelephonyProvider):
         introduction_audio_url = kwargs.pop("introduction_audio_url", None)
 
         backend_endpoint, _ = await get_backend_endpoints()
-        callback_url = f"{backend_endpoint}/api/v1/telephony/cloudonix/transfer-result/{transfer_id}"
+        callback_url = self.build_callback_url(
+            backend_endpoint, "transfer-result", transfer_id
+        )
 
         endpoint = f"{self.base_url}/calls/{self.domain_id}/application"
         data: Dict[str, Any] = {

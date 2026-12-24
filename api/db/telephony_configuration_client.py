@@ -165,7 +165,10 @@ class TelephonyConfigurationClient(BaseDBClient):
             return int(result.scalar() or 0)
 
     async def list_active_telephony_configurations_by_provider(
-        self, provider: str
+        self,
+        provider: str,
+        *,
+        account_id: str | None = None,
     ) -> List[TelephonyConfigurationModel]:
         """List the non-deactivated configs of a given provider, across all orgs.
 
@@ -173,17 +176,20 @@ class TelephonyConfigurationClient(BaseDBClient):
         long-lived connections per config row, independent of any one org.
         Deactivated rows stay excluded until someone reactivates them.
         """
-        async with self.async_session() as session:
-            result = await session.execute(
-                select(TelephonyConfigurationModel).where(
-                    TelephonyConfigurationModel.provider == provider,
-                    TelephonyConfigurationModel.inactive.is_(False),
-                    TelephonyConfigurationModel.organization_id.in_(
-                        OrganizationModel.active_ids()
-                    ),
-                )
+        query = select(TelephonyConfigurationModel).where(
+            TelephonyConfigurationModel.provider == provider,
+            TelephonyConfigurationModel.inactive.is_(False),
+            TelephonyConfigurationModel.organization_id.in_(
+                OrganizationModel.active_ids()
+            ),
+        )
+        if account_id is not None:
+            query = query.where(
+                TelephonyConfigurationModel.credentials["account_id"].as_string()
+                == account_id
             )
-            return list(result.scalars().all())
+        async with self.async_session() as session:
+            return list((await session.scalars(query)).all())
 
     async def list_active_whatsapp_configurations_by_waba_id(
         self, waba_id: str
@@ -346,6 +352,34 @@ class TelephonyConfigurationClient(BaseDBClient):
                 raise TelephonyConfigurationConflictError(str(e)) from e
             await session.refresh(row)
             return row
+
+    async def set_server_managed_credential(
+        self,
+        config_id: int,
+        organization_id: int,
+        field: str,
+        value: Any,
+        *,
+        unless_changed: Dict[str, Any],
+    ) -> bool:
+        """Replace one credential field without disturbing a concurrent edit.
+
+        ``unless_changed`` holds the credentials ``value`` was derived from; the
+        write is skipped when any of them no longer match the stored row.
+        """
+        async with self.async_session() as session:
+            row = await session.get(
+                TelephonyConfigurationModel, config_id, with_for_update=True
+            )
+            if not row or row.organization_id != organization_id:
+                return False
+            credentials = dict(row.credentials or {})
+            if any(credentials.get(k) != v for k, v in unless_changed.items()):
+                return False
+            if credentials.get(field) != value:
+                row.credentials = {**credentials, field: value}
+                await session.commit()
+            return True
 
     async def set_default_telephony_configuration(
         self, config_id: int, organization_id: int

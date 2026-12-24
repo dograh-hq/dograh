@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable
 from loguru import logger
 
 from api.services.storage import storage_fs
+from api.utils.run_artifact_keys import build_run_artifact_key
 
 # Version of the {"trace", "audio_manifest"} envelope persisted to
 # workflow_run.logs. Bump on any breaking shape change so completion can
@@ -15,15 +16,23 @@ NOVEUM_SNAPSHOT_SCHEMA_VERSION = 1
 NOVEUM_PAYLOAD_LOG_KEY = "noveum_payload"
 
 
-def build_audio_storage_key(workflow_run_id: int, kind: str, audio_uuid: str) -> str:
-    """Object-store key for one recorded audio segment, namespaced under the
-    run's recordings prefix (mirrors workflow_run_artifacts key conventions)."""
-    return f"recordings/{workflow_run_id}/noveum/{kind}/{audio_uuid}.wav"
+def build_audio_storage_key(
+    workflow_run_id: int,
+    kind: str,
+    audio_uuid: str,
+    *,
+    organization_id: int,
+) -> str:
+    return build_run_artifact_key(
+        workflow_run_id, f"noveum/{kind}/{audio_uuid}.wav", organization_id
+    )
 
 
 def make_storage_audio_sink(
     workflow_run_id: int,
     manifest: list[dict[str, Any]],
+    *,
+    organization_id: int,
 ) -> Callable[..., Awaitable[bool]]:
     """
     Build the observer ``audio_sink``: writes each WAV segment to Dograh's
@@ -41,8 +50,10 @@ def make_storage_audio_sink(
         span_id: str,
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        storage_key = build_audio_storage_key(workflow_run_id, kind, audio_uuid)
         try:
+            storage_key = build_audio_storage_key(
+                workflow_run_id, kind, audio_uuid, organization_id=organization_id
+            )
             ok = await storage_fs.acreate_file_from_bytes(storage_key, wav_bytes)
         except Exception as exc:
             logger.warning(

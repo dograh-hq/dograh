@@ -91,8 +91,9 @@ def test_build_webhook_payload_empty_disposition_when_context_missing():
     assert payload == {"call_disposition": ""}
 
 
-def test_build_render_context_exposes_public_transcript_download_url():
-    workflow_run = SimpleNamespace(
+@pytest.fixture
+def render_run():
+    return SimpleNamespace(
         id=42,
         name="Text chat",
         workflow_id=7,
@@ -108,11 +109,30 @@ def test_build_render_context_exposes_public_transcript_download_url():
         transcript_url="transcripts/42.txt",
     )
 
+
+@pytest.mark.parametrize(
+    "project,connected,visible",
+    [("org", False, False), ("dograh", True, False), ("org", True, True)],
+)
+def test_webhook_only_includes_the_connected_projects_trace(
+    render_run, project, connected, visible
+):
+    host = "https://langfuse.example.com"
+    url = f"{host}/project/{project}/traces/{'ab' * 16}"
+    render_run.gathered_context = {"trace_url": url, "call_id": "abc"}
+    prefix = f"{host}/project/org/traces/" if connected else None
+    context = _build_render_context(render_run, trace_prefix=prefix)
+    assert context["gathered_context"].get("trace_url") == (url if visible else None)
+    assert context["gathered_context"]["call_id"] == "abc"
+    assert render_run.gathered_context["trace_url"] == url
+
+
+def test_build_render_context_exposes_public_transcript_download_url(render_run):
     with patch(
         "api.tasks.run_integrations.BACKEND_API_ENDPOINT",
         "https://api.example.com",
     ):
-        context = _build_render_context(workflow_run, public_token="public-token")
+        context = _build_render_context(render_run, public_token="public-token")
 
     assert context["transcript_url"] == (
         "https://api.example.com/api/v1/public/download/workflow/"

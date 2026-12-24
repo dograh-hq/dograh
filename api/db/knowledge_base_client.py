@@ -5,11 +5,20 @@ from pathlib import Path
 from typing import List, Optional
 
 from loguru import logger
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import selectinload
 
 from api.db.base_client import BaseDBClient
 from api.db.models import KnowledgeBaseChunkModel, KnowledgeBaseDocumentModel
+from api.db.tenant_session import tenant_read
+
+
+def _active_document(document_id: int, organization_id: int):
+    return select(KnowledgeBaseDocumentModel).where(
+        KnowledgeBaseDocumentModel.id == document_id,
+        KnowledgeBaseDocumentModel.organization_id == organization_id,
+        KnowledgeBaseDocumentModel.is_active.is_(True),
+    )
 
 
 class KnowledgeBaseClient(BaseDBClient):
@@ -79,19 +88,20 @@ class KnowledgeBaseClient(BaseDBClient):
     async def get_document_by_id(
         self,
         document_id: int,
+        *,
+        organization_id: int,
     ) -> Optional[KnowledgeBaseDocumentModel]:
         """Get a document by its database ID.
 
         Args:
+            organization_id: Workspace owning the document
             document_id: The database ID of the document
 
         Returns:
             KnowledgeBaseDocumentModel if found, None otherwise
         """
         async with self.async_session() as session:
-            query = select(KnowledgeBaseDocumentModel).where(
-                KnowledgeBaseDocumentModel.id == document_id
-            )
+            query = _active_document(document_id, organization_id)
 
             result = await session.execute(query)
             return result.scalar_one_or_none()
@@ -110,13 +120,13 @@ class KnowledgeBaseClient(BaseDBClient):
         Returns:
             KnowledgeBaseDocumentModel if found, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(KnowledgeBaseDocumentModel)
                 .where(
                     KnowledgeBaseDocumentModel.document_uuid == document_uuid,
                     KnowledgeBaseDocumentModel.organization_id == organization_id,
-                    KnowledgeBaseDocumentModel.is_active == True,
+                    KnowledgeBaseDocumentModel.is_active.is_(True),
                 )
                 .options(selectinload(KnowledgeBaseDocumentModel.created_by_user))
             )
@@ -140,13 +150,13 @@ class KnowledgeBaseClient(BaseDBClient):
         Returns:
             KnowledgeBaseDocumentModel if found, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(KnowledgeBaseDocumentModel)
                 .where(
                     KnowledgeBaseDocumentModel.file_hash == file_hash,
                     KnowledgeBaseDocumentModel.organization_id == organization_id,
-                    KnowledgeBaseDocumentModel.is_active == True,
+                    KnowledgeBaseDocumentModel.is_active.is_(True),
                 )
                 .order_by(KnowledgeBaseDocumentModel.created_at.asc())
                 .limit(1)
@@ -173,10 +183,10 @@ class KnowledgeBaseClient(BaseDBClient):
         Returns:
             List of KnowledgeBaseDocumentModel instances
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(KnowledgeBaseDocumentModel).where(
                 KnowledgeBaseDocumentModel.organization_id == organization_id,
-                KnowledgeBaseDocumentModel.is_active == True,
+                KnowledgeBaseDocumentModel.is_active.is_(True),
             )
 
             if processing_status:
@@ -199,10 +209,13 @@ class KnowledgeBaseClient(BaseDBClient):
         file_size_bytes: Optional[int] = None,
         file_hash: Optional[str] = None,
         mime_type: Optional[str] = None,
+        *,
+        organization_id: int,
     ) -> Optional[KnowledgeBaseDocumentModel]:
         """Update document file metadata.
 
         Args:
+            organization_id: Workspace owning the document
             document_id: ID of the document
             file_size_bytes: Optional file size in bytes
             file_hash: Optional SHA-256 hash of the file
@@ -212,9 +225,7 @@ class KnowledgeBaseClient(BaseDBClient):
             Updated KnowledgeBaseDocumentModel
         """
         async with self.async_session() as session:
-            query = select(KnowledgeBaseDocumentModel).where(
-                KnowledgeBaseDocumentModel.id == document_id
-            )
+            query = _active_document(document_id, organization_id).with_for_update()
             result = await session.execute(query)
             document = result.scalar_one_or_none()
 
@@ -241,10 +252,13 @@ class KnowledgeBaseClient(BaseDBClient):
         error_message: Optional[str] = None,
         total_chunks: Optional[int] = None,
         docling_metadata: Optional[dict] = None,
+        *,
+        organization_id: int,
     ) -> Optional[KnowledgeBaseDocumentModel]:
         """Update document processing status.
 
         Args:
+            organization_id: Workspace owning the document
             document_id: ID of the document
             status: New status (pending, processing, completed, failed)
             error_message: Optional error message if status is failed
@@ -255,9 +269,7 @@ class KnowledgeBaseClient(BaseDBClient):
             Updated KnowledgeBaseDocumentModel
         """
         async with self.async_session() as session:
-            query = select(KnowledgeBaseDocumentModel).where(
-                KnowledgeBaseDocumentModel.id == document_id
-            )
+            query = _active_document(document_id, organization_id).with_for_update()
             result = await session.execute(query)
             document = result.scalar_one_or_none()
 
@@ -277,6 +289,25 @@ class KnowledgeBaseClient(BaseDBClient):
 
             logger.info(f"Updated document {document_id} status to {status}")
             return document
+
+    async def quarantine_document(self, document_id: int, organization_id: int) -> None:
+        """Exclude an untrusted source and its derived content from all active reads."""
+        async with self.async_session() as session:
+            await session.execute(
+                update(KnowledgeBaseDocumentModel)
+                .where(
+                    KnowledgeBaseDocumentModel.id == document_id,
+                    KnowledgeBaseDocumentModel.organization_id == organization_id,
+                    KnowledgeBaseDocumentModel.is_active.is_(True),
+                )
+                .values(
+                    is_active=False,
+                    archived_at=func.now(),
+                    processing_status="failed",
+                    processing_error="Invalid document storage reference.",
+                )
+            )
+            await session.commit()
 
     async def create_chunks_batch(
         self,
@@ -307,7 +338,17 @@ class KnowledgeBaseClient(BaseDBClient):
         chunks: List[KnowledgeBaseChunkModel],
     ) -> List[KnowledgeBaseChunkModel]:
         """Replace all chunks for a document with a new precomputed batch."""
+        if any(
+            c.organization_id != organization_id or c.document_id != document_id
+            for c in chunks
+        ):
+            raise ValueError("Chunk ownership does not match document")
         async with self.async_session() as session:
+            parent = await session.scalar(
+                _active_document(document_id, organization_id).with_for_update()
+            )
+            if parent is None:
+                return []
             await session.execute(
                 delete(KnowledgeBaseChunkModel).where(
                     KnowledgeBaseChunkModel.document_id == document_id,
@@ -342,7 +383,14 @@ class KnowledgeBaseClient(BaseDBClient):
         async with self.async_session() as session:
             query = (
                 select(KnowledgeBaseChunkModel)
+                .join(
+                    KnowledgeBaseDocumentModel,
+                    KnowledgeBaseDocumentModel.id
+                    == KnowledgeBaseChunkModel.document_id,
+                )
                 .where(
+                    KnowledgeBaseDocumentModel.organization_id == organization_id,
+                    KnowledgeBaseDocumentModel.is_active.is_(True),
                     KnowledgeBaseChunkModel.document_id == document_id,
                     KnowledgeBaseChunkModel.organization_id == organization_id,
                 )
@@ -386,6 +434,8 @@ class KnowledgeBaseClient(BaseDBClient):
             # Build WHERE clause conditions (no similarity threshold)
             where_conditions = [
                 "c.organization_id = $2",
+                "d.organization_id = $2",
+                "starts_with(d.custom_metadata->>'s3_key', 'knowledge_base/' || d.organization_id || '/')",
                 "d.is_active = true",
             ]
             params = [
@@ -456,17 +506,18 @@ class KnowledgeBaseClient(BaseDBClient):
         self,
         document_id: int,
         full_text: str,
+        *,
+        organization_id: int,
     ) -> None:
         """Store full document text for full_document retrieval mode.
 
         Args:
+            organization_id: Workspace owning the document
             document_id: ID of the document
             full_text: The full extracted text content
         """
         async with self.async_session() as session:
-            query = select(KnowledgeBaseDocumentModel).where(
-                KnowledgeBaseDocumentModel.id == document_id
-            )
+            query = _active_document(document_id, organization_id).with_for_update()
             result = await session.execute(query)
             document = result.scalar_one_or_none()
             if document:
@@ -500,8 +551,13 @@ class KnowledgeBaseClient(BaseDBClient):
                 KnowledgeBaseDocumentModel.organization_id == organization_id,
                 KnowledgeBaseDocumentModel.document_uuid.in_(document_uuids),
                 KnowledgeBaseDocumentModel.retrieval_mode == "full_document",
-                KnowledgeBaseDocumentModel.is_active == True,
+                KnowledgeBaseDocumentModel.is_active.is_(True),
                 KnowledgeBaseDocumentModel.full_text.is_not(None),
+                # Historical same-workspace uploads may predate exact UUID binding.
+                func.starts_with(
+                    KnowledgeBaseDocumentModel.custom_metadata["s3_key"].as_string(),
+                    f"knowledge_base/{organization_id}/",
+                ),
             )
             result = await session.execute(query)
             return list(result.scalars().all())
@@ -527,7 +583,7 @@ class KnowledgeBaseClient(BaseDBClient):
                 .where(
                     KnowledgeBaseDocumentModel.document_uuid == document_uuid,
                     KnowledgeBaseDocumentModel.organization_id == organization_id,
-                    KnowledgeBaseDocumentModel.is_active == True,
+                    KnowledgeBaseDocumentModel.is_active.is_(True),
                     KnowledgeBaseDocumentModel.file_hash == expected_file_hash,
                     KnowledgeBaseDocumentModel.processing_status.not_in(
                         ("pending", "processing")
@@ -565,6 +621,7 @@ class KnowledgeBaseClient(BaseDBClient):
                 .where(
                     KnowledgeBaseDocumentModel.id == document_id,
                     KnowledgeBaseDocumentModel.organization_id == organization_id,
+                    KnowledgeBaseDocumentModel.is_active.is_(True),
                 )
                 .values(
                     processing_status=processing_status,

@@ -3,7 +3,7 @@
 import asyncio
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -263,7 +263,7 @@ async def test_rate_admission_follows_capacity_and_preparation(setup_call):
 
     async def dial(**kwargs):
         events.append("dial")
-        return SimpleNamespace(provider_metadata={})
+        return SimpleNamespace(provider_metadata={}, call_id="call")
 
     s.dispatcher.acquire_concurrent_slot.side_effect = acquire
     s.db.create_workflow_run.side_effect = create
@@ -366,7 +366,7 @@ async def test_failed_dial_does_not_cancel_an_independent_contact(setup_call):
     ]
     s.provider.initiate_call.side_effect = [
         HTTPException(400, "provider rejected call"),
-        SimpleNamespace(provider_metadata={}),
+        SimpleNamespace(provider_metadata={}, call_id="call"),
     ]
     assert await s.dispatcher.process_batch(48) == 1
     assert s.provider.initiate_call.await_count == 2
@@ -548,7 +548,7 @@ async def test_actual_dial_starts_remain_limited_after_a_long_capacity_wait(setu
 
     async def dial(**kwargs):
         starts.append(time.monotonic())
-        return SimpleNamespace(provider_metadata={})
+        return SimpleNamespace(provider_metadata={}, call_id="call")
 
     s.dispatcher.acquire_concurrent_slot.side_effect = capacity
     s.provider.initiate_call.side_effect = dial
@@ -608,7 +608,7 @@ async def test_actual_dial_starts_remain_limited_after_slow_campaign_reads(setup
 
     async def dial(**kwargs):
         starts.append(time.monotonic())
-        return SimpleNamespace(provider_metadata={})
+        return SimpleNamespace(provider_metadata={}, call_id="call")
 
     s.db.get_campaign.side_effect = read_campaign
     s.db.create_workflow_run.side_effect = create_run
@@ -949,3 +949,52 @@ async def test_recheck_meeting_another_batch_hands_the_call_end_back():
         await orchestrator._handle_event(waiting)
         await asyncio.wait_for(orchestrator._capacity_rechecks[48], 1)
         assert enqueue.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503, 403])
+async def test_policy_deferrals_never_consume_a_contact(setup_call, status):
+    s = setup_call
+    s.db.pause_running_campaign = AsyncMock()
+    denial = SimpleNamespace(
+        has_quota=False,
+        status_code=status,
+        retry_after=45,
+        error_code="admission_denied",
+        error_message="deferred",
+    )
+    with patch(
+        f"{MODULE}.authorize_workflow_run_start", AsyncMock(return_value=denial)
+    ):
+        assert await s.dispatcher.process_batch(48) == 0
+    assert s.db.update_queued_run.await_args.kwargs["state"] == "queued"
+    s.concurrency.release_slot.assert_awaited_once()
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)
+    s.provider.initiate_call.assert_not_awaited()
+    if status == 403:
+        s.db.pause_running_campaign.assert_awaited_once_with(48, 206)
+    else:
+        assert "scheduled_for" in s.db.update_queued_run.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_failed_policy_pause_defers_contact_with_backoff(setup_call):
+    s = setup_call
+    s.db.pause_running_campaign = AsyncMock(side_effect=RuntimeError("write failed"))
+    denial = SimpleNamespace(
+        has_quota=False,
+        status_code=403,
+        error_code="admission_denied",
+        error_message="Account unavailable",
+    )
+    start = datetime.now(UTC)
+    with patch(
+        f"{MODULE}.authorize_workflow_run_start", AsyncMock(return_value=denial)
+    ):
+        assert await s.dispatcher.process_batch(48) == 0
+    queued = s.db.update_queued_run.await_args.kwargs
+    assert queued["state"] == "queued"
+    assert (queued["scheduled_for"] - start).total_seconds() >= 60
+    s.concurrency.release_slot.assert_awaited_once()
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)
+    s.provider.initiate_call.assert_not_awaited()

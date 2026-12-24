@@ -239,3 +239,24 @@ it("saves a name put back to the old one while the first change was still saving
     );
     await waitFor(() => expect(name.value).toBe(""));
 });
+
+it("still saves a waiting name when the dialog is reopened and the change before it fails", async () => {
+    const dialog = (open: boolean) => <ShareCardDialog open={open} onOpenChange={() => {}} workflowId={7} hasDraft={false} />;
+    const { rerender } = render(dialog(true));
+    const name = await screen.findByLabelText("Your name");
+    let answer: (response: unknown) => void = () => {};
+    api.update.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Use color #1d4ed8" }));
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    rerender(dialog(false));
+    rerender(dialog(true));
+    api.get.mockResolvedValue({ data: { ...card, sharer: "Rob" } });
+
+    answer({ error: { detail: "down" } });
+    await waitFor(() =>
+        expect(api.update).toHaveBeenLastCalledWith({ path: { workflow_id: 7 }, body: { sharer: "Rob" } }),
+    );
+    expect((await screen.findByLabelText<HTMLInputElement>("Your name")).value).toBe("Rob");
+});

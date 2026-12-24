@@ -34,7 +34,7 @@ class _FakeWebSocket:
         return frame
 
 
-def _run(*, answered_seconds_ago: float | None, is_completed: bool = False):
+def _run(*, answered_seconds_ago: float | None, state: str = "initialized"):
     callbacks = [{"status": "initiated", "timestamp": datetime.now(UTC).isoformat()}]
     if answered_seconds_ago is not None:
         answered_at = datetime.now(UTC) - timedelta(seconds=answered_seconds_ago)
@@ -42,7 +42,7 @@ def _run(*, answered_seconds_ago: float | None, is_completed: bool = False):
             {"status": "in-progress", "timestamp": answered_at.isoformat()}
         )
     return (
-        is_completed,
+        state,
         {"call_id": "v3:call-1"},
         {"telephony_status_callbacks": callbacks},
     )
@@ -196,10 +196,10 @@ async def test_failed_answer_lookup_never_ends_the_call(fast_timeouts):
     hangup.assert_not_awaited()
 
 
+@pytest.mark.parametrize("state", ["completed", "running"])
 @pytest.mark.asyncio
-async def test_call_that_already_ended_is_not_hung_up(fast_timeouts):
-    """Once the hangup callback has closed the run there is nothing to end;
-    Telnyx closes the socket itself."""
+async def test_call_over_or_on_another_socket_is_not_hung_up(fast_timeouts, state):
+    """Telnyx closes the socket itself."""
     websocket = _FakeWebSocket()
     websocket.frames.put_nowait(json.dumps({"event": "connected"}))
 
@@ -209,7 +209,7 @@ async def test_call_that_already_ended_is_not_hung_up(fast_timeouts):
 
     closer = asyncio.create_task(close_later())
     pipeline, hangup, log_failure = await _handle(
-        websocket, run=_run(answered_seconds_ago=30, is_completed=True)
+        websocket, run=_run(answered_seconds_ago=30, state=state)
     )
     await closer
 

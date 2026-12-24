@@ -167,7 +167,7 @@ async def test_answer_state_reads_the_three_polled_columns(run_db):
     )
 
     assert await client.get_workflow_run_answer_state(run_id) == (
-        False,
+        "initialized",
         {"call_id": "c-1"},
         {"telephony_status_callbacks": [{"status": "in-progress"}]},
     )

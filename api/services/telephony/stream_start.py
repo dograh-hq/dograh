@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from api.db import db_client
+from api.enums import WorkflowRunState
 from api.errors.failure import DograhFailure, ErrorSource, ErrorType, log_failure
 
 if TYPE_CHECKING:
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
 
 # Carriers send ``start`` within about a second of answer.
 STREAM_START_TIMEOUT_SECONDS = 5.0
+# Limit on each cleanup step, so a stalled one cannot prolong the silence.
+CLEANUP_TIMEOUT_SECONDS = 5.0
 
 
 class StreamStartTimeout(Exception):
@@ -58,18 +61,21 @@ async def end_unstarted_run(
     """:func:`end_unstarted_call` for the call recorded on the run."""
     call_id = None
     try:
-        state = await db_client.get_workflow_run_answer_state(workflow_run_id)
+        state = await asyncio.wait_for(
+            db_client.get_workflow_run_answer_state(workflow_run_id),
+            timeout=CLEANUP_TIMEOUT_SECONDS,
+        )
         if state:
-            is_completed, gathered_context, _ = state
-            if is_completed:
-                # The hangup callback got here first; no call is left to end.
+            run_state, gathered_context, _ = state
+            if run_state != WorkflowRunState.INITIALIZED.value:
+                # The call is over, or its agent is running on another socket.
                 await _close(websocket)
                 return
             call_id = (gathered_context or {}).get("call_id")
     except Exception as e:
         logger.warning(
             f"[run {workflow_run_id}] Could not read the call ID after a stream "
-            f"start timeout: {e}"
+            f"start timeout: {e!r}"
         )
     await end_unstarted_call(
         websocket,
@@ -118,7 +124,9 @@ async def end_unstarted_call(
     )
 
     try:
-        if not call_id or not await hang_up(call_id):
+        if not call_id or not await asyncio.wait_for(
+            hang_up(call_id), timeout=CLEANUP_TIMEOUT_SECONDS
+        ):
             logger.warning(
                 f"[run {workflow_run_id}] Could not hang up {provider} call "
                 f"after stream start timeout"
@@ -126,9 +134,10 @@ async def end_unstarted_call(
     except Exception as e:
         logger.warning(
             f"[run {workflow_run_id}] Hangup after {provider} stream start "
-            f"timeout failed: {e}"
+            f"timeout failed: {e!r}"
         )
-    await _close(websocket)
+    finally:
+        await _close(websocket)
 
 
 async def _close(websocket: "WebSocket") -> None:

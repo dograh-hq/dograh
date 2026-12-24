@@ -68,12 +68,13 @@ class _FakeWebSocket:
 @pytest.fixture(autouse=True)
 def fast_timeout(monkeypatch):
     monkeypatch.setattr(stream_start, "STREAM_START_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(stream_start, "CLEANUP_TIMEOUT_SECONDS", 0.2)
 
 
 async def _handle(carrier, websocket, *, state=None, hangup=None):
     hangup = hangup or AsyncMock(return_value=True)
     if not isinstance(state, Exception):
-        state = [state or (False, {"call_id": "call-1"}, {})]
+        state = [state or ("initialized", {"call_id": "call-1"}, {})]
     run = SimpleNamespace(initial_context={}, gathered_context={"call_id": "call-1"})
     with (
         patch.object(
@@ -179,12 +180,13 @@ async def test_twilio_frames_share_one_deadline():
 
 
 @CARRIERS
+@pytest.mark.parametrize("run_state", ["completed", "running"])
 @pytest.mark.asyncio
-async def test_call_that_already_ended_is_not_hung_up(carrier):
+async def test_call_over_or_on_another_socket_is_not_hung_up(carrier, run_state):
     websocket = _FakeWebSocket(carrier.before_start)
 
     _, hangup, log_failure = await _handle(
-        carrier, websocket, state=(True, {"call_id": "call-1"}, {})
+        carrier, websocket, state=(run_state, {"call_id": "call-1"}, {})
     )
 
     hangup.assert_not_awaited()
@@ -192,15 +194,26 @@ async def test_call_that_already_ended_is_not_hung_up(carrier):
     websocket.close.assert_awaited_once()
 
 
+async def _never_returns(_context):
+    await asyncio.Event().wait()
+
+
 @pytest.mark.parametrize(
     "state, hangup",
     [
         (RuntimeError("db down"), None),
-        ((False, {}, {}), None),
+        (("initialized", {}, {}), None),
         (None, AsyncMock(return_value=False)),
         (None, AsyncMock(side_effect=RuntimeError("carrier down"))),
+        (None, _never_returns),
     ],
-    ids=["lookup-fails", "no-call-id", "hangup-refused", "hangup-raises"],
+    ids=[
+        "lookup-fails",
+        "no-call-id",
+        "hangup-refused",
+        "hangup-raises",
+        "hangup-stalls",
+    ],
 )
 @pytest.mark.asyncio
 async def test_socket_still_closes_when_the_hangup_cannot(state, hangup):

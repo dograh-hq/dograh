@@ -19,7 +19,7 @@ from fastapi import HTTPException, WebSocketDisconnect
 from loguru import logger
 
 from api.db import db_client
-from api.enums import TelephonyCallStatus, WorkflowRunMode
+from api.enums import TelephonyCallStatus, WorkflowRunMode, WorkflowRunState
 from api.services.call_concurrency import call_concurrency
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
@@ -571,9 +571,7 @@ class TelnyxProvider(TelephonyProvider):
                     # flight; a frame in hand always beats the deadline.
                     if receive.done():
                         return receive.result()
-                    raise _TelnyxStreamStartTimeout(
-                        awaiting, seconds_since_answer, call_control_id
-                    )
+                    raise _TelnyxStreamStartTimeout(awaiting, waited, call_control_id)
         finally:
             if not receive.done():
                 receive.cancel()
@@ -582,15 +580,15 @@ class TelnyxProvider(TelephonyProvider):
     async def _answer_age(workflow_run_id: int) -> tuple[float | None, str | None]:
         """Seconds since the run's answer callback, and its call_control_id.
 
-        ``None`` while the call is unanswered or already over; a lookup error
+        ``None`` while the call is unanswered, over, or on another socket; a lookup error
         also reads as ``None`` so it can never end a healthy call.
         """
         try:
             state = await db_client.get_workflow_run_answer_state(workflow_run_id)
             if not state:
                 return None, None
-            is_completed, gathered_context, logs = state
-            if is_completed:
+            run_state, gathered_context, logs = state
+            if run_state != WorkflowRunState.INITIALIZED.value:
                 return None, None
             call_control_id = (gathered_context or {}).get("call_id")
             callbacks = (logs or {}).get("telephony_status_callbacks") or []

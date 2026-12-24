@@ -176,7 +176,7 @@ def _log_target(url: httpx.URL | httpx2.URL) -> str:
     """Host, port and a digest of the path: tells attempts apart without logging
     a path or query that may carry a credential."""
     port = url.port or {"http": 80, "ws": 80}.get(url.scheme, 443)
-    digest = hashlib.sha256(url.raw_path).hexdigest()[:8]
+    digest = hashlib.sha256(url.raw_path.partition(b"?")[0]).hexdigest()[:8]
     return f"{url.raw_host.decode('ascii')}:{port}#{digest}"
 
 

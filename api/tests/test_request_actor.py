@@ -15,7 +15,7 @@ from api.services import tool_management
 from api.services.auth import depends
 from api.utils import url_security
 from api.utils.request_actor import actor_fields, clear_actor, set_actor
-from api.utils.storage_keys import upload_key_refusal
+from api.utils.upload_refusals import upload_refusal_reason
 
 USER = SimpleNamespace(id=3, provider_id="stack-user", selected_organization_id=17)
 ACTOR = {"account_id": "stack-user", "organization_id": 17}
@@ -105,7 +105,7 @@ async def test_refused_url_is_told_apart_without_its_path(
     monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
     set_actor(USER)
     purpose = url_security.Destination.HTTP
-    for attempt in (url, url, url.replace("admin", "other")):
+    for attempt in (url, url.replace("secret", "x"), url.replace("admin", "other")):
         with pytest.raises(ValueError):
             await url_security.resolve_destination(attempt, purpose)
     with pytest.raises(ValueError):
@@ -126,13 +126,17 @@ async def test_refused_url_is_told_apart_without_its_path(
         ("recordings/18/abc/a.wav", "other_workspace"),
         ("transcripts/123.txt", "call_artifact"),
         ("recordings/123.wav", "call_artifact"),
+        ("recordings/42/user.wav", "call_artifact"),
+        ("recordings/17/user.wav", "call_artifact"),
+        ("workflow-runs/18/42/mixed.wav", "other_workspace"),
+        ("workflow-runs/17/42/mixed.wav", "document_mismatch"),
         ("a.pdf", "malformed"),
         ("", "malformed"),
         (None, "malformed"),
     ],
 )
-def test_upload_key_refusal(key, reason):
-    assert upload_key_refusal(key, 17) == reason
+def test_upload_refusal_reason(key, reason):
+    assert upload_refusal_reason(17, key) == reason
 
 
 async def test_recording_batch_logs_its_most_serious_reason(events):

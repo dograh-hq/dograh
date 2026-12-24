@@ -85,27 +85,6 @@ def parse_upload_key(key: object) -> UploadKey | None:
     return UploadKey(prefix, organization_id, tuple(rest))
 
 
-def upload_key_refusal(key: object, organization_id: int) -> str:
-    """Why a client's upload key was refused, for the security log.
-
-    Call artifacts carry no workspace id, so their owner is unknown here.
-    """
-    prefix, _, rest = key.partition("/") if isinstance(key, str) else ("", "", "")
-    if prefix in (
-        AMBIENT_NOISE_PREFIX,
-        CAMPAIGNS_PREFIX,
-        KNOWLEDGE_BASE_PREFIX,
-        RECORDINGS_PREFIX,
-    ):
-        owner = storage_id(rest.partition("/")[0])
-        if owner is not None:
-            same = owner == organization_id
-            return "document_mismatch" if same else "other_workspace"
-    if prefix in (RECORDINGS_PREFIX, "transcripts") and rest:
-        return "call_artifact"
-    return "malformed"
-
-
 def is_organization_storage_key(key: object, organization_id: int, prefix: str) -> bool:
     upload = parse_upload_key(key)
     return (

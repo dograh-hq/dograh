@@ -24,7 +24,7 @@ from api.utils.url_security import (
 
 class _Resolver(AbstractResolver):
     async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
-        addresses = await public_addresses(host)
+        addresses = await public_addresses(host, target=f"{host}:{port}")
         return [
             ResolveResult(
                 hostname=host,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -10,6 +10,8 @@ import {
 import type { ShareCardResponse, ShareCardUpdate } from "@/client/types.gen";
 
 const REFRESH_MS = 5000;
+// Requests wait for each other, so one on a dead connection must not hold up the rest.
+const TIMEOUT_MS = 15_000;
 
 interface UseShareCardOptions {
     workflowId: number;
@@ -22,11 +24,15 @@ type CardResult = { data?: ShareCardResponse | null; error?: unknown };
 
 /** A workflow's share card on the server. Failed changes are reported here and return null. */
 export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions) {
-    // The card on screen. Empty while it loads, even when a change is still being saved.
+    // The card on screen. Only loading makes it appear: any other answer that arrives while it is
+    // empty must leave it empty, or people could type into a card that is about to be replaced.
     const [card, setCard] = useState<ShareCardResponse | null>(null);
     const [failed, setFailed] = useState(false);
     const loadId = useRef(0);
-    const path = useMemo(() => ({ workflow_id: workflowId }), [workflowId]);
+    const target = useCallback(
+        () => ({ path: { workflow_id: workflowId }, signal: AbortSignal.timeout(TIMEOUT_MS) }),
+        [workflowId],
+    );
 
     // The card as last saved, whatever is on screen. Requests that waited their turn build on it.
     const latest = useRef<ShareCardResponse | null>(null);
@@ -44,20 +50,23 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
 
     const load = useCallback(async () => {
         const id = ++loadId.current;
+        const before = latest.current;
         setCard(null);
         setFailed(false);
         // A card that was turned off stays off until its owner turns it back on.
         const { data, error } = await inTurn(async () => {
-            const existing = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
+            const existing = await getShareCardApiV1WorkflowWorkflowIdShareCardGet(target());
             return existing.error || existing.data
                 ? existing
-                : createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path });
+                : createShareCardApiV1WorkflowWorkflowIdShareCardPost(target());
         });
         if (id !== loadId.current) return;
-        if (error || !data) return setFailed(true);
-        setCard(data);
-        onLoad(data);
-    }, [path, onLoad, inTurn]);
+        // A change saved just before a failed load has already returned the card.
+        const loaded = error || !data ? latest.current : data;
+        if (!loaded || (loaded !== data && loaded === before)) return setFailed(true);
+        setCard(loaded);
+        onLoad(loaded);
+    }, [target, onLoad, inTurn]);
 
     // Before paint, so reopening never shows the card as it was last time.
     useLayoutEffect(() => {
@@ -65,23 +74,28 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
         else loadId.current++;
     }, [active, load]);
 
-    // Keeps "talks left" current while people are using the card. Only the
-    // counters are taken, and none if a change was made meanwhile.
+    // Keeps "talks left" current while people are using the card. An answer is
+    // dropped if a change was made meanwhile.
     const token = card?.token;
     useEffect(() => {
         if (!active || !token) return;
+        let stopped = false;
+        let asking = false;
         const timer = setInterval(async () => {
-            if (document.hidden) return;
+            if (document.hidden || asking) return;
+            asking = true;
             const before = changes.current;
-            const { data, error } = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
-            if (error || !data || before !== changes.current) return;
-            const { status, talks_used, talks_limit, expires_at } = data;
-            if (latest.current?.token !== data.token) return;
-            latest.current = { ...latest.current, status, talks_used, talks_limit, expires_at };
-            setCard(latest.current);
+            const { data, error } = await getShareCardApiV1WorkflowWorkflowIdShareCardGet(target());
+            asking = false;
+            if (stopped || error || !data || before !== changes.current) return;
+            latest.current = data;
+            setCard((current) => current && data);
         }, REFRESH_MS);
-        return () => clearInterval(timer);
-    }, [active, token, path]);
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+        };
+    }, [active, token, target]);
 
     const apply = async (request: () => Promise<CardResult>, problem: string) => {
         changes.current++;
@@ -91,7 +105,6 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
             toast.error(`${problem} Please try again.`);
             return null;
         }
-        // After reopening, the load that follows shows the card.
         setCard((current) => current && data);
         return data;
     };
@@ -105,12 +118,12 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
             apply(async () => {
                 const body = latest.current ? changesTo(latest.current) : {};
                 return Object.keys(body).length
-                    ? updateShareCardApiV1WorkflowWorkflowIdShareCardPatch({ path, body })
+                    ? updateShareCardApiV1WorkflowWorkflowIdShareCardPatch({ ...target(), body })
                     : { data: latest.current };
             }, "Couldn’t save that change."),
         turnOn: () =>
-            apply(() => createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path }), "Couldn’t turn the card on."),
+            apply(() => createShareCardApiV1WorkflowWorkflowIdShareCardPost(target()), "Couldn’t turn the card on."),
         turnOff: () =>
-            apply(() => turnOffShareCardApiV1WorkflowWorkflowIdShareCardDelete({ path }), "Couldn’t turn the card off."),
+            apply(() => turnOffShareCardApiV1WorkflowWorkflowIdShareCardDelete(target()), "Couldn’t turn the card off."),
     };
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type { ShareCardResponse } from "@/client/types.gen";
@@ -32,6 +32,16 @@ const card: ShareCardResponse = {
 
 const open = (hasDraft = false) =>
     render(<ShareCardDialog open onOpenChange={() => {}} workflowId={7} hasDraft={hasDraft} />);
+
+const dialog = (open: boolean) => <ShareCardDialog open={open} onOpenChange={() => {}} workflowId={7} hasDraft={false} />;
+const sending = (body: object) => expect.objectContaining({ path: { workflow_id: 7 }, body });
+
+/** Holds the next answer from `call` until it is given. */
+function hold(call: typeof api.get) {
+    let answer: (response: unknown) => void = () => {};
+    call.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    return (response: unknown) => act(async () => answer(response));
+}
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -86,7 +96,7 @@ it("saves a new name, and puts the old one back if it is cleared", async () => {
     fireEvent.change(name, { target: { value: "Bright Smile" } });
     fireEvent.blur(name);
     await waitFor(() =>
-        expect(api.update).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { title: "Bright Smile" } }),
+        expect(api.update).toHaveBeenCalledWith(sending({ title: "Bright Smile" })),
     );
     await waitFor(() => expect(name.value).toBe("Bright Smile"));
     fireEvent.change(name, { target: { value: "  " } });
@@ -102,7 +112,7 @@ it("puts the sharer’s name on the card and saves it", async () => {
     fireEvent.blur(name);
     expect(screen.getByText("Rob shared this AI agent with you · 97 talks left")).toBeTruthy();
     await waitFor(() =>
-        expect(api.update).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { sharer: "Rob" } }),
+        expect(api.update).toHaveBeenCalledWith(sending({ sharer: "Rob" })),
     );
 });
 
@@ -112,7 +122,7 @@ it("takes any number of talks, digits only", async () => {
     fireEvent.change(talks, { target: { value: "4a5.-" } });
     expect(talks.value).toBe("45");
     fireEvent.blur(talks);
-    await waitFor(() => expect(api.update).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { talks: 45 } }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledWith(sending({ talks: 45 })));
     expect(await screen.findByText(/^45 talks left · Ends/)).toBeTruthy();
     expect(talks.value).toBe("45");
 
@@ -131,10 +141,7 @@ it("keeps what was typed when closed with Escape", async () => {
     fireEvent.change(name, { target: { value: "Rob" } });
     fireEvent.keyDown(name, { key: "Escape" });
     await waitFor(() =>
-        expect(api.update).toHaveBeenCalledWith({
-            path: { workflow_id: 7 },
-            body: { sharer: "Rob" },
-        }),
+        expect(api.update).toHaveBeenCalledWith(sending({ sharer: "Rob" })),
     );
 });
 
@@ -185,7 +192,6 @@ it("sends changes one at a time, so an older answer can’t undo a newer one", a
 });
 
 it("shows nothing from last time when it is opened again", async () => {
-    const dialog = (open: boolean) => <ShareCardDialog open={open} onOpenChange={() => {}} workflowId={7} hasDraft={false} />;
     const { rerender } = render(dialog(true));
     await screen.findByRole("button", { name: "Copy link" });
     rerender(dialog(false));
@@ -235,13 +241,12 @@ it("saves a name put back to the old one while the first change was still saving
 
     answer({ data: { ...card, sharer: "Rob" } });
     await waitFor(() =>
-        expect(api.update).toHaveBeenLastCalledWith({ path: { workflow_id: 7 }, body: { sharer: "" } }),
+        expect(api.update).toHaveBeenLastCalledWith(sending({ sharer: "" })),
     );
     await waitFor(() => expect(name.value).toBe(""));
 });
 
 it("still saves a waiting name when the dialog is reopened and the change before it fails", async () => {
-    const dialog = (open: boolean) => <ShareCardDialog open={open} onOpenChange={() => {}} workflowId={7} hasDraft={false} />;
     const { rerender } = render(dialog(true));
     const name = await screen.findByLabelText("Your name");
     let answer: (response: unknown) => void = () => {};
@@ -256,7 +261,103 @@ it("still saves a waiting name when the dialog is reopened and the change before
 
     answer({ error: { detail: "down" } });
     await waitFor(() =>
-        expect(api.update).toHaveBeenLastCalledWith({ path: { workflow_id: 7 }, body: { sharer: "Rob" } }),
+        expect(api.update).toHaveBeenLastCalledWith(sending({ sharer: "Rob" })),
     );
     expect((await screen.findByLabelText<HTMLInputElement>("Your name")).value).toBe("Rob");
+});
+
+it("keeps a reopened dialog empty until it has loaded, whatever else answers first", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+        const { rerender } = render(dialog(true));
+        await screen.findByLabelText("Your name");
+        const pending: ((response: unknown) => void)[] = [];
+        api.get.mockReset();
+        api.get.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+
+        // A slow refresh is never joined by a second one, so they can't answer out of order.
+        await act(() => vi.advanceTimersByTimeAsync(20_000));
+        expect(pending).toHaveLength(1);
+        rerender(dialog(false));
+        rerender(dialog(true));
+        await waitFor(() => expect(pending).toHaveLength(2));
+
+        await act(async () => pending[0]({ data: { ...card, talks_used: 50 } }));
+        expect(screen.queryByLabelText("Your name")).toBeNull();
+        expect(screen.getByLabelText("Making your card")).toBeTruthy();
+
+        await act(async () => pending[1]({ data: card }));
+        expect(await screen.findByText(/^97 talks left · Ends/)).toBeTruthy();
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it("shares the card with every change made before the click", async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { share, canShare: () => true }));
+    picture.mockResolvedValue(new File([], "card.png"));
+    open();
+    const name = await screen.findByLabelText("Your name");
+    const saveName = hold(api.update);
+    // The link can change too, when a teammate has replaced the card.
+    const newest = { ...card, token: "card_new", sharer: "Rob", color: "#1d4ed8" };
+    api.update.mockResolvedValueOnce({ data: newest });
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.blur(name);
+    fireEvent.click(screen.getByRole("button", { name: "Use color #1d4ed8" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    await saveName({ data: { ...card, sharer: "Rob" } });
+    await waitFor(() => expect(share).toHaveBeenCalledOnce());
+    expect(picture).toHaveBeenCalledWith(newest, `${window.location.origin}/a/card_new`);
+    expect(api.update).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
+});
+
+it("keeps a name that could not be saved when the dialog is reopened", async () => {
+    const { rerender } = render(dialog(true));
+    const name = await screen.findByLabelText("Your name");
+    api.update.mockResolvedValueOnce({ error: { detail: "down" } });
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    rerender(dialog(false));
+    rerender(dialog(true));
+    const again = await screen.findByLabelText<HTMLInputElement>("Your name");
+    expect(again.value).toBe("Rob");
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(sending({ sharer: "Rob" })));
+});
+
+it("shows the card a waiting change returned when the reload after it fails", async () => {
+    const { rerender } = render(dialog(true));
+    await screen.findByLabelText("Your name");
+    const saveColor = hold(api.update);
+    fireEvent.click(screen.getByRole("button", { name: "Use color #1d4ed8" }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    rerender(dialog(false));
+    rerender(dialog(true));
+    api.get.mockResolvedValue({ error: { detail: "down" } });
+    await saveColor({ data: { ...card, color: "#1d4ed8" } });
+    const blue = await screen.findByRole("button", { name: "Use color #1d4ed8" });
+    expect(blue.getAttribute("aria-pressed")).toBe("true");
+
+    // With nothing saved meanwhile, a failed load says so.
+    rerender(dialog(false));
+    rerender(dialog(true));
+    expect(await screen.findByRole("button", { name: /try again/i })).toBeTruthy();
+});
+
+it("does not bring an ended card back by saving a number typed before it ended", async () => {
+    open();
+    const talks = await screen.findByLabelText("Number of talks");
+    const saveColor = hold(api.update);
+    fireEvent.click(screen.getByRole("button", { name: "Use color #1d4ed8" }));
+    fireEvent.change(talks, { target: { value: "45" } });
+    fireEvent.blur(talks);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    await saveColor({ data: { ...card, status: "used_up", talks_used: 100 } });
+    expect(await screen.findByText("This card has used all its talks.")).toBeTruthy();
+    expect(api.update).toHaveBeenCalledOnce();
 });

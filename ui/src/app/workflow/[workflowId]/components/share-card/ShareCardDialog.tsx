@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, Check, Copy, Download, LoaderCircle, Share2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import type { ShareCardResponse, ShareCardUpdate } from "@/client/types.gen";
@@ -63,7 +63,6 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
     // after a click leave it to the button.
     const copyIfLive = useCallback(
         (loaded: ShareCardResponse) => {
-            setDraft({});
             if (loaded.status === "live") copyLink(loaded.token).catch(() => {});
         },
         [copyLink],
@@ -74,33 +73,24 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
     const url = card ? shareCardUrl(origin, card.token) : "";
     const title = draft.title ?? card?.title ?? "";
     const sharer = draft.sharer ?? card?.sharer ?? "";
-    const saving = useRef<{ draft: typeof draft; result: Promise<ShareCardResponse | null> }>(null);
 
     /**
      * Saves whatever was typed and returns the card as saved, or null if that failed. An empty title or
-     * number goes back to the old one.
+     * number goes back to the old one. Saving the same text twice sends it once.
      */
-    const saveText = (): Promise<ShareCardResponse | null> => {
-        if (!card) return Promise.resolve(null);
-        // Clicking a button also leaves the field, so the same text can be asked for twice.
-        if (saving.current?.draft === draft) return saving.current.result;
+    const saveText = async (): Promise<ShareCardResponse | null> => {
         const title = draft.title?.trim();
         const sharer = draft.sharer?.trim();
         const talks = Number(draft.talks);
-        const result = (async () => {
-            const saved = await save((current) => ({
-                ...(title && title !== current.title && { title }),
-                ...(sharer !== undefined && sharer !== current.sharer && { sharer }),
-                // Saving a number starts a fresh count, so only when it was changed.
-                ...(talks && talks !== current.talks && { talks }),
-            }));
-            if (saving.current?.draft === draft) saving.current = null;
-            // Keep what was typed if it wasn't saved, or changed while it was saving.
-            if (saved) setDraft((current) => (current === draft ? {} : current));
-            return saved;
-        })();
-        saving.current = { draft, result };
-        return result;
+        const saved = await save((current) => ({
+            ...(title && title !== current.title && { title }),
+            ...(sharer !== undefined && sharer !== current.sharer && { sharer }),
+            // A number starts a fresh count. That must not bring an ended card back: renewing does.
+            ...(talks && talks !== current.talks && current.status === "live" && { talks }),
+        }));
+        // What was typed stays until it is saved, even if the dialog is closed.
+        if (saved) setDraft((current) => (current === draft ? {} : current));
+        return saved;
     };
 
     const run = async (action: () => Promise<unknown>) => {
@@ -118,7 +108,7 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             const saved = await saveText();
             if (!saved) return;
             try {
-                const file = await shareCardPicture(saved, url);
+                const file = await shareCardPicture(saved, shareCardUrl(origin, saved.token));
                 const link = document.createElement("a");
                 link.href = URL.createObjectURL(file);
                 link.download = file.name;
@@ -134,8 +124,8 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             const saved = await saveText();
             if (!saved) return;
             try {
-                const files = [await shareCardPicture(saved, url)];
-                const text = `Talk to ${saved.title}: ${url}`;
+                const files = [await shareCardPicture(saved, shareCardUrl(origin, saved.token))];
+                const text = `Talk to ${saved.title}: ${shareCardUrl(origin, saved.token)}`;
                 await navigator.share(navigator.canShare?.({ files }) ? { files, text } : { text });
             } catch (error) {
                 const name = (error as Error)?.name;
@@ -153,7 +143,7 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             open={open}
             onOpenChange={(next) => {
                 // Closing with Escape skips the field's blur, so save here too.
-                if (!next && live) void saveText();
+                if (!next && card) void saveText();
                 onOpenChange(next);
             }}
         >
@@ -239,7 +229,10 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
                                 <Button
                                     size="lg"
                                     className="w-full"
-                                    onClick={() => void copyLink(card.token).catch(() => toast.error("Couldn’t copy the link"))}
+                                    onClick={() => {
+                                        void saveText();
+                                        copyLink(card.token).catch(() => toast.error("Couldn’t copy the link"));
+                                    }}
                                 >
                                     {copied ? <Check /> : <Copy />}
                                     <span aria-live="polite">{copied ? "Link copied. Paste it in any chat" : "Copy link"}</span>

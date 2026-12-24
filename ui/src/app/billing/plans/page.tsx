@@ -156,15 +156,16 @@ export default function PlansPage() {
                                 label="AI messages"
                                 price={formatPrice(aiMessage.price_per_message, aiMessage.currency)}
                                 unit="message"
-                                detail={<>
-                                    <p>Each reply written by a Dograh model, whichever model tier you choose.</p>
-                                    <ul className="mt-2 list-disc space-y-1 pl-5">
-                                        <li>Your customers&apos; messages, scripted messages and failed replies are free.</li>
-                                        <li>Tool calls and data extraction are free, up to {aiMessage.free_steps_per_message} per message.</li>
-                                        <li>A very long conversation counts as one message per {aiMessage.input_tokens_per_message.toLocaleString()} input tokens.</li>
-                                        <li>Voice calls that use a Dograh model with another speech recognition provider also pay this price per reply.</li>
-                                    </ul>
-                                </>}
+                                detail={<p>
+                                    Per AI reply. Your customers&apos; messages are free.{" "}
+                                    <a
+                                        href="https://docs.dograh.com/configurations/api-keys#how-dograh-bills-ai-messages"
+                                        target="_blank" rel="noopener noreferrer"
+                                        className="underline underline-offset-2"
+                                    >
+                                        How replies are counted
+                                    </a>
+                                </p>}
                             />
                         </Section>
                     )}

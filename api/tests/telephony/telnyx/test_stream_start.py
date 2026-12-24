@@ -198,24 +198,20 @@ async def test_failed_answer_lookup_never_ends_the_call(fast_timeouts):
 
 @pytest.mark.parametrize("state", ["completed", "running"])
 @pytest.mark.asyncio
-async def test_call_over_or_on_another_socket_is_not_hung_up(fast_timeouts, state):
-    """Telnyx closes the socket itself."""
+async def test_call_over_or_on_another_socket_only_closes_this_one(
+    fast_timeouts, state
+):
     websocket = _FakeWebSocket()
     websocket.frames.put_nowait(json.dumps({"event": "connected"}))
 
-    async def close_later():
-        await asyncio.sleep(0.2)
-        websocket.frames.put_nowait(WebSocketDisconnect(code=1005))
-
-    closer = asyncio.create_task(close_later())
     pipeline, hangup, log_failure = await _handle(
         websocket, run=_run(answered_seconds_ago=30, state=state)
     )
-    await closer
 
     pipeline.assert_not_awaited()
     hangup.assert_not_awaited()
     log_failure.assert_not_called()
+    websocket.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

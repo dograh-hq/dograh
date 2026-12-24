@@ -73,7 +73,7 @@ def fast_timeout(monkeypatch):
 
 async def _handle(carrier, websocket, *, state=None, hangup=None):
     hangup = hangup or AsyncMock(return_value=True)
-    if not isinstance(state, Exception):
+    if not isinstance(state, (Exception, list)):
         state = [state or ("initialized", {"call_id": "call-1"}, {})]
     run = SimpleNamespace(initial_context={}, gathered_context={"call_id": "call-1"})
     with (
@@ -223,6 +223,17 @@ async def test_socket_still_closes_when_the_hangup_cannot(state, hangup):
 
     log_failure.assert_called_once()
     websocket.close.assert_awaited_once()
+
+
+@CARRIERS
+@pytest.mark.asyncio
+async def test_failed_call_lookup_is_retried(carrier):
+    websocket = _FakeWebSocket(carrier.before_start)
+    state = [RuntimeError("db down"), ("initialized", {"call_id": "call-1"}, {})]
+
+    _, hangup, _ = await _handle(carrier, websocket, state=state)
+
+    hangup.assert_awaited_once_with(carrier.hangup)
 
 
 @CARRIERS

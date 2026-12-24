@@ -36,6 +36,7 @@ from api.services.telephony.base import (
 from api.services.telephony.stream_start import (
     STREAM_START_TIMEOUT_SECONDS,
     StreamStartTimeout,
+    close_unstarted_socket,
     end_unstarted_call,
 )
 from api.services.workflow_run_failure import mark_workflow_run_failed
@@ -82,6 +83,10 @@ class _TelnyxStreamStartTimeout(StreamStartTimeout):
     def __init__(self, awaiting: str, waited: float, call_control_id: str | None):
         super().__init__(awaiting, waited)
         self.call_control_id = call_control_id
+
+
+class _StreamNotNeeded(Exception):
+    """The call is over, or its agent is running on another socket."""
 
 
 def _get_header(headers: Dict[str, str], name: str) -> str:
@@ -505,6 +510,8 @@ class TelnyxProvider(TelephonyProvider):
                 },
             )
 
+        except _StreamNotNeeded:
+            await close_unstarted_socket(websocket)
         except _TelnyxStreamStartTimeout as e:
             await end_unstarted_call(
                 websocket,
@@ -548,8 +555,9 @@ class TelnyxProvider(TelephonyProvider):
         gone ``STREAM_START_TIMEOUT_SECONDS`` without it.
 
         The clock starts at the answer or at socket open, whichever is later,
-        so a socket that opens late still gets the full window. The frame is read by a single task that is never cancelled mid-wait, so
-        a poll tick cannot drop a frame that arrives at the same moment.
+        so a socket that opens late still gets the full window. The frame is
+        read by a single task that is never cancelled mid-wait, so a poll tick
+        cannot drop a frame that arrives at the same moment.
         """
         receive = asyncio.ensure_future(websocket.receive_text())
         try:
@@ -580,8 +588,9 @@ class TelnyxProvider(TelephonyProvider):
     async def _answer_age(workflow_run_id: int) -> tuple[float | None, str | None]:
         """Seconds since the run's answer callback, and its call_control_id.
 
-        ``None`` while the call is unanswered, over, or on another socket; a lookup error
-        also reads as ``None`` so it can never end a healthy call.
+        ``None`` while the call is unanswered; a lookup error also reads as
+        ``None`` so it can never end a healthy call. Raises
+        :class:`_StreamNotNeeded` once the run no longer waits for a stream.
         """
         try:
             state = await db_client.get_workflow_run_answer_state(workflow_run_id)
@@ -589,7 +598,7 @@ class TelnyxProvider(TelephonyProvider):
                 return None, None
             run_state, gathered_context, logs = state
             if run_state != WorkflowRunState.INITIALIZED.value:
-                return None, None
+                raise _StreamNotNeeded
             call_control_id = (gathered_context or {}).get("call_id")
             callbacks = (logs or {}).get("telephony_status_callbacks") or []
             for callback in callbacks:
@@ -597,6 +606,8 @@ class TelnyxProvider(TelephonyProvider):
                     answered_at = datetime.fromisoformat(callback["timestamp"])
                     age = (datetime.now(UTC) - answered_at).total_seconds()
                     return age, call_control_id
+        except _StreamNotNeeded:
+            raise
         except Exception as e:
             logger.warning(
                 f"[run {workflow_run_id}] Could not read answer time while "

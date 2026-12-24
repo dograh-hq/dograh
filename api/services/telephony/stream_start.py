@@ -60,23 +60,27 @@ async def end_unstarted_run(
 ) -> None:
     """:func:`end_unstarted_call` for the call recorded on the run."""
     call_id = None
-    try:
-        state = await asyncio.wait_for(
-            db_client.get_workflow_run_answer_state(workflow_run_id),
-            timeout=CLEANUP_TIMEOUT_SECONDS,
-        )
+    # Without the call ID nothing can hang up, so one failed read is retried.
+    for _ in range(2):
+        try:
+            state = await asyncio.wait_for(
+                db_client.get_workflow_run_answer_state(workflow_run_id),
+                timeout=CLEANUP_TIMEOUT_SECONDS,
+            )
+        except Exception as e:
+            logger.warning(
+                f"[run {workflow_run_id}] Could not read the call ID after a "
+                f"stream start timeout: {e!r}"
+            )
+            continue
         if state:
             run_state, gathered_context, _ = state
             if run_state != WorkflowRunState.INITIALIZED.value:
                 # The call is over, or its agent is running on another socket.
-                await _close(websocket)
+                await close_unstarted_socket(websocket)
                 return
             call_id = (gathered_context or {}).get("call_id")
-    except Exception as e:
-        logger.warning(
-            f"[run {workflow_run_id}] Could not read the call ID after a stream "
-            f"start timeout: {e!r}"
-        )
+        break
     await end_unstarted_call(
         websocket,
         workflow_run_id,
@@ -137,10 +141,10 @@ async def end_unstarted_call(
             f"timeout failed: {e!r}"
         )
     finally:
-        await _close(websocket)
+        await close_unstarted_socket(websocket)
 
 
-async def _close(websocket: "WebSocket") -> None:
+async def close_unstarted_socket(websocket: "WebSocket") -> None:
     try:
         await websocket.close(code=4408, reason="Stream start timeout")
     except Exception:

@@ -22,3 +22,10 @@ export function formatRoundingPolicy(roundingPolicy: string): string {
 
     return `Billing policy: ${roundingPolicy.replaceAll("_", " ")}.`;
 }
+
+/** "4¢" for a USD price of 0.04, "$0.005" below a cent; other currencies as an amount. */
+export function formatPrice(price: number, currency: string): string {
+    if (currency.toUpperCase() !== "USD") return `${price} ${currency}`;
+    if (price < 0.01) return `$${Number(price.toFixed(6))}`;
+    return `${Number((price * 100).toFixed(4))}¢`;
+}

@@ -32,6 +32,7 @@ from api.services.workflow.tools.mcp_tool import (
     McpDefinitionError,
     validate_mcp_definition,
 )
+from api.utils.request_actor import actor_fields
 from api.utils.url_security import (
     Destination,
     DestinationResolutionError,
@@ -81,7 +82,11 @@ async def enforce_tool_authoring_limit(organization_id: int) -> None:
         ) from exc
     if not allowed:
         logger.bind(
-            security_event="tool_authoring_limited", organization_id=organization_id
+            **{
+                **actor_fields(),
+                "security_event": "tool_authoring_limited",
+                "organization_id": organization_id,
+            }
         ).warning("Tool creation and testing limit reached")
         raise ToolManagementError(
             "tool_rate_limit",

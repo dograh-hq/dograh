@@ -5,6 +5,7 @@ Twilio implementation of the TelephonyProvider interface.
 import asyncio
 import json
 import re
+import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import aiohttp
@@ -26,7 +27,13 @@ from api.services.telephony.base import (
     attempt_callback_url,
 )
 from api.services.telephony.providers.twilio.introduction import introduction_urls
+from api.services.telephony.providers.twilio.strategies import TwilioHangupStrategy
 from api.services.telephony.sip import first_sip_string, normalize_sip_headers
+from api.services.telephony.stream_start import (
+    StreamStartTimeout,
+    end_unstarted_run,
+    receive_handshake_frame,
+)
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -293,9 +300,12 @@ class TwilioProvider(TelephonyProvider):
         """
         from api.services.pipecat.run_pipeline import run_pipeline_telephony
 
+        opened_at = time.monotonic()
         try:
             # Wait for "connected" event
-            first_msg = await websocket.receive_text()
+            first_msg = await receive_handshake_frame(
+                websocket, awaiting="connected", opened_at=opened_at
+            )
             msg = json.loads(first_msg)
 
             if msg.get("event") != "connected":
@@ -308,7 +318,9 @@ class TwilioProvider(TelephonyProvider):
             )
 
             # Wait for "start" event with stream details
-            start_msg = await websocket.receive_text()
+            start_msg = await receive_handshake_frame(
+                websocket, awaiting="start", opened_at=opened_at
+            )
             logger.debug(f"Received start message: {start_msg}")
 
             start_msg = json.loads(start_msg)
@@ -336,6 +348,20 @@ class TwilioProvider(TelephonyProvider):
                 transport_kwargs={"stream_sid": stream_sid, "call_sid": call_sid},
             )
 
+        except StreamStartTimeout as e:
+            await end_unstarted_run(
+                websocket,
+                workflow_run_id,
+                e,
+                provider=self.PROVIDER_NAME,
+                hang_up=lambda call_sid: TwilioHangupStrategy().execute_hangup(
+                    {
+                        "call_sid": call_sid,
+                        "account_sid": self.account_sid,
+                        "auth_token": self.auth_token,
+                    }
+                ),
+            )
         except Exception as e:
             logger.error(f"Error in Twilio WebSocket handler: {e}")
             raise

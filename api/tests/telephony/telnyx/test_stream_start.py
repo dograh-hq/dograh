@@ -71,7 +71,7 @@ async def _handle(websocket, *, run, hangup=None):
             "TelnyxHangupStrategy.execute_hangup",
             hangup,
         ),
-        patch(f"{PROVIDER_MODULE}.log_failure") as mock_log_failure,
+        patch("api.services.telephony.stream_start.log_failure") as mock_log_failure,
     ):
         mock_db.get_workflow_run_answer_state = AsyncMock(return_value=run)
         await asyncio.wait_for(
@@ -239,7 +239,10 @@ async def test_frame_that_lands_during_the_answer_lookup_is_kept(fast_timeouts):
         mock_db.get_workflow_run_answer_state = slow_lookup
         frame = await asyncio.wait_for(
             _provider()._receive_before_stream_start(
-                websocket, 3, opened_at=telnyx_provider.time.monotonic() - 30
+                websocket,
+                3,
+                opened_at=telnyx_provider.time.monotonic() - 30,
+                awaiting="start",
             ),
             timeout=HARD_TIMEOUT_SECONDS,
         )

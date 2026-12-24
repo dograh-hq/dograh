@@ -419,7 +419,7 @@ export default function BillingPage() {
                 <Card>
                     <CardHeader>
                         <CardTitle>Credit Ledger</CardTitle>
-                        {credits?.filtered_debits_credits != null && (
+                        {!loading && !fetchError && credits?.filtered_debits_credits != null && (
                             <p className="text-sm text-muted-foreground">
                                 {formatCredits(credits.filtered_debits_credits)} credits used across matching entries
                             </p>
@@ -466,8 +466,8 @@ export default function BillingPage() {
                                                                 <details>
                                                                     <summary className="cursor-pointer font-medium">LLM usage</summary>
                                                                     <ul className="mt-2 space-y-2 text-xs">
-                                                                        {entry.llm_details.map(detail => (
-                                                                            <li key={detail.model} className="space-y-1">
+                                                                        {entry.llm_details.map((detail, index) => (
+                                                                            <li key={`${detail.model ?? "unknown"}-${index}`} className="space-y-1">
                                                                                 <p className="font-medium">{detail.model ?? "Unknown model"}</p>
                                                                                 <p>{detail.input_tokens?.toLocaleString() ?? "Unknown"} input ({detail.cached_tokens?.toLocaleString()} cached)</p>
                                                                                 <p>{detail.output_tokens?.toLocaleString() ?? "Unknown"} output · {formatCredits(detail.credits)} credits</p>

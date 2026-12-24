@@ -292,6 +292,21 @@ describe("billing ledger filters", () => {
         expect(screen.queryByText("999")).toBeNull();
     });
 
+    it("hides the previous filtered total while new filters load and after a failure", async () => {
+        mocks.getCredits.mockResolvedValueOnce({ data: { ...response.data, filtered_debits_credits: 7 } });
+        const view = render(<BillingPage />);
+        await screen.findByText(/credits used across matching entries/);
+
+        let finish!: (value: { error: { detail: string } }) => void;
+        mocks.getCredits.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        mocks.params = new URLSearchParams("activity=debit");
+        view.rerender(<BillingPage />);
+        expect(screen.queryByText(/credits used across matching entries/)).toBeNull();
+        await act(async () => finish({ error: { detail: "Failed to refresh ledger" } }));
+        await screen.findByRole("alert");
+        expect(screen.queryByText(/credits used across matching entries/)).toBeNull();
+    });
+
     it("shows filter failures instead of an empty or stale result", async () => {
         mocks.getCredits.mockResolvedValue({ error: { detail: "Invalid billing date range or timezone" } });
         render(<BillingPage />);

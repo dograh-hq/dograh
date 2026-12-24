@@ -46,14 +46,18 @@ export function createFace(canvas, rows, { levels }) {
     caller[0] = mix(caller[1], clamp(heard.caller), heard.caller > caller[1] ? .5 : .16);
     if (!calm) spin += dt * (mode === "gather" ? .55 : .07);
 
-    const tile = Math.min(w * .7, h * .7, 320), cell = tile / (n + 6), R = Math.min(w * .36, h * .4, 170);
+    // Scanners need four light squares on every side of the code.
+    const tile = Math.min(w * .7, h * .7, 320), cell = tile / (n + 8), R = Math.min(w * .36, h * .4, 170);
     g.clearRect(0, 0, w, h);
     g.save();
     g.translate(w / 2, h / 2);
     const paper = 1 - clamp(form / .22);
     if (paper > 0) {
       g.globalAlpha = paper; g.fillStyle = "#fff";
-      g.beginPath(); g.roundRect ? g.roundRect(-tile / 2, -tile / 2, tile, tile, 22) : g.rect(-tile / 2, -tile / 2, tile, tile); g.fill();
+      g.beginPath();
+      if (g.roundRect) g.roundRect(-tile / 2, -tile / 2, tile, tile, 22);
+      else g.rect(-tile / 2, -tile / 2, tile, tile);
+      g.fill();
       g.globalAlpha = 1;
     }
     const ink = Math.round(mix(255, 17, paper)); // dark on paper, white on the card's colour

@@ -34,7 +34,8 @@ it('paces sentences sent together, but never holds back newer words', () => {
     expect(say('First one here. Second one here. Third.')).toBe('First one here.');
     vi.advanceTimersByTime(1500);
     expect(line.textContent).toBe('Second one here.');
-    expect(say('Newer')).toBe('Second one here. Newer');
+    // "Third." was still waiting: it is shown with the newer words, not skipped.
+    expect(say('Newer')).toBe('Second one here. Third. Newer');
     vi.advanceTimersByTime(10_000);
-    expect(line.textContent).toBe('Second one here. Newer');
+    expect(line.textContent).toBe('Second one here. Third. Newer');
 });

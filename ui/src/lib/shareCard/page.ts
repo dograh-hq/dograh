@@ -66,14 +66,14 @@ export function renderShareCardPage(card: ShareCardPageData): string {
         body: `<body>
 <main id="app">
   <header>
-    <h1>${escapeHtml(card.title)}</h1>
+    <h1 dir="auto">${escapeHtml(card.title)}</h1>
     <p id="role">${CARD_ROLE}</p>
     <p id="from">${escapeHtml(shareCardLine(card.sharer, card.talksLeft))}</p>
   </header>
   <canvas id="face" aria-hidden="true"></canvas>
   <div class="words">
-    <p id="line" role="status" aria-live="polite"></p>
-    <p id="hint"></p>
+    <p id="line" dir="auto" aria-live="polite"></p>
+    <p id="hint" aria-live="polite"></p>
   </div>
   <div class="acts">
     <button id="share" type="button" hidden>Send my link</button>

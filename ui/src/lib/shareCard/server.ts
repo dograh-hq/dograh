@@ -1,5 +1,5 @@
-import type { EmbedConfigResponse } from '@/client/types.gen';
-import { getServerBackendUrl } from '@/lib/apiClient';
+import type { EmbedConfigResponse, HealthResponse } from '@/client/types.gen';
+import { getServerBackendUrl, resolveBrowserBackendUrl } from '@/lib/apiClient';
 
 const TIMEOUT_MS = 5000;
 
@@ -14,16 +14,32 @@ export interface LiveShareCard {
 /** A card that can be used now, or why it can't. Throws when the backend can't be asked. */
 export type ShareCardLookup = { card: LiveShareCard } | { closed: 'inactive' | 'expired' | 'used-up' };
 
-export async function backend(path: string): Promise<Response> {
+async function backend(path: string): Promise<Response> {
     const base = getServerBackendUrl().replace(/\/$/, '');
     const response = await fetch(`${base}/api/v1${path}`, { cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (response.status >= 500) throw new Error(`Backend answered ${response.status}`);
     return response;
 }
 
+/**
+ * Where the visitor's browser reaches the API. Empty means the page's own address, which is also the
+ * fallback when the backend can't say: a card must not depend on that check.
+ */
+export async function visitorBackendUrl(): Promise<string> {
+    const known = resolveBrowserBackendUrl();
+    if (known) return known;
+    try {
+        const health: HealthResponse = await (await backend('/health')).json();
+        return resolveBrowserBackendUrl(health.backend_api_endpoint);
+    } catch {
+        return '';
+    }
+}
+
 export async function loadShareCard(token: string): Promise<ShareCardLookup> {
     const response = await backend(`/public/embed/config/${encodeURIComponent(token)}`);
-    if (response.status === 403 || response.status === 404) {
+    // 401: whoever made the card has left the workspace.
+    if ([401, 403, 404].includes(response.status)) {
         const { detail } = await response.json().catch(() => ({ detail: '' }));
         return { closed: /expired/i.test(String(detail)) ? 'expired' : 'inactive' };
     }

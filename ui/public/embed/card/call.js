@@ -1,6 +1,6 @@
 // A small client for Dograh's public call API. Same messages as Dograh's own widget, but steps that
-// don't depend on each other run together, and a short network drop doesn't end the call.
-const TIMEOUT = { request: 8000, connect: 9000, firstWord: 8000, blip: 8000 };
+// don't depend on each other run together, and a short drop in the audio doesn't end the call.
+const TIMEOUT = { request: 8000, open: 8000, connect: 9000, firstWord: 5000, blip: 8000 };
 
 export class CallError extends Error {
   constructor(kind, detail) { super(detail || kind); this.kind = kind; }
@@ -19,6 +19,41 @@ async function request(url, options = {}) {
   throw new CallError(res.status >= 500 || res.status === 429 ? "network" : "blocked", detail);
 }
 
+/**
+ * Opening a session reserves one of the card's talks, before any call is made. So one session is kept
+ * through cancelled and failed tries until a call starts with it. Dograh returns the talk of a session
+ * that is never used after an hour.
+ */
+export function createSessions(open) {
+  const KEEP_MS = 50 * 60 * 1000;
+  let held = null, openedAt = 0;
+  const drop = () => { held = null; };
+  return {
+    drop,
+    get() {
+      if (!held || Date.now() - openedAt > KEEP_MS) {
+        const session = held = open();
+        openedAt = Date.now();
+        session.catch(() => { if (held === session) drop(); });
+      }
+      return held;
+    },
+  };
+}
+
+/** Dograh's reasons for not starting a call. None of them uses up the session, except the stale ones. */
+function refusal(type) {
+  if (/^workflow_run_already/.test(type)) return "stale";
+  if (type === "concurrency_limit_exceeded") return "busy";
+  return type && type !== "quota_check_failed" ? "unavailable" : "network";
+}
+
+export const openSession = ({ api, token, context }) => request(`${api}/api/v1/public/embed/init`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token, context_variables: context }),
+});
+
 /** How loud each side is right now, 0 to 1. Read from the connection, so it needs no audio permission of its own. */
 function meter(pc) {
   let caller = 0, agent = 0, asked = 0;
@@ -35,8 +70,12 @@ function meter(pc) {
   };
 }
 
-/** Start a call. Resolves when the agent says its first word; `on.end(reason)` fires once after that. */
-export async function startCall({ api, token, context, stream, audio, on = {}, signal, relayOnly }) {
+/**
+ * Start a call. Resolves when the agent says its first word, or soon after connecting if it stays quiet:
+ * some agents wait before they speak. `on.start` fires when Dograh has started the agent, and
+ * `on.end(reason)` once after this resolves. Rejects with "stale" when the session can't be used any more.
+ */
+export async function startCall({ api, session: opening, stream, audio, on = {}, signal, relayOnly }) {
   const base = `${api}/api/v1`;
   let pc, ws, done = false, live = false, blip = 0, rejectStart;
   const failed = new Promise((_, reject) => { rejectStart = reject; });
@@ -46,7 +85,7 @@ export async function startCall({ api, token, context, stream, audio, on = {}, s
     if (done) return;
     done = true;
     clearTimeout(blip);
-    if (ws) { ws.onclose = ws.onerror = ws.onmessage = null; try { ws.close(); } catch {} }
+    if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch {} }
     if (pc) { pc.onconnectionstatechange = pc.onicecandidate = pc.ontrack = null; pc.close(); }
     audio.srcObject = null;
     if (live) on.end?.(reason);
@@ -54,34 +93,38 @@ export async function startCall({ api, token, context, stream, audio, on = {}, s
   };
   signal?.addEventListener("abort", () => close("cancelled"), { once: true });
   const step = (promise) => Promise.race([promise, failed]);
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const within = (ms, promise) => step(Promise.race([promise, wait(ms).then(() => { throw new CallError("slow"); })]));
   if (signal?.aborted) throw new CallError("cancelled");
 
   try {
-    const session = await step(request(`${base}/public/embed/init`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token, context_variables: context }),
-    }));
+    const session = await step(opening);
 
+    // This also tells a dead session from a bad connection, which a refused socket can't.
+    const relay = request(`${base}/public/embed/turn-credentials/${session.session_token}`).catch((err) => {
+      if (err.kind === "used-up" || err.kind === "blocked") close("stale");
+      return null;
+    });
     const opened = new Promise((resolve) => {
       ws = new WebSocket(`${base.replace(/^http/, "ws")}/ws/public/signaling/${session.session_token}`);
-      ws.onopen = resolve;
-      ws.onerror = () => { if (!live) close("network"); };
-      // Audio doesn't travel over this socket, so losing it mid-call isn't fatal unless the server says so.
-      ws.onclose = (e) => { if (!live) close("network"); else if (e.reason === "call ended") close("ended"); };
+      let open = false;
+      ws.onopen = () => { open = true; resolve(); };
+      // Dograh ends the call when this socket closes, so waiting for the audio to stop would only add silence.
+      ws.onclose = (e) => {
+        if (!open) relay.then(() => close("network"));
+        else close(e?.reason === "call ended" ? "ended" : live ? "dropped" : "network");
+      };
     });
-    const [turn] = await step(Promise.all([
-      request(`${base}/public/embed/turn-credentials/${session.session_token}`).catch(() => null),
-      opened,
-    ]));
+    const [turn] = await within(TIMEOUT.open, Promise.all([relay, opened]));
 
-    const relay = relayOnly && Boolean(turn?.uris?.length);
+    // Relay only means just that: never fall back to a direct connection.
+    if (relayOnly && !turn?.uris?.length) throw new CallError("network", "No relay server");
     pc = new RTCPeerConnection({
       iceServers: [
-        ...(relay ? [] : [{ urls: ["stun:stun.l.google.com:19302"] }]),
+        ...(relayOnly ? [] : [{ urls: ["stun:stun.l.google.com:19302"] }]),
         ...(turn?.uris?.length ? [{ urls: turn.uris, username: turn.username, credential: turn.password }] : []),
       ],
-      ...(relay ? { iceTransportPolicy: "relay" } : {}),
+      ...(relayOnly ? { iceTransportPolicy: "relay" } : {}),
     });
     const pcId = "PC-" + [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const send = (type, payload) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, payload })); };
@@ -94,6 +137,7 @@ export async function startCall({ api, token, context, stream, audio, on = {}, s
       try { m = JSON.parse(data); } catch { return; }
       try {
         if (m.type === "answer") {
+          on.start?.();
           await pc.setRemoteDescription({ type: "answer", sdp: m.payload.sdp });
           answered = true;
           for (const c of early.splice(0)) await pc.addIceCandidate(c).catch(() => {});
@@ -110,7 +154,7 @@ export async function startCall({ api, token, context, stream, audio, on = {}, s
         } else if (m.type === "rtf-user-transcription") {
           on.callerText?.(String(m.payload?.text || ""));
         } else if (m.type === "error") {
-          close("network");
+          close(refusal(m.payload?.error_type));
         } else if (m.type === "call-ended") {
           close("ended");
         }
@@ -142,9 +186,8 @@ export async function startCall({ api, token, context, stream, audio, on = {}, s
       workflow_id: Number(session.config.workflow_id), workflow_run_id: Number(session.workflow_run_id),
     });
 
-    const late = (ms) => new Promise((_, reject) => setTimeout(() => reject(new CallError("slow")), ms));
-    await step(Promise.race([connected, late(TIMEOUT.connect)]));
-    await step(Promise.race([firstWord, late(TIMEOUT.firstWord)]));
+    await within(TIMEOUT.connect, connected);
+    await step(Promise.race([firstWord, wait(TIMEOUT.firstWord)]));
     live = true;
     return { end: () => close("hangup"), levels: meter(pc) };
   } catch (err) {

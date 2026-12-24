@@ -20,6 +20,7 @@ from api.services.workflow.share_card import (
     CardStatus,
     card_status,
     get_card,
+    has_working_owner,
     issue_card,
 )
 
@@ -60,11 +61,11 @@ class ShareCardResponse(BaseModel):
     expires_at: datetime
 
 
-def _to_response(card: EmbedTokenModel) -> ShareCardResponse:
+async def _to_response(card: EmbedTokenModel) -> ShareCardResponse:
     settings = card.settings
     return ShareCardResponse(
         token=card.token,
-        status=card_status(card),
+        status=card_status(card, owner_works=await has_working_owner(card)),
         title=settings["title"],
         color=settings["color"],
         colors=list(CARD_COLORS),
@@ -95,7 +96,7 @@ async def get_share_card(
     """Get the workflow's share card, whether or not it can still be used."""
     await _require_workflow(workflow_id, user)
     card = await get_card(workflow_id, user.selected_organization_id)
-    return _to_response(card) if card else None
+    return await _to_response(card) if card else None
 
 
 @router.post("/{workflow_id}/share-card")
@@ -109,16 +110,14 @@ async def create_share_card(
     a fresh set of talks and a new end date, and keeps its look.
     """
     workflow = await _require_workflow(workflow_id, user)
-    card = await get_card(workflow_id, user.selected_organization_id)
-    if card and card_status(card) == "live":
-        return _to_response(card)
-
-    result = await issue_card(workflow, user, previous=card)
+    result = await issue_card(workflow, user)
     if result is None:
         raise HTTPException(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
     card, created = result
+    if created is None:
+        return await _to_response(card)
     await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.AGENT_CARD_SHARED,
@@ -128,7 +127,7 @@ async def create_share_card(
             "is_new_token": created,
         },
     )
-    return _to_response(card)
+    return await _to_response(card)
 
 
 @router.patch("/{workflow_id}/share-card")
@@ -148,7 +147,7 @@ async def update_share_card(
     )
     if card is None:
         raise HTTPException(status_code=404, detail="This agent has no share card")
-    return _to_response(card)
+    return await _to_response(card)
 
 
 @router.delete("/{workflow_id}/share-card")
@@ -166,4 +165,4 @@ async def turn_off_share_card(
     card = await get_card(workflow_id, user.selected_organization_id)
     if card is None:
         raise HTTPException(status_code=404, detail="This agent has no share card")
-    return _to_response(card)
+    return await _to_response(card)

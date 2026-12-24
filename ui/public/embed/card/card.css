@@ -5,6 +5,7 @@ body{color:#fff;font:500 17px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Ro
 main{height:100dvh;min-height:480px;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;justify-items:center;text-align:center;
   padding:max(26px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));
   user-select:none;-webkit-user-select:none}
+h1,#from,#line{overflow-wrap:anywhere}
 h1{margin:0;font-size:24px;line-height:1.2;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
 #role,#from{margin:4px 0 0}
 #from{font-size:15px;text-wrap:balance}

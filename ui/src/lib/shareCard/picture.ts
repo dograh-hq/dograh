@@ -5,25 +5,27 @@ const WIDTH = 1080;
 const HEIGHT = 1350;
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
-/** Splits `text` into at most two lines, shrinking the type until it fits. */
-function fitTitle(g: CanvasRenderingContext2D, text: string, maxWidth: number): { size: number; lines: string[] } {
-    for (let size = 84; ; size -= 6) {
+const MIN_TITLE_SIZE = 24;
+
+/** Splits `text` into at most two lines, shrinking the type until it fits. At the smallest size, long words break. */
+export function fitTitle(
+    g: Pick<CanvasRenderingContext2D, 'font' | 'measureText'>,
+    text: string,
+    maxWidth: number,
+): { size: number; lines: string[] } {
+    const wrap = (pieces: string[], gap: string) =>
+        pieces.reduce<string[]>((lines, piece) => {
+            const last = lines.at(-1);
+            const joined = last === undefined ? piece : last + gap + piece;
+            if (last === undefined || g.measureText(joined).width > maxWidth) return [...lines, piece];
+            return [...lines.slice(0, -1), joined];
+        }, []);
+    for (let size = 84; size >= MIN_TITLE_SIZE; size -= 6) {
         g.font = `700 ${size}px ${FONT}`;
-        const lines: string[] = [];
-        let line = '';
-        for (const word of text.split(' ')) {
-            const next = line ? `${line} ${word}` : word;
-            if (line && g.measureText(next).width > maxWidth) {
-                lines.push(line);
-                line = word;
-            } else {
-                line = next;
-            }
-        }
-        lines.push(line);
-        const fits = lines.length <= 2 && lines.every((l) => g.measureText(l).width <= maxWidth);
-        if (fits || size <= 24) return { size, lines: lines.slice(0, 2) };
+        const lines = wrap(text.split(' '), ' ');
+        if (lines.length <= 2 && lines.every((line) => g.measureText(line).width <= maxWidth)) return { size, lines };
     }
+    return { size: MIN_TITLE_SIZE, lines: wrap(Array.from(text), '') };
 }
 
 /** The card as a PNG file, sized for chat apps, social posts and print. */

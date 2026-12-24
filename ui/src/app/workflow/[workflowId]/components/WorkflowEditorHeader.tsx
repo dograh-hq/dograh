@@ -427,7 +427,7 @@ export const WorkflowEditorHeader = ({
                     </Button>
                 )}
 
-                {canPublish && (
+                {!isViewingHistoricalVersion && canPublish && (
                     <>
                         <Button
                             variant="outline"

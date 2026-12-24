@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { loadShareCard } from './server';
+import { loadShareCard, visitorBackendUrl } from './server';
 
 const answer = (body: unknown, status = 200) =>
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status })));
@@ -32,4 +32,17 @@ it('does not open a website widget as a card', async () => {
 it('throws when the backend is down, so the card is not called inactive', async () => {
     answer({}, 502);
     await expect(loadShareCard('card_a')).rejects.toThrow();
+});
+
+it('still opens the card when the backend cannot say where browsers reach it', async () => {
+    vi.stubEnv('NEXT_PUBLIC_BACKEND_URL', '');
+    vi.stubGlobal('window', undefined); // as on the server
+    answer({ backend_api_endpoint: 'https://api.example.com' });
+    expect(await visitorBackendUrl()).toBe('https://api.example.com');
+    answer({}, 502);
+    expect(await visitorBackendUrl()).toBe('');
+
+    vi.stubEnv('NEXT_PUBLIC_BACKEND_URL', 'https://set.example.com');
+    expect(await visitorBackendUrl()).toBe('https://set.example.com');
+    vi.unstubAllEnvs();
 });

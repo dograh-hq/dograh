@@ -69,6 +69,7 @@ describe('middleware (local auth)', () => {
 
   it('lets someone who scanned a share card through without a session', async () => {
     const response = await middleware(request('/a/card_token'));
+    expect(response.status).toBe(200);
     expect(response.headers.get('location')).toBeNull();
     expect((await middleware(request('/account-settings'))).status).toBe(307);
   });

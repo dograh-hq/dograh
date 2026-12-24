@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -25,35 +25,48 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
     const loadId = useRef(0);
     const path = useMemo(() => ({ workflow_id: workflowId }), [workflowId]);
 
+    // Requests run one at a time, so an older answer can never replace a newer one.
+    const queue = useRef<Promise<unknown>>(Promise.resolve());
+    const changes = useRef(0);
+    const inTurn = useCallback(<T,>(request: () => Promise<T>): Promise<T> => {
+        const result = queue.current.then(request);
+        queue.current = result.catch(() => {});
+        return result;
+    }, []);
+
     const load = useCallback(async () => {
         const id = ++loadId.current;
+        setCard(null);
         setFailed(false);
         // A card that was turned off stays off until its owner turns it back on.
-        const existing = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
-        const { data } =
-            existing.error || existing.data
+        const { data } = await inTurn(async () => {
+            const existing = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
+            return existing.error || existing.data
                 ? existing
-                : await createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path });
+                : createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path });
+        });
         if (id !== loadId.current) return;
         if (!data) return setFailed(true);
         setCard(data);
         onLoad(data);
-    }, [path, onLoad]);
+    }, [path, onLoad, inTurn]);
 
-    useEffect(() => {
+    // Before paint, so reopening never shows the card as it was last time.
+    useLayoutEffect(() => {
         if (active) void load();
         else loadId.current++;
     }, [active, load]);
 
     // Keeps "talks left" current while people are using the card. Only the
-    // counters are taken, so it can't undo a change that is being saved.
+    // counters are taken, and none if a change was made meanwhile.
     const token = card?.token;
     useEffect(() => {
         if (!active || !token) return;
         const timer = setInterval(async () => {
             if (document.hidden) return;
+            const before = changes.current;
             const { data } = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
-            if (!data) return;
+            if (!data || before !== changes.current) return;
             const { status, talks_used, talks_limit, expires_at } = data;
             setCard((current) =>
                 current?.token === data.token ? { ...current, status, talks_used, talks_limit, expires_at } : current,
@@ -62,8 +75,10 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
         return () => clearInterval(timer);
     }, [active, token, path]);
 
-    const apply = async (request: Promise<{ data?: ShareCardResponse }>, problem: string) => {
-        const { data } = await request;
+    const apply = async (request: () => Promise<{ data?: ShareCardResponse }>, problem: string) => {
+        changes.current++;
+        const { data } = await inTurn(request);
+        changes.current++;
         if (data) setCard(data);
         else toast.error(`${problem} Please try again.`);
         return data ?? null;
@@ -73,14 +88,14 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
         card,
         failed,
         load,
-        save: (changes: ShareCardUpdate) =>
+        save: (body: ShareCardUpdate) =>
             apply(
-                updateShareCardApiV1WorkflowWorkflowIdShareCardPatch({ path, body: changes }),
+                () => updateShareCardApiV1WorkflowWorkflowIdShareCardPatch({ path, body }),
                 "Couldn’t save that change.",
             ),
         turnOn: () =>
-            apply(createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path }), "Couldn’t turn the card on."),
+            apply(() => createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path }), "Couldn’t turn the card on."),
         turnOff: () =>
-            apply(turnOffShareCardApiV1WorkflowWorkflowIdShareCardDelete({ path }), "Couldn’t turn the card off."),
+            apply(() => turnOffShareCardApiV1WorkflowWorkflowIdShareCardDelete({ path }), "Couldn’t turn the card off."),
     };
 }

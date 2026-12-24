@@ -26,8 +26,16 @@ def upgrade():
 
 def downgrade():
     # Without the column a card would be indistinguishable from a widget secret,
-    # and could collide with the one active secret the old index allows.
-    op.execute("DELETE FROM embed_tokens WHERE kind = 'card'")
+    # and could collide with the one active secret the old index allows. Deleting
+    # cards breaks links people already shared, so that is left to the operator.
+    cards = op.get_bind().scalar(
+        sa.text("SELECT count(*) FROM embed_tokens WHERE kind = 'card'")
+    )
+    if cards:
+        raise ValueError(
+            f"Cannot downgrade while {cards} share cards exist. "
+            "Delete the embed_tokens rows with kind 'card' first."
+        )
     op.drop_index("uq_embed_tokens_active_workflow_kind", table_name="embed_tokens")
     op.create_index(
         "uq_embed_tokens_active_workflow",

@@ -36,6 +36,16 @@ class EmbedReservation:
     annotations: dict | None = None
 
 
+@dataclass(frozen=True)
+class EmbedTokenPlan:
+    """What to publish, decided from the token it replaces."""
+
+    settings: dict
+    additional_uses: int
+    # Issue a new secret even though the old one is still active.
+    replace: bool = False
+
+
 async def reserve_embed_use(
     session: AsyncSession,
     token_id: int,
@@ -120,10 +130,14 @@ class EmbedTokenClient(BaseDBClient):
         expires_at: Optional[datetime] = None,
         additional_uses: Optional[int] = None,
         kind: str = EmbedTokenKind.WIDGET.value,
-    ) -> tuple[EmbedTokenModel, bool] | None:
+        plan: Callable[[EmbedTokenModel | None], EmbedTokenPlan | None] | None = None,
+    ) -> tuple[EmbedTokenModel, bool | None] | None:
         """Serialize enable, update and owner rotation with deactivation.
 
         ``additional_uses`` sets the limit relative to the uses already counted.
+        ``plan`` decides the settings and uses from the newest token while the
+        workflow is locked. When it returns None that token is left as it is,
+        and the result says neither created (True) nor updated (False) but None.
         """
         async with self.async_session() as session:
             if not await self._lock_embed_workflow(
@@ -133,9 +147,22 @@ class EmbedTokenClient(BaseDBClient):
             token = await self._newest_embed_token(
                 session, workflow_id, organization_id, kind
             )
+            replace = False
+            if plan is not None:
+                planned = plan(token)
+                if planned is None:
+                    return token, None
+                settings = planned.settings
+                additional_uses = planned.additional_uses
+                replace = planned.replace
+            if token is not None and replace:
+                token.is_active = False
+                await session.flush()
             # Never transfer a disabled secret or its sessions to another owner.
-            created = token is None or (
-                not token.is_active and token.created_by != created_by
+            created = (
+                token is None
+                or replace
+                or (not token.is_active and token.created_by != created_by)
             )
             if created:
                 await authorize_creation()
@@ -155,11 +182,13 @@ class EmbedTokenClient(BaseDBClient):
                 token.updated_at = datetime.now(UTC)
             token.allowed_domains = allowed_domains
             token.settings = settings or {}
-            token.usage_limit = (
-                usage_limit
-                if additional_uses is None
-                else (token.usage_count or 0) + additional_uses
-            )
+            if additional_uses is None:
+                token.usage_limit = usage_limit
+            elif created:
+                token.usage_limit = additional_uses
+            else:
+                # Computed in SQL: a call may be counted while this runs.
+                token.usage_limit = EmbedTokenModel.usage_count + additional_uses
             token.expires_at = expires_at
             token.is_active = True
             await session.commit()

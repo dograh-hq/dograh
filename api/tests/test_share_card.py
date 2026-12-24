@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from api.db.models import (
@@ -16,6 +17,7 @@ from api.services.workflow.share_card import (
     CARD_MAX_CALL_SECONDS,
     cap_call_seconds,
     card_run_annotations,
+    issue_card,
 )
 
 
@@ -130,6 +132,55 @@ async def test_ended_card_can_be_renewed_with_the_same_link(
         assert renewed["status"] == "live"
         assert (renewed["token"], renewed["title"]) == (card["token"], "Kept")
         assert renewed["talks_limit"] - renewed["talks_used"] == 30
+
+
+async def test_issuing_decides_from_the_card_as_it_is_under_the_lock(
+    db_session, async_session, monkeypatch
+):
+    """Two requests that both saw an ended card must not add talks twice."""
+    monkeypatch.setattr(
+        "api.services.workflow.share_card.account_policy.consume", AsyncMock()
+    )
+    user, workflow = await _agent(db_session, async_session)
+    card, created = await issue_card(workflow, user)
+    assert created is True
+    row = await _token_row(async_session, card.token)
+    row.usage_count = 30
+    await async_session.flush()
+
+    renewed, created = await issue_card(workflow, user)
+    assert (renewed.usage_limit, created) == (60, False)
+    again, created = await issue_card(workflow, user)
+    assert (again.usage_limit, again.expires_at) == (60, renewed.expires_at)
+    assert created is None
+
+
+async def test_a_card_whose_maker_left_is_off_until_someone_makes_a_new_one(
+    test_client_factory, db_session, async_session, monkeypatch
+):
+    user, workflow = await _agent(db_session, async_session)
+    url = f"/api/v1/workflow/{workflow.id}/share-card"
+    gone = set()
+
+    async def require_creator(card):
+        if card.token in gone:
+            raise HTTPException(status_code=401, detail="not a member")
+
+    monkeypatch.setattr(
+        "api.services.workflow.share_card.require_embed_creator", require_creator
+    )
+    async with test_client_factory(user) as client:
+        old = (await client.post(url)).json()
+        await client.patch(url, json={"title": "Bright Smile"})
+        gone.add(old["token"])
+        assert (await client.get(url)).json()["status"] == "off"
+
+        new = (await client.post(url)).json()
+        assert new["token"] != old["token"]
+        assert (new["status"], new["title"]) == ("live", "Bright Smile")
+        assert (new["talks_used"], new["talks_limit"]) == (0, 30)
+        assert (await client.get(url)).json() == new
+    assert not (await _token_row(async_session, old["token"])).is_active
 
 
 async def test_card_is_scoped_to_the_organization_and_role(

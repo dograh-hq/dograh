@@ -37,7 +37,9 @@ beforeEach(() => {
     copy.mockRejectedValue(new Error("not allowed"));
     api.get.mockResolvedValue({ data: card });
     api.create.mockResolvedValue({ data: card });
-    api.update.mockImplementation(async ({ body }) => ({ data: { ...card, ...body } }));
+    api.update.mockImplementation(async ({ body }) => ({
+        data: { ...card, ...body, talks_limit: body.talks ? card.talks_used + body.talks : card.talks_limit },
+    }));
     api.off.mockResolvedValue({ data: { ...card, status: "off" } });
 });
 
@@ -91,12 +93,15 @@ it("saves a new name, and puts the old one back if it is cleared", async () => {
     expect(api.update).toHaveBeenCalledOnce();
 });
 
-it("puts the sharer’s name and number of talks on the card", async () => {
+it("puts the sharer’s name on the card and saves it", async () => {
     open();
     const name = await screen.findByLabelText("Your name");
     fireEvent.change(name, { target: { value: "Rob" } });
     fireEvent.blur(name);
     expect(screen.getByText("Rob shared this AI agent with you · 97 talks left")).toBeTruthy();
+    await waitFor(() =>
+        expect(api.update).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { sharer: "Rob" } }),
+    );
 });
 
 it("takes any number of talks, digits only", async () => {
@@ -106,7 +111,8 @@ it("takes any number of talks, digits only", async () => {
     expect(talks.value).toBe("45");
     fireEvent.blur(talks);
     await waitFor(() => expect(api.update).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { talks: 45 } }));
-    await waitFor(() => expect(talks.value).toBe("45"));
+    expect(await screen.findByText(/^45 talks left · Ends/)).toBeTruthy();
+    expect(talks.value).toBe("45");
 
     // Nothing, zero or the same number must not reset the count.
     for (const value of ["", "0", "45"]) {
@@ -142,4 +148,47 @@ it("offers another try when the card can’t be loaded", async () => {
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("button", { name: "Copy link" })).toBeTruthy();
     expect(api.create).not.toHaveBeenCalled();
+});
+
+it("keeps what was typed when saving fails, so it can be tried again", async () => {
+    open();
+    const name = await screen.findByLabelText<HTMLInputElement>("Your name");
+    api.update.mockResolvedValueOnce({ error: { detail: "down" } });
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    expect(name.value).toBe("Rob");
+    await waitFor(() => {
+        fireEvent.blur(name);
+        expect(api.update).toHaveBeenCalledTimes(2);
+    });
+    expect(name.value).toBe("Rob");
+});
+
+it("sends changes one at a time, so an older answer can’t undo a newer one", async () => {
+    open();
+    const name = await screen.findByLabelText("Your name");
+    let answer: (response: unknown) => void = () => {};
+    api.update.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Use color #1d4ed8" }));
+    expect(api.update).toHaveBeenCalledOnce();
+
+    api.update.mockResolvedValueOnce({ data: { ...card, sharer: "Rob", color: "#1d4ed8" } });
+    answer({ data: { ...card, sharer: "Rob" } });
+    const blue = screen.getByRole("button", { name: "Use color #1d4ed8" });
+    await waitFor(() => expect(blue.getAttribute("aria-pressed")).toBe("true"));
+});
+
+it("shows nothing from last time when it is opened again", async () => {
+    const dialog = (open: boolean) => <ShareCardDialog open={open} onOpenChange={() => {}} workflowId={7} hasDraft={false} />;
+    const { rerender } = render(dialog(true));
+    await screen.findByRole("button", { name: "Copy link" });
+    rerender(dialog(false));
+    api.get.mockReturnValue(new Promise(() => {}));
+    rerender(dialog(true));
+    expect(screen.getByLabelText("Making your card")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
 });

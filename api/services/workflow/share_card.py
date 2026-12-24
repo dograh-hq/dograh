@@ -8,10 +8,14 @@ never affects the owner's website.
 from datetime import UTC, datetime, timedelta
 from typing import Literal, get_args
 
+from fastapi import HTTPException
+
 from api.db import db_client
+from api.db.embed_token_client import EmbedTokenPlan
 from api.db.models import EmbedTokenModel, UserModel, WorkflowModel
 from api.enums import EmbedTokenKind
 from api.services import account_policy
+from api.services.workflow.embed_session_service import require_embed_creator
 
 DEFAULT_CARD_TALKS = 30
 CARD_MAX_TALKS = 9999
@@ -43,8 +47,17 @@ def talks_left(card: EmbedTokenModel) -> int:
     return max(0, (card.usage_limit or 0) - card.usage_count)
 
 
-def card_status(card: EmbedTokenModel) -> CardStatus:
-    if not card.is_active:
+async def has_working_owner(card: EmbedTokenModel) -> bool:
+    """Calls run as whoever made the card, so it stops when they lose access."""
+    try:
+        await require_embed_creator(card)
+    except HTTPException:
+        return False
+    return True
+
+
+def card_status(card: EmbedTokenModel, *, owner_works: bool = True) -> CardStatus:
+    if not card.is_active or not owner_works:
         return "off"
     if card.expires_at and card.expires_at <= datetime.now(UTC):
         return "expired"
@@ -65,14 +78,27 @@ async def get_card(workflow_id: int, organization_id: int) -> EmbedTokenModel | 
 
 
 async def issue_card(
-    workflow: WorkflowModel, user: UserModel, previous: EmbedTokenModel | None
-) -> tuple[EmbedTokenModel, bool] | None:
-    """Make a card, or renew ``previous`` with its look, fresh talks and a new end date.
+    workflow: WorkflowModel, user: UserModel
+) -> tuple[EmbedTokenModel, bool | None] | None:
+    """Make the workflow's card, or renew one that can no longer be used.
 
-    Returns the card and whether its link is new, or None if the workflow is gone.
+    A renewed card keeps its look and gets fresh talks and a new end date.
+    Returns the card and whether its link is new, or None in place of that when
+    the card was live and left alone. Returns None if the workflow is gone.
     """
     organization_id = workflow.organization_id
-    settings = (previous and previous.settings) or default_card_settings(workflow)
+    current = await get_card(workflow.id, organization_id)
+    abandoned = current.id if current and not await has_working_owner(current) else None
+
+    def plan(previous: EmbedTokenModel | None) -> EmbedTokenPlan | None:
+        replace = previous is not None and previous.id == abandoned
+        if previous and not replace and card_status(previous) == "live":
+            return None
+        settings = (previous and previous.settings) or default_card_settings(workflow)
+        return EmbedTokenPlan(
+            settings=settings, additional_uses=settings["talks"], replace=replace
+        )
+
     return await db_client.publish_embed_token(
         workflow_id=workflow.id,
         organization_id=organization_id,
@@ -80,8 +106,7 @@ async def issue_card(
         authorize_creation=lambda: account_policy.consume(
             "embed.create", organization_id, user=user
         ),
-        settings=settings,
-        additional_uses=settings["talks"],
+        plan=plan,
         expires_at=datetime.now(UTC) + CARD_LIFETIME,
         kind=EmbedTokenKind.CARD.value,
     )

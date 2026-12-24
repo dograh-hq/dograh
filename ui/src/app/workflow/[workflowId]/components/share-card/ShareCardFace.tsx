@@ -44,7 +44,7 @@ export function ShareCardFace({ card, url, title, sharer, onTitleChange, onTitle
             <p className="mb-3 text-sm">{CARD_ROLE}</p>
             <QrCode url={url} />
             <p className="mt-3 font-semibold">Scan to talk to me</p>
-            <p className="mt-1 text-balance text-xs">{shareCardLine(sharer, card.talks_limit - card.talks_used)}</p>
+            <p className="mt-1 text-balance break-words text-xs">{shareCardLine(sharer, card.talks_limit - card.talks_used)}</p>
         </div>
     );
 }

@@ -10,6 +10,9 @@ import { loadShareCard } from '@/lib/shareCard/server';
 // can come out misshapen, so they are left to the chat app, which shows the name itself.
 const canDraw = (text: string) => /^[\u0020-\u024f\u2013-\u2026]+$/.test(text);
 
+/** Keeps any name inside the picture. The chat app shows it in full underneath. */
+const clamp = (lines: number) => ({ display: 'block', lineClamp: lines, wordBreak: 'break-word' }) as const;
+
 function qrImage(url: string): string {
     const { size, path } = qrPath(url);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><path d="${path}" fill="#111"/></svg>`;
@@ -38,7 +41,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             >
                 <div style={{ display: 'flex', flexDirection: 'column', width: 600 }}>
                     {canDraw(title) && (
-                        <div style={{ fontSize: title.length > 34 ? 56 : 76, lineHeight: 1.1, wordBreak: 'break-word' }}>{title}</div>
+                        <div style={{ ...clamp(3), fontSize: title.length > 24 ? 56 : 76, lineHeight: 1.1 }}>{title}</div>
                     )}
                     <div style={{ fontSize: 36, marginTop: 16 }}>{CARD_ROLE}</div>
                     <div
@@ -49,12 +52,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                     >
                         Tap to talk to me
                     </div>
-                    {canDraw(sharer) && <div style={{ fontSize: 28, marginTop: 36 }}>{sharedBy(sharer)}</div>}
+                    {canDraw(sharer) && <div style={{ ...clamp(2), fontSize: 28, marginTop: 36 }}>{sharedBy(sharer)}</div>}
                 </div>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={qrImage(shareCardUrl(publicOrigin(request), token))} width={400} height={400} alt="" style={{ background: '#fff', borderRadius: 32 }} />
             </div>
         ),
-        { ...PREVIEW_SIZE, headers: { 'Cache-Control': 'public, max-age=300' } },
+        // The QR code holds the address this visitor used, so a shared cache must not keep it.
+        { ...PREVIEW_SIZE, headers: { 'Cache-Control': 'private, max-age=300' } },
     );
 }

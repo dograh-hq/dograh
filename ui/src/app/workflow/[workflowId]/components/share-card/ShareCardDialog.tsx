@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, Check, Copy, Download, LoaderCircle, Share2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type { ShareCardResponse, ShareCardUpdate } from "@/client/types.gen";
@@ -63,6 +63,7 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
     // after a click leave it to the button.
     const copyIfLive = useCallback(
         (loaded: ShareCardResponse) => {
+            setDraft({});
             if (loaded.status === "live") copyLink(loaded.token).catch(() => {});
         },
         [copyLink],
@@ -73,10 +74,12 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
     const url = card ? shareCardUrl(origin, card.token) : "";
     const title = draft.title ?? card?.title ?? "";
     const sharer = draft.sharer ?? card?.sharer ?? "";
+    const saving = useRef<typeof draft>(null);
 
     /** Saves whatever was typed. An empty title or number goes back to the old one. */
-    const saveText = async (): Promise<ShareCardResponse | null> => {
-        if (!card) return null;
+    const saveText = async () => {
+        if (!card || saving.current === draft) return;
+        saving.current = draft;
         const talks = Number(draft.talks) || card.talks;
         const changes: ShareCardUpdate = {
             ...(title.trim() && title.trim() !== card.title && { title: title.trim() }),
@@ -85,9 +88,27 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             ...(talks !== card.talks && { talks }),
         };
         const saved = Object.keys(changes).length ? await save(changes) : card;
-        // Keep anything typed while it was saving.
-        setDraft((current) => (current === draft ? {} : current));
-        return saved;
+        saving.current = null;
+        // Keep what was typed if it wasn't saved, or changed while it was saving.
+        if (saved) setDraft((current) => (current === draft ? {} : current));
+    };
+
+    /**
+     * The picture of the card as it looks now. It doesn't wait for the save: browsers only open
+     * sharing right after a click, and a slow request would use that up.
+     */
+    const picture = (card: ShareCardResponse) => {
+        void saveText();
+        const talks = Number(draft.talks) || card.talks;
+        return shareCardPicture(
+            {
+                ...card,
+                title: title.trim() || card.title,
+                sharer: sharer.trim(),
+                talks_limit: talks === card.talks ? card.talks_limit : card.talks_used + talks,
+            },
+            url,
+        );
     };
 
     const run = async (action: () => Promise<unknown>) => {
@@ -99,12 +120,10 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
         }
     };
 
-    const download = () =>
+    const download = (card: ShareCardResponse) =>
         run(async () => {
             try {
-                const current = await saveText();
-                if (!current) return;
-                const file = await shareCardPicture(current, url);
+                const file = await picture(card);
                 const link = document.createElement("a");
                 link.href = URL.createObjectURL(file);
                 link.download = file.name;
@@ -115,13 +134,11 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             }
         });
 
-    const share = () =>
+    const share = (card: ShareCardResponse) =>
         run(async () => {
             try {
-                const current = await saveText();
-                if (!current) return;
-                const files = [await shareCardPicture(current, url)];
-                const text = `Talk to ${current.title}: ${url}`;
+                const files = [await picture(card)];
+                const text = `Talk to ${title.trim() || card.title}: ${url}`;
                 await navigator.share(navigator.canShare?.({ files }) ? { files, text } : { text });
             } catch (error) {
                 if ((error as Error)?.name !== "AbortError") toast.error("Couldn’t open sharing. Copy the link instead.");
@@ -228,12 +245,12 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
                                 </Button>
                                 <div className="flex gap-2">
                                     {canShare && (
-                                        <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void share()}>
+                                        <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void share(card)}>
                                             <Share2 />
                                             Share
                                         </Button>
                                     )}
-                                    <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void download()}>
+                                    <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void download(card)}>
                                         <Download />
                                         Download picture
                                     </Button>
@@ -269,7 +286,10 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
                                     {busy && <LoaderCircle className="animate-spin" />}
                                     {card.status === "off" ? "Turn on" : "Renew"} for {talksText(card.talks)}, 7 days
                                 </Button>
-                                <p className="text-muted-foreground">The QR code stays the same.</p>
+                                {/* A card a teammate turned off gets a new link, so don't promise this there. */}
+                                {card.status !== "off" && (
+                                    <p className="text-muted-foreground">The QR code stays the same.</p>
+                                )}
                             </div>
                         )}
                     </>

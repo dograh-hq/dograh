@@ -326,7 +326,7 @@ class WorkflowRunClient(BaseDBClient):
                 voice_recovery_at=deadline,
                 annotations={"embed": {"source": "embed_widget", "modality": "text"}}
                 if embed and mode == WorkflowRunMode.TEXTCHAT.value
-                else {},
+                else (embed.annotations if embed else None) or {},
                 name=name,
                 workflow=workflow,
                 mode=mode,

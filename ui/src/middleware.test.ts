@@ -3,8 +3,9 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OSS_TOKEN_COOKIE } from '@/lib/auth/cookies';
+import { publicOrigin } from '@/lib/publicOrigin';
 
-import { middleware, publicOrigin } from './middleware';
+import { middleware } from './middleware';
 
 function request(path: string, headers: Record<string, string> = {}) {
   // What Next hands the middleware behind a proxy: its own listen address.
@@ -64,6 +65,12 @@ describe('middleware (local auth)', () => {
   it('lets an invitation link through without a session', async () => {
     const response = await middleware(request('/invite/some-token'));
     expect(response.headers.get('location')).toBeNull();
+  });
+
+  it('lets someone who scanned a share card through without a session', async () => {
+    const response = await middleware(request('/a/card_token'));
+    expect(response.headers.get('location')).toBeNull();
+    expect((await middleware(request('/account-settings'))).status).toBe(307);
   });
 
   it('does not treat a sibling of a public path as public', async () => {

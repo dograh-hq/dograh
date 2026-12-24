@@ -1331,8 +1331,9 @@ class EmbedTokenModel(Base):
     __tablename__ = "embed_tokens"
     __table_args__ = (
         Index(
-            "uq_embed_tokens_active_workflow",
+            "uq_embed_tokens_active_workflow_kind",
             "workflow_id",
+            "kind",
             unique=True,
             postgresql_where=text("is_active"),
         ),
@@ -1352,6 +1353,8 @@ class EmbedTokenModel(Base):
         nullable=False,
         index=True,
     )
+    # EmbedTokenKind: the website widget, or a share card
+    kind = Column(String(16), nullable=False, default="widget", server_default="widget")
     allowed_domains = Column(JSON, nullable=True)  # Array of whitelisted domains
     settings = Column(JSON, nullable=True)  # Widget customization settings
     is_active = Column(Boolean, default=True, nullable=False, index=True)

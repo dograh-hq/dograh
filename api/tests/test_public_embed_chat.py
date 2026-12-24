@@ -63,6 +63,7 @@ _CHAT_TOKEN = SimpleNamespace(
     usage_limit=None,
     usage_count=0,
     settings={"widgetType": "chat"},
+    kind="widget",
 )
 
 _VOICE_TOKEN = SimpleNamespace(
@@ -76,6 +77,7 @@ _VOICE_TOKEN = SimpleNamespace(
     usage_limit=None,
     usage_count=0,
     settings={"widgetType": "voice"},
+    kind="widget",
 )
 
 _RESTRICTED_TOKEN = SimpleNamespace(

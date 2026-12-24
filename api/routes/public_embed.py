@@ -23,7 +23,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from api.constants import ENABLE_COTURN, FORCE_TURN_RELAY
 from api.db import db_client
 from api.db.embed_token_client import EmbedReservation, EmbedUsageUnavailable
-from api.enums import CallType, WorkflowRunMode
+from api.enums import CallType, EmbedTokenKind, WorkflowRunMode
 from api.routes.turn_credentials import (
     TURN_SECRET,
     TurnCredentialsResponse,
@@ -51,6 +51,7 @@ from api.services.workflow.embed_text_chat_service import (
     stream_embed_text_chat_turn,
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
+from api.services.workflow.share_card import card_run_annotations, talks_left
 from api.services.workflow.text_chat_session_service import (
     TextChatPendingTurnLostError,
     TextChatSessionExecutionError,
@@ -111,6 +112,8 @@ class EmbedConfigResponse(BaseModel):
     # restrict ICE to relay candidates for TURN diagnostics.
     turn_enabled: bool
     force_turn_relay: bool
+    # Share cards only: how many more calls the card allows.
+    talks_left: int | None = None
 
 
 def generate_session_token() -> str:
@@ -407,6 +410,9 @@ async def _initialize_embed_session(
                 user_agent=request.headers.get("user-agent", "")[:500],
                 origin=origin[:255],
                 expires_at=datetime.now(UTC) + timedelta(hours=1),
+                annotations=card_run_annotations()
+                if embed_token.kind == EmbedTokenKind.CARD.value
+                else None,
             ),
         )
     except EmbedUsageUnavailable:
@@ -536,6 +542,9 @@ async def get_embed_config(token: str, request: Request, response: Response):
         auto_start=settings.get("autoStart", False),
         turn_enabled=_turn_credentials_available(),
         force_turn_relay=FORCE_TURN_RELAY,
+        talks_left=talks_left(embed_token)
+        if embed_token.kind == EmbedTokenKind.CARD.value
+        else None,
     )
 
 

@@ -17,6 +17,7 @@ from api.db.models import (
     OrganizationModel,
     WorkflowModel,
 )
+from api.enums import EmbedTokenKind
 
 
 class EmbedUsageUnavailable(Exception):
@@ -31,6 +32,8 @@ class EmbedReservation:
     user_agent: str
     origin: str
     expires_at: datetime
+    # Stored on the run it creates
+    annotations: dict | None = None
 
 
 async def reserve_embed_use(
@@ -87,6 +90,23 @@ class EmbedTokenClient(BaseDBClient):
         )
         return workflow is not None
 
+    async def _newest_embed_token(
+        self, session: AsyncSession, workflow_id: int, organization_id: int, kind: str
+    ) -> EmbedTokenModel | None:
+        return await session.scalar(
+            select(EmbedTokenModel)
+            .where(
+                EmbedTokenModel.workflow_id == workflow_id,
+                EmbedTokenModel.organization_id == organization_id,
+                EmbedTokenModel.kind == kind,
+            )
+            .order_by(
+                EmbedTokenModel.created_at.desc().nulls_last(),
+                EmbedTokenModel.id.desc(),
+            )
+            .limit(1)
+        )
+
     async def publish_embed_token(
         self,
         workflow_id: int,
@@ -98,24 +118,20 @@ class EmbedTokenClient(BaseDBClient):
         settings: Optional[dict] = None,
         usage_limit: Optional[int] = None,
         expires_at: Optional[datetime] = None,
+        additional_uses: Optional[int] = None,
+        kind: str = EmbedTokenKind.WIDGET.value,
     ) -> tuple[EmbedTokenModel, bool] | None:
-        """Serialize enable, update and owner rotation with deactivation."""
+        """Serialize enable, update and owner rotation with deactivation.
+
+        ``additional_uses`` sets the limit relative to the uses already counted.
+        """
         async with self.async_session() as session:
             if not await self._lock_embed_workflow(
                 session, workflow_id, organization_id
             ):
                 return None
-            token = await session.scalar(
-                select(EmbedTokenModel)
-                .where(
-                    EmbedTokenModel.workflow_id == workflow_id,
-                    EmbedTokenModel.organization_id == organization_id,
-                )
-                .order_by(
-                    EmbedTokenModel.created_at.desc().nulls_last(),
-                    EmbedTokenModel.id.desc(),
-                )
-                .limit(1)
+            token = await self._newest_embed_token(
+                session, workflow_id, organization_id, kind
             )
             # Never transfer a disabled secret or its sessions to another owner.
             created = token is None or (
@@ -123,8 +139,13 @@ class EmbedTokenClient(BaseDBClient):
             )
             if created:
                 await authorize_creation()
+                # A card's token is printed in its QR code, so it is kept short
+                # (128 bits) to stay easy to scan.
                 token = EmbedTokenModel(
-                    token=f"emb_{secrets.token_urlsafe(32)}",
+                    token=f"card_{secrets.token_urlsafe(16)}"
+                    if kind == EmbedTokenKind.CARD.value
+                    else f"emb_{secrets.token_urlsafe(32)}",
+                    kind=kind,
                     workflow_id=workflow_id,
                     organization_id=organization_id,
                     created_by=created_by,
@@ -134,7 +155,11 @@ class EmbedTokenClient(BaseDBClient):
                 token.updated_at = datetime.now(UTC)
             token.allowed_domains = allowed_domains
             token.settings = settings or {}
-            token.usage_limit = usage_limit
+            token.usage_limit = (
+                usage_limit
+                if additional_uses is None
+                else (token.usage_count or 0) + additional_uses
+            )
             token.expires_at = expires_at
             token.is_active = True
             await session.commit()
@@ -160,14 +185,19 @@ class EmbedTokenClient(BaseDBClient):
             return result.scalar_one_or_none()
 
     async def get_embed_tokens_by_workflow(
-        self, workflow_id: int, organization_id: int, active_only: bool = True
+        self,
+        workflow_id: int,
+        organization_id: int,
+        active_only: bool = True,
+        kind: str = EmbedTokenKind.WIDGET.value,
     ) -> List[EmbedTokenModel]:
-        """Get all embed tokens for a workflow.
+        """Get all embed tokens of one kind for a workflow.
 
         Args:
             workflow_id: ID of the workflow
             organization_id: ID of the organization
             active_only: If True, only return active tokens
+            kind: Which kind of token to return
 
         Returns:
             List of EmbedTokenModel instances
@@ -177,6 +207,7 @@ class EmbedTokenClient(BaseDBClient):
                 and_(
                     EmbedTokenModel.workflow_id == workflow_id,
                     EmbedTokenModel.organization_id == organization_id,
+                    EmbedTokenModel.kind == kind,
                 )
             )
 
@@ -189,9 +220,12 @@ class EmbedTokenClient(BaseDBClient):
             return result.scalars().all()
 
     async def deactivate_workflow_embed_tokens(
-        self, workflow_id: int, organization_id: int
+        self,
+        workflow_id: int,
+        organization_id: int,
+        kind: str = EmbedTokenKind.WIDGET.value,
     ) -> bool:
-        """Disable all active secrets, including duplicates from older deployments."""
+        """Disable a kind's active secrets, including duplicates from older deployments."""
         async with self.async_session() as session:
             if not await self._lock_embed_workflow(
                 session, workflow_id, organization_id
@@ -202,12 +236,45 @@ class EmbedTokenClient(BaseDBClient):
                 .where(
                     EmbedTokenModel.workflow_id == workflow_id,
                     EmbedTokenModel.organization_id == organization_id,
+                    EmbedTokenModel.kind == kind,
                     EmbedTokenModel.is_active.is_(True),
                 )
                 .values(is_active=False, updated_at=datetime.now(UTC))
             )
             await session.commit()
             return result.rowcount > 0
+
+    async def update_embed_token_settings(
+        self,
+        workflow_id: int,
+        organization_id: int,
+        changes: dict,
+        *,
+        kind: str,
+        additional_uses: Optional[int] = None,
+    ) -> Optional[EmbedTokenModel]:
+        """Merge ``changes`` into the settings of the workflow's newest token.
+
+        ``additional_uses`` also resets how many more uses it allows.
+        """
+        async with self.async_session() as session:
+            if not await self._lock_embed_workflow(
+                session, workflow_id, organization_id
+            ):
+                return None
+            token = await self._newest_embed_token(
+                session, workflow_id, organization_id, kind
+            )
+            if token is None:
+                return None
+            token.settings = {**(token.settings or {}), **changes}
+            if additional_uses is not None:
+                # Computed in SQL: a call may be counted while this runs.
+                token.usage_limit = EmbedTokenModel.usage_count + additional_uses
+            token.updated_at = datetime.now(UTC)
+            await session.commit()
+            await session.refresh(token)
+            return token
 
     async def reserve_embed_token_usage(
         self, token_id: int, organization_id: int

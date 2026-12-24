@@ -72,7 +72,7 @@ export function renderShareCardPage(card: ShareCardPageData): string {
   </header>
   <canvas id="face" aria-hidden="true"></canvas>
   <div class="words">
-    <p id="line" dir="auto" aria-live="polite"></p>
+    <p id="line" dir="auto" role="status" aria-live="polite"></p>
     <p id="hint" aria-live="polite"></p>
   </div>
   <div class="acts">

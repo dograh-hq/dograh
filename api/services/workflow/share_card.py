@@ -87,11 +87,9 @@ async def issue_card(
     the card was live and left alone. Returns None if the workflow is gone.
     """
     organization_id = workflow.organization_id
-    current = await get_card(workflow.id, organization_id)
-    abandoned = current.id if current and not await has_working_owner(current) else None
 
-    def plan(previous: EmbedTokenModel | None) -> EmbedTokenPlan | None:
-        replace = previous is not None and previous.id == abandoned
+    async def plan(previous: EmbedTokenModel | None) -> EmbedTokenPlan | None:
+        replace = previous is not None and not await has_working_owner(previous)
         if previous and not replace and card_status(previous) == "live":
             return None
         settings = (previous and previous.settings) or default_card_settings(workflow)

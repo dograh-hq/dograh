@@ -74,41 +74,33 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
     const url = card ? shareCardUrl(origin, card.token) : "";
     const title = draft.title ?? card?.title ?? "";
     const sharer = draft.sharer ?? card?.sharer ?? "";
-    const saving = useRef<typeof draft>(null);
-
-    /** Saves whatever was typed. An empty title or number goes back to the old one. */
-    const saveText = async () => {
-        if (!card || saving.current === draft) return;
-        saving.current = draft;
-        const talks = Number(draft.talks) || card.talks;
-        const changes: ShareCardUpdate = {
-            ...(title.trim() && title.trim() !== card.title && { title: title.trim() }),
-            ...(sharer.trim() !== card.sharer && { sharer: sharer.trim() }),
-            // Saving a number starts a fresh count, so only when it was changed.
-            ...(talks !== card.talks && { talks }),
-        };
-        const saved = Object.keys(changes).length ? await save(changes) : card;
-        saving.current = null;
-        // Keep what was typed if it wasn't saved, or changed while it was saving.
-        if (saved) setDraft((current) => (current === draft ? {} : current));
-    };
+    const saving = useRef<{ draft: typeof draft; result: Promise<ShareCardResponse | null> }>(null);
 
     /**
-     * The picture of the card as it looks now. It doesn't wait for the save: browsers only open
-     * sharing right after a click, and a slow request would use that up.
+     * Saves whatever was typed and returns the card as saved, or null if that failed. An empty title or
+     * number goes back to the old one.
      */
-    const picture = (card: ShareCardResponse) => {
-        void saveText();
-        const talks = Number(draft.talks) || card.talks;
-        return shareCardPicture(
-            {
-                ...card,
-                title: title.trim() || card.title,
-                sharer: sharer.trim(),
-                talks_limit: talks === card.talks ? card.talks_limit : card.talks_used + talks,
-            },
-            url,
-        );
+    const saveText = (): Promise<ShareCardResponse | null> => {
+        if (!card) return Promise.resolve(null);
+        // Clicking a button also leaves the field, so the same text can be asked for twice.
+        if (saving.current?.draft === draft) return saving.current.result;
+        const title = draft.title?.trim();
+        const sharer = draft.sharer?.trim();
+        const talks = Number(draft.talks);
+        const result = (async () => {
+            const saved = await save((current) => ({
+                ...(title && title !== current.title && { title }),
+                ...(sharer !== undefined && sharer !== current.sharer && { sharer }),
+                // Saving a number starts a fresh count, so only when it was changed.
+                ...(talks && talks !== current.talks && { talks }),
+            }));
+            if (saving.current?.draft === draft) saving.current = null;
+            // Keep what was typed if it wasn't saved, or changed while it was saving.
+            if (saved) setDraft((current) => (current === draft ? {} : current));
+            return saved;
+        })();
+        saving.current = { draft, result };
+        return result;
     };
 
     const run = async (action: () => Promise<unknown>) => {
@@ -120,10 +112,13 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
         }
     };
 
-    const download = (card: ShareCardResponse) =>
+    // Both use the card as saved: a picture must never promise something its QR code doesn't open.
+    const download = () =>
         run(async () => {
+            const saved = await saveText();
+            if (!saved) return;
             try {
-                const file = await picture(card);
+                const file = await shareCardPicture(saved, url);
                 const link = document.createElement("a");
                 link.href = URL.createObjectURL(file);
                 link.download = file.name;
@@ -134,14 +129,20 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             }
         });
 
-    const share = (card: ShareCardResponse) =>
+    const share = () =>
         run(async () => {
+            const saved = await saveText();
+            if (!saved) return;
             try {
-                const files = [await picture(card)];
-                const text = `Talk to ${title.trim() || card.title}: ${url}`;
+                const files = [await shareCardPicture(saved, url)];
+                const text = `Talk to ${saved.title}: ${url}`;
                 await navigator.share(navigator.canShare?.({ files }) ? { files, text } : { text });
             } catch (error) {
-                if ((error as Error)?.name !== "AbortError") toast.error("Couldn’t open sharing. Copy the link instead.");
+                const name = (error as Error)?.name;
+                if (name === "AbortError") return;
+                // Browsers only open sharing right after a click, which a slow save can outlast.
+                if (name === "NotAllowedError") toast.info("Your card is ready. Click Share again.");
+                else toast.error("Couldn’t open sharing. Copy the link instead.");
             }
         });
 
@@ -196,7 +197,7 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
                                             aria-label={`Use color ${color}`}
                                             aria-pressed={color === card.color}
                                             onClick={() => {
-                                                if (color !== card.color) void save({ color: color as ShareCardUpdate["color"] });
+                                                void save((current) => (color === current.color ? {} : { color: color as ShareCardUpdate["color"] }));
                                             }}
                                             className="h-7 w-7 cursor-pointer rounded-full ring-offset-2 ring-offset-background focus-visible:ring-2 aria-pressed:ring-2 aria-pressed:ring-foreground"
                                             style={{ backgroundColor: color }}
@@ -245,12 +246,12 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
                                 </Button>
                                 <div className="flex gap-2">
                                     {canShare && (
-                                        <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void share(card)}>
+                                        <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void share()}>
                                             <Share2 />
                                             Share
                                         </Button>
                                     )}
-                                    <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void download(card)}>
+                                    <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void download()}>
                                         <Download />
                                         Download picture
                                     </Button>

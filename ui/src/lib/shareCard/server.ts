@@ -30,7 +30,8 @@ export async function visitorBackendUrl(): Promise<string> {
     if (known) return known;
     try {
         const health: HealthResponse = await (await backend('/health')).json();
-        return resolveBrowserBackendUrl(health.backend_api_endpoint);
+        // Visitors are outside the owner's network, so a private address is no use to them.
+        return resolveBrowserBackendUrl(health.tunnel_url || health.backend_api_endpoint);
     } catch {
         return '';
     }

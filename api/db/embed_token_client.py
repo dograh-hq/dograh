@@ -130,7 +130,8 @@ class EmbedTokenClient(BaseDBClient):
         expires_at: Optional[datetime] = None,
         additional_uses: Optional[int] = None,
         kind: str = EmbedTokenKind.WIDGET.value,
-        plan: Callable[[EmbedTokenModel | None], EmbedTokenPlan | None] | None = None,
+        plan: Callable[[EmbedTokenModel | None], Awaitable[EmbedTokenPlan | None]]
+        | None = None,
     ) -> tuple[EmbedTokenModel, bool | None] | None:
         """Serialize enable, update and owner rotation with deactivation.
 
@@ -149,7 +150,7 @@ class EmbedTokenClient(BaseDBClient):
             )
             replace = False
             if plan is not None:
-                planned = plan(token)
+                planned = await plan(token)
                 if planned is None:
                     return token, None
                 settings = planned.settings

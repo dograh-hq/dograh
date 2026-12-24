@@ -8,6 +8,8 @@ import { ShareCardDialog } from "./ShareCardDialog";
 const api = vi.hoisted(() => ({ get: vi.fn(), create: vi.fn(), update: vi.fn(), off: vi.fn() }));
 const copy = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/clipboard", () => ({ copyTextToClipboard: copy }));
+const picture = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/shareCard/picture", () => ({ shareCardPicture: picture }));
 vi.mock("@/client/sdk.gen", () => ({
     getShareCardApiV1WorkflowWorkflowIdShareCardGet: api.get,
     createShareCardApiV1WorkflowWorkflowIdShareCardPost: api.create,
@@ -191,4 +193,49 @@ it("shows nothing from last time when it is opened again", async () => {
     rerender(dialog(true));
     expect(screen.getByLabelText("Making your card")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+});
+
+it("only shares a picture of what was saved", async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { share, canShare: () => true }));
+    picture.mockResolvedValue(new File([], "card.png"));
+    open();
+    const name = await screen.findByLabelText("Your name");
+    const button = screen.getByRole("button", { name: "Share" });
+
+    api.update.mockResolvedValue({ error: { detail: "down" } });
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    expect(picture).not.toHaveBeenCalled();
+    expect(share).not.toHaveBeenCalled();
+
+    // Clicking also leaves the field: one save, then the saved card is shared.
+    const saved = { ...card, sharer: "Rob" };
+    api.update.mockResolvedValue({ data: saved });
+    fireEvent.blur(name);
+    fireEvent.click(button);
+    await waitFor(() => expect(share).toHaveBeenCalledOnce());
+    expect(api.update).toHaveBeenCalledTimes(2);
+    expect(picture).toHaveBeenCalledWith(saved, `${window.location.origin}/a/card_abc`);
+    vi.unstubAllGlobals();
+});
+
+it("saves a name put back to the old one while the first change was still saving", async () => {
+    open();
+    const name = await screen.findByLabelText<HTMLInputElement>("Your name");
+    let answer: (response: unknown) => void = () => {};
+    api.update.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.change(name, { target: { value: "Rob" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    fireEvent.change(name, { target: { value: "" } });
+    fireEvent.blur(name);
+
+    answer({ data: { ...card, sharer: "Rob" } });
+    await waitFor(() =>
+        expect(api.update).toHaveBeenLastCalledWith({ path: { workflow_id: 7 }, body: { sharer: "" } }),
+    );
+    await waitFor(() => expect(name.value).toBe(""));
 });

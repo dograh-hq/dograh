@@ -28,6 +28,12 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
     // Requests run one at a time, so an older answer can never replace a newer one.
     const queue = useRef<Promise<unknown>>(Promise.resolve());
     const changes = useRef(0);
+    // The newest card, for requests that waited their turn.
+    const latest = useRef<ShareCardResponse | null>(null);
+    const show = useCallback((next: ShareCardResponse | null) => {
+        latest.current = next;
+        setCard(next);
+    }, []);
     const inTurn = useCallback(<T,>(request: () => Promise<T>): Promise<T> => {
         const result = queue.current.then(request);
         queue.current = result.catch(() => {});
@@ -36,20 +42,20 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
 
     const load = useCallback(async () => {
         const id = ++loadId.current;
-        setCard(null);
+        show(null);
         setFailed(false);
         // A card that was turned off stays off until its owner turns it back on.
-        const { data } = await inTurn(async () => {
+        const { data, error } = await inTurn(async () => {
             const existing = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
             return existing.error || existing.data
                 ? existing
                 : createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path });
         });
         if (id !== loadId.current) return;
-        if (!data) return setFailed(true);
-        setCard(data);
+        if (error || !data) return setFailed(true);
+        show(data);
         onLoad(data);
-    }, [path, onLoad, inTurn]);
+    }, [path, onLoad, inTurn, show]);
 
     // Before paint, so reopening never shows the card as it was last time.
     useLayoutEffect(() => {
@@ -65,34 +71,39 @@ export function useShareCard({ workflowId, active, onLoad }: UseShareCardOptions
         const timer = setInterval(async () => {
             if (document.hidden) return;
             const before = changes.current;
-            const { data } = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
-            if (!data || before !== changes.current) return;
+            const { data, error } = await getShareCardApiV1WorkflowWorkflowIdShareCardGet({ path });
+            if (error || !data || before !== changes.current) return;
             const { status, talks_used, talks_limit, expires_at } = data;
-            setCard((current) =>
-                current?.token === data.token ? { ...current, status, talks_used, talks_limit, expires_at } : current,
-            );
+            if (latest.current?.token !== data.token) return;
+            show({ ...latest.current, status, talks_used, talks_limit, expires_at });
         }, REFRESH_MS);
         return () => clearInterval(timer);
-    }, [active, token, path]);
+    }, [active, token, path, show]);
 
-    const apply = async (request: () => Promise<{ data?: ShareCardResponse }>, problem: string) => {
+    const apply = async (request: () => Promise<{ data?: ShareCardResponse; error?: unknown }>, problem: string) => {
         changes.current++;
-        const { data } = await inTurn(request);
+        const { data, error } = await inTurn(request);
         changes.current++;
-        if (data) setCard(data);
-        else toast.error(`${problem} Please try again.`);
-        return data ?? null;
+        if (error || !data) {
+            toast.error(`${problem} Please try again.`);
+            return null;
+        }
+        show(data);
+        return data;
     };
 
     return {
         card,
         failed,
         load,
-        save: (body: ShareCardUpdate) =>
-            apply(
-                () => updateShareCardApiV1WorkflowWorkflowIdShareCardPatch({ path, body }),
-                "Couldn’t save that change.",
-            ),
+        /** Saves what `changesTo` makes of the card once earlier changes are done, if anything. */
+        save: (changesTo: (card: ShareCardResponse) => ShareCardUpdate) =>
+            apply(async () => {
+                const body = latest.current ? changesTo(latest.current) : {};
+                return Object.keys(body).length
+                    ? updateShareCardApiV1WorkflowWorkflowIdShareCardPatch({ path, body })
+                    : { data: latest.current ?? undefined };
+            }, "Couldn’t save that change."),
         turnOn: () =>
             apply(() => createShareCardApiV1WorkflowWorkflowIdShareCardPost({ path }), "Couldn’t turn the card on."),
         turnOff: () =>

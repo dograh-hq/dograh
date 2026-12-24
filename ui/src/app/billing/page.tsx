@@ -8,6 +8,7 @@ import {
     FileText,
     Info,
     RefreshCw,
+    Tag,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -42,7 +43,6 @@ import { formatDateTime } from "@/lib/dateTime";
 import { trackMetaInitiateCheckout } from "@/lib/metaPixel";
 
 import { BillingLedgerFilters } from "./BillingLedgerFilters";
-import { BillingRatesCard } from "./BillingRatesCard";
 
 const LEDGER_PAGE_SIZE = 50;
 const PAGE_DESCRIPTION = "Credits, balance, and usage for this workspace.";
@@ -56,6 +56,9 @@ const formatCredits = (value: number | null | undefined) => (
 
 const metricLabels: Record<string, string> = {
     agent_builder: "Agent Builder",
+    ai_message: "AI messages",
+    llm_tokens: "LLM usage",
+    llm_provider_cost: "LLM usage",
     voice_minutes: "Voice usage",
     platform_usage: "Platform usage",
 };
@@ -85,7 +88,9 @@ const formatBillableQuantity = (entry: MpsCreditLedgerEntryResponse) => {
         return null;
     }
 
-    const unit = entry.quantity_unit === "minute" ? "min" : entry.quantity_unit;
+    let unit = entry.quantity_unit;
+    if (unit === "minute") unit = "min";
+    if (unit === "message" && entry.billable_quantity !== 1) unit = "messages";
     return `${formatCredits(entry.billable_quantity)} ${unit}`;
 };
 
@@ -175,9 +180,8 @@ export default function BillingPage() {
     // that failed says nothing, and shows its error instead.
     const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
     const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
-    // Self-hosted workspaces have a rate only through the account they connected.
-    // The card loads per workspace, so it waits for one to be known.
-    const showRates = hasAppConfig && orgContext?.organization_id != null
+    // Self-hosted workspaces have prices only through the account they connected.
+    const showPlans = hasAppConfig && orgContext?.organization_id != null
         && (!isOssMode || connectedAccount);
     const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
         && (!isOssMode || (!checkingDograh && billingConnected));
@@ -337,6 +341,14 @@ export default function BillingPage() {
     return (
         <PageLayout title="Billing" description={PAGE_DESCRIPTION}
             actions={<>{refreshButton}
+                {showPlans && (
+                    <Button variant="outline" asChild>
+                        <Link href="/billing/plans">
+                            <Tag className="h-4 w-4 mr-2" />
+                            Plans &amp; pricing
+                        </Link>
+                    </Button>
+                )}
                 {hasAppConfig && !isOssMode && (
                     <Button variant="outline" asChild>
                         <Link href="/billing/invoices">
@@ -375,7 +387,7 @@ export default function BillingPage() {
                 />
             )}
 
-            <div className={`grid gap-4 ${showRates ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+            <div className="grid gap-4 md:grid-cols-2">
                 <Card>
                     <CardHeader className="pb-2">
                         <CardDescription>{isOssMode ? "Credits remaining" : "Credit balance"}</CardDescription>
@@ -386,7 +398,7 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = 1 cent` : "1 credit = 1 cent"}
+                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = USD $0.01` : "1 credit = USD $0.01"}
                         </p>
                     </CardContent>
                 </Card>
@@ -403,20 +415,17 @@ export default function BillingPage() {
                         </p>
                     </CardContent>
                 </Card>
-
-                {showRates && (
-                    <BillingRatesCard
-                        organizationId={orgContext?.organization_id}
-                        selfHosted={isOssMode}
-                        refreshKey={refreshKey}
-                    />
-                )}
             </div>
 
             {!isOssMode ? (
                 <Card>
                     <CardHeader>
                         <CardTitle>Credit Ledger</CardTitle>
+                        {!loading && !fetchError && credits?.filtered_debits_credits != null && (
+                            <p className="text-sm text-muted-foreground">
+                                {formatCredits(credits.filtered_debits_credits)} credits used across matching entries
+                            </p>
+                        )}
                         <CardDescription>Filter credits and usage by date, or view all activity.</CardDescription>
                     </CardHeader>
                     <CardContent>

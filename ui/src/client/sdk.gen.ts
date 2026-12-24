@@ -1856,7 +1856,7 @@ export const getBillingPaymentsApiV1OrganizationsBillingPaymentsGet = <ThrowOnEr
 /**
  * Get Billing Rates
  *
- * The per-minute rates this workspace pays, including any negotiated rate.
+ * The voice and message prices this workspace pays, including negotiated ones.
  *
  * MPS owns pricing; this only passes on what it reports. Self-hosted
  * workspaces get the rate of the Dograh account they connected.

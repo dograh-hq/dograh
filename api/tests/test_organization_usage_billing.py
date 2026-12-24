@@ -482,11 +482,50 @@ def test_billing_payments_reports_a_malformed_mps_payload_as_502(monkeypatch):
     assert response.status_code == 502
 
 
+AI_MESSAGE = {
+    "price_per_message": 0.005,
+    "currency": "USD",
+    "input_tokens_per_message": 16000,
+    "concurrent_requests": 20,
+}
+
+
+def test_grouped_ledger_keeps_filtered_and_lifetime_totals_separate(monkeypatch):
+    ledger = {
+        "account": {"id": 7, "billing_mode": "v2", "cached_balance_credits": 250},
+        "ledger_entries": [
+            {
+                "id": 99,
+                "entry_type": "debit",
+                "origin": "llm_usage",
+                "credits_delta": "-1.23",
+                "balance_after": 250,
+                "created_at": "2026-06-12T00:00:00Z",
+                "metric_code": "ai_message",
+                "billable_quantity": "3",
+                "quantity_unit": "message",
+            }
+        ],
+        "total_debits_credits": "75",
+        "filtered_debits_credits": "1.2300",
+    }
+    with _billing_client(
+        monkeypatch, get_credit_ledger=AsyncMock(return_value=ledger)
+    ) as client:
+        response = client.get("/organizations/billing/credits")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total_credits_used"] == 75
+    assert data["filtered_debits_credits"] == 1.23
+    assert data["ledger_entries"][0]["billable_quantity"] == 3
+
+
 def test_billing_rates_pass_on_what_mps_charges(monkeypatch):
     pricing = AsyncMock(
         return_value={
             "account_id": "acct_1",
             "stack_team_id": "team",
+            "ai_message": {**AI_MESSAGE, "price_per_message": "0.005000"},
             "platform_usage": {
                 "metric_code": "platform_usage",
                 "display_name": "Platform usage",
@@ -511,6 +550,7 @@ def test_billing_rates_pass_on_what_mps_charges(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {
+        "ai_message": AI_MESSAGE,
         "platform_fee": {
             "display_name": "Platform usage",
             "price_per_minute": 0.01,
@@ -533,7 +573,11 @@ def test_billing_rates_leave_out_a_metric_mps_cannot_price(monkeypatch):
         response = client.get("/organizations/billing/rates")
 
     assert response.status_code == 200
-    assert response.json() == {"platform_fee": None, "dograh_models": None}
+    assert response.json() == {
+        "platform_fee": None,
+        "dograh_models": None,
+        "ai_message": None,
+    }
 
 
 def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatch):
@@ -546,6 +590,7 @@ def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatc
     )
     key_pricing = AsyncMock(
         return_value={
+            "ai_message": AI_MESSAGE,
             "platform_usage": {
                 "display_name": "Platform usage",
                 "price_per_minute": "0.01",
@@ -571,6 +616,7 @@ def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatc
 
     assert response.status_code == 200
     assert response.json() == {
+        "ai_message": AI_MESSAGE,
         "platform_fee": None,
         "dograh_models": {
             "display_name": "Dograh model usage",
@@ -606,7 +652,11 @@ def test_oss_rates_are_empty_without_a_priced_account(
         response = client.get("/organizations/billing/rates")
 
     assert response.status_code == 200
-    assert response.json() == {"platform_fee": None, "dograh_models": None}
+    assert response.json() == {
+        "platform_fee": None,
+        "dograh_models": None,
+        "ai_message": None,
+    }
 
 
 @pytest.mark.asyncio

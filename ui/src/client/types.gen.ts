@@ -5,6 +5,30 @@ export type ClientOptions = {
 };
 
 /**
+ * AIMessagePriceResponse
+ *
+ * Price of one AI response in a text chat, and the limits that go with it.
+ */
+export type AiMessagePriceResponse = {
+    /**
+     * Price Per Message
+     */
+    price_per_message: number;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * Input Tokens Per Message
+     */
+    input_tokens_per_message: number;
+    /**
+     * Concurrent Requests
+     */
+    concurrent_requests: number;
+};
+
+/**
  * APIKeyResponse
  */
 export type ApiKeyResponse = {
@@ -578,6 +602,7 @@ export type BillingRateResponse = {
 export type BillingRatesResponse = {
     platform_fee?: BillingRateResponse | null;
     dograh_models?: BillingRateResponse | null;
+    ai_message?: AiMessagePriceResponse | null;
 };
 
 /**
@@ -3670,6 +3695,10 @@ export type MpsBillingAccountResponse = {
  * MPSBillingCreditsResponse
  */
 export type MpsBillingCreditsResponse = {
+    /**
+     * Filtered Debits Credits
+     */
+    filtered_debits_credits?: number | null;
     /**
      * Total Credits Used
      */

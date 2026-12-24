@@ -5,6 +5,7 @@ the policy independently on the final request and own its DNS result.
 """
 
 import asyncio
+import hashlib
 import ipaddress
 import re
 from enum import Enum
@@ -115,9 +116,10 @@ def resolve_destination_sync(
         return None
     url = parse_destination(value, purpose, field_name)
     hostname = url.raw_host.decode("ascii")
-    literal = _literal(hostname, field_name)
+    target = _log_target(url)
+    literal = _literal(hostname, field_name, target)
     if literal is not None:
-        return _public_addresses([literal], field_name)
+        return _public_addresses([literal], field_name, target)
     try:
         answer = dns.resolver.resolve_name(
             hostname, lifetime=_DNS_TIMEOUT, search=False
@@ -126,7 +128,7 @@ def resolve_destination_sync(
         raise DestinationResolutionError(
             "Could not resolve service URL hostname"
         ) from exc
-    return _public_addresses(answer.addresses(), field_name)
+    return _public_addresses(answer.addresses(), field_name, target)
 
 
 class DestinationResolutionError(ValueError):
@@ -145,14 +147,19 @@ async def resolve_destination(
     if not hosted():
         return None
     url = parse_destination(value, purpose, field_name)
-    return await public_addresses(url.raw_host.decode("ascii"), field_name)
+    return await public_addresses(
+        url.raw_host.decode("ascii"), field_name, _log_target(url)
+    )
 
 
-async def public_addresses(hostname: str, field_name: str = "URL") -> list[str]:
+async def public_addresses(
+    hostname: str, field_name: str = "URL", target: str | None = None
+) -> list[str]:
     """Cancel DNS I/O at the deadline, without occupying a getaddrinfo worker."""
-    literal = _literal(hostname, field_name)
+    target = target or hostname
+    literal = _literal(hostname, field_name, target)
     if literal is not None:
-        return _public_addresses([literal], field_name)
+        return _public_addresses([literal], field_name, target)
     try:
         async with asyncio.timeout(_DNS_TIMEOUT):
             answer = await dns.asyncresolver.resolve_name(
@@ -162,11 +169,28 @@ async def public_addresses(hostname: str, field_name: str = "URL") -> list[str]:
         raise DestinationResolutionError(
             "Could not resolve service URL hostname"
         ) from exc
-    return _public_addresses(answer.addresses(), field_name)
+    return _public_addresses(answer.addresses(), field_name, target)
 
 
-def _literal(hostname: str, field_name: str) -> str | None:
+def _log_target(url: httpx.URL | httpx2.URL) -> str:
+    """Host, port and a digest of the path: tells attempts apart without logging
+    a path or query that may carry a credential."""
+    port = url.port or {"http": 80, "ws": 80}.get(url.scheme, 443)
+    digest = hashlib.sha256(url.raw_path.partition(b"?")[0]).hexdigest()[:8]
+    return f"{url.raw_host.decode('ascii')}:{port}#{digest}"
+
+
+def _log_refusal(target: str) -> None:
+    logger.bind(
+        security_event="blocked_outbound_destination",
+        refused_target=target,
+        **actor_fields(),
+    ).warning("Blocked outbound request to a non-public address")
+
+
+def _literal(hostname: str, field_name: str, target: str) -> str | None:
     if hostname.rstrip(".").lower() == "localhost":
+        _log_refusal(target)
         raise BlockedOutboundDestination(
             f"{field_name} cannot point to localhost in SaaS mode"
         )
@@ -176,14 +200,12 @@ def _literal(hostname: str, field_name: str) -> str | None:
         return None
 
 
-def _public_addresses(answers, field_name: str) -> list[str]:
+def _public_addresses(answers, field_name: str, target: str) -> list[str]:
     addresses = list(dict.fromkeys(answers))
     if not addresses or any(
         _is_blocked_saas_service_ip(ipaddress.ip_address(ip)) for ip in addresses
     ):
-        logger.bind(
-            security_event="blocked_outbound_destination", **actor_fields()
-        ).warning("Blocked outbound request to a non-public address")
+        _log_refusal(target)
         raise BlockedOutboundDestination(
             f"{field_name} must resolve to a public IP address in SaaS mode"
         )

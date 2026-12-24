@@ -8,6 +8,7 @@ import {
     FileText,
     Info,
     RefreshCw,
+    Tag,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -42,7 +43,6 @@ import { formatDateTime } from "@/lib/dateTime";
 import { trackMetaInitiateCheckout } from "@/lib/metaPixel";
 
 import { BillingLedgerFilters } from "./BillingLedgerFilters";
-import { BillingRatesCard } from "./BillingRatesCard";
 
 const LEDGER_PAGE_SIZE = 50;
 const PAGE_DESCRIPTION = "Credits, balance, and usage for this workspace.";
@@ -56,6 +56,7 @@ const formatCredits = (value: number | null | undefined) => (
 
 const metricLabels: Record<string, string> = {
     agent_builder: "Agent Builder",
+    ai_message: "AI messages",
     llm_tokens: "LLM usage",
     llm_provider_cost: "LLM usage",
     voice_minutes: "Voice usage",
@@ -87,7 +88,9 @@ const formatBillableQuantity = (entry: MpsCreditLedgerEntryResponse) => {
         return null;
     }
 
-    const unit = entry.quantity_unit === "minute" ? "min" : entry.quantity_unit;
+    let unit = entry.quantity_unit;
+    if (unit === "minute") unit = "min";
+    if (unit === "message" && entry.billable_quantity !== 1) unit = "messages";
     return `${formatCredits(entry.billable_quantity)} ${unit}`;
 };
 
@@ -177,10 +180,8 @@ export default function BillingPage() {
     // that failed says nothing, and shows its error instead.
     const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
     const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
-    // Self-hosted workspaces have a rate only through the account they connected.
-    // The card loads per workspace, so it waits for one to be known.
-    const showRates = hasAppConfig && orgContext?.organization_id != null
-        && (!isOssMode || connectedAccount);
+    // Self-hosted workspaces have prices only through the account they connected.
+    const showPlans = hasAppConfig && (!isOssMode || connectedAccount);
     const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
         && (!isOssMode || (!checkingDograh && billingConnected));
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;
@@ -339,6 +340,14 @@ export default function BillingPage() {
     return (
         <PageLayout title="Billing" description={PAGE_DESCRIPTION}
             actions={<>{refreshButton}
+                {showPlans && (
+                    <Button variant="outline" asChild>
+                        <Link href="/billing/plans">
+                            <Tag className="h-4 w-4 mr-2" />
+                            Plans &amp; pricing
+                        </Link>
+                    </Button>
+                )}
                 {hasAppConfig && !isOssMode && (
                     <Button variant="outline" asChild>
                         <Link href="/billing/invoices">
@@ -377,7 +386,7 @@ export default function BillingPage() {
                 />
             )}
 
-            <div className={`grid gap-4 ${showRates ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+            <div className="grid gap-4 md:grid-cols-2">
                 <Card>
                     <CardHeader className="pb-2">
                         <CardDescription>{isOssMode ? "Credits remaining" : "Credit balance"}</CardDescription>
@@ -405,14 +414,6 @@ export default function BillingPage() {
                         </p>
                     </CardContent>
                 </Card>
-
-                {showRates && (
-                    <BillingRatesCard
-                        organizationId={orgContext?.organization_id}
-                        selfHosted={isOssMode}
-                        refreshKey={refreshKey}
-                    />
-                )}
             </div>
 
             {!isOssMode ? (
@@ -462,22 +463,7 @@ export default function BillingPage() {
                                                     </TableCell>
                                                     <TableCell>
                                                         <div className="flex flex-col gap-1">
-                                                            {entry.llm_details?.length ? (
-                                                                <details>
-                                                                    <summary className="cursor-pointer font-medium">LLM usage</summary>
-                                                                    <ul className="mt-2 space-y-2 text-xs">
-                                                                        {entry.llm_details.map((detail, index) => (
-                                                                            <li key={`${detail.model ?? "unknown"}-${index}`} className="space-y-1">
-                                                                                <p className="font-medium">{detail.model ?? "Unknown model"}</p>
-                                                                                <p>{detail.input_tokens?.toLocaleString() ?? "Unknown"} input ({detail.cached_tokens?.toLocaleString()} cached)</p>
-                                                                                <p>{detail.output_tokens?.toLocaleString() ?? "Unknown"} output · {formatCredits(detail.credits)} credits</p>
-                                                                            </li>
-                                                                        ))}
-                                                                    </ul>
-                                                                </details>
-                                                            ) : (
-                                                                <span className="font-medium">{getLedgerEntryLabel(entry)}</span>
-                                                            )}
+                                                            <span className="font-medium">{getLedgerEntryLabel(entry)}</span>
                                                             {billableQuantity && (
                                                                 <span className="text-xs text-muted-foreground">{billableQuantity}</span>
                                                             )}

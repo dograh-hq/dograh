@@ -5,6 +5,34 @@ export type ClientOptions = {
 };
 
 /**
+ * AIMessagePriceResponse
+ *
+ * Price of one AI reply in a text chat, and the limits that go with it.
+ */
+export type AiMessagePriceResponse = {
+    /**
+     * Price Per Message
+     */
+    price_per_message: number;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * Input Tokens Per Message
+     */
+    input_tokens_per_message: number;
+    /**
+     * Free Steps Per Message
+     */
+    free_steps_per_message: number;
+    /**
+     * Concurrent Requests
+     */
+    concurrent_requests: number;
+};
+
+/**
  * APIKeyResponse
  */
 export type ApiKeyResponse = {
@@ -576,12 +604,9 @@ export type BillingRateResponse = {
  * BillingRatesResponse
  */
 export type BillingRatesResponse = {
-    /**
-     * Llm Rates
-     */
-    llm_rates?: Array<LlmRateResponse>;
     platform_fee?: BillingRateResponse | null;
     dograh_models?: BillingRateResponse | null;
+    ai_message?: AiMessagePriceResponse | null;
 };
 
 /**
@@ -3548,60 +3573,6 @@ export type InitiateCallRequest = {
 export type ItemKind = 'node' | 'edge' | 'workflow';
 
 /**
- * LLMRateResponse
- *
- * Workspace rates per million tokens, supplied by MPS.
- */
-export type LlmRateResponse = {
-    /**
-     * Model
-     */
-    model: string;
-    /**
-     * Input Usd
-     */
-    input_usd: string;
-    /**
-     * Cached Usd
-     */
-    cached_usd: string;
-    /**
-     * Output Usd
-     */
-    output_usd: string;
-    /**
-     * Changed At
-     */
-    changed_at: string;
-};
-
-/**
- * LLMUsageDetail
- */
-export type LlmUsageDetail = {
-    /**
-     * Model
-     */
-    model?: string | null;
-    /**
-     * Input Tokens
-     */
-    input_tokens?: number | null;
-    /**
-     * Output Tokens
-     */
-    output_tokens?: number | null;
-    /**
-     * Cached Tokens
-     */
-    cached_tokens?: number;
-    /**
-     * Credits
-     */
-    credits: number;
-};
-
-/**
  * LangfuseCredentialsRequest
  */
 export type LangfuseCredentialsRequest = {
@@ -3779,10 +3750,6 @@ export type MpsBillingCreditsResponse = {
  * MPSCreditLedgerEntryResponse
  */
 export type MpsCreditLedgerEntryResponse = {
-    /**
-     * Llm Details
-     */
-    llm_details?: Array<LlmUsageDetail> | null;
     /**
      * Id
      */

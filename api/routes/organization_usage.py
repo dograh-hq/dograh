@@ -100,16 +100,7 @@ class MPSBillingAccountResponse(BaseModel):
     currency: str
 
 
-class LLMUsageDetail(BaseModel):
-    model: str | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cached_tokens: int = 0
-    credits: float
-
-
 class MPSCreditLedgerEntryResponse(BaseModel):
-    llm_details: list[LLMUsageDetail] | None = None
     id: int
     entry_type: str
     origin: Optional[str] = None
@@ -434,7 +425,6 @@ async def get_billing_credits(
                     ),
                     quantity_unit=entry.get("quantity_unit"),
                     metadata=entry.get("metadata") or {},
-                    llm_details=entry.get("llm_details"),
                     created_at=str(entry["created_at"]),
                 )
                 for entry in ledger_entries
@@ -555,22 +545,24 @@ class BillingRateResponse(BaseModel):
     rounding_policy: str
 
 
-class LLMRateResponse(BaseModel):
-    """Workspace rates per million tokens, supplied by MPS."""
+class AIMessagePriceResponse(BaseModel):
+    """Price of one AI reply in a text chat, and the limits that go with it."""
 
-    model: str
-    input_usd: str
-    cached_usd: str
-    output_usd: str
-    changed_at: datetime
+    price_per_message: float
+    currency: str
+    # Longer input counts as one message per started block of this many tokens.
+    input_tokens_per_message: int
+    free_steps_per_message: int
+    concurrent_requests: int
 
 
 class BillingRatesResponse(BaseModel):
-    llm_rates: list[LLMRateResponse] = Field(default_factory=list)
     # Charged on every voice call, whichever models it uses.
     platform_fee: BillingRateResponse | None = None
     # Charged on top for calls that use Dograh-hosted models.
     dograh_models: BillingRateResponse | None = None
+    # None while text chats are not charged.
+    ai_message: AIMessagePriceResponse | None = None
 
 
 def _billing_rate(price: dict | None) -> BillingRateResponse | None:
@@ -586,7 +578,7 @@ def _billing_rate(price: dict | None) -> BillingRateResponse | None:
 
 @router.get("/billing/rates", response_model=BillingRatesResponse)
 async def get_billing_rates(user: UserModel = Depends(require(Perm.BILLING_READ))):
-    """The voice and token rates this workspace pays, including negotiated rates.
+    """The voice and message prices this workspace pays, including negotiated ones.
 
     MPS owns pricing; this only passes on what it reports. Self-hosted
     workspaces get the rate of the Dograh account they connected.
@@ -606,12 +598,12 @@ async def get_billing_rates(user: UserModel = Depends(require(Perm.BILLING_READ)
         # Self-hosted calls pay no platform fee: only hosted Dograh reports it.
         return BillingRatesResponse(
             dograh_models=_billing_rate(pricing.get("dograh_model")),
-            llm_rates=pricing.get("llm_rates") or [],
+            ai_message=pricing.get("ai_message"),
         )
     # MPSUnavailableError is logged at the client and becomes a 503.
     pricing = await mps_service_key_client.get_billing_pricing(organization_id)
     return BillingRatesResponse(
-        llm_rates=pricing.get("llm_rates") or [],
+        ai_message=pricing.get("ai_message"),
         platform_fee=_billing_rate(pricing.get("platform_usage")),
         dograh_models=_billing_rate(pricing.get("dograh_model")),
     )

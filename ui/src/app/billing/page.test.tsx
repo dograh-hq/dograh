@@ -6,7 +6,7 @@ import type { DograhAccountState } from "@/context/DograhAccountContext";
 import BillingPage from "./page";
 
 const mocks = vi.hoisted(() => ({
-    getCredits: vi.fn(), getRates: vi.fn(), push: vi.fn(), error: vi.fn(),
+    getCredits: vi.fn(), push: vi.fn(), error: vi.fn(),
     orgContext: { organization_id: 42 } as null | { organization_id: number },
     params: new URLSearchParams(),
     auth: { isAuthenticated: true, loading: false },
@@ -20,7 +20,6 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/client/sdk.gen", () => ({
     getBillingCreditsApiV1OrganizationsBillingCreditsGet: mocks.getCredits,
-    getBillingRatesApiV1OrganizationsBillingRatesGet: mocks.getRates,
     createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => mocks.auth }));
@@ -56,7 +55,6 @@ beforeEach(() => {
     mocks.dograh.refresh.mockResolvedValue(undefined);
     mocks.useDograhAccount.mockReturnValue(mocks.dograh);
     mocks.getCredits.mockResolvedValue(response);
-    mocks.getRates.mockResolvedValue({ data: { platform_fee: null, dograh_models: null } });
     mocks.orgContext = { organization_id: 42 };
     mocks.access = null;
 });
@@ -381,71 +379,31 @@ describe("workspace credits", () => {
     });
 });
 
-describe("your rates", () => {
-    const usd = (price_per_minute: number) => ({
-        display_name: "", price_per_minute, currency: "USD", rounding_policy: "ceil_1_second",
-    });
-
-    it("shows hosted workspaces the platform fee and the Dograh model rate", async () => {
-        mocks.getRates.mockResolvedValue({ data: { platform_fee: usd(0.01), dograh_models: usd(0.04) } });
+describe("plans and pricing link", () => {
+    it("is offered to hosted workspaces, without loading prices here", async () => {
         render(<BillingPage />);
-        expect(await screen.findByText("4¢/min")).toBeTruthy();
-        expect(screen.getByText("Platform fee")).toBeTruthy();
+        expect((await screen.findByRole("link", { name: "Plans & pricing" })).getAttribute("href")).toBe("/billing/plans");
     });
 
-    it("shows a self-hosted workspace the rate of the account it connected", async () => {
+    it.each([[true, 1], [false, 0]])("follows the connected account when self-hosted (%s)", async (connected, links) => {
         mocks.config.deploymentMode = "oss";
-        mocks.getCredits.mockResolvedValue({ data: { ...response.data, connected_account: true, connected_account_name: "Acme" } });
-        mocks.getRates.mockResolvedValue({ data: { platform_fee: null, dograh_models: usd(0.04) } });
-        render(<BillingPage />);
-        expect(await screen.findByText("4¢/min")).toBeTruthy();
-        expect(screen.getByText("Calls that use Dograh models")).toBeTruthy();
-        expect(screen.queryByText("Platform fee")).toBeNull();
-    });
-
-    it("leaves rates out for a self-hosted workspace with no connected account", async () => {
-        mocks.config.deploymentMode = "oss";
+        mocks.getCredits.mockResolvedValue({ data: { ...response.data, connected_account: connected } });
         render(<BillingPage />);
         await screen.findByText("Credits remaining");
-        expect(screen.queryByText("Your rates")).toBeNull();
-        expect(mocks.getRates).not.toHaveBeenCalled();
-    });
-
-    it("reloads rates with the balance on Refresh", async () => {
-        mocks.getRates.mockResolvedValue({ data: { platform_fee: usd(0.01), dograh_models: usd(0.04) } });
-        render(<BillingPage />);
-        await screen.findByText("4¢/min");
-        expect(mocks.getRates).toHaveBeenCalledTimes(1);
-
-        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-
-        await waitFor(() => expect(mocks.getRates).toHaveBeenCalledTimes(2));
-    });
-
-    it("waits for the workspace before showing rates", async () => {
-        mocks.orgContext = null;
-        render(<BillingPage />);
-        await screen.findByText("Credit balance");
-        expect(screen.queryByText("Your rates")).toBeNull();
-        expect(mocks.getRates).not.toHaveBeenCalled();
+        expect(screen.queryAllByRole("link", { name: "Plans & pricing" })).toHaveLength(links);
     });
 });
 
-it("expands a conversation and shows the rates supplied by the workspace", async () => {
+it("shows a text chat as a number of messages", async () => {
     mocks.getCredits.mockResolvedValue({ data: {
-        ...response.data, filtered_debits_credits: 0.1234, ledger_entries: [{
-            id: 5, origin: "llm_usage", entry_type: "debit", credits_delta: -0.1234,
-            created_at: "2026-12-11T00:00:00Z", metric_code: "llm_tokens",
-            llm_details: [{ model: "test/model", input_tokens: 120, cached_tokens: 50,
-                output_tokens: 25, credits: 0.1234 }],
+        ...response.data, filtered_debits_credits: 6, ledger_entries: [{
+            id: 5, origin: "llm_usage", entry_type: "debit", credits_delta: -6,
+            created_at: "2026-12-11T00:00:00Z", metric_code: "ai_message",
+            billable_quantity: 12, quantity_unit: "message",
         }],
     } });
-    mocks.getRates.mockResolvedValue({ data: { llm_rates: [{ model: "test/model",
-        input_usd: "1", cached_usd: "0.1", output_usd: "3", changed_at: "2026-12-01T00:00:00Z" }] } });
     render(<BillingPage />);
-    fireEvent.click(await screen.findByText("LLM usage"));
-    expect(screen.getByText("120 input (50 cached)")).toBeTruthy();
-    expect(screen.getByText("25 output · 0.1234 credits")).toBeTruthy();
-    fireEvent.click(await screen.findByText("LLM rates per million tokens"));
-    expect(screen.getByText("Input $1 · Cached $0.1 · Output $3")).toBeTruthy();
+    expect(await screen.findByText("AI messages")).toBeTruthy();
+    expect(screen.getByText("12 messages")).toBeTruthy();
+    expect(screen.getByText("-6")).toBeTruthy();
 });

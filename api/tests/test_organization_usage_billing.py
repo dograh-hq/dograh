@@ -511,6 +511,7 @@ def test_billing_rates_pass_on_what_mps_charges(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {
+        "llm_rates": [],
         "platform_fee": {
             "display_name": "Platform usage",
             "price_per_minute": 0.01,
@@ -533,7 +534,11 @@ def test_billing_rates_leave_out_a_metric_mps_cannot_price(monkeypatch):
         response = client.get("/organizations/billing/rates")
 
     assert response.status_code == 200
-    assert response.json() == {"platform_fee": None, "dograh_models": None}
+    assert response.json() == {
+        "platform_fee": None,
+        "dograh_models": None,
+        "llm_rates": [],
+    }
 
 
 def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatch):
@@ -571,6 +576,7 @@ def test_oss_rates_price_the_connected_account_without_a_platform_fee(monkeypatc
 
     assert response.status_code == 200
     assert response.json() == {
+        "llm_rates": [],
         "platform_fee": None,
         "dograh_models": {
             "display_name": "Dograh model usage",
@@ -606,7 +612,11 @@ def test_oss_rates_are_empty_without_a_priced_account(
         response = client.get("/organizations/billing/rates")
 
     assert response.status_code == 200
-    assert response.json() == {"platform_fee": None, "dograh_models": None}
+    assert response.json() == {
+        "platform_fee": None,
+        "dograh_models": None,
+        "llm_rates": [],
+    }
 
 
 @pytest.mark.asyncio

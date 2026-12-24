@@ -26,3 +26,15 @@ You can also skip copying the key: [connect your self-hosted installation to a D
 <Warning>
 Service Keys are scoped to the Dograh Cloud account that created them. You cannot use a Service Key from one cloud-hosted account in another cloud-hosted account; create a new Service Key from the account where you want to use it.
 </Warning>
+
+### How Dograh bills LLM requests
+
+Open **Billing → Your rates** to see what your workspace pays for input, cached input and output tokens. Text chat uses these rates. In the Dograh Cloud credit ledger, expand **LLM usage** to see the models, token counts and credits for a conversation. The date and balance reflect its most recent charge. If you use a self-hosted installation, check the ledger in the Cloud account that owns the Service Key.
+
+Your voice rate includes LLM requests when Dograh speech recognition receives audio for the same call.
+
+- Each call includes 30 requests plus 30 more per connected minute. A reply that starts during the call stays eligible if you hang up before it finishes.
+- After the last speech stream closes, the call includes up to 40 extraction and quality analysis requests started within 10 minutes.
+- Additional requests use the token rates. For example, if you use another speech recognition provider or a speech-to-speech model, separate requests to a Dograh LLM use the token rates.
+
+If a backup model answers, you pay the lower of the two models’ charges for that reply. Internal retries and failed requests consume no additional LLM credits. Agent Builder appears separately.

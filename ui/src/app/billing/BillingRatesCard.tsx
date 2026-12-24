@@ -89,7 +89,7 @@ export function BillingRatesCard({ organizationId, selfHosted = false, refreshKe
                         <Skeleton className="h-9 w-full" />
                         <Skeleton className="h-9 w-full" />
                     </>
-                ) : !platformFee && !dograhModels ? (
+                ) : !platformFee && !dograhModels && !rates.llm_rates?.length ? (
                     <p className="text-sm text-muted-foreground">Rates are not available right now.</p>
                 ) : (
                     <>
@@ -104,6 +104,27 @@ export function BillingRatesCard({ organizationId, selfHosted = false, refreshKe
                                     : "Added when a call uses Dograh models"}
                                 rate={dograhModels}
                             />
+                        )}
+                        {!!rates.llm_rates?.length && (
+                            <details className="border-t pt-3">
+                                <summary className="cursor-pointer text-sm font-medium">LLM rates per million tokens</summary>
+                                <p className="my-2 text-xs text-muted-foreground">
+                                    Text chats and requests outside your voice allowance use these USD rates.
+                                </p>
+                                <ul className="max-h-64 divide-y overflow-y-auto text-xs">
+                                    {rates.llm_rates.map(rate => (
+                                        <li key={rate.model} className="space-y-1 py-2">
+                                            <div className="break-all font-medium">{rate.model}</div>
+                                            <div className="tabular-nums">
+                                                Input ${rate.input_usd} · Cached ${rate.cached_usd} · Output ${rate.output_usd}
+                                            </div>
+                                            <div className="text-muted-foreground">
+                                                Updated {new Date(rate.changed_at).toLocaleDateString()}
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </details>
                         )}
                     </>
                 )}

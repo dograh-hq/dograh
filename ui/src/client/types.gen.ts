@@ -576,6 +576,10 @@ export type BillingRateResponse = {
  * BillingRatesResponse
  */
 export type BillingRatesResponse = {
+    /**
+     * Llm Rates
+     */
+    llm_rates?: Array<LlmRateResponse>;
     platform_fee?: BillingRateResponse | null;
     dograh_models?: BillingRateResponse | null;
 };
@@ -3544,6 +3548,60 @@ export type InitiateCallRequest = {
 export type ItemKind = 'node' | 'edge' | 'workflow';
 
 /**
+ * LLMRateResponse
+ *
+ * Workspace rates per million tokens, supplied by MPS.
+ */
+export type LlmRateResponse = {
+    /**
+     * Model
+     */
+    model: string;
+    /**
+     * Input Usd
+     */
+    input_usd: string;
+    /**
+     * Cached Usd
+     */
+    cached_usd: string;
+    /**
+     * Output Usd
+     */
+    output_usd: string;
+    /**
+     * Changed At
+     */
+    changed_at: string;
+};
+
+/**
+ * LLMUsageDetail
+ */
+export type LlmUsageDetail = {
+    /**
+     * Model
+     */
+    model?: string | null;
+    /**
+     * Input Tokens
+     */
+    input_tokens?: number | null;
+    /**
+     * Output Tokens
+     */
+    output_tokens?: number | null;
+    /**
+     * Cached Tokens
+     */
+    cached_tokens?: number;
+    /**
+     * Credits
+     */
+    credits: number;
+};
+
+/**
  * LangfuseCredentialsRequest
  */
 export type LangfuseCredentialsRequest = {
@@ -3671,6 +3729,10 @@ export type MpsBillingAccountResponse = {
  */
 export type MpsBillingCreditsResponse = {
     /**
+     * Filtered Debits Credits
+     */
+    filtered_debits_credits?: number | null;
+    /**
      * Total Credits Used
      */
     total_credits_used?: number;
@@ -3717,6 +3779,10 @@ export type MpsBillingCreditsResponse = {
  * MPSCreditLedgerEntryResponse
  */
 export type MpsCreditLedgerEntryResponse = {
+    /**
+     * Llm Details
+     */
+    llm_details?: Array<LlmUsageDetail> | null;
     /**
      * Id
      */

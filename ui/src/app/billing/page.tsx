@@ -56,6 +56,8 @@ const formatCredits = (value: number | null | undefined) => (
 
 const metricLabels: Record<string, string> = {
     agent_builder: "Agent Builder",
+    llm_tokens: "LLM usage",
+    llm_provider_cost: "LLM usage",
     voice_minutes: "Voice usage",
     platform_usage: "Platform usage",
 };
@@ -417,6 +419,11 @@ export default function BillingPage() {
                 <Card>
                     <CardHeader>
                         <CardTitle>Credit Ledger</CardTitle>
+                        {credits?.filtered_debits_credits != null && (
+                            <p className="text-sm text-muted-foreground">
+                                {formatCredits(credits.filtered_debits_credits)} credits used across matching entries
+                            </p>
+                        )}
                         <CardDescription>Filter credits and usage by date, or view all activity.</CardDescription>
                     </CardHeader>
                     <CardContent>
@@ -455,7 +462,22 @@ export default function BillingPage() {
                                                     </TableCell>
                                                     <TableCell>
                                                         <div className="flex flex-col gap-1">
-                                                            <span className="font-medium">{getLedgerEntryLabel(entry)}</span>
+                                                            {entry.llm_details?.length ? (
+                                                                <details>
+                                                                    <summary className="cursor-pointer font-medium">LLM usage</summary>
+                                                                    <ul className="mt-2 space-y-2 text-xs">
+                                                                        {entry.llm_details.map(detail => (
+                                                                            <li key={detail.model} className="space-y-1">
+                                                                                <p className="font-medium">{detail.model ?? "Unknown model"}</p>
+                                                                                <p>{detail.input_tokens?.toLocaleString() ?? "Unknown"} input ({detail.cached_tokens?.toLocaleString()} cached)</p>
+                                                                                <p>{detail.output_tokens?.toLocaleString() ?? "Unknown"} output · {formatCredits(detail.credits)} credits</p>
+                                                                            </li>
+                                                                        ))}
+                                                                    </ul>
+                                                                </details>
+                                                            ) : (
+                                                                <span className="font-medium">{getLedgerEntryLabel(entry)}</span>
+                                                            )}
                                                             {billableQuantity && (
                                                                 <span className="text-xs text-muted-foreground">{billableQuantity}</span>
                                                             )}

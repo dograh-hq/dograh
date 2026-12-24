@@ -222,7 +222,7 @@ async def test_credit_ledger_forwards_filters_with_organization_auth(
     assert requests[0].headers["X-Stack-Team-Id"] == TEAM_ID
     assert "X-Organization-Id" not in requests[0].headers
     assert requests[0].headers["X-Secret-Key"] == "mps-secret"
-    expected = {"page": "2", "limit": "25"}
+    expected = {"page": "2", "limit": "25", "group_llm": "true"}
     if entry_type:
         expected.update(
             entry_type=entry_type,
@@ -1055,7 +1055,7 @@ async def test_get_credit_ledger_sends_page_and_limit(monkeypatch):
         (
             "GET",
             f"{client.base_url}/api/v1/billing/teams/{TEAM_ID}/ledger",
-            {"page": 3, "limit": 25},
+            {"page": 3, "limit": 25, "group_llm": "true"},
             {
                 "Content-Type": "application/json",
                 "X-Secret-Key": "mps-secret",

@@ -834,7 +834,11 @@ class MPSServiceKeyClient:
         end_date: Optional[datetime] = None,
     ) -> dict:
         """Get the MPS balance and ledger, optionally filtered before pagination."""
-        params: dict[str, str | int] = {"page": page, "limit": limit}
+        params: dict[str, str | int] = {
+            "page": page,
+            "limit": limit,
+            "group_llm": "true",
+        }
         if entry_type is not None:
             params["entry_type"] = entry_type
         if start_date is not None:

@@ -415,3 +415,22 @@ describe("your rates", () => {
         expect(mocks.getRates).not.toHaveBeenCalled();
     });
 });
+
+it("expands a conversation and shows the rates supplied by the workspace", async () => {
+    mocks.getCredits.mockResolvedValue({ data: {
+        ...response.data, filtered_debits_credits: 0.1234, ledger_entries: [{
+            id: 5, origin: "llm_usage", entry_type: "debit", credits_delta: -0.1234,
+            created_at: "2026-12-11T00:00:00Z", metric_code: "llm_tokens",
+            llm_details: [{ model: "test/model", input_tokens: 120, cached_tokens: 50,
+                output_tokens: 25, credits: 0.1234 }],
+        }],
+    } });
+    mocks.getRates.mockResolvedValue({ data: { llm_rates: [{ model: "test/model",
+        input_usd: "1", cached_usd: "0.1", output_usd: "3", changed_at: "2026-12-01T00:00:00Z" }] } });
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByText("LLM usage"));
+    expect(screen.getByText("120 input (50 cached)")).toBeTruthy();
+    expect(screen.getByText("25 output · 0.1234 credits")).toBeTruthy();
+    fireEvent.click(await screen.findByText("LLM rates per million tokens"));
+    expect(screen.getByText("Input $1 · Cached $0.1 · Output $3")).toBeTruthy();
+});

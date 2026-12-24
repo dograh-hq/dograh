@@ -8,16 +8,18 @@ const mocks = vi.hoisted(() => ({
     auth: { isAuthenticated: true, loading: false, redirectToLogin: vi.fn() },
     config: { deploymentMode: "saas" },
     orgContext: { organization_id: 42 } as null | { organization_id: number },
+    orgError: null as Error | null,
+    configLoading: false,
 }));
 vi.mock("@/client/sdk.gen", () => ({
     getBillingRatesApiV1OrganizationsBillingRatesGet: mocks.getRates,
 }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => mocks.auth }));
 vi.mock("@/context/AppConfigContext", () => ({
-    useAppConfig: () => ({ config: mocks.config, loading: false }),
+    useAppConfig: () => ({ config: mocks.config, loading: mocks.configLoading }),
 }));
 vi.mock("@/context/OrgConfigContext", () => ({
-    useOrgConfig: () => ({ orgContext: mocks.orgContext, loading: false }),
+    useOrgConfig: () => ({ orgContext: mocks.orgContext, loading: false, error: mocks.orgError }),
 }));
 
 const minute = (price_per_minute: number, rounding_policy: string) => ({
@@ -32,6 +34,8 @@ beforeEach(() => {
     vi.clearAllMocks();
     mocks.config.deploymentMode = "saas";
     mocks.orgContext = { organization_id: 42 };
+    mocks.orgError = null;
+    mocks.configLoading = false;
 });
 
 describe("plans page", () => {
@@ -74,6 +78,24 @@ describe("plans page", () => {
         render(<PlansPage />);
 
         expect((await screen.findByRole("alert")).textContent).toBe("MPS is unavailable");
+    });
+
+    it("waits for the app config before asking", async () => {
+        mocks.configLoading = true;
+        mocks.getRates.mockResolvedValue({ data: { platform_fee: minute(0.01, "none") } });
+        const view = render(<PlansPage />);
+        expect(mocks.getRates).not.toHaveBeenCalled();
+
+        mocks.configLoading = false;
+        view.rerender(<PlansPage />);
+        expect(await screen.findByText("1¢")).toBeTruthy();
+    });
+
+    it("shows an error when the workspace cannot be loaded", () => {
+        mocks.orgContext = null;
+        mocks.orgError = new Error("Failed to load workspace");
+        render(<PlansPage />);
+        expect(screen.getByRole("alert").textContent).toBe("Failed to load workspace");
     });
 
     it("waits for the workspace", () => {

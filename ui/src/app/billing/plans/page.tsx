@@ -63,12 +63,15 @@ export default function PlansPage() {
     const auth = useAuth();
     const { redirectToLogin } = auth;
     const { config, loading: configLoading } = useAppConfig();
-    const { orgContext, loading: orgLoading } = useOrgConfig();
+    const { orgContext, loading: orgLoading, error: orgError } = useOrgConfig();
     const [rates, setRates] = useState<BillingRatesResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
     const isOssMode = !configLoading && config?.deploymentMode === "oss";
     const organizationId = orgContext?.organization_id;
-    const ready = !auth.loading && auth.isAuthenticated && !orgLoading && organizationId != null;
+    // Config supplies the API address on self-hosted installs, so it comes first.
+    const ready = !auth.loading && auth.isAuthenticated && !configLoading && !orgLoading
+        && organizationId != null;
+    const failure = error ?? (!orgLoading && organizationId == null ? orgError?.message : null);
 
     useEffect(() => {
         if (!auth.loading && !auth.isAuthenticated) redirectToLogin();
@@ -108,8 +111,8 @@ export default function PlansPage() {
                     Billing
                 </Link>
             </Button>}>
-            {error ? (
-                <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{error}</p>
+            {failure ? (
+                <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{failure}</p>
             ) : rates === null ? (
                 <>
                     <Skeleton className="h-24 w-full" />

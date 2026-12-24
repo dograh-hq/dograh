@@ -28,7 +28,11 @@ from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
 from api.utils.request_actor import actor_fields
-from api.utils.storage_keys import is_organization_recording_key, is_plain_filename
+from api.utils.storage_keys import (
+    is_organization_recording_key,
+    is_plain_filename,
+    upload_key_refusal,
+)
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
@@ -108,15 +112,31 @@ async def create_recordings(
 ):
     """Create one or more recording records after audio files have been uploaded."""
     # The key comes back from the client, so it must still be the caller's own.
-    if not all(
-        is_organization_recording_key(
+    refused = [
+        upload_key_refusal(rec.storage_key, user.selected_organization_id)
+        for rec in request.recordings
+        if not is_organization_recording_key(
             rec.storage_key,
             user.selected_organization_id,
             initial_recording_id=rec.recording_id,
         )
-        for rec in request.recordings
-    ):
-        logger.bind(security_event="foreign_upload_key", **actor_fields()).warning(
+    ]
+    if refused:
+        # One line per request: the most serious reason in the batch.
+        reason = max(
+            refused,
+            key=(
+                "malformed",
+                "document_mismatch",
+                "call_artifact",
+                "other_workspace",
+            ).index,
+        )
+        logger.bind(
+            security_event="foreign_upload_key",
+            refused_reason=reason,
+            **actor_fields(),
+        ).warning(
             f"Rejected recording with mismatched storage key: "
             f"user {user.id}, org {user.selected_organization_id}"
         )

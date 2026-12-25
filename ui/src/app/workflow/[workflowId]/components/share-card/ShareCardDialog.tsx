@@ -88,8 +88,10 @@ export function ShareCardDialog({ open, onOpenChange, workflowId, hasDraft }: Sh
             // A number starts a fresh count. That must not bring an ended card back: renewing does.
             ...(talks && talks !== current.talks && current.status === "live" && { talks }),
         }));
-        // What was typed stays until it is saved, even if the dialog is closed.
-        if (saved) setDraft((current) => (current === draft ? {} : current));
+        // What was typed stays until it is saved, even if the dialog is closed. An ended card
+        // doesn't take the number, so that waits until the card is renewed.
+        const unsaved = saved && talks && talks !== saved.talks ? { talks: draft.talks } : {};
+        if (saved) setDraft((current) => (current === draft ? unsaved : current));
         return saved;
     };
 

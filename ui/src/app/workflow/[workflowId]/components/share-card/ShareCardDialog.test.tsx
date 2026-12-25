@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ShareCardResponse } from "@/client/types.gen";
 
@@ -42,6 +42,8 @@ function hold(call: typeof api.get) {
     call.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
     return (response: unknown) => act(async () => answer(response));
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -225,7 +227,6 @@ it("only shares a picture of what was saved", async () => {
     await waitFor(() => expect(share).toHaveBeenCalledOnce());
     expect(api.update).toHaveBeenCalledTimes(2);
     expect(picture).toHaveBeenCalledWith(saved, `${window.location.origin}/a/card_abc`);
-    vi.unstubAllGlobals();
 });
 
 it("saves a name put back to the old one while the first change was still saving", async () => {
@@ -312,7 +313,6 @@ it("shares the card with every change made before the click", async () => {
     await waitFor(() => expect(share).toHaveBeenCalledOnce());
     expect(picture).toHaveBeenCalledWith(newest, `${window.location.origin}/a/card_new`);
     expect(api.update).toHaveBeenCalledTimes(2);
-    vi.unstubAllGlobals();
 });
 
 it("keeps a name that could not be saved when the dialog is reopened", async () => {
@@ -360,4 +360,29 @@ it("does not bring an ended card back by saving a number typed before it ended",
     await saveColor({ data: { ...card, status: "used_up", talks_used: 100 } });
     expect(await screen.findByText("This card has used all its talks.")).toBeTruthy();
     expect(api.update).toHaveBeenCalledOnce();
+});
+
+it("keeps a number typed before the card ended and saves it once the card is renewed", async () => {
+    const { rerender } = render(dialog(true));
+    const talks = await screen.findByLabelText("Number of talks");
+    const ended = { ...card, status: "used_up" as const, talks_used: 100 };
+    const saveColor = hold(api.update);
+    fireEvent.click(screen.getByRole("button", { name: "Use color #1d4ed8" }));
+    fireEvent.change(talks, { target: { value: "45" } });
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    await saveColor({ data: ended });
+    await screen.findByText("This card has used all its talks.");
+    api.get.mockResolvedValue({ data: ended });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await act(async () => {});
+    rerender(dialog(false));
+    rerender(dialog(true));
+
+    api.create.mockResolvedValue({ data: card });
+    fireEvent.click(await screen.findByRole("button", { name: /^Renew/ }));
+    const again = await screen.findByLabelText<HTMLInputElement>("Number of talks");
+    expect(again.value).toBe("45");
+    expect(api.update).toHaveBeenCalledOnce();
+    fireEvent.blur(again);
+    await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(sending({ talks: 45 })));
 });

@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.56.0 (2026-12-26)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Features
+* feat(stt): support Sarvam saaras:v4 STT model with keyterm prompting (#922) by @amitbhakt in https://github.com/dograh-hq/dograh/pull/924
+* feat(billing): add a Plans & pricing page with a price per AI message by @a6kme in https://github.com/dograh-hq/dograh/pull/1235
+### Other Changes
+* fix(api): retry campaign calls dropped on voicemail by @a6kme in https://github.com/dograh-hq/dograh/pull/1145
+* feat: paginate and sort campaigns and voice agents by @a6kme in https://github.com/dograh-hq/dograh/pull/1144
+* ci: tag dograh-ee on release so its Enterprise release publishes by @a6kme in https://github.com/dograh-hq/dograh/pull/1146
+* fix(api): match campaign CSV headers case-insensitively without duplicating values by @a6kme in https://github.com/dograh-hq/dograh/pull/1148
+* chore: update Slack community invite link by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1149
+* fix(ui): choose the landing page from the Dograh role, not Stack's admin permission by @a6kme in https://github.com/dograh-hq/dograh/pull/1152
+* docs: Dial API key location and Dial in READMEs by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1163
+* feat: show the per-minute rates a workspace pays on the Billing page by @a6kme in https://github.com/dograh-hq/dograh/pull/1165
+* fix(dev): read only psql stdout so a Postgres warning can't break setup by @a6kme in https://github.com/dograh-hq/dograh/pull/1164
+* fix(llm): use Responses for tools on new OpenAI models by @a6kme in https://github.com/dograh-hq/dograh/pull/1183
+* docs: explain numeric comparisons on text fields in prompt conditions by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1184
+* fix: pin the Postgres image to pgvector 1.0.0 on Debian bookworm by @a6kme in https://github.com/dograh-hq/dograh/pull/1182
+* fix(telephony): end and report calls whose agent never started by @a6kme in https://github.com/dograh-hq/dograh/pull/1185
+* Add Gemini Live 1 and Duplex to Google Realtime with Pipecat v1.19.0 by @a6kme in https://github.com/dograh-hq/dograh/pull/1189
+* feat(telephony): rent managed Plivo numbers and route calls by subaccount signature by @a6kme in https://github.com/dograh-hq/dograh/pull/1191
+* fix(campaigns): keep the monitor running and fail calls the provider never reports on by @a6kme in https://github.com/dograh-hq/dograh/pull/1193
+* feat: expose voice pipeline lifecycle and event loop lag metrics by @a6kme in https://github.com/dograh-hq/dograh/pull/1190
+* Report managed Plivo hangups to MPS for immediate billing by @a6kme in https://github.com/dograh-hq/dograh/pull/1194
+* Centralize hosted outbound destination checks for tools, models and workflows by @a6kme in https://github.com/dograh-hq/dograh/pull/1201
+* Refuse hosted accounts on email domains blocked in MPS by @a6kme in https://github.com/dograh-hq/dograh/pull/1205
+* Keep knowledge base storage keys inside the organization prefix by @a6kme in https://github.com/dograh-hq/dograh/pull/1210
+* Check ownership of client-named storage keys for recordings, ambient noise and campaign files by @a6kme in https://github.com/dograh-hq/dograh/pull/1211
+* Keep Langfuse traces private and show run links only for connected projects by @a6kme in https://github.com/dograh-hq/dograh/pull/1212
+* Pause phone number rentals and show a coming-soon dialog by @a6kme in https://github.com/dograh-hq/dograh/pull/1216
+* fix(knowledge-base): bind uploads and processing jobs to the owning document by @a6kme in https://github.com/dograh-hq/dograh/pull/1213
+* fix(storage): scope new run artifacts by organization and verify reads by @a6kme in https://github.com/dograh-hq/dograh/pull/1214
+* feat(storage): enforce file size limits on all direct uploads by @a6kme in https://github.com/dograh-hq/dograh/pull/1219
+* feat: check workspace and credential standing in hosted deployments by @a6kme in https://github.com/dograh-hq/dograh/pull/1220
+* docs: note fixed URL hostnames for templated URLs on Dograh Cloud by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1207
+* Speed up pipecat in new worktrees and fetch the cloud submodule by @a6kme in https://github.com/dograh-hq/dograh/pull/1224
+* Link the cloud package into the checkout like ee by @a6kme in https://github.com/dograh-hq/dograh/pull/1226
+* fix(cloudonix): authenticate inbound calls and transfer callbacks by @a6kme in https://github.com/dograh-hq/dograh/pull/1227
+* docs: fix broken links by @mintlify[bot] in https://github.com/dograh-hq/dograh/pull/1223
+* Enable estimated word timestamps for Sarvam TTS by @a6kme in https://github.com/dograh-hq/dograh/pull/1228
+* Verify agent streams before creating runs and recover abandoned calls by @a6kme in https://github.com/dograh-hq/dograh/pull/1230
+* Name the caller in refused destination and upload key logs by @a6kme in https://github.com/dograh-hq/dograh/pull/1222
+* refactor(telephony): share call admission and recovery across providers by @a6kme in https://github.com/dograh-hq/dograh/pull/1231
+* perf(api): consolidate enqueue sweeps and index periodic queries by @a6kme in https://github.com/dograh-hq/dograh/pull/1232
+* Log the target and reason of refused destinations and upload keys by @a6kme in https://github.com/dograh-hq/dograh/pull/1237
+* feat(auth): add passkeys and two-factor authentication to Stack account settings by @a6kme in https://github.com/dograh-hq/dograh/pull/1239
+* feat(calls): support live monitoring and supervisor takeover in Enterprise by @a6kme in https://github.com/dograh-hq/dograh/pull/1240
+
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.55.0...dograh-v1.56.0
+
 ## 1.55.0 (2026-12-15)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

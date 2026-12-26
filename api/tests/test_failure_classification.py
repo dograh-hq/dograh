@@ -374,6 +374,97 @@ def test_redaction_consumes_entire_escaped_or_multiline_quoted_secret(
     assert redact_failure_message(message) == expected
 
 
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "Twilio rejected: The 'To' number +14155552671 is not a valid phone number.",
+            "Twilio rejected: The 'To' number [REDACTED] is not a valid phone number.",
+        ),
+        (
+            "Call failed for +1 (415) 555-2671.",
+            "Call failed for [REDACTED].",
+        ),
+        (
+            "Destination (415) 555-2671 is unavailable",
+            "Destination [REDACTED] is unavailable",
+        ),
+        ("Dial 415-555-2671 failed", "Dial [REDACTED] failed"),
+        ("Dial 415.555.2671 failed", "Dial [REDACTED] failed"),
+        ("Local 555-2671 is unreachable", "Local [REDACTED] is unreachable"),
+        ("US number 1-415-555-2671 failed", "US number [REDACTED] failed"),
+        ("US number 1 (415) 555-2671 failed", "US number [REDACTED] failed"),
+        ("UK number 020 7946 0958 is invalid", "UK number [REDACTED] is invalid"),
+        ("AU number 0412 345 678 is invalid", "AU number [REDACTED] is invalid"),
+        ("Bare MSISDN 14155552671 rejected", "Bare MSISDN [REDACTED] rejected"),
+    ],
+)
+def test_redaction_masks_phone_numbers(message, expected):
+    assert redact_failure_message(message) == expected
+
+
+def test_redaction_masks_phone_numbers_in_json_payloads():
+    message = '{"to": "+14155552671", "from": "+44 20 7946 0958", "text": "hi"}'
+
+    assert (
+        redact_failure_message(message)
+        == '{"to": "[REDACTED]", "from": "[REDACTED]", "text": "hi"}'
+    )
+
+
+def test_redaction_handles_phone_number_digit_bounds():
+    assert redact_failure_message("msisdn 123456789012345") == "msisdn [REDACTED]"
+    overlong = "1234567890123456"
+    assert redact_failure_message(overlong) == overlong
+    short_id = "request 123456"
+    assert redact_failure_message(short_id) == short_id
+
+
+def test_redaction_masks_each_adjacent_phone_number():
+    message = "Rejected numbers: 415-555-2671 212-555-2671"
+    assert redact_failure_message(message) == "Rejected numbers: [REDACTED] [REDACTED]"
+
+
+def test_redaction_does_not_partially_mask_overlong_separator_grouped_numbers():
+    # An overlong digit run is not a dialable number; it must be left as a
+    # whole rather than masked only up to a group/digit cap, which would
+    # leak a misleading tail.
+    message = "reference +123 456 789 012 345 678 end"
+    assert redact_failure_message(message) == "reference +123 456 789 012 345 678 end"
+
+
+def test_redaction_masks_phone_number_with_trailing_extension_marker():
+    message = "call 415-555-2671x123 failed"
+    assert redact_failure_message(message) == "call [REDACTED]x123 failed"
+
+
+def test_redaction_does_not_mask_decimal_latency_and_metric_values():
+    message = "latency 123.4567 ms and 1024.5000 total"
+    assert redact_failure_message(message) == message
+
+
+def test_redaction_does_not_mask_dates_ip_addresses_or_short_ids():
+    message = (
+        "2026-12-15 20:08:39 request_id=12345 status=500 "
+        "host=192.168.1.100 host2=192.168.100.1 host3=10.0.0.1 "
+        "peer=192.168.100.100:5432 "
+        "run=550e8400-e29b-41d4-a716-446655440000"
+    )
+
+    assert redact_failure_message(message) == message
+
+
+def test_redaction_does_not_mask_ipv4_with_sentence_final_period():
+    message = "Unable to connect to 192.168.100.100."
+    assert redact_failure_message(message) == message
+
+    message = "Unable to connect to 192.168.100.100. Retry later"
+    assert redact_failure_message(message) == message
+
+    message = "Host 192.168.100.100. Call 415-555-2671"
+    assert redact_failure_message(message) == "Host 192.168.100.100. Call [REDACTED]"
+
+
 def test_factory_metadata_is_authoritative_over_wrapper_class_name():
     service = type("DograhOpenAIRealtimeLLMService", (), {})()
     annotate_failure_metadata(

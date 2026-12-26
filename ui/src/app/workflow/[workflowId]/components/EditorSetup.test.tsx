@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FlowNode } from "@/components/flow/types";
-import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
+import { UnsavedChangesProvider, useUnsavedChanges } from "@/context/UnsavedChangesContext";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { describeVariables, EditorSetup, type EditorView, isEditorView, referencedVariables } from "./EditorSetup";
@@ -26,10 +26,15 @@ vi.mock("../settings/WorkflowSettingsSections", async () => {
 
 const nodes = [{ id: "start", type: "start", position: { x: 0, y: 0 }, data: { prompt: "Greet {{ customer_name }} about {{order_id}}" } }] as FlowNode[];
 
-function renderSetup(view: EditorView, overrides: Partial<Parameters<typeof EditorSetup>[0]> = {}) {
+function DirtyCanvas() {
+    useUnsavedChanges("canvas", true);
+    return null;
+}
+
+function renderSetup(view: EditorView, overrides: Partial<Parameters<typeof EditorSetup>[0]> = {}, dirtyCanvas = false) {
     const onViewChange = vi.fn();
     const onSavingChange = vi.fn();
-    const element = (activeView: EditorView) => <UnsavedChangesProvider><EditorSetup
+    const element = (activeView: EditorView) => <UnsavedChangesProvider>{dirtyCanvas && <DirtyCanvas />}<EditorSetup
         view={activeView} onViewChange={onViewChange} onSavingChange={onSavingChange} workflowId={12} workflowName="Agent" workflowUuid="agent-uuid" nodes={nodes}
         workflowConfigurations={resolveWorkflowConfigurations(null)} templateContextVariables={{ customer_name: "Ada" }} dictionary=""
         defaultCallDispositions={[]} defaultAnswerClassifierPrompt="" textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
@@ -174,6 +179,12 @@ describe("editor setup", () => {
         expect(screen.queryByRole("region")).toBeNull();
         fireEvent.mouseDown(tab(/^Model/));
         expect(onViewChange).toHaveBeenCalledWith("model");
+    });
+
+    it("switches tabs without discarding or prompting for canvas edits", () => {
+        const { onViewChange } = renderSetup("canvas", {}, true);
+        fireEvent.mouseDown(tab(/^Settings/));
+        expect(onViewChange).toHaveBeenCalledWith("settings");
     });
 
     it("shows the model configuration in place of the canvas", () => {

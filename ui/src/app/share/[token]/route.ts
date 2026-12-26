@@ -10,7 +10,8 @@ const escapeHtml = (value: string) =>
 async function visitorBackend() {
     const explicit = resolveBrowserBackendUrl();
     if (explicit) return explicit;
-    const { data } = await getHealth({ cache: "no-store", signal: AbortSignal.timeout(3000) });
+    const { data, error } = await getHealth({ cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (error) return "";
     return data?.tunnel_url || data?.backend_api_endpoint || "";
 }
 
@@ -71,11 +72,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
     const { token } = await params;
     if (!/^(?:[\w-]{32}|card_[\w-]{22})$/.test(token)) return closed();
     try {
-        const [{ data, response }, api] = await Promise.all([
+        const [{ data, error, response }, api] = await Promise.all([
             getConfig({ path: { token }, cache: "no-store", signal: AbortSignal.timeout(5000) }),
             visitorBackend().catch(() => ""),
         ]);
-        if (!data) return [401, 403, 404].includes(response?.status ?? 0) ? closed() : unavailable();
+        if (error || !data) return [401, 403, 404].includes(response?.status ?? 0) ? closed() : unavailable();
         if (!data.share_preview) return closed();
         const { workflow_id, texts, turn_enabled, force_turn_relay } = data;
         const widget = { workflow_id, texts, turn_enabled, force_turn_relay, settings: { embedMode: "headless" } };

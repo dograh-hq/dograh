@@ -67,6 +67,7 @@
   let initializationPromise = null;
   // A cancelled microphone prompt can resolve after a different call starts.
   let voiceAttempt = 0;
+  let shareDisconnectTimer = null;
 
   /**
    * Initialize the widget once and expose the in-flight work to public APIs.
@@ -834,6 +835,7 @@
     } catch (error) {
       if (attempt !== voiceAttempt) return;
       console.error('Dograh Widget: Failed to start call', error);
+      clearShareDisconnectTimer();
 
       // Release anything acquired before the failure so a retry starts clean.
       // getUserMedia may have succeeded before a later step (WebSocket /
@@ -1016,13 +1018,49 @@
     state.pc.onicecandidate = sendIceCandidate;
   }
 
+  function clearShareDisconnectTimer() {
+    clearTimeout(shareDisconnectTimer);
+    shareDisconnectTimer = null;
+  }
+
+  function connectionLost() {
+    stopCall({
+      graceful: false,
+      status: 'failed',
+      text: widgetText('voiceConnectionLostTitle'),
+      subtext: widgetText('voiceConnectionLostSubtext')
+    });
+  }
+
   function handlePeerConnectionStateChange() {
     const pc = state.pc;
     if (!pc) return;
 
     console.log('Peer connection state:', pc.connectionState, 'ICE:', pc.iceConnectionState);
 
+    if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+      connectionLost();
+      return;
+    }
+    if (pc.connectionState === 'closed' || pc.iceConnectionState === 'closed') {
+      stopCall({ graceful: true });
+      return;
+    }
+
+    // ICE and peer events can arrive in either order during a network change.
+    // Give a share call one recovery window without reserving a second run.
+    const disconnected = pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected';
+    if (state.config.isShare && disconnected) {
+      if (shareDisconnectTimer === null) {
+        shareDisconnectTimer = setTimeout(() => {
+          if (state.pc === pc) connectionLost();
+        }, 8000);
+      }
+      return;
+    }
+
     if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      clearShareDisconnectTimer();
       const wasAlreadyConnected = state.callStartedAt !== null;
       updateStatus('connected', widgetText('voiceConnectedTitle'), widgetText('voiceConnectedSubtext'));
       if (!wasAlreadyConnected) {
@@ -1038,24 +1076,7 @@
       return;
     }
 
-    if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
-      stopCall({
-        graceful: false,
-        status: 'failed',
-        text: widgetText('voiceConnectionLostTitle'),
-        subtext: widgetText('voiceConnectionLostSubtext')
-      });
-      return;
-    }
-
-    if (
-      pc.connectionState === 'closed' ||
-      pc.connectionState === 'disconnected' ||
-      pc.iceConnectionState === 'closed' ||
-      pc.iceConnectionState === 'disconnected'
-    ) {
-      stopCall({ graceful: true });
-    }
+    if (disconnected) stopCall({ graceful: true });
   }
 
   function sendIceCandidate(event) {
@@ -1199,6 +1220,7 @@
    */
   function stopCall(options = {}) {
     voiceAttempt++;
+    clearShareDisconnectTimer();
     const graceful = options.graceful !== false;
     const closeWebSocket = options.closeWebSocket !== false;
     const status = options.status || 'idle';

@@ -205,6 +205,7 @@ function LinkForm({
                 <Label htmlFor="display-name">Public name</Label>
                 <Input
                     id="display-name"
+                    disabled={busy}
                     placeholder={DEFAULT_DISPLAY_NAME}
                     value={displayName}
                     maxLength={80}
@@ -217,6 +218,7 @@ function LinkForm({
                 </Label>
                 <Textarea
                     id="share-description"
+                    disabled={busy}
                     placeholder="What can visitors ask about?"
                     value={description}
                     maxLength={240}
@@ -240,6 +242,7 @@ function LinkForm({
                     <Label htmlFor="share-name">Internal link label</Label>
                     <Input
                         id="share-name"
+                        disabled={busy}
                         placeholder={fallback}
                         value={name}
                         maxLength={80}
@@ -256,6 +259,7 @@ function LinkForm({
                     {rows.map(({ key, value }, index) => (
                         <div key={index} className="flex items-center gap-1">
                             <Input
+                                disabled={busy}
                                 className="min-w-0 flex-1"
                                 aria-label={`Variable ${index + 1}`}
                                 placeholder="Variable"
@@ -266,6 +270,7 @@ function LinkForm({
                                 }
                             />
                             <Input
+                                disabled={busy}
                                 className="min-w-0 flex-1"
                                 aria-label={`Value for ${key || index + 1}`}
                                 placeholder="Value"
@@ -279,6 +284,7 @@ function LinkForm({
                             />
                             <Button
                                 type="button"
+                                disabled={busy}
                                 variant="ghost"
                                 size="icon"
                                 aria-label={`Remove variable ${index + 1}`}
@@ -290,6 +296,7 @@ function LinkForm({
                     ))}
                     <Button
                         type="button"
+                        disabled={busy}
                         variant="ghost"
                         size="sm"
                         onClick={() => setRows([...rows, { key: "", value: "" }])}

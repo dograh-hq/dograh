@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/popover";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useAccess } from "@/context/AccessContext";
-import { useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
+import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
@@ -79,6 +79,7 @@ export const WorkflowEditorHeader = ({
     const router = useRouter();
     // Leaving the editor with unsaved settings asks first.
     const { confirmNavigate } = useUnsavedChangesContext();
+    useUnsavedChanges("canvas", isDirty);
     const { toggleSidebar } = useSidebar();
     const [savingWorkflow, setSavingWorkflow] = useState(false);
     const [duplicating, setDuplicating] = useState(false);

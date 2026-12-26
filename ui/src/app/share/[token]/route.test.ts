@@ -5,15 +5,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GET } from "./route";
 
 const config = vi.hoisted(() => vi.fn());
+const health = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { tunnel_url: "https://example.test" } }));
+vi.mock("@/lib/apiClient", () => ({ resolveBrowserBackendUrl: () => "" }));
 vi.mock("@/client/sdk.gen", () => ({
     getEmbedConfigApiV1PublicEmbedConfigTokenGet: config,
-    healthApiV1HealthGet: vi.fn(async () => ({ data: { tunnel_url: "https://example.test" } })),
+    healthApiV1HealthGet: health,
 }));
 
 const token = "A".repeat(32);
 const load = () => GET(new Request("https://example.test"), { params: Promise.resolve({ token }) });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     document.body.innerHTML = "";
@@ -22,15 +25,23 @@ afterEach(() => {
 
 it("renders closed, widget and unreachable links without call controls", async () => {
     for (const [result, status] of [
-        [{ response: { status: 403 } }, 404],
+        [{ error: { detail: "Disabled" }, response: { status: 403 } }, 404],
         [{ data: { settings: { title: "widget" } } }, 404],
-        [{ response: { status: 500 } }, 503],
+        [{ error: { detail: "Try again" }, response: { status: 500 } }, 503],
     ] as const) {
         config.mockResolvedValueOnce(result);
         const response = await load();
         expect(response.status).toBe(status);
         expect(await response.text()).not.toContain("dograh-widget");
     }
+});
+
+it("falls back to same-origin calls when the health lookup fails", async () => {
+    health.mockResolvedValueOnce({ error: { detail: "Try later" } });
+    config.mockResolvedValueOnce({ data: { share_preview: { display_name: "Booking", description: "" } } });
+    const response = await load();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('data-api=""');
 });
 
 it("uses only the link's public copy on the page and in link preview metadata", async () => {
@@ -67,7 +78,7 @@ it("does not fall back to a workspace name from an older server", async () => {
     expect(await response.text()).not.toContain("Private agent");
 });
 
-it("uses the headless voice widget only after a click and releases the microphone on hangup", async () => {
+async function startConnectedCall() {
     config.mockResolvedValueOnce({
         data: {
             share_preview: { display_name: "Front </script><script>desk</script>", description: "" },
@@ -109,11 +120,13 @@ it("uses the headless voice widget only after a click and releases the microphon
     );
     const pc = {
         connectionState: "new",
+        iceConnectionState: "new",
         addTrack: vi.fn(),
         createOffer: async () => ({ sdp: "offer" }),
         setLocalDescription: vi.fn(),
         close: vi.fn(),
         onconnectionstatechange: () => {},
+        oniceconnectionstatechange: () => {},
     };
     vi.stubGlobal(
         "RTCPeerConnection",
@@ -132,9 +145,15 @@ it("uses the headless voice widget only after a click and releases the microphon
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(getUserMedia).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
     pc.connectionState = "connected";
     pc.onconnectionstatechange();
     expect(button.textContent).toBe("End call");
+    return { button, pc, track, fetch };
+}
+
+it("uses the headless voice widget only after a click and releases the microphone on hangup", async () => {
+    const { button, pc, track } = await startConnectedCall();
     const mute = document.querySelector<HTMLButtonElement>("#mute")!;
     mute.click();
     expect(track.enabled).toBe(false);
@@ -143,6 +162,52 @@ it("uses the headless voice widget only after a click and releases the microphon
     button.click();
     expect(pc.close).toHaveBeenCalled();
     expect(track.stop).toHaveBeenCalled();
+});
+
+it("keeps the same share call alive across a brief network interruption", async () => {
+    const { button, pc, track, fetch } = await startConnectedCall();
+    pc.connectionState = "disconnected";
+    pc.onconnectionstatechange();
+    vi.advanceTimersByTime(7000);
+    pc.connectionState = "connected";
+    pc.onconnectionstatechange();
+    vi.advanceTimersByTime(2000);
+    expect(button.textContent).toBe("End call");
+    expect(pc.close).not.toHaveBeenCalled();
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    button.click();
+});
+
+it("ends a disconnected call after eight seconds even with repeated state events", async () => {
+    const { button, pc, track } = await startConnectedCall();
+    pc.iceConnectionState = "disconnected";
+    pc.oniceconnectionstatechange();
+    vi.advanceTimersByTime(5000);
+    pc.connectionState = "disconnected";
+    pc.onconnectionstatechange();
+    vi.advanceTimersByTime(2999);
+    expect(pc.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(pc.close).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(button.textContent).toBe("Try again");
+});
+
+it.each(["hangup", "failed"])("stops immediately on %s during recovery", async (reason) => {
+    const { button, pc, track } = await startConnectedCall();
+    pc.connectionState = "disconnected";
+    pc.onconnectionstatechange();
+    if (reason === "hangup") {
+        button.click();
+    } else {
+        pc.connectionState = "failed";
+        pc.onconnectionstatechange();
+    }
+    expect(pc.close).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(9000);
+    expect(button.textContent).toBe(reason === "hangup" ? "Start call" : "Try again");
 });
 
 it("cancels a pending microphone prompt without reserving a call or holding the mic", async () => {

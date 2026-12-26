@@ -228,6 +228,22 @@ it("edits future context without creating a new URL", async () => {
     expect(api.create).not.toHaveBeenCalled();
 });
 
+it("locks the full form during save and restores the draft after a failed request", async () => {
+    let finish!: (value: unknown) => void;
+    api.update.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await openPage();
+    await menu("Edit");
+    const name = screen.getByLabelText("Public name") as HTMLInputElement;
+    fireEvent.change(name, { target: { value: "Draft" } });
+    fireEvent.click(screen.getByText("Save changes"));
+    const form = name.form!;
+    expect(form.querySelector("input:enabled, textarea:enabled, button:enabled")).toBeNull();
+    finish({ error: { detail: "Try later" } });
+    await screen.findByText("Try later");
+    expect(name.matches(":disabled")).toBe(false);
+    expect(name.value).toBe("Draft");
+});
+
 it("confirms deletion and keeps a link when deletion fails", async () => {
     api.remove.mockResolvedValueOnce({ error: { detail: "Try later" } });
     await openPage();
@@ -235,6 +251,9 @@ it("confirms deletion and keeps a link when deletion fails", async () => {
     expect(api.remove).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Delete link"));
     await screen.findByText("Try later");
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(await screen.findByText("Apollo")).toBeTruthy();
+    await menu("Delete");
     fireEvent.click(screen.getByText("Delete link"));
     await waitFor(() => expect(screen.queryByText("Delete link")).toBeNull());
     expect(api.remove).toHaveBeenCalledWith({ path });

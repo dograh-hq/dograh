@@ -119,6 +119,24 @@ async def test_tool_write_boundaries(monkeypatch, category, config, operation):
     db.unarchive_tool.assert_not_called()
 
 
+@pytest.mark.parametrize("url", ["", "   "])
+async def test_http_tool_can_be_created_before_its_url_is_set(monkeypatch, hosted, url):
+    # The Create Tool dialog has no URL field: it saves the tool with an empty
+    # URL and the user sets it on the edit page.
+    definition = {"type": "http_api", "config": {"method": "POST", "url": url}}
+    db = tool_management.db_client
+    monkeypatch.setattr(tool_management, "enforce_tool_authoring_limit", AsyncMock())
+    monkeypatch.setattr(tool_management, "build_tool_response", Mock())
+    monkeypatch.setattr(tool_management, "capture_tenant_event", AsyncMock())
+    monkeypatch.setattr(db, "create_tool", AsyncMock())
+    await tool_management.create_tool_for_user(
+        CreateToolRequest(category="http_api", name="test", definition=definition),
+        USER,
+    )
+    db.create_tool.assert_called_once()
+    hosted.assert_not_called()
+
+
 async def test_workflow_checks_all_three_fields_and_never_resolves_placeholders(hosted):
     errors = await validate_workflow_destinations(
         {

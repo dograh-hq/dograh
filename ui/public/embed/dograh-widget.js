@@ -1127,6 +1127,12 @@
           return;
         }
 
+        // The negotiated share peer carries audio independently. A lost
+        // signaling socket must not cut short its ICE recovery window.
+        if (state.config.isShare && event.code === 1006 && state.callStartedAt !== null && state.pc) {
+          return;
+        }
+
         if (!state.gracefulDisconnect) {
           stopCall({ graceful: false, status: 'failed', text: widgetText('voiceConnectionLostTitle'), subtext: widgetText('voiceConnectionLostSubtext'), closeWebSocket: false });
         }

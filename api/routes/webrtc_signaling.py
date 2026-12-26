@@ -433,6 +433,7 @@ class SignalingManager:
         connection_id = f"{workflow_id}:{workflow_run_id}:{user.id}"
         connection_key = f"{connection_id}:{id(websocket)}"
         self._connections[connection_key] = websocket
+        lost_share_signaling = False
 
         try:
             while True:
@@ -464,7 +465,10 @@ class SignalingManager:
                     call_concurrency_source,
                     allow_client_context_vars,
                 )
-        except WebSocketDisconnect:
+        except WebSocketDisconnect as exc:
+            lost_share_signaling = (
+                call_concurrency_source == "share_link" and exc.code == 1006
+            )
             logger.info(f"WebSocket disconnected for {connection_id}")
         except Exception as e:
             if websocket.application_state == WebSocketState.DISCONNECTED:
@@ -487,6 +491,11 @@ class SignalingManager:
             for pc_id in peer_ids:
                 self._peer_connection_owners.pop(pc_id, None)
                 pc = self._peer_connections.pop(pc_id, None)
+                # After negotiation, share audio uses WebRTC alone. On an
+                # abnormal socket loss let the existing transport handle peer
+                # hangup and ICE failure, without creating another billed run.
+                if lost_share_signaling and pc and pc.is_connected():
+                    continue
                 if pc:
                     try:
                         await pc.disconnect()
@@ -715,6 +724,13 @@ class SignalingManager:
                     webrtc_connection: SmallWebRTCConnection,
                 ):
                     logger.info(f"PeerConnection closed: {webrtc_connection.pc_id}")
+                    # A detached share may close after another socket has
+                    # reused its client-supplied peer ID.
+                    if (
+                        self._peer_connections.get(webrtc_connection.pc_id)
+                        is not webrtc_connection
+                    ):
+                        return
                     owner_connection_id = self._forget_peer_connection(
                         webrtc_connection.pc_id
                     )

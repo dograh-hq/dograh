@@ -1,7 +1,11 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from aiortc import AudioStreamTrack, RTCConfiguration, RTCPeerConnection
+from fastapi import WebSocketDisconnect
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 
 from api.routes.webrtc_signaling import SignalingManager
 from api.services.call_concurrency import CallConcurrencyLimitError
@@ -26,6 +30,73 @@ def _offer_payload(pc_id: str = "pc-1") -> dict:
         "sdp": "v=0\r\n",
         "type": "offer",
     }
+
+
+async def _drop_socket(manager, peer, source, code):
+    async def receive_json():
+        (key,) = manager._connections
+        manager._track_peer_connection(key, peer.pc_id, peer)
+        raise WebSocketDisconnect(code=code)
+
+    await manager.handle_websocket(
+        SimpleNamespace(accept=AsyncMock(), receive_json=receive_json),
+        workflow_id=33,
+        workflow_run_id=501,
+        user=SimpleNamespace(id=7),
+        organization_id=11,
+        call_concurrency_source=source,
+    )
+    assert not manager._connections
+    assert not manager._peer_connections
+    assert not manager._connection_peer_ids
+    assert not manager._peer_connection_owners
+
+
+async def test_share_audio_survives_lost_signaling_until_visitor_hangs_up():
+    # Exchange real audio on loopback without a provider, STUN or TURN.
+    visitor = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+    peer = SmallWebRTCConnection(ice_servers=[])
+    closed = asyncio.Event()
+
+    @peer.event_handler("closed")
+    async def on_close(_peer):
+        closed.set()
+
+    try:
+        async with asyncio.timeout(10):
+            visitor.addTrack(AudioStreamTrack())
+            await visitor.setLocalDescription(await visitor.createOffer())
+            await peer.initialize(sdp=visitor.localDescription.sdp, type="offer")
+            await peer.connect()
+            await visitor.setRemoteDescription(peer.pc.localDescription)
+            audio = peer.pc.getReceivers()[0].track
+            first = await audio.recv()
+            await _drop_socket(SignalingManager(), peer, "share_link", 1006)
+            assert peer.is_connected()
+            assert (await audio.recv()).pts > first.pts
+            await visitor.close()
+            await closed.wait()
+    finally:
+        await visitor.close()
+        await peer.disconnect()
+
+
+@pytest.mark.parametrize(
+    "source,code,connected",
+    [
+        ("share_link", 1000, True),
+        ("share_link", 1008, True),
+        ("share_link", 1006, False),
+        ("public_embed", 1006, True),
+        ("webrtc", 1006, True),
+    ],
+)
+async def test_socket_teardown_still_disconnects_other_peers(source, code, connected):
+    peer = SimpleNamespace(
+        pc_id="test", is_connected=lambda: connected, disconnect=AsyncMock()
+    )
+    await _drop_socket(SignalingManager(), peer, source, code)
+    peer.disconnect.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -37,9 +37,11 @@ it("renders closed, widget and unreachable links without call controls", async (
 });
 
 it("falls back to same-origin calls when the health lookup fails", async () => {
+    health.mockClear();
     health.mockResolvedValueOnce({ error: { detail: "Try later" } });
     config.mockResolvedValueOnce({ data: { share_preview: { display_name: "Booking", description: "" } } });
     const response = await load();
+    expect(health).toHaveBeenCalledOnce();
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('data-api=""');
 });
@@ -78,7 +80,7 @@ it("does not fall back to a workspace name from an older server", async () => {
     expect(await response.text()).not.toContain("Private agent");
 });
 
-async function startConnectedCall() {
+async function startCall({ connect = true } = {}) {
     config.mockResolvedValueOnce({
         data: {
             share_preview: { display_name: "Front </script><script>desk</script>", description: "" },
@@ -107,15 +109,14 @@ async function startConnectedCall() {
     );
     vi.stubGlobal("fetch", fetch);
     const send = vi.fn();
+    const socket = { onopen: vi.fn(), onclose: vi.fn(), send, close: vi.fn() };
     vi.stubGlobal(
         "WebSocket",
         class {
-            onopen?: () => void;
             constructor() {
-                queueMicrotask(() => this.onopen?.());
+                queueMicrotask(() => socket.onopen());
+                return socket;
             }
-            send = send;
-            close = vi.fn();
         },
     );
     const pc = {
@@ -146,14 +147,16 @@ async function startConnectedCall() {
     expect(getUserMedia).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
     vi.useFakeTimers();
-    pc.connectionState = "connected";
-    pc.onconnectionstatechange();
-    expect(button.textContent).toBe("End call");
-    return { button, pc, track, fetch };
+    if (connect) {
+        pc.connectionState = "connected";
+        pc.onconnectionstatechange();
+        expect(button.textContent).toBe("End call");
+    }
+    return { button, pc, track, fetch, socket };
 }
 
 it("uses the headless voice widget only after a click and releases the microphone on hangup", async () => {
-    const { button, pc, track } = await startConnectedCall();
+    const { button, pc, track } = await startCall();
     const mute = document.querySelector<HTMLButtonElement>("#mute")!;
     mute.click();
     expect(track.enabled).toBe(false);
@@ -164,10 +167,21 @@ it("uses the headless voice widget only after a click and releases the microphon
     expect(track.stop).toHaveBeenCalled();
 });
 
-it("keeps the same share call alive across a brief network interruption", async () => {
-    const { button, pc, track, fetch } = await startConnectedCall();
+it("releases the microphone when signaling is lost before the call connects", async () => {
+    const { button, pc, track, socket } = await startCall({ connect: false });
+    socket.onclose(new CloseEvent("close", { code: 1006 }));
+    expect(button.textContent).toBe("Try again");
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(pc.close).toHaveBeenCalledOnce();
+});
+
+it.each(["before", "after"])("keeps audio when signaling drops %s a peer interruption", async (order) => {
+    const { button, pc, track, fetch, socket } = await startCall();
+    const drop = () => socket.onclose(new CloseEvent("close", { code: 1006 }));
+    if (order === "before") drop();
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
+    if (order === "after") drop();
     vi.advanceTimersByTime(7000);
     pc.connectionState = "connected";
     pc.onconnectionstatechange();
@@ -177,13 +191,27 @@ it("keeps the same share call alive across a brief network interruption", async 
     expect(track.stop).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
     button.click();
+    expect(pc.close).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it("still honors server hangup during recovery", async () => {
+    const { button, pc, track, socket } = await startCall();
+    pc.connectionState = "disconnected";
+    pc.onconnectionstatechange();
+    socket.onclose(new CloseEvent("close", { code: 1000, reason: "call ended" }));
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(pc.close).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(9000);
+    expect(button.textContent).toBe("Start call");
 });
 
 it("ends a disconnected call after eight seconds even with repeated state events", async () => {
-    const { button, pc, track } = await startConnectedCall();
+    const { button, pc, track, socket } = await startCall();
     pc.iceConnectionState = "disconnected";
     pc.oniceconnectionstatechange();
     vi.advanceTimersByTime(5000);
+    socket.onclose(new CloseEvent("close", { code: 1006 }));
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
     vi.advanceTimersByTime(2999);
@@ -195,7 +223,7 @@ it("ends a disconnected call after eight seconds even with repeated state events
 });
 
 it.each(["hangup", "failed"])("stops immediately on %s during recovery", async (reason) => {
-    const { button, pc, track } = await startConnectedCall();
+    const { button, pc, track } = await startCall();
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
     if (reason === "hangup") {

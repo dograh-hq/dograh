@@ -138,6 +138,7 @@ def extract_template_variables(
                     and isinstance(node.node, nodes.Name)
                     and node.node.name == "initial_context"
                     and "initial_context" not in local
+                    and node.attr not in _SYSTEM_VARIABLES
                 ):
                     required.add(node.attr)
                 elif not isinstance(node.node, nodes.Name):
@@ -181,6 +182,7 @@ def extract_template_variables(
 
 def _legacy_variables(text: str, *, for_initial_context: bool) -> set[str]:
     variables: set[str] = set()
+    excluded = _SYSTEM_VARIABLES if for_initial_context else CAMPAIGN_SUPPLIED_VARIABLES
     for match in re.finditer(TEMPLATE_VAR_PATTERN, text):
         var_name = match.group(1).strip()
         filter_name = match.group(2).strip() if match.group(2) else None
@@ -189,7 +191,7 @@ def _legacy_variables(text: str, *, for_initial_context: bool) -> set[str]:
             var_name = var_name.removeprefix("initial_context.")
         if "." in var_name or (filter_name is not None and not for_initial_context):
             continue
-        if var_name in CAMPAIGN_SUPPLIED_VARIABLES or is_builtin_variable(var_name):
+        if var_name in excluded or is_builtin_variable(var_name):
             continue
 
         variables.add(var_name)

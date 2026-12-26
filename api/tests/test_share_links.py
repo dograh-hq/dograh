@@ -65,6 +65,20 @@ async def agent(db, role="owner", models=True):
     return user, f"/api/v1/workflow/{workflow.id}/share-links"
 
 
+@pytest.mark.parametrize("prefix", ["", "{% if true %}{% endif %}"])
+def test_suggestions_exclude_system_names_in_both_template_syntaxes(prefix):
+    prompt = prefix + (
+        "{{range}} {{initial_context.range}} {{initial_context}} "
+        "{{gathered_context}} {{company}}"
+    )
+    workflow = SimpleNamespace(
+        released_definition=SimpleNamespace(
+            workflow_json={"nodes": [{"data": {"prompt": prompt}}]}
+        )
+    )
+    assert suggested_variables(workflow) == ["company"]
+
+
 def test_suggestions_ignore_jinja_locals_and_keep_optional_variables():
     prompt = (
         "{% set label = company %}{{ label }} "

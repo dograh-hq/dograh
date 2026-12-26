@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import parse_qs, quote, urlparse, urlunparse
 
@@ -28,7 +29,13 @@ from api.services.telephony.base import (
     placement_payload,
 )
 from api.services.telephony.providers.plivo.billing import notify_managed_call
+from api.services.telephony.providers.plivo.strategies import PlivoHangupStrategy
 from api.services.telephony.registry import MANAGED_BY
+from api.services.telephony.stream_start import (
+    StreamStartTimeout,
+    end_unstarted_run,
+    receive_handshake_frame,
+)
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -345,7 +352,25 @@ class PlivoProvider(TelephonyProvider):
     ) -> None:
         from api.services.pipecat.run_pipeline import run_pipeline_telephony
 
-        first_msg = await websocket.receive_text()
+        try:
+            first_msg = await receive_handshake_frame(
+                websocket, awaiting="start", opened_at=time.monotonic()
+            )
+        except StreamStartTimeout as e:
+            await end_unstarted_run(
+                websocket,
+                workflow_run_id,
+                e,
+                provider=self.PROVIDER_NAME,
+                hang_up=lambda call_id: PlivoHangupStrategy().execute_hangup(
+                    {
+                        "call_id": call_id,
+                        "auth_id": self.auth_id,
+                        "auth_token": self.auth_token,
+                    }
+                ),
+            )
+            return
         start_msg = json.loads(first_msg)
 
         if start_msg.get("event") != "start":

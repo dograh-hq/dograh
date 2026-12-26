@@ -34,7 +34,7 @@ class _FakeWebSocket:
         return frame
 
 
-def _run(*, answered_seconds_ago: float | None, is_completed: bool = False):
+def _run(*, answered_seconds_ago: float | None, state: str = "initialized"):
     callbacks = [{"status": "initiated", "timestamp": datetime.now(UTC).isoformat()}]
     if answered_seconds_ago is not None:
         answered_at = datetime.now(UTC) - timedelta(seconds=answered_seconds_ago)
@@ -42,7 +42,7 @@ def _run(*, answered_seconds_ago: float | None, is_completed: bool = False):
             {"status": "in-progress", "timestamp": answered_at.isoformat()}
         )
     return (
-        is_completed,
+        state,
         {"call_id": "v3:call-1"},
         {"telephony_status_callbacks": callbacks},
     )
@@ -71,7 +71,7 @@ async def _handle(websocket, *, run, hangup=None):
             "TelnyxHangupStrategy.execute_hangup",
             hangup,
         ),
-        patch(f"{PROVIDER_MODULE}.log_failure") as mock_log_failure,
+        patch("api.services.telephony.stream_start.log_failure") as mock_log_failure,
     ):
         mock_db.get_workflow_run_answer_state = AsyncMock(return_value=run)
         await asyncio.wait_for(
@@ -196,26 +196,22 @@ async def test_failed_answer_lookup_never_ends_the_call(fast_timeouts):
     hangup.assert_not_awaited()
 
 
+@pytest.mark.parametrize("state", ["completed", "running"])
 @pytest.mark.asyncio
-async def test_call_that_already_ended_is_not_hung_up(fast_timeouts):
-    """Once the hangup callback has closed the run there is nothing to end;
-    Telnyx closes the socket itself."""
+async def test_call_over_or_on_another_socket_only_closes_this_one(
+    fast_timeouts, state
+):
     websocket = _FakeWebSocket()
     websocket.frames.put_nowait(json.dumps({"event": "connected"}))
 
-    async def close_later():
-        await asyncio.sleep(0.2)
-        websocket.frames.put_nowait(WebSocketDisconnect(code=1005))
-
-    closer = asyncio.create_task(close_later())
     pipeline, hangup, log_failure = await _handle(
-        websocket, run=_run(answered_seconds_ago=30, is_completed=True)
+        websocket, run=_run(answered_seconds_ago=30, state=state)
     )
-    await closer
 
     pipeline.assert_not_awaited()
     hangup.assert_not_awaited()
     log_failure.assert_not_called()
+    websocket.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -239,7 +235,10 @@ async def test_frame_that_lands_during_the_answer_lookup_is_kept(fast_timeouts):
         mock_db.get_workflow_run_answer_state = slow_lookup
         frame = await asyncio.wait_for(
             _provider()._receive_before_stream_start(
-                websocket, 3, opened_at=telnyx_provider.time.monotonic() - 30
+                websocket,
+                3,
+                opened_at=telnyx_provider.time.monotonic() - 30,
+                awaiting="start",
             ),
             timeout=HARD_TIMEOUT_SECONDS,
         )

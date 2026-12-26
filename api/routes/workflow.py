@@ -74,7 +74,10 @@ from api.services.workflow.destinations import (
 from api.services.workflow.dto import ReactFlowDTO, sanitize_workflow_definition
 from api.services.workflow.duplicate import duplicate_workflow
 from api.services.workflow.errors import ItemKind, WorkflowError
-from api.services.workflow.greeting_validation import validate_greeting_recordings
+from api.services.workflow.greeting_validation import (
+    validate_delayed_start,
+    validate_greeting_recordings,
+)
 from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.jinja_validation import (
     validate_workflow_jinja_templates,
@@ -196,6 +199,9 @@ async def _validate_workflow_definition(
             WorkflowGraph(dto)
     except ValueError as e:
         errors.extend(e.args[0])
+
+    if dto:
+        errors.extend(validate_delayed_start(dto))
 
     # ----------- Trigger Path Format Check ------------
     for issue in validate_trigger_paths(workflow_definition):

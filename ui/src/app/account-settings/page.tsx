@@ -1,6 +1,5 @@
 "use client";
 
-import { type CurrentUser, useStackApp } from "@stackframe/stack";
 import Link from "next/link";
 import { Suspense, useEffect } from "react";
 
@@ -12,18 +11,7 @@ import { useAuth } from "@/lib/auth";
 import { accountProfile } from "@/lib/auth/profile";
 
 import { PasswordForm } from "./PasswordForm";
-
-function StackPasswordSettings({ user }: { user: CurrentUser }) {
-    const project = useStackApp().useProject();
-    const channels = user.useContactChannels();
-    const email = channels.find(channel => channel.type === "email" && channel.usedForAuth);
-    if (!project.config.credentialEnabled || !email) {
-        return <p className="text-sm text-muted-foreground">
-            Password sign-in is unavailable for this account. Continue using your usual sign-in method.
-        </p>;
-    }
-    return <PasswordForm email={email.value} hasPassword={user.hasPassword} />;
-}
+import { StackSignInSettings } from "./StackSignInSettings";
 
 export default function AccountSettingsPage() {
     const { user, loading, redirectToLogin, logout } = useAuth();
@@ -55,19 +43,15 @@ export default function AccountSettingsPage() {
                 {stackUser && email && !stackUser.primaryEmailVerified && <VerifyEmail user={stackUser} />}
             </PageSection>
 
-            <PageSection
-                title="Password"
-                key={user.id}
-                description={!stackUser && "Changing your password signs you out on other devices."}
-            >
-                {stackUser ? (
-                    <Suspense fallback={<SpinLoader inline label="Loading password settings…" />}>
-                        <StackPasswordSettings user={stackUser} />
-                    </Suspense>
-                ) : (
+            {stackUser ? (
+                <Suspense key={user.id} fallback={<SpinLoader inline label="Loading sign-in settings…" />}>
+                    <StackSignInSettings user={stackUser} />
+                </Suspense>
+            ) : (
+                <PageSection title="Password" key={user.id} description="Changing your password signs you out on other devices.">
                     <PasswordForm email={email} hasPassword />
-                )}
-            </PageSection>
+                </PageSection>
+            )}
 
             <Link href="/workspace" className="inline-block text-sm font-medium underline-offset-4 hover:underline">
                 Manage workspaces

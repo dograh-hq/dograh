@@ -22,6 +22,16 @@ Choose a new password of at least eight characters.
 
 With local authentication, your current browser stays signed in and previous sessions expire. With Stack Auth, the form sends your password directly to Stack.
 
+### Passkeys and two-factor authentication with Stack Auth
+
+**Passkeys.** Enable passkey sign-in in your Stack Auth project. Each user must register a passkey for their own account. If the sign-in page says you have no saved passkey, sign in with your usual method first.
+
+1. Open **Account Settings** on the HTTPS hostname you normally use for Dograh. Verify your sign-in email if prompted.
+2. Select **Add passkey** and follow your browser’s prompt to save it on your device, security key, or password manager.
+3. On your next visit to the same hostname, select **Sign in with Passkey**. Keep another sign-in method available if you plan to remove or replace the passkey.
+
+**Two-factor authentication.** In **Account Settings**, select **Set up two-factor authentication**. Scan the QR code with your authenticator app or enter the setup key manually. Enter the current six-digit code and select **Verify and enable**. Keep access to your authenticator app for future sign-ins.
+
 ## How it works
 
 1. The backend reads `AUTH_PROVIDER` and the Stack settings from its environment.

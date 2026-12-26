@@ -11,6 +11,8 @@ import {
     Loader2,
     Pause,
     Play,
+    RotateCcw,
+    RotateCw,
     UserRound,
     Video,
 } from 'lucide-react';
@@ -20,7 +22,6 @@ import posthog from 'posthog-js';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import WorkflowLayout from '@/app/workflow/WorkflowLayout';
 import {
     getWorkflowApiV1WorkflowFetchWorkflowIdGet,
     getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet,
@@ -31,9 +32,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ConversationRailFrame, RealtimeFeedback, WorkflowRunLogs } from '@/components/workflow/conversation';
+import { conversationItemsFromRealtimeFeedbackEvents } from '@/components/workflow/conversation/adapters/fromRealtimeFeedback';
 import { PostHogEvent } from '@/constants/posthog-events';
 import { WORKFLOW_RUN_MODES } from '@/constants/workflowRunModes';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
@@ -60,7 +63,18 @@ interface WorkflowRunResponse {
 
 const RUN_SHELL_HEIGHT_CLASS = "h-[calc(100svh-49px)] min-h-[calc(100svh-49px)] max-h-[calc(100svh-49px)]";
 const WAVEFORM_BAR_COUNT = 96;
+const PLAYBACK_SKIP_SECONDS = 10;
 type SplitTrackPlaybackMode = 'both' | 'user' | 'bot';
+
+// play() rejects with AbortError when a later pause() interrupts it; whatever paused it owns playback now.
+function isPlaybackInterrupted(error: unknown) {
+    return error instanceof DOMException && error.name === 'AbortError';
+}
+
+function formatPlaybackTime(seconds: number) {
+    const wholeSeconds = Math.floor(seconds);
+    return `${Math.floor(wholeSeconds / 60)}:${String(wholeSeconds % 60).padStart(2, '0')}`;
+}
 
 function formatDuration(seconds?: number | null) {
     if (seconds == null || Number.isNaN(seconds)) return 'N/A';
@@ -74,7 +88,8 @@ function getTranscriptMetrics(logs: WorkflowRunLogs | null, gatheredContext: Rec
     const events = logs?.realtime_feedback_events ?? [];
     const userTurns = events.filter((event) => event.type === 'rtf-user-transcription' && event.payload.final).length;
     const botTurns = events.filter((event) => event.type === 'rtf-bot-text').length;
-    const toolCalls = events.filter((event) => event.type === 'rtf-function-call-end').length;
+    const toolCalls = conversationItemsFromRealtimeFeedbackEvents(events, gatheredContext?.tool_results)
+        .filter((item) => item.kind === 'tool-call' && item.status !== 'running').length;
     const nodeNames = new Set(
         events
             .map((event) => event.payload.node_name)
@@ -147,9 +162,14 @@ function buildWaveformPeaks(audioBuffer: AudioBuffer) {
     });
 }
 
-async function loadWaveformPeaks(url: string) {
-    const response = await fetch(url);
-    const audioData = await response.arrayBuffer();
+async function fetchTrack(url: string, signal: AbortSignal) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error('Recording download failed');
+    return response.blob();
+}
+
+async function loadWaveformPeaks(track: Blob) {
+    const audioData = await track.arrayBuffer();
     const AudioContextConstructor =
         window.AudioContext ||
         (window as typeof window & { webkitAudioContext?: typeof AudioContext })
@@ -228,7 +248,7 @@ function SplitTracksSection({
 }) {
     const userAudioRef = useRef<HTMLAudioElement | null>(null);
     const botAudioRef = useRef<HTMLAudioElement | null>(null);
-    const [signedUrls, setSignedUrls] = useState<{ user: string | null; bot: string | null }>({
+    const [playbackUrls, setPlaybackUrls] = useState<{ user: string | null; bot: string | null }>({
         user: null,
         bot: null,
     });
@@ -238,7 +258,7 @@ function SplitTracksSection({
     });
     const [isLoading, setIsLoading] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
-    const [progress, setProgress] = useState(0);
+    const [timeline, setTimeline] = useState({ duration: 0, currentTime: 0 });
     const [playbackMode, setPlaybackMode] = useState<SplitTrackPlaybackMode>('both');
 
     const getPlaybackAudios = (mode: SplitTrackPlaybackMode) => {
@@ -262,45 +282,51 @@ function SplitTracksSection({
 
         userAudio?.pause();
         botAudio?.pause();
-        setSignedUrls({ user: null, bot: null });
+        setPlaybackUrls({ user: null, bot: null });
         setPeaks({ user: null, bot: null });
         setIsPlaying(false);
-        setProgress(0);
+        setTimeline({ duration: 0, currentTime: 0 });
         setPlaybackMode('both');
         setIsLoading(true);
 
-        async function loadTracks() {
+        const controller = new AbortController();
+        const objectUrls: string[] = [];
+        async function loadTrack(track: 'user' | 'bot', key: string) {
+            const url = await getSignedUrl(key, true);
+            if (!isActive || !url) return;
+
+            let recording: Blob;
             try {
-                const [userUrl, botUrl] = await Promise.all([
-                    getSignedUrl(userRecordingUrl, true),
-                    getSignedUrl(botRecordingUrl, true),
-                ]);
-                if (!isActive) return;
-
-                setSignedUrls({ user: userUrl, bot: botUrl });
-                if (!userUrl || !botUrl) return;
-
-                const [userPeaks, botPeaks] = await Promise.all([
-                    loadWaveformPeaks(userUrl),
-                    loadWaveformPeaks(botUrl),
-                ]);
-
-                if (isActive) {
-                    setPeaks({ user: userPeaks, bot: botPeaks });
-                }
+                recording = await fetchTrack(url, controller.signal);
             } catch (error) {
-                console.error('Error loading split track waveforms:', error);
-            } finally {
-                if (isActive) {
-                    setIsLoading(false);
+                // Browsers allow native media playback from storage that
+                // disallows cross-origin JS reads. Preload while signed.
+                if (isActive && error instanceof TypeError) {
+                    setPlaybackUrls((prev) => ({ ...prev, [track]: url }));
                 }
+                return;
             }
+            if (!isActive) return;
+
+            // Reuse the waveform download after the storage signature expires.
+            const playbackUrl = URL.createObjectURL(recording);
+            objectUrls.push(playbackUrl);
+            setPlaybackUrls((prev) => ({ ...prev, [track]: playbackUrl }));
+            const waveform = await loadWaveformPeaks(recording);
+            if (isActive) setPeaks((prev) => ({ ...prev, [track]: waveform }));
         }
 
-        void loadTracks();
+        void Promise.allSettled([
+            loadTrack('user', userRecordingUrl),
+            loadTrack('bot', botRecordingUrl),
+        ]).then(() => {
+            if (isActive) setIsLoading(false);
+        });
 
         return () => {
             isActive = false;
+            controller.abort();
+            objectUrls.forEach((url) => URL.revokeObjectURL(url));
             userAudio?.pause();
             botAudio?.pause();
         };
@@ -321,9 +347,7 @@ function SplitTracksSection({
                 activeAudios.push(botAudioRef.current);
             }
 
-            const { duration, currentTime } = getAudioTimelineState(activeAudios);
-
-            setProgress(duration > 0 ? Math.min(1, currentTime / duration) : 0);
+            setTimeline(getAudioTimelineState(activeAudios));
             frameId = window.requestAnimationFrame(updateProgress);
         };
 
@@ -337,13 +361,57 @@ function SplitTracksSection({
         setIsPlaying(false);
     };
 
+    const updateTimeline = () => {
+        setTimeline(getAudioTimelineState(getPlaybackAudios(playbackMode)));
+    };
+
+    const seekTo = async (time: number) => {
+        const activeAudios = getPlaybackAudios(playbackMode);
+        const { duration } = getAudioTimelineState(activeAudios);
+        if (!canSeek || duration <= 0) return;
+
+        const nextTime = Math.max(0, Math.min(time, duration));
+        // Keep the inactive track aligned too, so switching tracks preserves the seek.
+        getPlaybackAudios('both').forEach((audio) => syncAudioCurrentTime(audio, nextTime));
+        setTimeline({ duration, currentTime: nextTime });
+
+        if (nextTime >= duration) {
+            pauseTracks();
+            return;
+        }
+
+        if (!isPlaying) return;
+
+        try {
+            await Promise.all(activeAudios.map((audio) => {
+                if (nextTime >= getAudioDuration(audio)) {
+                    audio.pause();
+                    return;
+                }
+                // Seeking backward may bring a shorter, already-ended track back into range.
+                if (audio.paused) return audio.play();
+            }));
+        } catch (error) {
+            if (isPlaybackInterrupted(error)) return;
+            pauseTracks();
+            console.error('Error seeking split tracks:', error);
+        }
+    };
+
+    const skipPlayback = (offset: number) => {
+        const { currentTime } = getAudioTimelineState(getPlaybackAudios(playbackMode));
+        void seekTo(currentTime + offset);
+    };
+
     const handleTrackEnded = () => {
         const activeAudios = getPlaybackAudios(playbackMode);
-        const activeTracksDone = activeAudios.length > 0 && activeAudios.every((audio) => audio.ended);
+        const activeTracksDone = activeAudios.length > 0 && activeAudios.every(
+            (audio) => audio.ended || (getAudioDuration(audio) > 0 && audio.currentTime >= audio.duration)
+        );
 
         if (activeTracksDone) {
             setIsPlaying(false);
-            setProgress(1);
+            updateTimeline();
         }
     };
 
@@ -359,7 +427,7 @@ function SplitTracksSection({
         botAudioRef.current?.pause();
         nextAudios.forEach((audio) => syncAudioCurrentTime(audio, startTime));
         setPlaybackMode(nextMode);
-        setProgress(duration > 0 ? Math.min(1, startTime / duration) : 0);
+        setTimeline({ duration, currentTime: startTime });
 
         if (!isPlaying) return;
 
@@ -369,9 +437,12 @@ function SplitTracksSection({
         }
 
         try {
-            await Promise.all(nextAudios.map((audio) => audio.play()));
+            await Promise.all(nextAudios
+                .filter((audio) => !getAudioDuration(audio) || startTime < audio.duration)
+                .map((audio) => audio.play()));
             setIsPlaying(true);
         } catch (error) {
+            if (isPlaybackInterrupted(error)) return;
             pauseTracks();
             console.error('Error switching split track playback:', error);
         }
@@ -397,11 +468,15 @@ function SplitTracksSection({
         userAudioRef.current?.pause();
         botAudioRef.current?.pause();
         playbackAudios.forEach((audio) => syncAudioCurrentTime(audio, startTime));
+        setTimeline({ duration, currentTime: startTime });
 
         try {
-            await Promise.all(playbackAudios.map((audio) => audio.play()));
+            await Promise.all(playbackAudios
+                .filter((audio) => !getAudioDuration(audio) || startTime < audio.duration)
+                .map((audio) => audio.play()));
             setIsPlaying(true);
         } catch (error) {
+            if (isPlaybackInterrupted(error)) return;
             pauseTracks();
             console.error('Error playing split tracks:', error);
         }
@@ -409,11 +484,14 @@ function SplitTracksSection({
 
     const canPlay =
         playbackMode === 'both'
-            ? Boolean(signedUrls.user && signedUrls.bot)
+            ? Boolean(playbackUrls.user && playbackUrls.bot)
             : playbackMode === 'user'
-                ? Boolean(signedUrls.user)
-                : Boolean(signedUrls.bot);
-    const progressPercent = Math.round(progress * 1000) / 10;
+                ? Boolean(playbackUrls.user)
+                : Boolean(playbackUrls.bot);
+    const canSeek = canPlay && timeline.duration > 0 && getPlaybackAudios(playbackMode)
+        .every((audio) => getAudioDuration(audio) > 0);
+    const currentTime = Math.min(timeline.currentTime, timeline.duration);
+    const progressPercent = timeline.duration > 0 ? (currentTime / timeline.duration) * 100 : 0;
     const userTrackActive = playbackMode !== 'bot';
     const botTrackActive = playbackMode !== 'user';
     const playbackTargetLabel = playbackMode === 'both' ? 'split tracks' : `${playbackMode} track`;
@@ -422,17 +500,21 @@ function SplitTracksSection({
         <Card className="border-border">
             <audio
                 ref={userAudioRef}
-                src={signedUrls.user ?? undefined}
-                preload="metadata"
+                src={playbackUrls.user ?? undefined}
+                preload="auto"
                 className="hidden"
                 onEnded={handleTrackEnded}
+                onLoadedMetadata={updateTimeline}
+                onDurationChange={updateTimeline}
             />
             <audio
                 ref={botAudioRef}
-                src={signedUrls.bot ?? undefined}
-                preload="metadata"
+                src={playbackUrls.bot ?? undefined}
+                preload="auto"
                 className="hidden"
                 onEnded={handleTrackEnded}
+                onLoadedMetadata={updateTimeline}
+                onDurationChange={updateTimeline}
             />
             <CardHeader className="pb-3">
                 <CardTitle className="text-lg">Split Tracks</CardTitle>
@@ -444,6 +526,7 @@ function SplitTracksSection({
                             type="button"
                             variant="outline"
                             size="sm"
+                            disabled={!playbackUrls[playbackMode === 'user' ? 'bot' : 'user']}
                             aria-pressed={userTrackActive}
                             aria-label={playbackMode === 'user' ? 'Play both tracks' : 'Play user track only'}
                             onClick={() => handleTrackButtonClick('user')}
@@ -462,6 +545,7 @@ function SplitTracksSection({
                             type="button"
                             variant="outline"
                             size="sm"
+                            disabled={!playbackUrls[playbackMode === 'bot' ? 'user' : 'bot']}
                             aria-pressed={botTrackActive}
                             aria-label={playbackMode === 'bot' ? 'Play both tracks' : 'Play bot track only'}
                             onClick={() => handleTrackButtonClick('bot')}
@@ -499,18 +583,7 @@ function SplitTracksSection({
                         </Button>
                     </div>
                 </div>
-                <div className="flex items-center gap-4">
-                    <Button
-                        type="button"
-                        size="icon"
-                        variant={isPlaying ? 'default' : 'outline'}
-                        onClick={togglePlayback}
-                        disabled={!canPlay}
-                        aria-label={isPlaying ? `Pause ${playbackTargetLabel}` : `Play ${playbackTargetLabel}`}
-                        className="h-10 w-10 shrink-0"
-                    >
-                        {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                    </Button>
+                <div className="space-y-3">
                     <div className="relative h-36 min-w-0 flex-1 overflow-hidden rounded-lg border border-border/70 bg-background">
                         <div className="absolute left-3 right-3 top-1/2 h-px bg-border/80" />
                         <WaveformLane peaks={peaks.user} track="user" position="top" isActive={userTrackActive} />
@@ -529,6 +602,65 @@ function SplitTracksSection({
                                 Loading
                             </div>
                         )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                        <span className="min-w-10 text-xs tabular-nums text-muted-foreground">
+                            {formatPlaybackTime(currentTime)}
+                        </span>
+                        <input
+                            type="range"
+                            min={0}
+                            max={timeline.duration || 1}
+                            step={0.1}
+                            value={currentTime}
+                            onChange={(event) => void seekTo(Number(event.target.value))}
+                            disabled={!canSeek}
+                            aria-label="Playback position"
+                            aria-valuetext={`${formatPlaybackTime(currentTime)} of ${formatPlaybackTime(timeline.duration)}`}
+                            className="h-5 min-w-0 flex-1 cursor-pointer accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        />
+                        <span className="min-w-10 text-right text-xs tabular-nums text-muted-foreground">
+                            {formatPlaybackTime(timeline.duration)}
+                        </span>
+                    </div>
+                    <div className="flex items-center justify-center gap-3" role="group" aria-label="Playback controls">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => skipPlayback(-PLAYBACK_SKIP_SECONDS)}
+                            disabled={!canSeek || currentTime <= 0}
+                            aria-label={`Skip backward ${PLAYBACK_SKIP_SECONDS} seconds`}
+                            title={`Skip backward ${PLAYBACK_SKIP_SECONDS} seconds`}
+                            className="gap-1.5"
+                        >
+                            <RotateCcw className="h-4 w-4" />
+                            {PLAYBACK_SKIP_SECONDS}s
+                        </Button>
+                        <Button
+                            type="button"
+                            size="icon"
+                            variant={isPlaying ? 'default' : 'outline'}
+                            onClick={togglePlayback}
+                            disabled={!canPlay}
+                            aria-label={isPlaying ? `Pause ${playbackTargetLabel}` : `Play ${playbackTargetLabel}`}
+                            className="h-10 w-10 shrink-0"
+                        >
+                            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => skipPlayback(PLAYBACK_SKIP_SECONDS)}
+                            disabled={!canSeek || currentTime >= timeline.duration}
+                            aria-label={`Skip forward ${PLAYBACK_SKIP_SECONDS} seconds`}
+                            title={`Skip forward ${PLAYBACK_SKIP_SECONDS} seconds`}
+                            className="gap-1.5"
+                        >
+                            <RotateCw className="h-4 w-4" />
+                            {PLAYBACK_SKIP_SECONDS}s
+                        </Button>
                     </div>
                 </div>
             </CardContent>
@@ -612,6 +744,11 @@ function ContextDisplay({ title, context }: { title: string; context: Record<str
 export default function WorkflowRunPage() {
     const params = useParams();
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<{
+        kind: 'not-found' | 'request-failed';
+        detail?: string;
+    } | null>(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const auth = useAuth();
     const organizationTimezone = useOrganizationTimezone();
     const [workflowRun, setWorkflowRun] = useState<WorkflowRunResponse | null>(null);
@@ -628,30 +765,43 @@ export default function WorkflowRunPage() {
     const { openPreview, dialog } = MediaPreviewDialog();
 
     useEffect(() => {
+        const controller = new AbortController();
         const fetchWorkflowRun = async () => {
             if (!auth.isAuthenticated || auth.loading) return;
 
             setIsLoading(true);
+            setLoadError(null);
+            setWorkflowRun(null);
             setWorkflowName(null);
             const workflowId = Number(params.workflowId);
             const runId = Number(params.runId);
 
             try {
-                const [runResponse, workflowResponse] = await Promise.all([
-                    getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet({
-                        path: {
-                            workflow_id: workflowId,
-                            run_id: runId,
-                        },
-                    }),
-                    getWorkflowApiV1WorkflowFetchWorkflowIdGet({
-                        path: {
-                            workflow_id: workflowId,
-                        },
-                    }),
-                ]);
+                const workflowResponsePromise = getWorkflowApiV1WorkflowFetchWorkflowIdGet({
+                    path: { workflow_id: workflowId },
+                    signal: controller.signal,
+                }).catch(() => undefined);
+                const runResponse = await getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet({
+                    path: { workflow_id: workflowId, run_id: runId },
+                    signal: controller.signal,
+                });
 
-                setWorkflowName(workflowResponse.data?.name ?? null);
+                if (controller.signal.aborted) return;
+                if (runResponse.error || !runResponse.data) {
+                    const detail = runResponse.error !== null && typeof runResponse.error === 'object'
+                        ? detailFromError(runResponse.error, '')
+                        : undefined;
+                    setLoadError(runResponse.response?.status === 404
+                        ? { kind: 'not-found' }
+                        : { kind: 'request-failed', detail });
+                    return;
+                }
+
+                const workflowResponse = await workflowResponsePromise;
+                if (controller.signal.aborted) return;
+
+                const workflow = workflowResponse?.error ? undefined : workflowResponse?.data;
+                setWorkflowName(workflow?.name ?? null);
                 const runData = {
                     mode: runResponse.data?.mode ?? '',
                     created_at: runResponse.data?.created_at ?? null,
@@ -668,20 +818,22 @@ export default function WorkflowRunPage() {
                 };
                 setWorkflowRun(runData);
                 posthog.capture(PostHogEvent.WORKFLOW_RUN_DETAILS_VIEWED, {
-                    workflow_id: workflowId,
-                    workflow_name: workflowResponse.data?.name ?? null,
-                    run_id: runId,
+                    workflow_uuid: workflow?.workflow_uuid ?? null,
+                    workflow_name: workflow?.name ?? null,
                     is_completed: runData.is_completed,
                     has_recording: !!runData.recording_url,
                     has_split_recordings: !!runData.user_recording_url && !!runData.bot_recording_url,
                     has_transcript: !!runData.transcript_url,
                 });
+            } catch {
+                if (!controller.signal.aborted) setLoadError({ kind: 'request-failed' });
             } finally {
-                setIsLoading(false);
+                if (!controller.signal.aborted) setIsLoading(false);
             }
         };
-        fetchWorkflowRun();
-    }, [params.workflowId, params.runId, auth]);
+        void fetchWorkflowRun();
+        return () => controller.abort();
+    }, [params.workflowId, params.runId, auth, loadAttempt]);
 
     let returnValue = null;
     const isTextChatRun = workflowRun?.mode === WORKFLOW_RUN_MODES.TEXTCHAT;
@@ -689,6 +841,7 @@ export default function WorkflowRunPage() {
     const userSplitRecordingUrl = workflowRun?.user_recording_url ?? null;
     const botSplitRecordingUrl = workflowRun?.bot_recording_url ?? null;
     const hasSplitTracks = Boolean(userSplitRecordingUrl && botSplitRecordingUrl);
+    const traceUrl = workflowRun?.gathered_context?.trace_url;
     const workflowId = String(params.workflowId);
     const runId = String(params.runId);
 
@@ -818,7 +971,7 @@ export default function WorkflowRunPage() {
                                         </div>
                                     </>
                                 )}
-                                {workflowRun?.gathered_context?.trace_url && (
+                                {typeof traceUrl === 'string' && traceUrl && (
                                     <div className={`flex items-center gap-2 ${isTextChatRun ? '' : 'border-l border-border pl-4'}`}>
                                         <span className="text-sm text-muted-foreground">Trace:</span>
                                         <Button
@@ -828,7 +981,7 @@ export default function WorkflowRunPage() {
                                             className="gap-2"
                                         >
                                             <a
-                                                href={String(workflowRun.gathered_context.trace_url)}
+                                                href={traceUrl}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
                                             >
@@ -877,28 +1030,52 @@ export default function WorkflowRunPage() {
 
                 <div className="h-full min-h-0 w-[420px] shrink-0 border-l border-border bg-background p-5">
                     <ConversationRailFrame className="h-full">
-                        <RealtimeFeedback mode="historical" logs={workflowRun?.logs ?? null} />
+                        <RealtimeFeedback
+                            mode="historical"
+                            logs={workflowRun?.logs ?? null}
+                            toolResults={workflowRun?.gathered_context?.tool_results}
+                        />
                     </ConversationRailFrame>
                 </div>
             </div>
         );
     }
     else {
+        const loadErrorTitles = {
+            'not-found': 'Workflow run not found',
+            'request-failed': 'Could not load run details',
+        };
+
         returnValue = (
             <div className="flex h-full items-center justify-center p-6">
                 <Card className="w-full max-w-xl border-border">
-                    <CardHeader className="space-y-2">
-                        <CardTitle className="text-2xl">Run Details Unavailable</CardTitle>
-                        <p className="text-sm text-muted-foreground">
-                            This run does not have a details view yet. Go back to the workflow to continue testing or make changes.
-                        </p>
+                    <CardHeader className="space-y-2" role={loadError ? 'alert' : undefined}>
+                        <CardTitle className="text-2xl">
+                            {loadError ? loadErrorTitles[loadError.kind] : 'Run Details Unavailable'}
+                        </CardTitle>
+                        {loadError?.detail && (
+                            <p className="whitespace-pre-line text-sm text-muted-foreground">{loadError.detail}</p>
+                        )}
+                        {!loadError && (
+                            <p className="text-sm text-muted-foreground">
+                                This run does not have a details view yet. Go back to the workflow to continue testing or make changes.
+                            </p>
+                        )}
                     </CardHeader>
                     <CardFooter>
-                        <Button asChild className="gap-2">
-                            <Link href={`/workflow/${params.workflowId}`}>
-                                Customize Agent
-                            </Link>
-                        </Button>
+                        {loadError?.kind === 'request-failed' ? (
+                            <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+                                Try Again
+                            </Button>
+                        ) : (
+                            <Button asChild className="gap-2">
+                                {loadError?.kind === 'not-found' ? (
+                                    <Link href={`/workflow/${workflowId}/runs`}>Back to Runs</Link>
+                                ) : (
+                                    <Link href={`/workflow/${workflowId}`}>Customize Agent</Link>
+                                )}
+                            </Button>
+                        )}
                     </CardFooter>
                 </Card>
             </div>
@@ -906,7 +1083,7 @@ export default function WorkflowRunPage() {
     }
 
     return (
-        <WorkflowLayout>
+        <>
             {returnValue}
             {dialog}
 
@@ -920,6 +1097,6 @@ export default function WorkflowRunPage() {
                     showNext={false}
                 />
             )}
-        </WorkflowLayout>
+        </>
     );
 }

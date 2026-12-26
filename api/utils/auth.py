@@ -14,10 +14,11 @@ def verify_password(password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
 
 
-def create_jwt_token(user_id: int, email: str) -> str:
+def create_jwt_token(user_id: int, email: str, password_version: int = 0) -> str:
     payload = {
         "sub": str(user_id),
         "email": email,
+        "password_version": password_version,
         "exp": datetime.now(UTC) + timedelta(hours=OSS_JWT_EXPIRY_HOURS),
         "iat": datetime.now(UTC),
     }

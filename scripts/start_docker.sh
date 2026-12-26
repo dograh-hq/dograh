@@ -202,7 +202,13 @@ echo ""
 echo "Docker registry: $REGISTRY"
 echo ""
 echo "This will run:"
-echo "  REGISTRY=$REGISTRY ENABLE_TELEMETRY=$ENABLE_TELEMETRY docker compose --profile tunnel up --pull always"
+echo "  REGISTRY=$REGISTRY ENABLE_TELEMETRY=$ENABLE_TELEMETRY docker compose --profile tunnel pull"
+echo "  REGISTRY=$REGISTRY ENABLE_TELEMETRY=$ENABLE_TELEMETRY docker compose --profile tunnel up"
+echo ""
+echo "Note: by default this starts a public *.trycloudflare.com quick tunnel to the API"
+echo "(for inbound telephony webhooks), and signup is enabled. After creating your first"
+echo "account, you can close signup by setting ENABLE_SIGNUP=false in .env and re-running"
+echo "this script ('docker compose restart' does not apply .env changes)."
 echo ""
 
 if [[ ! -t 0 ]]; then
@@ -221,4 +227,8 @@ esac
 postgres_password="$(dotenv_value POSTGRES_PASSWORD || true)"
 sync_postgres_password "$postgres_password"
 
-REGISTRY="$REGISTRY" ENABLE_TELEMETRY="$ENABLE_TELEMETRY" docker compose --profile tunnel up --pull always
+# Pull as its own step rather than with `up --pull always`, which would also try
+# to pull images that exist only on this machine (the Dograh Enterprise UI image
+# is loaded from a file) and fail. `pull` leaves those alone.
+REGISTRY="$REGISTRY" ENABLE_TELEMETRY="$ENABLE_TELEMETRY" docker compose --profile tunnel pull
+REGISTRY="$REGISTRY" ENABLE_TELEMETRY="$ENABLE_TELEMETRY" docker compose --profile tunnel up

@@ -17,7 +17,8 @@ from api.schemas.tts_cache import (
     TTSCacheOrder,
     TTSCacheSort,
 )
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.pipecat.tts_cache.management import TTSCacheManager
 from api.services.pipecat.tts_cache.redis import RedisCacheBackend
 
@@ -47,13 +48,17 @@ async def get_cache_backend() -> AsyncIterator[RedisCacheBackend]:
 
 
 def get_cache_manager(
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require())],
     backend: Annotated[RedisCacheBackend, Depends(get_cache_backend)],
 ) -> TTSCacheManager:
     return TTSCacheManager(backend, user.selected_organization_id)
 
 
-@router.get("", response_model=TTSCacheList)
+@router.get(
+    "",
+    response_model=TTSCacheList,
+    dependencies=[Depends(require(Perm.WORKFLOWS_READ))],
+)
 async def list_tts_cache(
     response: Response,
     manager: Annotated[TTSCacheManager, Depends(get_cache_manager)],
@@ -88,6 +93,7 @@ async def list_tts_cache(
 @router.get(
     "/{entry_id}/audio",
     response_class=Response,
+    dependencies=[Depends(require(Perm.WORKFLOWS_READ))],
     responses={
         200: {
             "content": {"audio/wav": {"schema": {"type": "string", "format": "binary"}}}
@@ -111,7 +117,11 @@ async def preview_tts_cache(
     )
 
 
-@router.delete("/{entry_id}", response_model=TTSCacheInvalidation)
+@router.delete(
+    "/{entry_id}",
+    response_model=TTSCacheInvalidation,
+    dependencies=[Depends(require(Perm.WORKFLOWS_WRITE))],
+)
 async def invalidate_tts_cache_entry(
     entry_id: EntryId,
     manager: Annotated[TTSCacheManager, Depends(get_cache_manager)],
@@ -120,7 +130,11 @@ async def invalidate_tts_cache_entry(
     return TTSCacheInvalidation(removed=int(await manager.delete_entry(entry_id)))
 
 
-@router.delete("", response_model=TTSCacheInvalidation)
+@router.delete(
+    "",
+    response_model=TTSCacheInvalidation,
+    dependencies=[Depends(require(Perm.WORKFLOWS_WRITE))],
+)
 async def clear_tts_cache(
     manager: Annotated[TTSCacheManager, Depends(get_cache_manager)],
 ) -> TTSCacheInvalidation:

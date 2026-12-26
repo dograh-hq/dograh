@@ -55,11 +55,21 @@ class CloudonixConferenceStrategy(TransferStrategy):
                 f"{CLOUDONIX_API_BASE_URL}/calls/{domain_id}/sessions/"
                 f"{session_token}/application"
             )
+            # With a transfer introduction, the caller hears the same generated
+            # summary as the destination before joining. <Play> completes before
+            # the leg enters the conference, matching the destination timing.
+            intro = (
+                f"<Play>{transfer_context.introduction_audio_url}</Play>"
+                if transfer_context.introduction_audio_url
+                else ""
+            )
             caller_cxml = (
                 '<?xml version="1.0" encoding="UTF-8"?>'
-                "<Response><Dial>"
+                "<Response>"
+                f"{intro}"
+                "<Dial>"
                 f'<Conference endConferenceOnExit="true" beep="false" holdMusic="false">{conference_name}</Conference>'
-                "</Dial><Hangup/></Response>"
+                "</Dial><Hangup /></Response>"
             )
             payload = {"cxml": caller_cxml}
             headers = {
@@ -186,9 +196,8 @@ class CloudonixHangupStrategy(HangupStrategy):
                         return False
 
         except Exception as e:
-            logger.error(
+            logger.opt(exception=True).error(
                 f"Error terminating Cloudonix call "
                 f"{context.get('call_sid') or context.get('call_id')}: {e}",
-                exc_info=True,
             )
             return False

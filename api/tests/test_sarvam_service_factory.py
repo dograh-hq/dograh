@@ -7,6 +7,7 @@ from pipecat.transcriptions.language import Language
 
 from api.services.configuration.registry import (
     SarvamLLMConfiguration,
+    SarvamSTTConfiguration,
     SarvamTTSConfiguration,
     ServiceProviders,
 )
@@ -158,31 +159,117 @@ class TestSarvamSTTServiceFactory:
         kwargs = mock_service.call_args.kwargs
         assert kwargs["settings"].language == expected_language
 
+    def test_sarvam_stt_configuration_defaults(self):
+        config = SarvamSTTConfiguration(api_key="test-key")
+
+        assert config.provider == ServiceProviders.SARVAM
+        assert config.model == "saaras:v4"
+        assert config.language == "unknown"
+
+    def test_sarvam_stt_schema_includes_saaras_v4(self):
+        schema = SarvamSTTConfiguration.model_json_schema()["properties"]
+        model_examples = schema["model"].get("examples", [])
+        assert "saaras:v4" in model_examples
+        assert "saaras:v3" in model_examples
+        assert "saarika:v2.5" not in model_examples
+
+        model_options = schema["language"].get("model_options", {})
+        assert "saaras:v4" in model_options
+        assert "saaras:v3" in model_options
+        assert "saarika:v2.5" not in model_options
+
+    def test_sarvam_stt_migrates_deprecated_saarika(self):
+        saved = {"api_key": "test-key", "model": "saarika:v2.5", "language": "hi-IN"}
+        config = SarvamSTTConfiguration.model_validate(saved)
+        assert saved["model"] == "saarika:v2.5"
+        assert config.model == "saaras:v4"
+        assert config.language == "hi-IN"
+
+        audio_config = AudioConfig(
+            transport_in_sample_rate=16000, transport_out_sample_rate=16000
+        )
+        service = create_stt_service(SimpleNamespace(stt=config), audio_config)
+        assert service.settings.model == "saaras:v4"
+        assert service.settings.language == "hi-IN"
+
+    @pytest.mark.parametrize(
+        "model,keyterms,expected",
+        [
+            ("saaras:v3", ["Sarvam", "Dograh"], None),
+            ("saaras:v4", None, None),
+            ("saaras:v4", ["", "  "], None),
+            ("saaras:v4", ["Sarvam", " New Delhi ", "Sarvam"], ["Sarvam", "New Delhi"]),
+            ("saaras:v4", ["क" * 65, "क" * 64], ["क" * 64]),
+            (
+                "saaras:v4",
+                ["term0", "  "] + [f"term{i}" for i in range(51)],
+                [f"term{i}" for i in range(50)],
+            ),
+        ],
+    )
+    def test_sarvam_stt_keyterms(self, model, keyterms, expected):
+        user_config = SimpleNamespace(
+            stt=SarvamSTTConfiguration(api_key="test-key", model=model)
+        )
+        audio_config = AudioConfig(
+            transport_in_sample_rate=16000, transport_out_sample_rate=16000
+        )
+
+        with patch(
+            "api.services.pipecat.service_factory.SarvamSTTService"
+        ) as mock_service:
+            create_stt_service(user_config, audio_config, keyterms=keyterms)
+
+        kwargs = mock_service.call_args.kwargs
+        assert kwargs["api_key"] == "test-key"
+        assert kwargs["settings"].model == model
+        assert kwargs["keyterms"] == expected
+
 
 class TestSarvamTTSServiceFactory:
     def test_sarvam_tts_configuration_defaults(self):
         config = SarvamTTSConfiguration(api_key="test-key")
 
         assert config.provider == ServiceProviders.SARVAM
-        assert config.model == "bulbul:v2"
-        assert config.voice == "anushka"
+        assert config.model == "bulbul:v3"
+        assert config.voice == "shubh"
         assert config.language == "hi-IN"
         assert config.speed == 1.0
+
+    def test_sarvam_tts_configuration_defaults_for_v3(self):
+        config = SarvamTTSConfiguration(api_key="test-key", model="bulbul:v3")
+        assert config.model == "bulbul:v3"
+        assert config.voice == "shubh"
+
+        config_empty = SarvamTTSConfiguration(
+            api_key="test-key", model="bulbul:v3", voice=""
+        )
+        assert config_empty.model == "bulbul:v3"
+        assert config_empty.voice == "shubh"
+
+        validated = SarvamTTSConfiguration.model_validate(
+            {"api_key": "test-key", "model": "bulbul:v3"}
+        )
+        assert validated.model == "bulbul:v3"
+        assert validated.voice == "shubh"
 
     def test_sarvam_tts_voice_schema_allows_custom_model_specific_options(self):
         voice_schema = SarvamTTSConfiguration.model_json_schema()["properties"]["voice"]
 
         assert voice_schema["allow_custom_input"] is True
-        assert "bulbul:v2" in voice_schema["model_options"]
+        assert voice_schema["voice_catalog"] == "dropdown"
+        assert voice_schema["reset_on_change"] == ["model"]
+        assert "bulbul:v4-flash" in voice_schema["model_options"]
         assert "bulbul:v3" in voice_schema["model_options"]
+        assert "bulbul:v2" not in voice_schema["model_options"]
 
     def test_create_sarvam_tts_service_maps_speed_to_pace(self):
         user_config = SimpleNamespace(
             tts=SimpleNamespace(
                 provider=ServiceProviders.SARVAM.value,
                 api_key="test-key",
-                model="bulbul:v2",
-                voice="anushka",
+                model="bulbul:v4-flash",
+                voice="shubh_enhi_ads",
                 language="hi-IN",
                 speed=1.25,
             )
@@ -198,8 +285,8 @@ class TestSarvamTTSServiceFactory:
 
         kwargs = mock_service.call_args.kwargs
         assert kwargs["api_key"] == "test-key"
-        assert kwargs["settings"].model == "bulbul:v2"
-        assert kwargs["settings"].voice == "anushka"
+        assert kwargs["settings"].model == "bulbul:v4-flash"
+        assert kwargs["settings"].voice == "shubh_enhi_ads"
         assert kwargs["settings"].language == Language.HI
         assert kwargs["settings"].pace == 1.25
 
@@ -208,7 +295,7 @@ class TestSarvamTTSServiceFactory:
             tts=SimpleNamespace(
                 provider=ServiceProviders.SARVAM.value,
                 api_key="test-key",
-                model="bulbul:v2",
+                model="bulbul:v3",
                 voice=" Rehan ",
                 language="hi-IN",
                 speed=1.0,
@@ -231,7 +318,7 @@ class TestSarvamTTSServiceFactory:
             tts=SimpleNamespace(
                 provider=ServiceProviders.SARVAM.value,
                 api_key="test-key",
-                model="bulbul:v2",
+                model=None,
                 voice="   ",
                 language="hi-IN",
                 speed=1.0,
@@ -247,4 +334,53 @@ class TestSarvamTTSServiceFactory:
             create_tts_service(user_config, audio_config)
 
         kwargs = mock_service.call_args.kwargs
-        assert kwargs["settings"].voice == "anushka"
+        assert kwargs["settings"].model == "bulbul:v3"
+        assert kwargs["settings"].voice == "shubh"
+
+    def test_create_sarvam_tts_service_defaults_blank_voice_id_for_v4_flash(self):
+        user_config = SimpleNamespace(
+            tts=SimpleNamespace(
+                provider=ServiceProviders.SARVAM.value,
+                api_key="test-key",
+                model="bulbul:v4-flash",
+                voice="   ",
+                language="hi-IN",
+                speed=1.0,
+            )
+        )
+        audio_config = AudioConfig(
+            transport_in_sample_rate=16000, transport_out_sample_rate=16000
+        )
+
+        with patch(
+            "api.services.pipecat.service_factory.SarvamTTSService"
+        ) as mock_service:
+            create_tts_service(user_config, audio_config)
+
+        kwargs = mock_service.call_args.kwargs
+        assert kwargs["settings"].model == "bulbul:v4-flash"
+        assert kwargs["settings"].voice == "shubh_enhi_ads"
+
+    def test_create_sarvam_tts_service_defaults_blank_voice_id_for_v3(self):
+        user_config = SimpleNamespace(
+            tts=SimpleNamespace(
+                provider=ServiceProviders.SARVAM.value,
+                api_key="test-key",
+                model="bulbul:v3",
+                voice="",
+                language="hi-IN",
+                speed=1.0,
+            )
+        )
+        audio_config = AudioConfig(
+            transport_in_sample_rate=16000, transport_out_sample_rate=16000
+        )
+
+        with patch(
+            "api.services.pipecat.service_factory.SarvamTTSService"
+        ) as mock_service:
+            create_tts_service(user_config, audio_config)
+
+        kwargs = mock_service.call_args.kwargs
+        assert kwargs["settings"].model == "bulbul:v3"
+        assert kwargs["settings"].voice == "shubh"

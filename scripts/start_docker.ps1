@@ -214,7 +214,12 @@ Write-Host ''
 Write-Host "Docker registry: $Registry"
 Write-Host ''
 Write-Host 'This will run:'
-Write-Host "  `$env:REGISTRY = '$Registry'; `$env:ENABLE_TELEMETRY = '$EnableTelemetry'; docker compose --profile tunnel up --pull always"
+Write-Host "  `$env:REGISTRY = '$Registry'; `$env:ENABLE_TELEMETRY = '$EnableTelemetry'; docker compose --profile tunnel pull; docker compose --profile tunnel up"
+Write-Host ''
+Write-Host 'Note: by default this starts a public *.trycloudflare.com quick tunnel to the API'
+Write-Host '(for inbound telephony webhooks), and signup is enabled. After creating your first'
+Write-Host 'account, you can close signup by setting ENABLE_SIGNUP=false in .env and re-running'
+Write-Host "this script ('docker compose restart' does not apply .env changes)."
 Write-Host ''
 
 $answer = Read-Host 'Start Dograh now? [Y/n]'
@@ -226,7 +231,14 @@ if ($answer -match '^[Nn]') {
 $env:REGISTRY = $Registry
 $env:ENABLE_TELEMETRY = $EnableTelemetry
 Sync-PostgresPassword -Password (Get-DotEnvValue -Path $EnvFile -Key 'POSTGRES_PASSWORD')
-docker compose --profile tunnel up --pull always
+# Pull as its own step rather than with `up --pull always`, which would also try
+# to pull images that exist only on this machine (the Dograh Enterprise UI image
+# is loaded from a file) and fail. `pull` leaves those alone.
+docker compose --profile tunnel pull
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+docker compose --profile tunnel up
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

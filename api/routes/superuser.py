@@ -1,8 +1,10 @@
 import json
 from datetime import datetime
 from typing import List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from loguru import logger
 from pydantic import BaseModel
 
 from api.db import db_client
@@ -71,6 +73,28 @@ async def impersonate(
     to create an impersonation session.
     """
 
+    target = None
+    outcome = "failed"
+    try:
+        provider_user_id = await _resolve_target(request)
+        try:
+            target = str(UUID(provider_user_id))
+        except ValueError:
+            raise HTTPException(400, "Invalid Stack user ID.") from None
+        response = await _create_session(target)
+        outcome = "issued"
+        return response
+    finally:
+        # Never log the request, email, session tokens or provider error body.
+        logger.bind(
+            security_event="superuser_impersonation",
+            actor_user_id=user.id,
+            target_provider_id=target,
+            outcome=outcome,
+        ).warning("Superuser impersonation {}", outcome)
+
+
+async def _resolve_target(request: ImpersonateRequest) -> str:
     provider_user_id = (
         request.provider_user_id.strip() if request.provider_user_id else None
     ) or None
@@ -124,9 +148,10 @@ async def impersonate(
                 ),
             )
 
-    # ------------------------------------------------------------------
-    # Call Stack Auth to create the impersonation session
-    # ------------------------------------------------------------------
+    return provider_user_id
+
+
+async def _create_session(provider_user_id: str) -> ImpersonateResponse:
     try:
         session = await stackauth.impersonate(provider_user_id)
     except StackAuthSessionError as exc:
@@ -194,6 +219,13 @@ async def get_workflow_runs(
     )
 
     total_pages = (total_count + limit - 1) // limit  # Ceiling division
+
+    logger.bind(
+        security_event="superuser_workflow_runs",
+        actor_user_id=user.id,
+        workflow_run_ids=[run["id"] for run in workflow_runs],
+        organization_ids=[run.get("organization_id") for run in workflow_runs],
+    ).info("Superuser read workflow runs")
 
     return SuperuserWorkflowRunsListResponse(
         workflow_runs=[SuperuserWorkflowRunResponse(**run) for run in workflow_runs],

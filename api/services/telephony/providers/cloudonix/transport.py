@@ -32,9 +32,8 @@ async def create_transport(
     """Create a transport for Cloudonix connections.
 
     When ``bearer_token`` and ``domain_id`` are both supplied, they are used
-    directly and no DB lookup is performed — this is the agent-stream path
-    where the caller brings credentials inline. Otherwise credentials are
-    resolved from the org's stored telephony configuration.
+    directly. Agent Stream has already loaded the organization's credentials
+    and used them to verify the session. Other streams load them here.
     """
     if not (bearer_token and domain_id):
         config = await load_credentials_for_transport(

@@ -16,8 +16,9 @@ exercised against a live cluster.
 cd deploy/helm/dograh
 
 # Install with defaults (all internal deps, Gateway API exposure).
-# The bundled Postgres/Redis/MinIO are in-chart manifests on official upstream
-# images — no `helm dependency` / subchart pull step needed.
+# The bundled Postgres/Redis/MinIO are in-chart manifests (official Postgres and
+# Redis images, dograh's MinIO build) — no `helm dependency` / subchart pull step
+# needed.
 helm install dograh . \
   --set secrets.ossJwtSecret="$(openssl rand -hex 32)" \
   --set secrets.turnSecret="$(openssl rand -hex 32)" \
@@ -46,9 +47,18 @@ TURN traffic: dedicated L4 Service of type `LoadBalancer`.
 These are choices the chart made where `HELM_DEPLOYMENT_PLAN.md` was
 silent. Each is exposed in `values.yaml` for operator override.
 
-- **terminationGracePeriodSeconds for web: 1260s.** Covers a full-length
+- **terminationGracePeriodSeconds for web: 1275s.** Covers a full-length
   (20-minute) call so scale-down / rolling updates drain instead of cutting
-  it; tune to your call-length distribution.
+  it, plus 60s after preStop for bounded text-chat finalization and resource
+  shutdown; tune to your call-length distribution. Shutdown attempts to mark
+  unfinished chat turns failed before cancellation. If completion already
+  committed, it hands transcript upload and completion enqueue to an ARQ worker
+  before cancelling the local task. Both operations share a 5-second deadline;
+  a failed database write or handoff leaves the local task running for the
+  remaining shutdown window. This is best effort: dependency outages or forced
+  termination can still leave a session pending or interrupt work before handoff.
+  Deploy ARQ workers with `finalize_completed_text_chat` support before updating
+  web instances that can enqueue that job.
 - **preStop active-call drain (scripts/drain_web.sh).** Waits
   `preStopSleepSeconds` (15s) for the gateway to stop dispatching new
   connections, then polls /api/v1/health/active-calls and holds SIGTERM until
@@ -71,7 +81,17 @@ silent. Each is exposed in `values.yaml` for operator override.
   Mirrors current nginx behavior. Operators wanting a separate
   hostname can override by editing `httproute-minio.yaml` or
   `ingress.yaml` post-install.
-- **NetworkPolicy: not in v1.** TODO below.
+- **Backend egress policy.** Set `workloadEgress` to Kubernetes NetworkPolicy
+  egress rules for web, ARQ, campaign and ARI pods. Configure the CNI to enforce
+  the policy. Allow UDP and TCP port 53 to the DNS resolver your pods use,
+  along with the private dependencies your installation uses. An empty
+  list omits the policy.
+- **Enterprise live calls: web pods reach each other directly.** Each web
+  pod sets `LIVE_CALLS_BIND_IP` to its own pod IP and serves its live calls
+  to the other web pods on an OS-assigned TCP port. Allow that traffic
+  between web pods if you set `workloadEgress` or any ingress policy, and
+  keep those ports off Services and the ingress. Community installs open
+  no such listener.
 - **ServiceMonitor / Prometheus: not in v1.** TODO below.
 - **TURN TLS (turns://): not in v1.** Original docker-compose exposed
   port 5349 but never wired certs. Chart scopes v1 to plain TURN.
@@ -93,8 +113,6 @@ volume. The remaining `/tmp` uses (`audio_file_cache.py`,
   HA. Until then, replicas remain hard-coded to 1.
 - **Connection-count HPA metric.** Expose active WS sessions per pod
   (Prometheus or KEDA) and replace CPU/memory HPA target.
-- **NetworkPolicy.** Add default-deny + explicit egress to Postgres,
-  Redis, MinIO/S3, and (for ari-manager) Asterisk.
 - **ServiceMonitor.** First-class Prometheus integration once
   observability stack is selected.
 - **TURN TLS (turns://).** Wire certificate paths through coturn config
@@ -125,7 +143,7 @@ Spot-check expectations:
   `strategy.type: Recreate`.
 - `Deployment/<release>-campaign-orchestrator` has `replicas: 1` and
   `strategy.type: Recreate`.
-- `Deployment/<release>-web` has `terminationGracePeriodSeconds: 1260`
+- `Deployment/<release>-web` has `terminationGracePeriodSeconds: 1275`
   and a `lifecycle.preStop` exec hook running `./scripts/drain_web.sh`.
 - Liveness probe on ari-manager / campaign-orchestrator uses `exec`,
   not `httpGet`.

@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
+import { changePasswordApiV1AuthChangePasswordPost } from '@/client/sdk.gen';
+import { detailFromError } from '@/lib/apiError';
 import logger from '@/lib/logger';
 
 import type { AuthUser, LocalUser } from '../types';
@@ -24,8 +26,10 @@ export function LocalProviderWrapper({ children }: { children: React.ReactNode }
           setUser(data.user);
           logger.info('OSS auth initialized', { user: data.user });
         } else if (response.status === 401) {
-          // No token - redirect to login (but not if already on auth pages)
-          if (!window.location.pathname.startsWith('/auth/')) {
+          // No token - redirect to login (but not if already on auth pages,
+          // or on an invitation link, which must work before signing in)
+          const path = window.location.pathname;
+          if (!path.startsWith('/auth/') && !path.startsWith('/invite/')) {
             window.location.href = '/auth/login';
             return;
           }
@@ -57,6 +61,24 @@ export function LocalProviderWrapper({ children }: { children: React.ReactNode }
     window.location.href = '/auth/login';
   }, []);
 
+  const changePassword = React.useCallback(async (currentPassword: string, newPassword: string) => {
+    const { data, error } = await changePasswordApiV1AuthChangePasswordPost({
+      body: { current_password: currentPassword, new_password: newPassword },
+    });
+    if (error || !data) {
+      return { error: detailFromError(error, 'Could not change your password. Please try again.') };
+    }
+
+    // The old token is already invalid. Replace it for both API calls and page reloads.
+    tokenRef.current = data.token;
+    const session = await fetch('/api/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }).catch(() => null);
+    return { signInRequired: !session?.ok };
+  }, []);
+
   const logout = React.useCallback(async () => {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
@@ -73,10 +95,11 @@ export function LocalProviderWrapper({ children }: { children: React.ReactNode }
     isAuthenticated: !!user,
     loading,
     getAccessToken,
+    changePassword,
     redirectToLogin,
     logout,
     provider: 'local' as const,
-  }), [user, loading, getAccessToken, redirectToLogin, logout]);
+  }), [user, loading, getAccessToken, changePassword, redirectToLogin, logout]);
 
   return (
     <AuthContext.Provider value={contextValue}>

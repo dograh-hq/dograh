@@ -91,8 +91,9 @@ def test_build_webhook_payload_empty_disposition_when_context_missing():
     assert payload == {"call_disposition": ""}
 
 
-def test_build_render_context_exposes_public_transcript_download_url():
-    workflow_run = SimpleNamespace(
+@pytest.fixture
+def render_run():
+    return SimpleNamespace(
         id=42,
         name="Text chat",
         workflow_id=7,
@@ -108,11 +109,30 @@ def test_build_render_context_exposes_public_transcript_download_url():
         transcript_url="transcripts/42.txt",
     )
 
+
+@pytest.mark.parametrize(
+    "project,connected,visible",
+    [("org", False, False), ("dograh", True, False), ("org", True, True)],
+)
+def test_webhook_only_includes_the_connected_projects_trace(
+    render_run, project, connected, visible
+):
+    host = "https://langfuse.example.com"
+    url = f"{host}/project/{project}/traces/{'ab' * 16}"
+    render_run.gathered_context = {"trace_url": url, "call_id": "abc"}
+    prefix = f"{host}/project/org/traces/" if connected else None
+    context = _build_render_context(render_run, trace_prefix=prefix)
+    assert context["gathered_context"].get("trace_url") == (url if visible else None)
+    assert context["gathered_context"]["call_id"] == "abc"
+    assert render_run.gathered_context["trace_url"] == url
+
+
+def test_build_render_context_exposes_public_transcript_download_url(render_run):
     with patch(
         "api.tasks.run_integrations.BACKEND_API_ENDPOINT",
         "https://api.example.com",
     ):
-        context = _build_render_context(workflow_run, public_token="public-token")
+        context = _build_render_context(render_run, public_token="public-token")
 
     assert context["transcript_url"] == (
         "https://api.example.com/api/v1/public/download/workflow/"
@@ -674,3 +694,36 @@ async def test_deliver_webhook_delivered_but_record_failure_does_not_dead_letter
     db.mark_webhook_delivery_succeeded.assert_awaited_once()
     db.mark_webhook_delivery_dead_letter.assert_not_called()
     db.schedule_webhook_delivery_retry.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [202, 400, 503])
+async def test_hosted_webhook_classifies_status_with_unusable_body(monkeypatch, status):
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    delivery = _fake_delivery(endpoint_url="https://8.8.8.8/webhook")
+    db = _delivery_db(delivery)
+
+    async def respond(transport, request):
+        return httpx.Response(
+            status, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"")
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery._enqueue_delivery", AsyncMock()),
+    ):
+        await deliver_webhook(None, delivery.id)
+    if status == 202:
+        db.mark_webhook_delivery_succeeded.assert_awaited_once_with(
+            delivery.id, 1, status
+        )
+    elif status == 400:
+        assert db.mark_webhook_delivery_dead_letter.await_args.args[-1] == status
+    else:
+        assert (
+            db.schedule_webhook_delivery_retry.await_args.kwargs["last_status_code"]
+            == status
+        )

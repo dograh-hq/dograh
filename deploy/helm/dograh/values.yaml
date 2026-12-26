@@ -161,11 +161,6 @@ secrets:
   langfusePublicKey: ""
   langfuseHost: ""
   langfuseProjectId: ""
-  # Traces are private by default. "true" makes traces in the project above
-  # readable by anyone holding the trace URL, with no Langfuse login.
-  # Organizations that connected their own Langfuse project in the UI carry
-  # their own visibility setting instead.
-  langfuseTracesPublic: ""
 
   # Signs the telephony media WebSocket URL the carrier dials back, so the ids
   # in that URL are no longer enough on their own to open the socket. Empty
@@ -197,12 +192,12 @@ web:
   # time to finish.
   # Ceiling on how long the kubelet waits for drain before SIGKILL. For truly
   # call-safe scale-down it must be >= the longest call. Calls are bounded by
-  # the 20-min stale timeout (rate_limiter.stale_call_timeout=1200s), so 1260s
-  # (21m) covers a max-length call plus SIGTERM handling. The drain exits the
-  # instant active_calls hits 0, so idle/short-call pods still terminate fast —
+  # the 20-min stale timeout (rate_limiter.stale_call_timeout=1200s), so 1275s
+  # covers a max-length call, initial delay, and 60s of shutdown headroom.
+  # The drain exits the instant active_calls hits 0, so idle/short-call pods still terminate fast —
   # this only stretches termination when a long call is genuinely still live.
   # Lower it if you know your calls are shorter.
-  terminationGracePeriodSeconds: 1260
+  terminationGracePeriodSeconds: 1275
   # preStop initial delay (DRAIN_INITIAL_DELAY): long enough for the gateway /
   # load balancer to observe the pod leave the Service endpoints and stop
   # sending new connections. 15s is conservative for most controllers.
@@ -210,8 +205,9 @@ web:
   # Max seconds scripts/drain_web.sh waits for in-flight calls to finish before
   # releasing SIGTERM. MUST stay below terminationGracePeriodSeconds (leave
   # headroom for the 15s initial delay + SIGTERM handling) or the kubelet
-  # SIGKILLs mid-drain. 1200s matches the 20-min max call; with 1260s grace and
-  # the 15s initial delay this leaves ~45s of headroom.
+  # SIGKILLs mid-drain. 1200s matches the 20-min max call; with 1275s grace and
+  # the 15s initial delay this leaves 60s for text-chat finalization and
+  # resource shutdown.
   drainMaxWaitSeconds: 1200
 
   resources:
@@ -264,6 +260,9 @@ web:
 # ARQ background workers
 # -----------------------------------------------------------------------------
 workers:
+  # Requires secrets.existingSecret with ENABLE_PROMETHEUS_METRICS="true"
+  # and a non-empty METRICS_SCRAPE_TOKEN shared with the API.
+  metricsPort: 0  # Authenticated ARQ metrics, 0 disables the listener
   replicaCount: 1
 
   resources:
@@ -277,10 +276,21 @@ workers:
   # exec probe — workers have no HTTP endpoint.
   livenessProbe:
     exec:
-      # The entrypoint exec's the worker, so it runs as PID 1; grep its cmdline.
-      # Avoids pgrep/procps, which isn't in the slim runtime image. Matching a
-      # single argv token (no spaces) — argv is NUL-separated in /proc.
-      command: ["sh", "-c", "grep -qa api.tasks.arq.WorkerSettings /proc/1/cmdline"]
+      # The worker's event loop touches this file every 10s once startup has
+      # finished (see HEARTBEAT_PATH in api/tasks/arq.py). A stale file means
+      # the loop is blocked or gone, e.g. a process stuck in interpreter
+      # shutdown, which a PID 1 command-line check still reports as alive.
+      # Images that predate the heartbeat (an older cached `latest`) never
+      # write the file, so they keep the PID 1 command-line check instead of
+      # restart-looping; the image's own arq.py says which one applies.
+      command:
+        - sh
+        - -c
+        - >-
+          f=/tmp/dograh-arq-worker.heartbeat;
+          if grep -q dograh-arq-worker.heartbeat /app/api/tasks/arq.py 2>/dev/null; then
+          [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -lt 60 ];
+          else grep -qa api.tasks.arq.WorkerSettings /proc/1/cmdline; fi
     initialDelaySeconds: 30
     periodSeconds: 30
     timeoutSeconds: 5
@@ -339,7 +349,8 @@ ariManager:
 
   livenessProbe:
     exec:
-      # PID 1 cmdline check (procps-free; see workers.livenessProbe).
+      # PID 1 cmdline check: the entrypoint exec's the process, and the slim
+      # image has no pgrep/procps. argv is NUL-separated, so match one token.
       command: ["sh", "-c", "grep -qa api.services.telephony.ari_manager /proc/1/cmdline"]
     initialDelaySeconds: 30
     periodSeconds: 30
@@ -371,7 +382,8 @@ campaignOrchestrator:
 
   livenessProbe:
     exec:
-      # PID 1 cmdline check (procps-free; see workers.livenessProbe).
+      # PID 1 cmdline check: the entrypoint exec's the process, and the slim
+      # image has no pgrep/procps. argv is NUL-separated, so match one token.
       command: ["sh", "-c", "grep -qa api.services.campaign.campaign_orchestrator /proc/1/cmdline"]
     initialDelaySeconds: 30
     periodSeconds: 30
@@ -611,11 +623,14 @@ autoscaling:
 # -----------------------------------------------------------------------------
 postgresql:
   # Official pgvector image = upstream Postgres + the `vector` extension the app
-  # migrations require. Keep the tag on a supported Postgres major.
+  # migrations require. Keep the tag on a supported Postgres major. The Debian
+  # release is pinned: a data volume must keep running on the OS it was
+  # created under (see "Postgres collation version mismatch" in
+  # https://docs.dograh.com/deployment/update).
   image:
     registry: docker.io
     repository: pgvector/pgvector
-    tag: pg17
+    tag: 1.0.0-pg17-bookworm
     pullPolicy: IfNotPresent
   auth:
     username: dograh    # also the initdb superuser (needed for CREATE EXTENSION)
@@ -646,12 +661,13 @@ redisinternal:
     limits: { cpu: 500m, memory: 256Mi }
 
 minio:
-  # Official upstream MinIO. Root creds are shared with the app (single source of
-  # truth) so they can't drift; the app creates its bucket on first use.
+  # MinIO built from the community fork by github.com/dograh-hq/minio (upstream
+  # MinIO no longer publishes images). Root creds are shared with the app (single
+  # source of truth) so they can't drift; the app creates its bucket on first use.
   image:
-    registry: quay.io
-    repository: minio/minio
-    tag: RELEASE.2025-04-22T22-12-26Z
+    registry: docker.io
+    repository: dograhai/minio
+    tag: "2026.09.22"
     pullPolicy: IfNotPresent
   auth:
     rootUser: minioadmin
@@ -662,3 +678,6 @@ minio:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { cpu: "1", memory: 1Gi }
+
+# Egress rules for backend workloads when a policy-enforcing CNI is enabled.
+workloadEgress: []

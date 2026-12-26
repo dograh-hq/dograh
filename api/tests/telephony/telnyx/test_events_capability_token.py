@@ -183,17 +183,18 @@ async def _post_with_token(query_string: bytes):
     request = _request(_body(), query_string)
 
     db_client = MagicMock()
-    db_client.get_workflow_run_by_id = AsyncMock(
-        return_value=SimpleNamespace(workflow_id=7)
-    )
-    db_client.get_workflow_by_id = AsyncMock(
-        return_value=SimpleNamespace(organization_id=11)
+    db_client.get_telephony_webhook_run = AsyncMock(
+        return_value=SimpleNamespace(
+            id=123,
+            mode="telnyx",
+            initial_context={},
+            workflow=SimpleNamespace(organization_id=11),
+        )
     )
     with (
-        patch("api.services.telephony.providers.telnyx.routes.db_client", db_client),
+        patch("api.services.telephony.webhooks.db_client", db_client),
         patch(
-            "api.services.telephony.providers.telnyx.routes."
-            "get_telephony_provider_for_run",
+            "api.services.telephony.webhooks.get_telephony_provider_for_run",
             new_callable=AsyncMock,
             return_value=provider,
         ),
@@ -223,7 +224,7 @@ async def test_missing_token_rejected_before_any_lookup(secret):
     assert exc.status_code == 404
     assert exc.detail == "Workflow run not found"
     # The point of the gate: constant work on the reject path.
-    db_client.get_workflow_run_by_id.assert_not_awaited()
+    db_client.get_telephony_webhook_run.assert_not_awaited()
     process_status.assert_not_awaited()
 
 
@@ -233,7 +234,7 @@ async def test_invalid_token_rejected_before_any_lookup(secret):
     assert exc is not None
     assert exc.status_code == 404
     assert exc.detail == "Workflow run not found"
-    db_client.get_workflow_run_by_id.assert_not_awaited()
+    db_client.get_telephony_webhook_run.assert_not_awaited()
     process_status.assert_not_awaited()
 
 
@@ -244,7 +245,7 @@ async def test_valid_token_passes_the_gate(secret):
     # Past the gate: the lookup ran. The request still dies at the signature
     # check (stubbed False), with the same uniform 404 -- which is why the
     # assert_awaited below, not the status code, is what proves the gate passed.
-    db_client.get_workflow_run_by_id.assert_awaited_once()
+    db_client.get_telephony_webhook_run.assert_awaited_once()
     assert exc is not None
     assert exc.status_code == 404
     assert exc.detail == "Workflow run not found"
@@ -256,7 +257,7 @@ async def test_no_secret_keeps_legacy_uniform_flow(no_secret):
     exc, db_client, _ = await _post_with_token(b"")
     # No secret: no gate at all, so the lookup runs and the signature check
     # produces the uniform 404.
-    db_client.get_workflow_run_by_id.assert_awaited_once()
+    db_client.get_telephony_webhook_run.assert_awaited_once()
     assert exc is not None
     assert exc.status_code == 404
     assert exc.detail == "Workflow run not found"

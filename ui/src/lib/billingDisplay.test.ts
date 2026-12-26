@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatRoundingPolicy } from "@/lib/billingDisplay";
+import { formatPrice, formatRoundingPolicy } from "@/lib/billingDisplay";
 
 describe("formatRoundingPolicy", () => {
     it.each([
@@ -15,4 +15,10 @@ describe("formatRoundingPolicy", () => {
     ])("formats %s", (policy, expected) => {
         expect(formatRoundingPolicy(policy)).toBe(expected);
     });
+});
+
+it("formats prices without floating point noise", () => {
+    expect(formatPrice(0.07, "USD")).toBe("7¢");
+    expect(formatPrice(0.005, "USD")).toBe("$0.005");
+    expect(formatPrice(2, "EUR")).toBe("2 EUR");
 });

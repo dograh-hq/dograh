@@ -70,6 +70,7 @@ An HTTP API Tool is a REST API definition that the LLM can invoke at runtime.
 
 - Full URL (**must include `http://` or `https://`**)
 - Supports **REST** methods
+- On Dograh Cloud, the hostname must be fixed and resolve to a public IP address. `{{variable}}` placeholders work in the path and query string only. Self-hosted deployments can also template the hostname and call private addresses.
 
 <Note>Common mistake: forgetting https:// in the URL.</Note>
 
@@ -127,6 +128,26 @@ POST, PUT, and PATCH requests send a JSON body (`application/json`) by default. 
 - An object value is sent as a JSON string, because form fields cannot nest.
 
 A body template works the same way in either format. Its top-level keys become the form fields.
+
+### Messages
+
+Use **Messages** to add text or recording variants when the tool starts, and updates after a delay in milliseconds. One variant is chosen randomly for each event and timing. The request runs while the announcement plays.
+
+Text variants are unavailable with realtime models; use recordings instead. You can configure up to 20 variants per event or timing and up to 10 distinct delayed timings. Each `after_ms` must be a whole number from 1 to 120000 milliseconds (2 minutes).
+
+The API stores these entries in `definition.messages`:
+
+```json
+[
+  { "event": "start", "type": "text", "text": "Let me check that." },
+  { "event": "start", "type": "text", "text": "One moment, please." },
+  { "event": "delayed", "after_ms": 3000, "type": "text", "text": "I'm still checking." }
+]
+```
+
+For a recording, use `type: "audio"` and its numeric `recording_id` instead of `text`. Send an empty array to disable announcements. MCP tools use the same format.
+
+When several tools run together, the first called tool with messages supplies the announcements. Delayed updates stop being scheduled when that tool finishes. If speech holds up several updates, only the latest overdue update is queued. The agent then responds using the tool result.
 
 ### What the agent receives
 

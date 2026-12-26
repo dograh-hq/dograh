@@ -1,7 +1,8 @@
 import type {
     AmbientNoiseConfigurationDefaults,
     CallDispositionOption as GeneratedCallDispositionOption,
-    OrganizationAiModelConfigurationV2,
+    ModelConfigurationOverride,
+    PromptVariablesConfiguration,
     WorkflowConfigurationDefaults as GeneratedWorkflowConfigurationDefaults,
 } from "@/client/types.gen";
 
@@ -97,36 +98,6 @@ export const DEFAULT_TRANSCRIPT_CONFIGURATION: TranscriptConfiguration = {
     include_end_timestamps: false,
 };
 
-export interface ModelOverrides {
-    llm?: {
-        provider?: string;
-        model?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    tts?: {
-        provider?: string;
-        model?: string;
-        voice?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    stt?: {
-        provider?: string;
-        model?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    realtime?: {
-        provider?: string;
-        model?: string;
-        voice?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    is_realtime?: boolean;
-}
-
 type WorkflowConfigurationBase = Omit<
     GeneratedWorkflowConfigurationDefaults,
     | "ambient_noise_configuration"
@@ -143,6 +114,7 @@ type WorkflowConfigurationBase = Omit<
     | "text_chat_inactivity_timeout_seconds"
     | "external_pbx_field_mappings"
     | "external_pbx_lead_headers"
+    | "prompt_variables"
 >;
 
 export type WorkflowConfigurations = WorkflowConfigurationBase & {
@@ -158,12 +130,12 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     transcript_configuration: TranscriptConfiguration;
     context_compaction_enabled: boolean;  // Summarize context on node transitions to remove stale tool calls
     tts_cache_enabled: boolean;
+    prompt_variables?: PromptVariablesConfiguration;
     call_dispositions: CallDispositionOption[];  // Allowed terminal business outcomes
     text_chat_inactivity_timeout_seconds?: number;  // End inactive text chats after this many seconds
     external_pbx_field_mappings: ExternalPBXFieldMapping[];
     external_pbx_lead_headers: string[];  // Extra lead fields to capture from the inbound INVITE
-    model_overrides?: ModelOverrides;  // Per-workflow model configuration overrides
-    model_configuration_v2_override?: OrganizationAiModelConfigurationV2;  // Full v2 model configuration override
+    model_configuration_override?: ModelConfigurationOverride | null;  // Catalog binding; absent means inherit the organization default
     [key: string]: unknown;  // Allow additional properties for future configurations
 };
 

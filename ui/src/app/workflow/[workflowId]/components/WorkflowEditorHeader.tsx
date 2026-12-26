@@ -1,14 +1,13 @@
 "use client";
 
 import { ReactFlowInstance } from "@xyflow/react";
-import { AlertCircle, ArrowLeft, Bot, Clipboard, Copy, Download, Eye, History, LoaderCircle, Menu, MoreVertical, Pencil, Phone, Rocket } from "lucide-react";
+import { AlertCircle, ArrowLeft, Bot, Clipboard, Copy, Download, Eye, History, LoaderCircle, Menu, MoreVertical, Pencil, Phone } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
     duplicateWorkflowEndpointApiV1WorkflowWorkflowIdDuplicatePost,
-    publishWorkflowApiV1WorkflowWorkflowIdPublishPost,
 } from "@/client/sdk.gen";
 import { WorkflowError } from "@/client/types.gen";
 import { FlowEdge, FlowNode } from "@/components/flow/types";
@@ -27,7 +26,12 @@ import {
     PopoverTrigger,
 } from "@/components/ui/popover";
 import { useSidebar } from "@/components/ui/sidebar";
+import { useAccess } from "@/context/AccessContext";
+import { useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
+import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
+
+import { PublishWorkflowPopover } from "./PublishWorkflowPopover";
 
 interface WorkflowEditorHeaderProps {
     workflowName: string;
@@ -45,6 +49,9 @@ interface WorkflowEditorHeaderProps {
     isViewingHistoricalVersion: boolean;
     onBackToDraft: () => void;
     hasDraft: boolean;
+    /** A settings edit is still saving; publishing or calling now would use the previous settings. */
+    savingSettings?: boolean;
+    showSave?: boolean;
     onPublished: () => void;
     renameWorkflow: (newName: string) => Promise<void>;
 }
@@ -62,16 +69,19 @@ export const WorkflowEditorHeader = ({
     isViewingHistoricalVersion,
     onBackToDraft,
     hasDraft,
+    savingSettings = false,
+    showSave = true,
     onPublished,
     workflowId,
     workflowUuid,
     renameWorkflow,
 }: WorkflowEditorHeaderProps) => {
     const router = useRouter();
+    // Leaving the editor with unsaved settings asks first.
+    const { confirmNavigate } = useUnsavedChangesContext();
     const { toggleSidebar } = useSidebar();
     const [savingWorkflow, setSavingWorkflow] = useState(false);
     const [duplicating, setDuplicating] = useState(false);
-    const [publishing, setPublishing] = useState(false);
     // One discriminated-union state instead of (isEditingName, nameDraft,
     // nameError, isRenaming): they're not independent — error and saving are
     // mutually exclusive, and both are meaningless in the display state. The
@@ -86,7 +96,14 @@ export const WorkflowEditorHeader = ({
     const renameButtonRef = useRef<HTMLButtonElement>(null);
 
     const hasValidationErrors = workflowValidationErrors.length > 0;
-    const isCallDisabled = isDirty || hasValidationErrors;
+    const isCallDisabled = isDirty || hasValidationErrors || savingSettings;
+
+    // What the signed-in member's role allows. The API enforces these; here
+    // they only keep controls that would be refused off the screen.
+    const { can } = useAccess();
+    const canEdit = can(Perm.WORKFLOWS_WRITE);
+    const canPublish = can(Perm.WORKFLOWS_PUBLISH);
+    const canRun = can(Perm.CALLS_CREATE);
 
     const handleSave = async () => {
         setSavingWorkflow(true);
@@ -94,27 +111,8 @@ export const WorkflowEditorHeader = ({
         setSavingWorkflow(false);
     };
 
-    const handlePublish = async () => {
-        if (publishing) return;
-        setPublishing(true);
-        const promise = publishWorkflowApiV1WorkflowWorkflowIdPublishPost({
-            path: { workflow_id: workflowId },
-        });
-        toast.promise(promise, {
-            loading: "Publishing...",
-            success: "Workflow published successfully",
-            error: "Failed to publish workflow",
-        });
-        try {
-            await promise;
-            onPublished();
-        } finally {
-            setPublishing(false);
-        }
-    };
-
     const handleBack = () => {
-        router.push("/workflow");
+        confirmNavigate(() => router.push("/workflow"));
     };
 
     const handleDuplicate = async () => {
@@ -131,7 +129,7 @@ export const WorkflowEditorHeader = ({
         try {
             const { data } = await promise;
             if (data?.id) {
-                router.push(`/workflow/${data.id}`);
+                confirmNavigate(() => router.push(`/workflow/${data.id}`));
             }
         } finally {
             setDuplicating(false);
@@ -283,7 +281,7 @@ export const WorkflowEditorHeader = ({
                                 </span>
                                 <span className="hidden md:inline">{workflowName}</span>
                             </h1>
-                            {!isViewingHistoricalVersion && (
+                            {!isViewingHistoricalVersion && canEdit && (
                                 <button
                                     ref={renameButtonRef}
                                     type="button"
@@ -301,6 +299,14 @@ export const WorkflowEditorHeader = ({
 
             {/* Right section: Version + status + tester/call actions + save */}
             <div className="flex items-center gap-3">
+                {/* Read-only banner for members whose role cannot edit agents */}
+                {!canEdit && !isViewingHistoricalVersion && (
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-blue-500/30 bg-blue-500/10">
+                        <Eye className="w-4 h-4 text-blue-400" />
+                        <span className="text-sm text-blue-400">Read only</span>
+                    </div>
+                )}
+
                 {/* Read-only banner when viewing a historical version */}
                 {isViewingHistoricalVersion && (
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-blue-500/30 bg-blue-500/10">
@@ -387,28 +393,16 @@ export const WorkflowEditorHeader = ({
                 )}
 
                 {/* Publish button (only when on draft with no unsaved changes) */}
-                {!isViewingHistoricalVersion && hasDraft && (
-                    <Button
-                        onClick={handlePublish}
-                        disabled={isDirty || publishing || hasValidationErrors}
-                        variant="outline"
-                        className="border-[#3a3a3a] bg-transparent hover:bg-[#2a2a2a] text-white px-4"
-                    >
-                        {publishing ? (
-                            <>
-                                <LoaderCircle className="w-4 h-4 mr-2 animate-spin" />
-                                Publishing...
-                            </>
-                        ) : (
-                            <>
-                                <Rocket className="w-4 h-4 mr-2" />
-                                Publish
-                            </>
-                        )}
-                    </Button>
+                {!isViewingHistoricalVersion && hasDraft && canPublish && (
+                    <PublishWorkflowPopover
+                        key={workflowId}
+                        workflowId={workflowId}
+                        canPublish={!isDirty && !hasValidationErrors && !savingSettings}
+                        onPublished={onPublished}
+                    />
                 )}
 
-                {!isViewingHistoricalVersion && (
+                {!isViewingHistoricalVersion && canRun && (
                     <Button
                         variant="outline"
                         className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
@@ -420,17 +414,19 @@ export const WorkflowEditorHeader = ({
                     </Button>
                 )}
 
-                <Button
-                    variant="outline"
-                    className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
-                    onClick={onTestAgentClick}
-                >
-                    <Bot className="w-4 h-4" />
-                    Test Agent
-                </Button>
+                {canRun && (
+                    <Button
+                        variant="outline"
+                        className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
+                        onClick={onTestAgentClick}
+                    >
+                        <Bot className="w-4 h-4" />
+                        Test Agent
+                    </Button>
+                )}
 
                 {/* Save button (only shown when editing the draft) */}
-                {!isViewingHistoricalVersion && (
+                {!isViewingHistoricalVersion && showSave && canEdit && (
                     <Button
                         onClick={handleSave}
                         disabled={!isDirty || savingWorkflow}
@@ -460,7 +456,7 @@ export const WorkflowEditorHeader = ({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="bg-[#1a1a1a] border-[#3a3a3a]">
                         <DropdownMenuItem
-                            onClick={() => router.push(`/workflow/${workflowId}/runs`)}
+                            onClick={() => confirmNavigate(() => router.push(`/workflow/${workflowId}/runs`))}
                             className="text-white hover:bg-[#2a2a2a] cursor-pointer"
                         >
                             <History className="w-4 h-4 mr-2" />
@@ -468,7 +464,7 @@ export const WorkflowEditorHeader = ({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={handleDuplicate}
-                            disabled={duplicating}
+                            disabled={duplicating || !canEdit}
                             className="text-white hover:bg-[#2a2a2a] cursor-pointer"
                         >
                             {duplicating ? (

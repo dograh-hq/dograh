@@ -8,7 +8,7 @@ The ARI WebSocket event listener runs as a separate process (ari_manager.py).
 import json
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiohttp
 from fastapi import HTTPException
@@ -17,6 +17,7 @@ from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunMode
+from api.errors import BlockedOutboundDestination
 from api.services.telephony.base import (
     CallInitiationResult,
     NormalizedInboundData,
@@ -24,6 +25,7 @@ from api.services.telephony.base import (
     TelephonyProvider,
 )
 from api.services.telephony.providers.ari.channel_registry import (
+    new_outbound_channel_id,
     register_channel,
     unregister_channel,
 )
@@ -32,6 +34,7 @@ from api.services.telephony.providers.ari.dial_string import (
     build_dial_string,
 )
 from api.services.telephony.providers.ari.external_pbx import create_adapter
+from api.utils.outbound_sessions import user_aiohttp_session
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
@@ -67,6 +70,7 @@ class ARIProvider(TelephonyProvider):
         configurations can never claim the same application. Configurations
         written before the split have only ``app_name`` and use it for both.
         """
+        self.configuration_id = config.get("telephony_configuration_id")
         self.ari_endpoint = config.get("ari_endpoint", "").rstrip("/")
         self.app_name = config.get("app_name", "")
         self.app_password = config.get("app_password", "")
@@ -113,7 +117,7 @@ class ARIProvider(TelephonyProvider):
         dial_string = build_dial_string(to_number, self.dial_string_template)
 
         # Prepare channel creation data
-        channel_id = f"dograh-call-{uuid.uuid4()}"
+        channel_id = new_outbound_channel_id(self.configuration_id)
         params = {
             "channelId": channel_id,
             "endpoint": dial_string,
@@ -140,42 +144,63 @@ class ARIProvider(TelephonyProvider):
             f"via app={self.stasis_app_name}, workflow_run_id={workflow_run_id}"
         )
 
-        async with aiohttp.ClientSession() as session:
+        async with user_aiohttp_session() as session:
             # Asterisk can destroy a rejected/busy channel before this POST
             # returns, without ever entering Stasis. Publish our chosen ID
             # first so the manager can resolve even that earliest event.
-            await register_channel(channel_id, workflow_run_id)
-            async with session.post(
-                endpoint,
-                params=params,
-                auth=self._get_auth(),
-            ) as response:
-                response_text = await response.text()
+            await register_channel(channel_id, workflow_run_id, self.configuration_id)
+            try:
+                async with session.post(
+                    endpoint,
+                    params=params,
+                    auth=self._get_auth(),
+                ) as response:
+                    response_text = await response.text()
 
-                if response.status != 200:
-                    await unregister_channel(channel_id)
-                    raise HTTPException(
-                        status_code=response.status,
-                        detail=f"Failed to create ARI channel: {response_text}",
+                    if response.status != 200:
+                        await unregister_channel(channel_id, self.configuration_id)
+                        raise HTTPException(
+                            status_code=response.status,
+                            detail=f"Failed to create ARI channel: {response_text}",
+                        )
+
+                    # Asterisk accepted the channel ID we reserved before POST.
+                    # Missing optional metadata must not lose that binding.
+                    try:
+                        response_data = json.loads(response_text)
+                    except json.JSONDecodeError:
+                        response_data = {}
+                    if not isinstance(response_data, dict):
+                        response_data = {}
+
+                    logger.info(
+                        f"[ARI] Channel created: {channel_id} "
+                        f"state={response_data.get('state')}"
                     )
 
-                response_data = json.loads(response_text)
+                    return CallInitiationResult(
+                        call_id=channel_id,
+                        status=response_data.get("state", "created"),
+                        caller_number=from_number,
+                        provider_metadata={
+                            "call_id": channel_id,
+                            "channel_name": response_data.get("name", ""),
+                        },
+                        raw_response=response_data,
+                    )
+            except BlockedOutboundDestination:
+                await unregister_channel(channel_id, self.configuration_id)
+                raise
 
-                logger.info(
-                    f"[ARI] Channel created: {channel_id} "
-                    f"state={response_data.get('state')}"
-                )
-
-                return CallInitiationResult(
-                    call_id=channel_id,
-                    status=response_data.get("state", "created"),
-                    caller_number=from_number,
-                    provider_metadata={
-                        "call_id": channel_id,
-                        "channel_name": response_data.get("name", ""),
-                    },
-                    raw_response=response_data,
-                )
+    async def call_has_ended(self, call_id: str) -> bool:
+        if not self.validate_config():
+            return False
+        url = f"{self.base_url}/channels/{quote(call_id, safe='')}"
+        async with user_aiohttp_session() as session:
+            async with session.get(
+                url, auth=self._get_auth(), allow_redirects=False
+            ) as response:
+                return response.status == 404
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get channel status from ARI."""
@@ -184,7 +209,7 @@ class ARIProvider(TelephonyProvider):
 
         endpoint = f"{self.base_url}/channels/{call_id}"
 
-        async with aiohttp.ClientSession() as session:
+        async with user_aiohttp_session() as session:
             async with session.get(endpoint, auth=self._get_auth()) as response:
                 if response.status != 200:
                     error_data = await response.text()
@@ -327,7 +352,6 @@ class ARIProvider(TelephonyProvider):
         """Parse ARI event data into normalized inbound format."""
         channel = webhook_data.get("channel", {})
         caller = channel.get("caller", {})
-        connected = channel.get("connected", {})
 
         return NormalizedInboundData(
             provider=ARIProvider.PROVIDER_NAME,
@@ -509,19 +533,34 @@ class ARIProvider(TelephonyProvider):
         # outbound call, so it is built from the same template.
         dial_string = build_dial_string(destination, self.dial_string_template)
 
+        # Choose and publish the destination before Asterisk can send an event.
+        context = await call_transfer_manager.get_transfer_context(transfer_id)
+        if not context or not self.configuration_id or not context.workflow_run_id:
+            raise ValueError("Missing ARI transfer binding")
+        destination_channel_id = f"dograh-transfer-{uuid.uuid4()}"
+        context.call_sid = destination_channel_id
+        await call_transfer_manager.store_transfer_context(context)
+        await call_transfer_manager.store_ari_caller_mapping(
+            self.configuration_id, context.original_call_sid, transfer_id
+        )
+        await call_transfer_manager.store_transfer_channel_mapping(
+            destination_channel_id, transfer_id, self.configuration_id
+        )
+
         # Build transfer appArgs for event correlation
         app_args = f"transfer,{transfer_id}"
 
         try:
             endpoint = f"{self.base_url}/channels"
             params = {
+                "channelId": destination_channel_id,
                 "endpoint": dial_string,
                 "app": self.stasis_app_name,
                 "appArgs": app_args,
                 "timeout": timeout,  # Keep timeout for transfer calls
             }
 
-            async with aiohttp.ClientSession() as session:
+            async with user_aiohttp_session() as session:
                 async with session.post(
                     endpoint,
                     params=params,
@@ -537,18 +576,12 @@ class ARIProvider(TelephonyProvider):
 
                     result = json.loads(response_text)
 
-            destination_channel_id = result.get("id", "")
-            if not destination_channel_id:
+            if result.get("id") != destination_channel_id:
                 logger.error(
                     f"[ARI Transfer] Failed to get channel ID from response: {result}"
                 )
                 await call_transfer_manager.remove_transfer_context(transfer_id)
                 raise Exception("Failed to create destination channel")
-
-            # Store transfer channel mapping for event correlation
-            await call_transfer_manager.store_transfer_channel_mapping(
-                destination_channel_id, transfer_id
-            )
 
             logger.info(
                 f"[ARI Transfer] Originated destination channel {destination_channel_id} "
@@ -577,7 +610,7 @@ class ARIProvider(TelephonyProvider):
         params = {"reason_code": reason}
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with user_aiohttp_session() as session:
                 async with session.delete(
                     endpoint, params=params, auth=self._get_auth()
                 ) as response:
@@ -599,7 +632,7 @@ class ARIProvider(TelephonyProvider):
         endpoint = f"{self.base_url}/channels/{channel_id}/answer"
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with user_aiohttp_session() as session:
                 async with session.post(endpoint, auth=self._get_auth()) as response:
                     if response.status in (200, 204):
                         logger.info(f"[ARI] Channel {channel_id} answered")

@@ -5,6 +5,10 @@ description: "Update your self-hosted Dograh stack to a newer image version"
 
 This guide covers updating a Dograh stack you've already deployed with [Docker](/deployment/docker) or a [custom domain](/deployment/custom-domain). You run commands from the same directory that contains your `docker-compose.yaml` (this is the `dograh/` directory if you used `setup_remote.sh`).
 
+<Note>
+If you run Dograh Enterprise, [contact the Dograh team](/deployment/enterprise) for the Enterprise release that matches your target Dograh version.
+</Note>
+
 There are three update flows depending on how you deployed:
 
 - **Remote, prebuilt mode** (most users) — use [`update_remote.sh`](#remote-prebuilt-mode-recommended) below.
@@ -98,6 +102,43 @@ Hit the health endpoint to confirm the API is responding:
 curl -k https://YOUR_SERVER_IP/api/v1/health      # remote
 curl http://localhost:8000/api/v1/health           # local
 ```
+
+## Postgres collation version mismatch
+
+Dograh pins Postgres to Debian 12 (Bookworm). On December 8, 2026, the old `pgvector/pgvector:pg17` image [switched to Debian 13 (Trixie)](https://github.com/pgvector/pgvector/blob/v1.0.0/CHANGELOG.md#100-2026-12-08). The two releases use different versions of the library that Postgres uses to sort text.
+
+**Rebuild indexes once after updating** if either of these applies to your Postgres volume.
+
+- You see the warning below. It repeats on every connection until you repair the database.
+- Your volume started on Bookworm and then accepted writes or built indexes on Trixie. Switching back to Bookworm clears the warning, but queries can still miss rows because of stale indexes.
+
+```text
+WARNING:  database "postgres" has a collation version mismatch
+DETAIL:  The database was created using collation version 2.41, but the operating system provides version 2.36.
+```
+
+Schedule a maintenance window. The repair covers all databases that accept connections, including `template1`, and blocks writes to each table while its indexes rebuild.
+
+From the directory containing `docker-compose.yaml`, open a shell in the Postgres container. This command works from macOS, Linux, and Windows PowerShell. Use `sudo` if needed.
+
+```bash
+docker compose exec postgres bash
+```
+
+For the Helm chart's internal Postgres, open a Bash shell in the Postgres pod with `kubectl exec` instead.
+
+Inside the container, paste the entire block. It updates the recorded collation versions only if every database rebuild succeeds.
+
+```bash
+reindexdb --all -U "$POSTGRES_USER" && psql -X -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+SELECT format('ALTER DATABASE %I REFRESH COLLATION VERSION', datname)
+FROM pg_database
+WHERE datallowconn AND datcollversion <> pg_database_collation_actual_version(oid)
+\gexec
+SQL
+```
+
+Warnings during the rebuild are expected. If a command fails, fix the reported error and rerun the whole block. Type `exit` to leave the container. New connections should no longer show the warning.
 
 ## Roll back
 

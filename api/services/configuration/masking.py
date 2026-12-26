@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """Utilities for masking API keys before they are sent to the client.
 
 The rules are simple:
@@ -9,12 +7,16 @@ The rules are simple:
    in storage.
 """
 
+from __future__ import annotations
+
 import copy
 from typing import Any, Dict, Optional
 
+from api.errors import BlockedOutboundDestination
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import ServiceConfig
 from api.services.integrations import get_node_secret_fields
+from api.utils.url_security import hosted
 
 VISIBLE_CHARS = 4  # number of trailing characters to reveal
 MASK_CHAR = "*"
@@ -27,34 +29,6 @@ SERVICE_SECRET_FIELDS = (
     "aws_session_token",
 )
 MODEL_OVERRIDE_FIELDS = ("llm", "tts", "stt", "realtime")
-
-
-def contains_masked_key(value: str | list[str] | None) -> bool:
-    """Return True if *value* looks like a masked placeholder."""
-    if value is None:
-        return False
-    keys = value if isinstance(value, list) else [value]
-    return any(MASK_MARKER in k for k in keys)
-
-
-def check_for_masked_keys(config: "EffectiveAIModelConfiguration") -> None:
-    """Raise ValueError if any service in *config* still has a masked secret."""
-    for field in ("llm", "tts", "stt", "embeddings", "realtime"):
-        service = getattr(config, field, None)
-        if service is None:
-            continue
-        for secret_field in SERVICE_SECRET_FIELDS:
-            if not hasattr(service, secret_field):
-                continue
-            if secret_field == "api_key" and hasattr(service, "get_all_api_keys"):
-                secret_value = service.get_all_api_keys()
-            else:
-                secret_value = getattr(service, secret_field, None)
-            if contains_masked_key(secret_value):
-                raise ValueError(
-                    f"The {field} {secret_field} appears to be masked. "
-                    "Please provide the actual value, not the masked value."
-                )
 
 
 def mask_key(real_key: str, visible: int = VISIBLE_CHARS) -> str:
@@ -86,36 +60,6 @@ def is_mask_of(masked: str, real_key: str) -> bool:
     return mask_key(real_key) == masked
 
 
-def resolve_masked_api_keys(
-    incoming: str | list[str], existing: str | list[str]
-) -> str | list[str]:
-    """Resolve masked API keys against existing real keys.
-
-    For each incoming key, if it matches the mask of an existing key, the real
-    key is restored.  New (unmasked) keys are kept as-is.  This handles adds,
-    removes, reorders, and partial replacements correctly.
-    """
-    if isinstance(incoming, str) and isinstance(existing, str):
-        return existing if is_mask_of(incoming, existing) else incoming
-
-    existing_list = existing if isinstance(existing, list) else [existing]
-    incoming_list = incoming if isinstance(incoming, list) else [incoming]
-
-    resolved: list[str] = []
-    used: set[int] = set()
-    for key in incoming_list:
-        matched = False
-        for i, real in enumerate(existing_list):
-            if i not in used and is_mask_of(key, real):
-                resolved.append(real)
-                used.add(i)
-                matched = True
-                break
-        if not matched:
-            resolved.append(key)
-    return resolved
-
-
 # ---------------------------------------------------------------------------
 # High-level helpers for EffectiveAIModelConfiguration objects
 # ---------------------------------------------------------------------------
@@ -140,6 +84,20 @@ def mask_user_config(config: EffectiveAIModelConfiguration) -> Dict[str, Any]:
 
     return {
         "llm": _mask_service(config.llm),
+        "llm_fallback": (
+            {
+                "version": config.llm_fallback.version,
+                "rules": [
+                    {
+                        "condition": rule.condition.model_dump(mode="json"),
+                        "target": _mask_service(rule.target),
+                    }
+                    for rule in config.llm_fallback.rules
+                ],
+            }
+            if config.llm_fallback is not None
+            else None
+        ),
         "tts": _mask_service(config.tts),
         "stt": _mask_service(config.stt),
         "embeddings": _mask_service(config.embeddings),
@@ -151,11 +109,17 @@ def mask_user_config(config: EffectiveAIModelConfiguration) -> Dict[str, Any]:
 
 
 def mask_workflow_configurations(config: Optional[Dict]) -> Optional[Dict]:
-    """Mask secret fields inside workflow-level model overrides for API responses."""
+    """Expose active settings, masking secrets on unmigrated model overrides."""
     if not config:
         return config
 
     masked = copy.deepcopy(config)
+    if masked.get("model_configuration_override") is not None:
+        # Retired values remain in storage for audit. Do not make clients edit,
+        # validate, or round-trip them after the catalog binding is authoritative.
+        masked.pop("model_overrides", None)
+        masked.pop("model_configuration_v2_override", None)
+        return masked
     model_overrides = masked.get("model_overrides")
     if isinstance(model_overrides, dict):
         for section in MODEL_OVERRIDE_FIELDS:
@@ -250,6 +214,17 @@ def merge_workflow_api_keys(
 
             old_key = old_data.get(field, "")
             if old_key and is_mask_of(incoming_key, old_key):
+                if (
+                    hosted()
+                    and field == "qa_api_key"
+                    and any(
+                        data.get(key) != old_data.get(key)
+                        for key in ("qa_endpoint", "qa_provider")
+                    )
+                ):
+                    raise BlockedOutboundDestination(
+                        "Re-enter the QA key when changing the provider or endpoint"
+                    )
                 data[field] = old_key
 
     return incoming_definition

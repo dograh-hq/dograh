@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 from api.services.telephony.providers.vonage.provider import VonageProvider
 from api.services.telephony.providers.vonage.routes import handle_vonage_events
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 SIGNATURE_SECRET = "vonage-signature-secret"
 
@@ -206,23 +207,12 @@ async def test_vonage_events_route_verifies_signature_before_status_update():
     provider = _provider()
 
     with (
-        patch("api.services.telephony.providers.vonage.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.vonage.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="aaaaaaaa-bbbb-cccc-dddd-0123456789ab"),
     ):
         process_status = AsyncMock()
         status_processor = SimpleNamespace(
             StatusCallbackRequest=SimpleNamespace,
             _process_status_update=process_status,
-        )
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
         )
 
         with patch.dict(
@@ -243,23 +233,12 @@ async def test_vonage_events_route_rejects_invalid_signature_with_401():
     provider = _provider()
 
     with (
-        patch("api.services.telephony.providers.vonage.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.vonage.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="aaaaaaaa-bbbb-cccc-dddd-0123456789ab"),
     ):
         process_status = AsyncMock()
         status_processor = SimpleNamespace(
             StatusCallbackRequest=SimpleNamespace,
             _process_status_update=process_status,
-        )
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
         )
 
         with (
@@ -277,3 +256,31 @@ async def test_vonage_events_route_rejects_invalid_signature_with_401():
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Invalid webhook signature"
     process_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "signed,call_id,expected",
+    [(False, "call-123", 401), (True, "different", 404), (True, "call-123", 200)],
+)
+async def test_ncco_requires_signed_matching_call(signed, call_id, expected):
+    from api.services.telephony.providers.vonage.routes import handle_ncco_webhook
+
+    provider = _provider()
+    provider.get_webhook_response = AsyncMock(return_value="[]")
+    request = _request("", _signed_headers("") if signed else {})
+    request.scope.update(
+        method="GET", path="/ncco", query_string=f"uuid={call_id}".encode()
+    )
+    with mock_webhook_run(
+        provider,
+        required_scope=("run_id", "workflow_id", "organization_id"),
+        call_id="call-123",
+    ):
+        if expected == 200:
+            assert await handle_ncco_webhook(7, 123, 11, request) == []
+            provider.get_webhook_response.assert_awaited_once()
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await handle_ncco_webhook(7, 123, 11, request)
+            assert exc.value.status_code == expected
+            provider.get_webhook_response.assert_not_awaited()

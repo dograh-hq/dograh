@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from api.enums import OrganizationConfigurationKey
 from api.routes import organization as routes
+from api.services.auth.depends import get_user
 from api.services.integrations.bigquery.sink import (
     BigQueryConfig,
     BigQuerySink,
@@ -249,7 +250,7 @@ async def preferences_client(monkeypatch):
     monkeypatch.setattr(BigQueryConfig, "credentials", lambda self: None)
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[routes.get_user] = lambda: user
+    app.dependency_overrides[get_user] = lambda: user
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:

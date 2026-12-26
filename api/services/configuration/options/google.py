@@ -23,8 +23,12 @@ GOOGLE_VERTEX_MODELS = (
     "gemini-3.5-flash-lite",
 )
 
+GEMINI_LIVE_DUPLEX = "gemini-live-duplex-1"
 GOOGLE_REALTIME_MODELS = (
+    "gemini-live-1",
+    GEMINI_LIVE_DUPLEX,
     "gemini-3.8-live",
+    "gemini-4-live",
     "gemini-3.1-flash-live-preview",
 )
 GOOGLE_REALTIME_VOICES = ("Puck", "Charon", "Kore", "Fenrir", "Aoede")
@@ -56,7 +60,12 @@ GOOGLE_REALTIME_LANGUAGES = (
     "zh",
 )
 
-GOOGLE_VERTEX_REALTIME_MODELS = ("google/gemini-live-2.5-flash-native-audio",)
+# Gemini Live requires a supported regional or multi-region endpoint; global
+# is not supported. Keep its default separate from standard Vertex generation.
+GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION = "us-central1"
+GOOGLE_VERTEX_REALTIME_LOCATIONS = (GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION, "eu", "us")
+
+GOOGLE_VERTEX_REALTIME_MODELS = ("google/gemini-3.8-live",)
 GOOGLE_VERTEX_REALTIME_VOICES = GOOGLE_REALTIME_VOICES
 GOOGLE_VERTEX_REALTIME_LANGUAGES = GOOGLE_REALTIME_LANGUAGES
 

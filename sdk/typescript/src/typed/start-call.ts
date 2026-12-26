@@ -21,11 +21,24 @@ export interface StartCallExtraction_variablesRow {
      */
     prompt?: string;
 }
+/**
+ * Additional HTTP headers sent with the pre-call request. Values support {{template_variables}}.
+ */
+export interface StartCallPre_call_fetch_headersRow {
+    /**
+     * HTTP header name (e.g., 'X-Source').
+     */
+    key: string;
+    /**
+     * Header value (supports {{template_variables}}).
+     */
+    value: string;
+}
 
 /**
  * Entry point of the workflow — plays a greeting and opens the conversation.
  *
- * LLM hint: The entry point of every workflow (exactly one required). Plays an optional greeting, can fetch context from an external API before the call begins, and executes the first conversational turn.
+ * LLM hint: The entry point of every workflow (exactly one required). Plays an optional greeting, can fetch context from an external API before the call begins, and executes the first conversational turn. The pre-call fetch URL, header values and JSON body accept {{template_variables}} from the call's initial context (including campaign CSV columns), plus `agent_id` and `workflow_run_id`; a missing variable renders as an empty string.
  */
 export interface StartCall {
     type: "startCall";
@@ -42,17 +55,25 @@ export interface StartCall {
      */
     greeting?: string;
     /**
-     * Pre-recorded audio file played at the start of the call.
+     * Pre-recorded audio file played at the start of the call. Required when Greeting Type is Pre-recorded Audio.
      *
-     * LLM hint: Value is the `recording_id` string. Use the `list_recordings` MCP tool to discover available recordings.
+     * LLM hint: Value is the numeric database `id` as a string. Use the `list_recordings` MCP tool to discover available recordings.
      */
     greeting_recording_id?: string;
+    /**
+     * Let the caller interrupt the opening greeting. When off, caller speech is retained until the greeting finishes. Applies to cascade and realtime openings. Realtime uses provider or local speech detection according to the adapter when interruptions are allowed.
+     */
+    allow_greeting_interrupt?: boolean;
+    /**
+     * Cascade only: interrupt when the caller's transcription contains at least this many words. Realtime providers do not support this word threshold; they use provider or local speech detection according to the adapter.
+     */
+    greeting_interrupt_min_words?: number;
     /**
      * Agent system prompt for the opening turn. Supports {{template_variables}} from pre-call fetch and the initial context.
      */
     prompt: string;
     /**
-     * When true, the user can interrupt the agent mid-utterance.
+     * Allow the caller to interrupt responses after the opening greeting.
      */
     allow_interrupt?: boolean;
     /**
@@ -60,11 +81,11 @@ export interface StartCall {
      */
     add_global_prompt?: boolean;
     /**
-     * Set the initial listening window for outbound voicemail and screening handling. A brief human greeting can end the wait sooner.
+     * Listen before the opening in cascade and realtime calls. If the caller speaks first, respond to them instead. Enabled voicemail handling can resolve a human answer sooner.
      */
     delayed_start?: boolean;
     /**
-     * Seconds to listen for a silent answer before opening. 0.1–10. Replaces the default 1.2-second listening window.
+     * Seconds to listen for a silent answer before opening. 0–10. With voicemail handling, replaces its default 1.2-second window.
      */
     delayed_start_duration?: number;
     /**
@@ -92,11 +113,15 @@ export interface StartCall {
      */
     document_uuids?: string[];
     /**
-     * Controls when a POST request is made to enrich the call context before the Start node opens.
+     * Controls when an HTTP request is made to enrich the call context before the Start node opens.
      */
     pre_call_fetch_mode?: "disabled" | "always" | "inbound" | "outbound";
     /**
-     * URL the pre-call POST request is sent to. The request body includes caller and called numbers.
+     * HTTP verb used for the pre-call request.
+     */
+    pre_call_fetch_method?: "POST" | "GET";
+    /**
+     * URL the pre-call request is sent to. Supports {{template_variables}}, e.g. `?zone={{zone_id}}`; values are URL-encoded and missing ones render empty.
      */
     pre_call_fetch_url?: string;
     /**
@@ -105,6 +130,14 @@ export interface StartCall {
      * LLM hint: Credential UUID from `list_credentials`.
      */
     pre_call_fetch_credential_uuid?: string;
+    /**
+     * Additional HTTP headers sent with the pre-call request. Values support {{template_variables}}.
+     */
+    pre_call_fetch_headers?: Array<StartCallPre_call_fetch_headersRow>;
+    /**
+     * JSON body of the POST request. Values support {{template_variables}} from the call's initial context, such as campaign CSV columns, plus `{{agent_id}}` and `{{workflow_run_id}}`. A value that is exactly one variable keeps its type; missing variables render as empty strings.
+     */
+    pre_call_fetch_body?: Record<string, unknown>;
 }
 
 /** Factory — sets `type` for you so you don't repeat the discriminator. */

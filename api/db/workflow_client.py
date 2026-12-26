@@ -3,14 +3,213 @@ from typing import Optional
 
 from loguru import logger
 from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 from sqlalchemy.orm import load_only, selectinload
 
 from api.db.base_client import BaseDBClient
-from api.db.models import WorkflowDefinitionModel, WorkflowModel, WorkflowRunModel
+from api.db.model_connection_client import ModelCatalogNotFound, ModelConnectionClient
+from api.db.models import (
+    BuilderConversationModel,
+    NamedModelConfigurationModel,
+    OrganizationModel,
+    ProviderConnectionModel,
+    WorkflowDefinitionModel,
+    WorkflowModel,
+    WorkflowRunModel,
+)
+from api.db.tenant_session import tenant_read
+from api.utils.workflow_revision import workflow_revision
 
 
 class WorkflowClient(BaseDBClient):
+    async def create_builder_workflow(
+        self,
+        *,
+        workflow_uuid: str,
+        name: str,
+        workflow_definition: dict,
+        user_id: int,
+        organization_id: int,
+        builder_session_id: str | None = None,
+    ) -> WorkflowModel:
+        """Atomically create a workflow with V1 published; workflow_uuid is the retry key.
+
+        V1 is published like ``create_workflow`` so the agent is callable from
+        every entry point that runs the released version (embed, inbound
+        numbers, API triggers), not only from editor test calls. Later builder
+        saves go to a draft via ``save_workflow_draft``.
+        """
+        async with self.async_session() as session:
+
+            async def existing():
+                return await session.scalar(
+                    select(WorkflowModel).where(
+                        WorkflowModel.workflow_uuid == workflow_uuid,
+                        WorkflowModel.organization_id == organization_id,
+                        WorkflowModel.user_id == user_id,
+                    )
+                )
+
+            if workflow := await existing():
+                if workflow.workflow_definition != workflow_definition:
+                    raise ValueError(
+                        "This conversation already created a different agent. Continue in the agent editor or start a new conversation."
+                    )
+                return workflow
+            workflow = WorkflowModel(
+                workflow_uuid=workflow_uuid,
+                name=name,
+                user_id=user_id,
+                organization_id=organization_id,
+                workflow_definition=workflow_definition,
+                created_via="builder",
+            )
+            try:
+                session.add(workflow)
+                await session.flush()
+                definition = WorkflowDefinitionModel(
+                    workflow_id=workflow.id,
+                    workflow_json=workflow_definition,
+                    status="published",
+                    version_number=1,
+                    is_current=True,
+                    published_at=datetime.now(UTC),
+                    workflow_configurations={},
+                    template_context_variables={},
+                    extra_metadata={
+                        "builder_sessions": {str(user_id): builder_session_id}
+                    }
+                    if builder_session_id
+                    else {},
+                )
+                session.add(definition)
+                await session.flush()
+                workflow.released_definition_id = definition.id
+                await session.commit()
+                await session.refresh(workflow)
+                return workflow
+            except IntegrityError:
+                await session.rollback()
+                if workflow := await existing():
+                    if workflow.workflow_definition != workflow_definition:
+                        raise ValueError(
+                            "This conversation already created a different agent. Continue in the agent editor or start a new conversation."
+                        )
+                    return workflow
+                raise
+
+    async def get_workflow_origin(
+        self, workflow_id: int, *, organization_id: int
+    ) -> tuple[str, bool]:
+        """Return ``(created_via, builder_edited)`` for a workflow.
+
+        Reads the stamped ``workflows.created_via`` column and whether the
+        builder has worked on the agent: the anchor (first) definition carries a
+        ``builder_sessions`` link, or a builder conversation about it was used.
+        Missing workflow resolves to ``("unknown", False)``.
+        """
+        from api.utils.workflow_origin import resolve_workflow_origin
+
+        async with self.async_session() as session:
+            row = (
+                await session.execute(
+                    select(
+                        WorkflowModel.created_via,
+                        WorkflowDefinitionModel.extra_metadata,
+                    )
+                    .join(
+                        WorkflowDefinitionModel,
+                        WorkflowModel.id == WorkflowDefinitionModel.workflow_id,
+                    )
+                    .where(
+                        WorkflowModel.id == workflow_id,
+                        WorkflowModel.organization_id == organization_id,
+                    )
+                    .order_by(WorkflowDefinitionModel.id)
+                    .limit(1)
+                )
+            ).first()
+            if row is None:
+                return resolve_workflow_origin(None, False)
+            created_via, extra_metadata = row
+            # The builder touched this agent if it created it (the link
+            # written at creation) or any conversation about it was used.
+            has_builder_session = bool(
+                (extra_metadata or {}).get("builder_sessions")
+            ) or bool(
+                await session.scalar(
+                    select(BuilderConversationModel.id)
+                    .where(
+                        BuilderConversationModel.workflow_id == workflow_id,
+                        BuilderConversationModel.organization_id == organization_id,
+                        (BuilderConversationModel.title != "")
+                        | (BuilderConversationModel.harness_version == 1),
+                    )
+                    .limit(1)
+                )
+            )
+            return resolve_workflow_origin(created_via, has_builder_session)
+
+    async def _lock_workflow_model_catalog(self, session, workflow_id):
+        """Serialize catalog references with archive and normalization writes."""
+        row = (
+            await session.execute(
+                select(WorkflowModel.id, WorkflowModel.organization_id).where(
+                    WorkflowModel.id == workflow_id
+                )
+            )
+        ).first()
+        if row is None:
+            raise ValueError(f"Workflow with ID {workflow_id} not found")
+        if row.organization_id is not None:
+            await ModelConnectionClient._lock_catalog(
+                self, session, row.organization_id
+            )
+        return row.organization_id
+
+    async def _check_workflow_model_references(
+        self, session, organization_id, configurations
+    ):
+        override = (configurations or {}).get("model_configuration_override")
+        if not override:
+            return
+        if organization_id is None:
+            raise ModelCatalogNotFound("Organization not found")
+        selected = [override]
+        if override.get("model_configuration_uuid"):
+            configuration = await ModelConnectionClient._catalog_row(
+                self,
+                session,
+                NamedModelConfigurationModel,
+                organization_id,
+                override["model_configuration_uuid"],
+            )
+            if configuration is None:
+                raise ModelCatalogNotFound("Model configuration not found")
+            selected.append(configuration.configuration)
+        for configuration in selected:
+            selections = [
+                configuration.get(role)
+                for role in ("llm", "stt", "tts", "realtime", "embeddings")
+            ]
+            selections.extend(
+                rule["target"]
+                for rule in (configuration.get("llm_fallback") or {}).get("rules", [])
+            )
+            for selection in selections:
+                if not selection or "provider_connection_uuid" not in selection:
+                    continue
+                connection = await ModelConnectionClient._catalog_row(
+                    self,
+                    session,
+                    ProviderConnectionModel,
+                    organization_id,
+                    selection["provider_connection_uuid"],
+                )
+                if connection is None:
+                    raise ModelCatalogNotFound("Provider connection not found")
+
     async def get_workflow_definition(
         self, workflow_id: int, definition_id: int, organization_id: int
     ) -> WorkflowDefinitionModel | None:
@@ -68,6 +267,8 @@ class WorkflowClient(BaseDBClient):
         workflow_definition: dict,
         user_id: int,
         organization_id: int = None,
+        *,
+        created_via: str = "blank",
     ) -> WorkflowModel:
         async with self.async_session() as session:
             try:
@@ -76,6 +277,7 @@ class WorkflowClient(BaseDBClient):
                     workflow_definition=workflow_definition,  # Keep for backwards compatibility
                     user_id=user_id,
                     organization_id=organization_id,
+                    created_via=created_via,
                 )
                 session.add(new_workflow)
                 await session.flush()  # Flush to get the workflow ID
@@ -109,19 +311,85 @@ class WorkflowClient(BaseDBClient):
     # Versioning methods
     # ------------------------------------------------------------------
 
+    async def update_workflow_version_metadata(
+        self,
+        workflow_id: int,
+        definition_id: int,
+        organization_id: int,
+        updates: dict[str, str | None],
+    ) -> WorkflowDefinitionModel | None:
+        """Update release notes while preserving the version's behavioral snapshot."""
+        async with self.async_session() as session:
+            version = await session.scalar(
+                select(WorkflowDefinitionModel)
+                .join(
+                    WorkflowModel,
+                    WorkflowModel.id == WorkflowDefinitionModel.workflow_id,
+                )
+                .where(
+                    WorkflowDefinitionModel.id == definition_id,
+                    WorkflowDefinitionModel.workflow_id == workflow_id,
+                    WorkflowModel.organization_id == organization_id,
+                    WorkflowDefinitionModel.status.in_(["published", "archived"]),
+                )
+                .with_for_update(of=WorkflowDefinitionModel)
+            )
+            if version is None:
+                return None
+
+            metadata = dict(version.extra_metadata or {})
+            for key in ("version_name", "change_description"):
+                if key not in updates:
+                    continue
+                if updates[key] is None:
+                    metadata.pop(key, None)
+                else:
+                    metadata[key] = updates[key]
+            version.extra_metadata = metadata
+            await session.commit()
+            await session.refresh(version)
+            return version
+
     async def save_workflow_draft(
         self,
         workflow_id: int,
         workflow_definition: dict | None = None,
         workflow_configurations: dict | None = None,
         template_context_variables: dict | None = None,
+        expected_workflow_revision: str | None = None,
+        workflow_name: str | None = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowDefinitionModel:
         """Create or update a draft version for this workflow.
 
         If a draft already exists, it is updated in place.
         If no draft exists, a new one is created with the next version number.
+
+        ``expected_workflow_configurations`` is the settings document the
+        caller built its change from: the draft's, or the published version's
+        when there is no draft. When those settings are no longer that
+        document, the save is refused instead of overwriting whatever was
+        saved, published or discarded in between.
         """
         async with self.async_session() as session:
+            organization_id = await self._lock_workflow_model_catalog(
+                session, workflow_id
+            )
+            if expected_workflow_revision is not None:
+                workflow = await session.scalar(
+                    select(WorkflowModel)
+                    .where(WorkflowModel.id == workflow_id)
+                    .with_for_update()
+                )
+                if (
+                    workflow_revision(workflow.workflow_definition)
+                    != expected_workflow_revision
+                    and workflow.workflow_definition != workflow_definition
+                ):
+                    raise ValueError(
+                        "The workflow changed since this proposal was built. "
+                        "Ask the builder to apply your changes to the latest workflow."
+                    )
             # Check for existing draft
             result = await session.execute(
                 select(WorkflowDefinitionModel).where(
@@ -130,6 +398,30 @@ class WorkflowClient(BaseDBClient):
                 )
             )
             draft = result.scalars().first()
+            published = None
+            if draft is None:
+                # Get current published to use as base for unspecified fields
+                pub_result = await session.execute(
+                    select(WorkflowDefinitionModel).where(
+                        WorkflowDefinitionModel.workflow_id == workflow_id,
+                        WorkflowDefinitionModel.status == "published",
+                    )
+                )
+                published = pub_result.scalars().first()
+
+            if expected_workflow_configurations is not None:
+                # The settings a reader is given: the draft's, else the
+                # published version's, else the workflow's own.
+                current = (
+                    draft or published or await session.get(WorkflowModel, workflow_id)
+                )
+                if (
+                    current.workflow_configurations or {}
+                ) != expected_workflow_configurations:
+                    raise ValueError(
+                        "The agent's settings changed since they were read. "
+                        "Read them again and retry."
+                    )
 
             if draft:
                 # Update existing draft in place
@@ -140,15 +432,6 @@ class WorkflowClient(BaseDBClient):
                 if template_context_variables is not None:
                     draft.template_context_variables = template_context_variables
             else:
-                # Get current published to use as base for unspecified fields
-                pub_result = await session.execute(
-                    select(WorkflowDefinitionModel).where(
-                        WorkflowDefinitionModel.workflow_id == workflow_id,
-                        WorkflowDefinitionModel.status == "published",
-                    )
-                )
-                published = pub_result.scalars().first()
-
                 next_version = await self._next_version_number(session, workflow_id)
 
                 draft = WorkflowDefinitionModel(
@@ -168,12 +451,18 @@ class WorkflowClient(BaseDBClient):
                 )
                 session.add(draft)
 
+            await self._check_workflow_model_references(
+                session, organization_id, draft.workflow_configurations
+            )
+
             # Keep legacy columns on workflows table in sync with draft
             wf_result = await session.execute(
                 select(WorkflowModel).where(WorkflowModel.id == workflow_id)
             )
             workflow = wf_result.scalars().first()
             if workflow:
+                if workflow_name is not None:
+                    workflow.name = workflow_name
                 workflow.workflow_definition = draft.workflow_json
                 workflow.workflow_configurations = draft.workflow_configurations
                 workflow.template_context_variables = draft.template_context_variables
@@ -189,6 +478,9 @@ class WorkflowClient(BaseDBClient):
     async def publish_workflow_draft(
         self,
         workflow_id: int,
+        *,
+        version_name: str | None = None,
+        change_description: str | None = None,
     ) -> WorkflowDefinitionModel:
         """Promote the current draft to published.
 
@@ -198,6 +490,9 @@ class WorkflowClient(BaseDBClient):
         - Sets is_current for backward compatibility
         """
         async with self.async_session() as session:
+            organization_id = await self._lock_workflow_model_catalog(
+                session, workflow_id
+            )
             # Find the draft
             result = await session.execute(
                 select(WorkflowDefinitionModel).where(
@@ -208,6 +503,10 @@ class WorkflowClient(BaseDBClient):
             draft = result.scalars().first()
             if not draft:
                 raise ValueError(f"No draft exists for workflow {workflow_id}")
+
+            await self._check_workflow_model_references(
+                session, organization_id, draft.workflow_configurations
+            )
 
             # Archive the current published version
             await session.execute(
@@ -223,6 +522,17 @@ class WorkflowClient(BaseDBClient):
             draft.status = "published"
             draft.published_at = datetime.now(UTC)
             draft.is_current = True
+            metadata = dict(draft.extra_metadata or {})
+            for key, value in {
+                "version_name": version_name,
+                "change_description": change_description,
+            }.items():
+                if value is None:
+                    metadata.pop(key, None)
+                else:
+                    metadata[key] = value
+            # Assign a new object so SQLAlchemy persists the JSON update.
+            draft.extra_metadata = metadata
 
             # Update workflow's released pointer + legacy fields
             wf_result = await session.execute(
@@ -276,6 +586,9 @@ class WorkflowClient(BaseDBClient):
         Raises ValueError if a draft already exists (must discard first).
         """
         async with self.async_session() as session:
+            organization_id = await self._lock_workflow_model_catalog(
+                session, workflow_id
+            )
             # Ensure no existing draft
             draft_result = await session.execute(
                 select(WorkflowDefinitionModel).where(
@@ -302,6 +615,9 @@ class WorkflowClient(BaseDBClient):
                     f"Version {definition_id} not found for workflow {workflow_id}"
                 )
 
+            await self._check_workflow_model_references(
+                session, organization_id, source.workflow_configurations
+            )
             next_version = await self._next_version_number(session, workflow_id)
 
             # Create new draft from the source snapshot
@@ -432,75 +748,21 @@ class WorkflowClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def list_workflows_for_model_configuration_migration(
-        self, organization_id: int
-    ) -> list[WorkflowModel]:
-        """Load an organization's workflows and every version for migration."""
-        async with self.async_session() as session:
-            result = await session.execute(
-                select(WorkflowModel)
-                .options(selectinload(WorkflowModel.definitions))
-                .where(WorkflowModel.organization_id == organization_id)
-            )
-            return list(result.scalars().unique().all())
-
-    async def bulk_update_workflow_model_configurations(
-        self,
-        *,
-        organization_id: int,
-        workflow_updates: list[tuple[int, dict]],
-        definition_updates: list[tuple[int, dict]],
-    ) -> None:
-        """Atomically update workflow and version configurations for one org."""
-        if not workflow_updates and not definition_updates:
-            return
-
-        async with self.async_session() as session:
-            try:
-                for workflow_id, workflow_configurations in workflow_updates:
-                    await session.execute(
-                        update(WorkflowModel)
-                        .where(
-                            WorkflowModel.id == workflow_id,
-                            WorkflowModel.organization_id == organization_id,
-                        )
-                        .values(workflow_configurations=workflow_configurations)
-                    )
-
-                organization_workflow_ids = select(WorkflowModel.id).where(
-                    WorkflowModel.organization_id == organization_id
-                )
-                for definition_id, workflow_configurations in definition_updates:
-                    await session.execute(
-                        update(WorkflowDefinitionModel)
-                        .where(
-                            WorkflowDefinitionModel.id == definition_id,
-                            WorkflowDefinitionModel.workflow_id.in_(
-                                organization_workflow_ids
-                            ),
-                        )
-                        .values(workflow_configurations=workflow_configurations)
-                    )
-
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-
     async def get_all_workflows_for_listing(
-        self, organization_id: int = None, status: str = None
+        self,
+        organization_id: int,
+        status: str | None = None,
+        *,
+        folder_id: int | None = None,
+        uncategorized: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
     ) -> list[WorkflowModel]:
-        """Get workflows with only the columns needed for listing.
+        """Load lightweight agent rows, sorting before slicing paged requests.
 
-        This is an optimized version that excludes large JSON columns like
-        workflow_definition, template_context_variables, etc.
-
-        Args:
-            organization_id: Filter by organization ID
-            status: Filter by status (active/archived)
-
-        Returns:
-            List of WorkflowModel with only id, name, status, created_at loaded
+        The legacy list and MCP callers omit limit to retrieve the whole scope.
         """
         async with self.async_session() as session:
             query = select(WorkflowModel).options(
@@ -514,44 +776,41 @@ class WorkflowClient(BaseDBClient):
                 )
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
-
+            query = query.where(WorkflowModel.organization_id == organization_id)
             if status:
                 query = query.where(WorkflowModel.status == status)
+            if folder_id is not None:
+                query = query.where(WorkflowModel.folder_id == folder_id)
+            elif uncategorized:
+                query = query.where(WorkflowModel.folder_id.is_(None))
+
+            if limit is not None:
+                column = {
+                    "id": WorkflowModel.id,
+                    "name": func.lower(WorkflowModel.name),
+                    "created_at": WorkflowModel.created_at,
+                }[sort_by]
+                order = [column] if sort_by == "id" else [column, WorkflowModel.id]
+                if sort_order == "desc":
+                    order = [field.desc() for field in order]
+                query = query.order_by(*order).offset(offset).limit(limit)
 
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_workflow_counts(self, organization_id: int = None) -> dict[str, int]:
-        """Get workflow counts by status.
-
-        Args:
-            organization_id: Filter by organization ID
-
-        Returns:
-            Dict with 'total', 'active', 'archived' counts
-        """
+    async def get_workflow_counts(self, organization_id: int) -> dict[str, int]:
+        """Count all agent sections from the same organization snapshot."""
+        active = WorkflowModel.status == "active"
+        query = select(
+            func.count().label("total"),
+            func.count().filter(active).label("active"),
+            func.count().filter(WorkflowModel.status == "archived").label("archived"),
+            func.count()
+            .filter(active, WorkflowModel.folder_id.is_(None))
+            .label("uncategorized"),
+        ).where(WorkflowModel.organization_id == organization_id)
         async with self.async_session() as session:
-            query = select(
-                WorkflowModel.status,
-                func.count(WorkflowModel.id).label("count"),
-            )
-
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
-
-            query = query.group_by(WorkflowModel.status)
-
-            result = await session.execute(query)
-            rows = result.all()
-
-            counts = {"total": 0, "active": 0, "archived": 0}
-            for status, count in rows:
-                counts[status] = count
-                counts["total"] += count
-
-            return counts
+            return dict((await session.execute(query)).mappings().one())
 
     async def get_workflow_organization_id(self, workflow_id: int) -> int | None:
         """Fetch only the organization_id for a workflow. Lightweight query."""
@@ -584,7 +843,7 @@ class WorkflowClient(BaseDBClient):
                 "for tenant scoping; use get_workflow_by_id for unscoped "
                 "system lookups."
             )
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(WorkflowModel)
                 .options(
@@ -619,7 +878,10 @@ class WorkflowClient(BaseDBClient):
                     selectinload(WorkflowModel.current_definition),
                     selectinload(WorkflowModel.released_definition),
                 )
-                .where(WorkflowModel.id == workflow_id)
+                .where(
+                    WorkflowModel.id == workflow_id,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalars().first()
 
@@ -650,7 +912,10 @@ class WorkflowClient(BaseDBClient):
                     selectinload(WorkflowModel.current_definition),
                     selectinload(WorkflowModel.released_definition),
                 )
-                .where(WorkflowModel.workflow_uuid == workflow_uuid)
+                .where(
+                    WorkflowModel.workflow_uuid == workflow_uuid,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalars().first()
 
@@ -663,6 +928,7 @@ class WorkflowClient(BaseDBClient):
         workflow_configurations: dict | None,
         user_id: int = None,
         organization_id: int = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowModel:
         """
         Update an existing workflow in the database.
@@ -729,6 +995,7 @@ class WorkflowClient(BaseDBClient):
                 workflow_definition=workflow_definition,
                 workflow_configurations=workflow_configurations,
                 template_context_variables=template_context_variables,
+                expected_workflow_configurations=expected_workflow_configurations,
             )
             # Re-fetch with updated state
             workflow = await self.get_workflow(
@@ -790,6 +1057,7 @@ class WorkflowClient(BaseDBClient):
             ValueError: If the workflow is not found
         """
         async with self.async_session() as session:
+            await ModelConnectionClient._lock_catalog(self, session, organization_id)
             query = (
                 select(WorkflowModel)
                 .options(
@@ -808,6 +1076,20 @@ class WorkflowClient(BaseDBClient):
             if not workflow:
                 raise ValueError(f"Workflow with ID {workflow_id} not found")
 
+            if status == "active":
+                await self._check_workflow_model_references(
+                    session, organization_id, workflow.workflow_configurations
+                )
+                definitions = await session.scalars(
+                    select(WorkflowDefinitionModel.workflow_configurations).where(
+                        WorkflowDefinitionModel.workflow_id == workflow_id,
+                        WorkflowDefinitionModel.status.in_(("draft", "published")),
+                    )
+                )
+                for configuration in definitions:
+                    await self._check_workflow_model_references(
+                        session, organization_id, configuration
+                    )
             workflow.status = status
 
             try:
@@ -970,7 +1252,9 @@ class WorkflowClient(BaseDBClient):
 
         async with self.async_session() as session:
             result = await session.execute(
-                select(WorkflowModel).where(WorkflowModel.id == workflow_id)
+                select(WorkflowModel)
+                .where(WorkflowModel.id == workflow_id)
+                .with_for_update()
             )
             workflow = result.scalars().first()
             if not workflow:
@@ -992,3 +1276,4 @@ class WorkflowClient(BaseDBClient):
                     f"Failed to add disposition code '{disposition_code}' "
                     f"to workflow {workflow_id}: {e}"
                 )
+                raise

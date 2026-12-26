@@ -65,13 +65,20 @@ def terminal_call(monkeypatch, no_disposition_mapping):
             else None
         )
 
-    async def update_run(run_id, **updates):
+    async def update_run(
+        run_id, *, only_if_unfinished=False, expected_state=None, **updates
+    ):
         assert run_id == run.id
+        if expected_state is not None and run.state != expected_state:
+            return None
+        if only_if_unfinished and run.is_completed:
+            return None
         for key, value in updates.items():
             if isinstance(value, dict):
                 getattr(run, key).update(value)
             else:
                 setattr(run, key, value)
+        return run
 
     db = SimpleNamespace(
         get_workflow_run=AsyncMock(side_effect=get_run),
@@ -104,7 +111,9 @@ def terminal_call(monkeypatch, no_disposition_mapping):
         "campaign_call_dispatcher",
         SimpleNamespace(release_call_slot=release),
     )
-    monkeypatch.setattr(status_processor, "circuit_breaker", breaker)
+    monkeypatch.setattr(
+        "api.services.campaign.circuit_breaker.circuit_breaker", breaker
+    )
     monkeypatch.setattr(
         status_processor,
         "schedule_campaign_retry",
@@ -270,7 +279,7 @@ async def test_duplicate_destroyed_events_do_not_duplicate_terminal_side_effects
     assert len(call.run.logs["telephony_status_callbacks"]) == 1
     call.release.assert_awaited_once_with(RUN_ID)
     call.retry.assert_awaited_once()
-    call.breaker.record_and_evaluate.assert_awaited_once()
+    call.breaker.record_and_evaluate.assert_not_awaited()
     call.enqueue.assert_awaited_once()
     assert call.mappings == {}
 

@@ -7,11 +7,11 @@ Implements OpenTelemetry tracing for observability in Langfuse.
 """
 
 import json
+from contextlib import aclosing
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
 from opentelemetry import trace
-from pipecat.utils.tracing.langfuse_helpers import mark_trace_public
 
 from api.db import db_client
 from api.services.gen_ai import build_embedding_service
@@ -85,8 +85,6 @@ async def retrieve_from_knowledge_base(
                 "knowledge_base_retrieval", context=parent_context
             ) as span:
                 try:
-                    mark_trace_public(span)
-
                     # Add operation metadata
                     span.set_attribute(
                         "gen_ai.operation.name", "knowledge_base_retrieval"
@@ -278,12 +276,13 @@ async def _perform_retrieval(
                 correlation_id=correlation_id,
             )
 
-            results = await embedding_service.search_similar_chunks(
-                query=query,
-                organization_id=organization_id,
-                limit=limit,
-                document_uuids=chunked_uuids if chunked_uuids else None,
-            )
+            async with aclosing(embedding_service):
+                results = await embedding_service.search_similar_chunks(
+                    query=query,
+                    organization_id=organization_id,
+                    limit=limit,
+                    document_uuids=chunked_uuids if chunked_uuids else None,
+                )
 
             for result in results:
                 chunk_info = {

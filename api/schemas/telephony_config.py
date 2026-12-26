@@ -19,6 +19,9 @@ from api.services.telephony.providers.ari.config import (
 from api.services.telephony.providers.cloudonix.config import (
     CloudonixConfigurationRequest,
 )
+from api.services.telephony.providers.dial.config import (
+    DialConfigurationRequest,
+)
 from api.services.telephony.providers.exotel.config import (
     ExotelConfigurationRequest,
 )
@@ -37,6 +40,9 @@ from api.services.telephony.providers.vobiz.config import (
 from api.services.telephony.providers.vonage.config import (
     VonageConfigurationRequest,
 )
+from api.services.telephony.providers.whatsapp.config import (
+    WhatsAppConfigurationRequest,
+)
 from api.services.telephony.registry import (
     ProviderConnectivity,
     ProviderSetupChecklist,
@@ -49,12 +55,14 @@ TelephonyConfigRequest = Annotated[
     Union[
         ARIConfigurationRequest,
         CloudonixConfigurationRequest,
+        DialConfigurationRequest,
         ExotelConfigurationRequest,
         PlivoConfigurationRequest,
         TelnyxConfigurationRequest,
         TwilioConfigurationRequest,
         VobizConfigurationRequest,
         VonageConfigurationRequest,
+        WhatsAppConfigurationRequest,
     ],
     Field(discriminator="provider"),
 ]
@@ -103,6 +111,10 @@ class TelephonyConfigurationListItem(BaseModel):
     inactive_since: datetime | None = None
     inactive_reason: str | None = None
     phone_number_count: int = 0
+    # Whether the provider can place calls at all. False for an inbound-only
+    # channel, so the UI hides every outbound affordance instead of reporting
+    # a setup step the customer can never complete.
+    supports_outbound: bool = True
     # Whether this configuration can actually place an outbound call, as
     # reported by the provider's setup-checklist hook. Providers without one
     # are ready as soon as their credentials are stored, hence the default.
@@ -162,6 +174,7 @@ class TelephonyConfigurationDetail(BaseModel):
     inactive_reason: str | None = None
     credentials: dict
     sip_connectivity: SIPConnectivityDetails | None = None
+    supports_outbound: bool = True
     setup_checklist: ProviderSetupChecklist | None = None
     # Whether the provider's Dograh integration models trunks at all. Distinct
     # from ``trunks`` being empty, which is equally the state of a trunk-capable
@@ -171,6 +184,12 @@ class TelephonyConfigurationDetail(BaseModel):
     # Empty unless the provider's Dograh integration models trunks; the
     # call-control integrations route through the account itself.
     trunks: List[TrunkResponse] = Field(default_factory=list)
+    # Whether the provider can list the numbers its account holds, so the UI
+    # can offer "refresh numbers" next to (not instead of) manual entry.
+    supports_phone_number_sync: bool = False
+    # Whether numbers can be rented on this configuration (a Dograh-managed
+    # one whose provider offers them), so the UI can offer "Buy number".
+    can_buy_phone_numbers: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -182,6 +201,7 @@ class TelephonyConfigurationListResponse(BaseModel):
 __all__ = [
     "ARIConfigurationRequest",
     "CloudonixConfigurationRequest",
+    "DialConfigurationRequest",
     "ExotelConfigurationRequest",
     "PlivoConfigurationRequest",
     "TelephonyConfigRequest",
@@ -193,4 +213,5 @@ __all__ = [
     "TwilioConfigurationRequest",
     "VobizConfigurationRequest",
     "VonageConfigurationRequest",
+    "WhatsAppConfigurationRequest",
 ]

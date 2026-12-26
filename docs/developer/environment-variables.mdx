@@ -85,11 +85,13 @@ Dograh uses **MinIO by default**, which is bundled with the self-hosted deployme
 | Variable | Default | Description |
 |---|---|---|
 | `MINIO_ENDPOINT` | `localhost:9000` | MinIO server host and port |
-| `MINIO_PUBLIC_ENDPOINT` | `PUBLIC_BASE_URL`, else `http://localhost:9000` | Publicly accessible MinIO URL for download links. Derives from `PUBLIC_BASE_URL`; set explicitly only for a separate object-storage origin |
+| `MINIO_PUBLIC_ENDPOINT` | `PUBLIC_BASE_URL`, else `http://localhost:9000` | Browser-visible MinIO origin for downloads and signed uploads. Derives from `PUBLIC_BASE_URL`; set explicitly only for a separate object-storage origin |
 | `MINIO_ACCESS_KEY` | N/A | **Required for OSS deployments.** MinIO access key. Must be set to a secure value in production |
 | `MINIO_SECRET_KEY` | N/A | **Required for OSS deployments.** MinIO secret key. Must be set to a secure value in production |
 | `MINIO_BUCKET` | `voice-audio` | Bucket name for audio files |
 | `MINIO_SECURE` | `false` | Use HTTPS for MinIO connections |
+
+Browser uploads use signed multipart POST forms. Allow POST on the bucket root (for example, `/voice-audio/`) through your reverse proxy. Keep anonymous writes disabled so callers cannot upload without the size policy. Dograh keeps public reads for new MinIO buckets and removes anonymous writes, deletes and listing from its previous default policy. If you manage your own policy, remove anonymous writes yourself. Dograh leaves custom policies untouched and refuses to sign uploads when it finds a public write grant, even if the grant has conditions. The native backend needs permission to read the bucket policy and, for new or legacy buckets, to set it. If setup fails, uploads stay unavailable until the check succeeds.
 
 ### AWS S3 (alternative)
 
@@ -106,7 +108,7 @@ Credentials come from the standard `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
 
 #### S3-compatible servers (MinIO, rustfs, Ceph, ...)
 
-The S3 backend can target any S3-compatible server, not just AWS. Prefer it over the MinIO backend when you need **presigned URLs against a private bucket**: the MinIO backend returns plain unsigned object URLs and relies on the bucket being anonymously public-readable, whereas the S3 backend issues real presigned URLs so the bucket can stay private.
+Use the S3 backend for private buckets with signed downloads. The native MinIO backend relies on public object reads for downloads. Both backends require support for signed POST policies with a file size range for browser uploads.
 
 To use it, set `ENABLE_AWS_S3=true` and point it at your server with the `S3_*` overrides above. For example, against [rustfs](https://github.com/rustfs/rustfs):
 
@@ -122,7 +124,7 @@ AWS_SECRET_ACCESS_KEY=...
 ```
 
 <Note>
-Presigned URLs point at `S3_ENDPOINT_URL`, so that host must be reachable from the browser. Because browsers fetch transcripts cross-origin, the bucket also needs a CORS rule allowing your app's origin for `GET`/`HEAD` — configure this on the storage server (e.g. via `PutBucketCors`), not in Dograh.
+The browser must be able to reach `S3_ENDPOINT_URL`. For cross-origin storage, allow your app's origin to use `POST` for uploads and `GET` and `HEAD` for reads in the bucket CORS configuration. Keep the bucket private. Before upgrading, update any custom clients that send raw `PUT` requests to submit the signed form as shown in [Upload contacts CSV](/api-reference/campaigns/upload-contacts).
 </Note>
 
 ---
@@ -149,9 +151,10 @@ Presigned URLs point at `S3_ENDPOINT_URL`, so that host must be reachable from t
 | `LANGFUSE_PUBLIC_KEY` | `null` | Langfuse public key |
 | `LANGFUSE_SECRET_KEY` | `null` | Langfuse secret key |
 | `LANGFUSE_PROJECT_ID` | `null` | Langfuse project ID, required with environment credentials to generate trace URLs |
-| `LANGFUSE_TRACES_PUBLIC` | `false` | When `true`, traces exported to the project configured *here* are marked public — anyone holding a trace URL can read it without logging in. Organizations that connected their own Langfuse project in the UI are unaffected; their visibility follows the per-organization toggle in **Platform Settings**, which is off by default. |
 
-Tracing activates automatically as soon as credentials are available — either via these environment variables (applied to all organizations) or per-organization in the UI under **Platform Settings**. Environment credentials require `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_PROJECT_ID`. If neither is set, spans are dropped silently. See the [Tracing guide](/configurations/tracing) for setup instructions.
+Set all four variables to send traces to a private default project. An organization’s own Langfuse credentials take precedence. If neither is configured, Dograh drops the spans.
+
+Server credentials alone do not enable **View Trace** in workflow run details. To open traces, [connect your organization’s Langfuse project](/configurations/tracing) in **Platform Settings** → **Telemetry**.
 
 ---
 

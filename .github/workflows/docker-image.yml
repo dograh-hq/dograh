@@ -90,8 +90,9 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: true
+
+      - name: Fetch public Pipecat dependency
+        run: git submodule update --init --recursive -- pipecat
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -214,6 +215,41 @@ jobs:
           inspect_digests dograh-ui
           create_manifests dograh-api
           create_manifests dograh-ui
+
+  # Enterprise installs can only move to a Dograh version that has an
+  # Enterprise release. Tag dograh-ee with this release's tag at the revision
+  # the ee gitlink pins: that tag push runs dograh-ee's "Release Dograh
+  # Enterprise" workflow, which loads the public API image published above and
+  # publishes the release to Keygen.
+  enterprise:
+    needs: merge
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment: enterprise-release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Tag dograh-ee at the pinned revision
+        env:
+          # Contents read and write on dograh-ee only. A GITHUB_TOKEN would not
+          # do: its pushes start no workflows.
+          GH_TOKEN: ${{ secrets.DOGRAH_EE_RELEASE_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          pin="$(git rev-parse HEAD:ee)"
+          tagged="$(gh api "repos/dograh-hq/dograh-ee/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || true)"
+          if [ "$tagged" = "$pin" ]; then
+            echo "dograh-ee already has $TAG at $pin"
+            exit 0
+          elif [ -n "$tagged" ]; then
+            echo "::error::dograh-ee has $TAG at $tagged, but this release pins ee at $pin"
+            exit 1
+          fi
+          gh api repos/dograh-hq/dograh-ee/git/refs -f ref="refs/tags/$TAG" -f sha="$pin" >/dev/null
+          echo "::notice::Tagged dograh-ee $TAG at $pin; its Release Dograh Enterprise workflow publishes the Enterprise release"
 
   notify:
     needs:

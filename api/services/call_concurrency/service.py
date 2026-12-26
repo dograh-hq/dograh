@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 
@@ -9,6 +10,16 @@ from api.db import db_client
 from api.enums import OrganizationConfigurationKey, PostHogEvent
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.posthog_client import capture_event
+from api.services.posthog_tenant import tenant_properties
+
+# Trailing ":<id>" segments, e.g. the campaign id in "campaign:123".
+_TRAILING_IDS = re.compile(r"(:\d+)+$")
+
+
+def _without_ids(label: str) -> str:
+    """A source or scope label without its database ids, which are only unique
+    within one deployment and so never go to PostHog."""
+    return _TRAILING_IDS.sub("", label)
 
 
 @dataclass(frozen=True)
@@ -90,6 +101,36 @@ class CallConcurrencyService:
             organization_id, raise_on_error=True
         )
 
+    async def available_slots(
+        self,
+        organization_id: int,
+        *,
+        scope_key: str | None = None,
+        scope_max_concurrent: int | None = None,
+    ) -> int:
+        """Slots a new call could take right now.
+
+        The smaller of the org's free capacity and, when given, the scope's
+        (e.g. ``campaign:<id>``). A snapshot for sizing work, not a
+        reservation: ``acquire_org_slot`` still enforces both limits
+        atomically. Counter read errors propagate, so callers never read an
+        unavailable count as free capacity. An unreadable org limit falls back
+        to the default, as in ``acquire_org_slot``.
+        """
+        max_concurrent = await self.get_org_concurrent_limit(organization_id)
+        free = max_concurrent - await rate_limiter.get_concurrent_count(
+            organization_id, raise_on_error=True
+        )
+        if scope_key and scope_max_concurrent is not None:
+            free = min(
+                free,
+                int(scope_max_concurrent)
+                - await rate_limiter.get_scope_concurrent_count(
+                    scope_key, raise_on_error=True
+                ),
+            )
+        return max(free, 0)
+
     async def acquire_org_slot(
         self,
         organization_id: int,
@@ -149,14 +190,13 @@ class CallConcurrencyService:
                 )
                 properties = {
                     "event_source": "dograh",
-                    "organization_id": organization_id,
-                    "source": source,
+                    "source": _without_ids(source),
                     "max_concurrent": max_concurrent,
                     "active_calls": current_count,
                     "waited_seconds": round(wait_time, 1),
                 }
                 if scope_key:
-                    properties["scope_key"] = scope_key
+                    properties["scope_key"] = _without_ids(scope_key)
                     properties["scope_max_concurrent"] = scope_max_concurrent
                 await self._notify_limit_reached(organization_id, properties)
                 raise CallConcurrencyLimitError(
@@ -179,10 +219,11 @@ class CallConcurrencyService:
         how MPS emits org-scoped billing events (billing_posthog_service.py)
         into the shared PostHog project. Never raises.
 
-        NOTE: intentionally NOT attaching ``$groups`` (organization) to this
+        NOTE: intentionally NOT attaching ``$groups`` (account) to this
         event. PostHog evaluates a $groups event at both person and group
         scope, which double-triggers person-scoped workflows enrolled on the
-        event. The org is still available as the ``organization_id`` property.
+        event. The tenant is still available as the ``organization_provider_id``
+        property.
         """
         try:
             members = await db_client.get_organization_users(organization_id)
@@ -192,6 +233,7 @@ class CallConcurrencyService:
                     "concurrent-call-limit PostHog event"
                 )
                 return
+            properties = {**properties, **await tenant_properties(organization_id)}
             for member in members:
                 capture_event(
                     distinct_id=str(member.provider_id),

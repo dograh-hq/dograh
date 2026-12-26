@@ -33,6 +33,8 @@ from api.mcp_server.tools._workflow_projection import (
 )
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
+from api.services.authz.permissions import Perm
+from api.services.workflow.destinations import validate_workflow_destinations
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.layout import reconcile_positions
 from api.services.workflow.tool_name_validation import (
@@ -93,10 +95,12 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
       field, missing required, wrong type, option out of range).
     - `schema_validation` — wire-format (DTO) rejection; rare.
     - `graph_validation` — structural rule broken (e.g. no start node,
-      unreachable node, edge to/from the wrong node type).
+      unreachable node, edge to/from the wrong node type), or an active
+      endpoint or header violates the deployment policy. Correct the
+      node and field identified in `errors` before retrying.
     - `bridge_error` — internal/transient; retry once, then surface it.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     workflow = await db_client.get_workflow(
         workflow_id, organization_id=user.selected_organization_id
@@ -144,15 +148,16 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
     except (ValueError, Exception) as e:  # WorkflowGraph raises ValueError
         return _error_result("graph_validation", str(e))
 
-    tool_name_errors = await validate_workflow_tool_name_collisions(
+    validation_errors = await validate_workflow_tool_name_collisions(
         payload,
         user.selected_organization_id,
     )
-    if tool_name_errors:
+    validation_errors.extend(await validate_workflow_destinations(payload))
+    if validation_errors:
         return _error_result(
             "graph_validation",
-            "\n".join(error["message"] for error in tool_name_errors),
-            errors=tool_name_errors,
+            "\n".join(error["message"] for error in validation_errors),
+            errors=validation_errors,
         )
 
     # 4a. If the `new Workflow({ name })` in the edited source differs from

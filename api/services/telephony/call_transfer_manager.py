@@ -9,6 +9,7 @@ from typing import Dict, Optional
 
 import redis.asyncio as aioredis
 from loguru import logger
+from redis.exceptions import RedisError
 
 from api.constants import REDIS_URL
 from api.services.telephony.transfer_event_protocol import (
@@ -110,7 +111,7 @@ class CallTransferManager:
             logger.error(f"Failed to remove transfer context: {e}")
 
     async def store_transfer_channel_mapping(
-        self, channel_id: str, transfer_id: str
+        self, channel_id: str, transfer_id: str, configuration_id: int
     ) -> None:
         """Store channel->transfer mapping in Redis for event correlation.
 
@@ -121,7 +122,9 @@ class CallTransferManager:
         try:
             redis = await self._get_redis()
             await redis.setex(
-                f"ari:transfer_channel:{channel_id}", 300, transfer_id
+                f"ari:transfer_channel:{configuration_id}:{channel_id}",
+                300,
+                transfer_id,
             )  # 5 minute TTL
             logger.debug(
                 f"[Transfer Manager] Stored channel mapping: channel={channel_id}, transfer_id={transfer_id}"
@@ -131,11 +134,17 @@ class CallTransferManager:
                 f"[Transfer Manager] Error storing transfer channel mapping: {e}"
             )
 
-    async def publish_transfer_event(self, event: TransferEvent) -> None:
+    async def publish_transfer_event(
+        self, event: TransferEvent, *, only_if_pending: bool = False
+    ) -> TransferEvent | None:
         """Publish transfer event to Redis channel.
 
         Args:
             event: Transfer event to publish
+            only_if_pending: Preserve an outcome that arrived before this event.
+
+        Returns:
+            The stored outcome, or None if Redis is unavailable.
         """
         try:
             # Add timestamp if not present
@@ -144,10 +153,31 @@ class CallTransferManager:
 
             redis = await self._get_redis()
             channel = TransferRedisChannels.transfer_events(event.transfer_id)
+            # A fast answer can arrive before the dialing worker subscribes.
+            # Retain the event, then subscribe-before-read in the waiter below.
+            result_key = f"transfer:result:{event.transfer_id}"
+            if only_if_pending or event.type == TransferEventType.DESTINATION_ANSWERED:
+                # Retries and out-of-order answer callbacks must not overwrite
+                # a terminal failure (e.g. hangup during the introduction).
+                if not await redis.set(result_key, event.to_json(), ex=300, nx=True):
+                    return await self.get_transfer_result(event.transfer_id)
+            else:
+                await redis.setex(result_key, 300, event.to_json())
             await redis.publish(channel, event.to_json())
             logger.info(f"Published {event.type} event for {event.transfer_id}")
+            return event
         except Exception as e:
             logger.error(f"Failed to publish transfer event: {e}")
+            return None
+
+    async def get_transfer_result(self, transfer_id: str) -> TransferEvent | None:
+        try:
+            redis = await self._get_redis()
+            saved = await redis.get(f"transfer:result:{transfer_id}")
+            return TransferEvent.from_json(saved) if saved else None
+        except (RedisError, ValueError, TypeError) as error:
+            logger.warning("Transfer result unavailable error={}", type(error).__name__)
+            return None
 
     async def wait_for_transfer_completion(
         self, transfer_id: str, timeout_seconds: float = 30.0
@@ -167,6 +197,9 @@ class CallTransferManager:
 
         try:
             await pubsub.subscribe(channel)
+            saved = await self.get_transfer_result(transfer_id)
+            if saved:
+                return saved
             logger.info(
                 f"Waiting for transfer completion on {channel} (timeout: {timeout_seconds}s)"
             )
@@ -186,7 +219,11 @@ class CallTransferManager:
                                 TransferEventType.DESTINATION_ANSWERED,
                                 TransferEventType.TRANSFER_FAILED,
                             ]:
-                                return event
+                                # A failure can supersede an answer while its
+                                # earlier notification is still in flight.
+                                return (
+                                    await self.get_transfer_result(transfer_id) or event
+                                )
                         except Exception as e:
                             logger.error(f"Failed to parse transfer event: {e}")
                             continue
@@ -209,7 +246,19 @@ class CallTransferManager:
             except Exception as e:
                 logger.error(f"Error closing pubsub connection: {e}")
 
-    async def find_transfer_context_for_call(self, caller_channel_id: str):
+    async def store_ari_caller_mapping(
+        self, configuration_id: int, caller_channel_id: str, transfer_id: str
+    ):
+        redis = await self._get_redis()
+        await redis.setex(
+            f"ari:transfer_caller:{configuration_id}:{caller_channel_id}",
+            300,
+            transfer_id,
+        )
+
+    async def find_transfer_context_for_call(
+        self, caller_channel_id: str, *, ari_configuration_id: int | None = None
+    ):
         """Find the active transfer context for this caller channel.
 
         Resolves via the original_call_sid -> transfer_id secondary index
@@ -218,10 +267,19 @@ class CallTransferManager:
         """
         try:
             redis = await self._get_redis()
-            index_key = TransferRedisChannels.transfer_context_by_call_sid_key(
-                caller_channel_id
-            )
-            transfer_id = await redis.get(index_key)
+            transfer_id = None
+            if ari_configuration_id is not None:
+                transfer_id = await redis.get(
+                    f"ari:transfer_caller:{ari_configuration_id}:{caller_channel_id}"
+                )
+            if not transfer_id:
+                # Older ARI workers wrote only the shared caller index. The
+                # bridge strategy checks the candidate against its scoped run.
+                transfer_id = await redis.get(
+                    TransferRedisChannels.transfer_context_by_call_sid_key(
+                        caller_channel_id
+                    )
+                )
             if not transfer_id:
                 return None
 

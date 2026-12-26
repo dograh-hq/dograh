@@ -8,7 +8,13 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import StorageBackend
+from api.services import account_policy
 from api.services.storage import get_storage_for_backend, storage_fs
+from api.services.workflow.destinations import (
+    WorkflowDestinationError,
+    validate_workflow_destinations,
+)
+from api.utils.storage_keys import is_organization_audio_key
 
 
 def _extract_trigger_paths(workflow_definition: dict) -> list[str]:
@@ -43,6 +49,8 @@ async def duplicate_workflow(
     workflow_id: int,
     organization_id: int,
     user_id: int,
+    *,
+    actor=None,
 ):
     """Duplicate a workflow including its definition, config, and triggers.
 
@@ -70,12 +78,16 @@ async def duplicate_workflow(
 
     workflow_definition = copy.deepcopy(source_def.workflow_json)
 
+    if errors := await validate_workflow_destinations(workflow_definition):
+        raise WorkflowDestinationError(errors)
+
     # 3. Regenerate trigger UUIDs to avoid conflicts
     if workflow_definition:
         workflow_definition = _regenerate_trigger_uuids(workflow_definition)
 
     # 4. Create the new workflow
     new_name = f"{source.name} - Duplicate"
+    await account_policy.consume("workflow.create", organization_id, user=actor)
     new_workflow = await db_client.create_workflow(
         name=new_name,
         workflow_definition=workflow_definition,
@@ -96,19 +108,31 @@ async def duplicate_workflow(
         ambient_cfg = source_wc.get("ambient_noise_configuration")
         if ambient_cfg and ambient_cfg.get("storage_key"):
             old_key = ambient_cfg["storage_key"]
-            filename = posixpath.basename(old_key)
-            new_key = f"ambient-noise/{organization_id}/{new_workflow.id}/{filename}"
-            try:
-                if await _copy_storage_object(
-                    old_key, new_key, ambient_cfg.get("storage_backend", "")
-                ):
-                    ambient_cfg["storage_key"] = new_key
-                else:
-                    logger.warning(
-                        f"Failed to copy ambient noise file {old_key}, keeping original reference"
-                    )
-            except Exception as e:
-                logger.error(f"Error copying ambient noise file: {e}")
+            if not is_organization_audio_key(old_key, organization_id):
+                # Never copy, or keep pointing at, a file from outside the
+                # organization's own storage.
+                logger.warning(
+                    f"Ambient noise file of workflow {workflow_id} is outside "
+                    f"organization {organization_id}'s storage; not copying it"
+                )
+                ambient_cfg.pop("storage_key", None)
+                ambient_cfg.pop("storage_backend", None)
+            else:
+                filename = posixpath.basename(old_key)
+                new_key = (
+                    f"ambient-noise/{organization_id}/{new_workflow.id}/{filename}"
+                )
+                try:
+                    if await _copy_storage_object(
+                        old_key, new_key, ambient_cfg.get("storage_backend", "")
+                    ):
+                        ambient_cfg["storage_key"] = new_key
+                    else:
+                        logger.warning(
+                            "Failed to copy ambient noise file, keeping original reference"
+                        )
+                except Exception as e:
+                    logger.error(f"Error copying ambient noise file: {e}")
 
     if source_tcv or source_wc:
         new_workflow = await db_client.update_workflow(

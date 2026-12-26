@@ -13,12 +13,15 @@ export interface AuthContextType {
   isAuthenticated: boolean;
   loading: boolean;
   getAccessToken: () => Promise<string>;
-  redirectToLogin: () => void;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<{
+    error?: string;
+    signInRequired?: boolean;
+  }>;
+  redirectToLogin: (options?: { returnToCurrentPage?: boolean }) => void;
   logout: () => Promise<void>;
   provider: string;
   // Stack-specific (optional)
   getSelectedTeam?: () => unknown;
-  listPermissions?: (team?: unknown) => Promise<Array<{ id: string }>>;
 }
 
 export const AuthContext = createContext<AuthContextType | null>(null);

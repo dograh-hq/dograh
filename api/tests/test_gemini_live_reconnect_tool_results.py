@@ -72,7 +72,8 @@ async def test_node_transition_flushes_at_playback_stop_before_gemini_turn_compl
         function_name="next_node",
         arguments={},
     )
-    service._pending_node_transition_function_calls = [function_call]
+    service.register_function("next_node", AsyncMock(), is_node_transition=True)
+    await service._run_or_defer_function_calls([function_call])
     assert service._turn_complete_pending_idle is None
 
     # Playback ends before Gemini sends turn_complete, so flush the transition
@@ -83,7 +84,7 @@ async def test_node_transition_flushes_at_playback_stop_before_gemini_turn_compl
     service._schedule_node_transition_function_calls.assert_called_once_with(
         [function_call]
     )
-    assert service._pending_node_transition_function_calls == []
+    assert service._workflow_tool_deferral.pending == []
     assert service._bot_is_responding is True
     service.push_frame.assert_awaited_once_with(frame, FrameDirection.UPSTREAM)
 
@@ -101,7 +102,8 @@ async def test_node_transition_waits_for_gemini_idle_across_an_audio_gap():
         function_name="next_node",
         arguments={},
     )
-    service._pending_node_transition_function_calls = [function_call]
+    service.register_function("next_node", AsyncMock(), is_node_transition=True)
+    await service._run_or_defer_function_calls([function_call])
 
     await service._handle_server_message(
         LiveServerMessage(
@@ -207,15 +209,11 @@ async def test_disconnect_does_not_forget_previously_delivered_tool_results():
 @pytest.mark.asyncio
 async def test_user_transcription_matches_upstream_upstream_push_behavior():
     service = _make_service()
-    service._handle_user_transcription = AsyncMock()
     service.push_frame = AsyncMock()
     service.broadcast_frame = AsyncMock()
 
     await service._push_user_transcription("Hi there")
 
-    service._handle_user_transcription.assert_awaited_once_with(
-        "Hi there", True, service._settings.language
-    )
     service.broadcast_frame.assert_not_awaited()
     service.push_frame.assert_awaited_once()
 
@@ -257,8 +255,19 @@ async def test_tts_greeting_sends_exact_static_greeting_prompt_to_gemini():
 
 
 @pytest.mark.asyncio
-async def test_tts_greeting_waits_for_gemini_session_before_sending_prompt():
+@pytest.mark.parametrize(
+    "model,needs_realtime_input",
+    [
+        ("gemini-2.5-flash-native-audio", False),
+        ("gemini-3.8-live", True),
+        ("gemini-4-live", True),
+    ],
+)
+async def test_tts_greeting_waits_for_gemini_session_before_sending_prompt(
+    model, needs_realtime_input
+):
     service = _make_service()
+    service._settings.model = model
     service._context = LLMContext()
 
     await service.process_frame(
@@ -276,6 +285,10 @@ async def test_tts_greeting_waits_for_gemini_session_before_sending_prompt():
     session.send_client_content.assert_awaited_once()
     prompt = session.send_client_content.await_args.kwargs["turns"][0].parts[0].text
     assert prompt.endswith('"Hello from Dograh."')
+    if needs_realtime_input:
+        session.send_realtime_input.assert_awaited_once_with(text=" ")
+    else:
+        session.send_realtime_input.assert_not_awaited()
     assert service._run_llm_when_session_ready is False
     assert service._pending_initial_greeting_text is None
 
@@ -338,7 +351,7 @@ async def test_non_transition_call_is_not_deferred_while_bot_is_responding():
     await service._run_or_defer_function_calls([function_call])
 
     service.run_function_calls.assert_awaited_once_with([function_call])
-    assert service._pending_node_transition_function_calls == []
+    assert service._workflow_tool_deferral.pending == []
     assert service._transition_function_call_task is None
 
 
@@ -363,7 +376,7 @@ async def test_node_transition_call_is_deferred_while_bot_is_responding():
     await service._run_or_defer_function_calls([function_call])
 
     service.run_function_calls.assert_not_awaited()
-    assert service._pending_node_transition_function_calls == [function_call]
+    assert service._workflow_tool_deferral.pending == [function_call]
     assert service._transition_function_call_task is None
 
 

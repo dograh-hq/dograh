@@ -5,11 +5,11 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from api.schemas.storage import UploadForm
+from api.services.upload_limits import RECORDING
 
-class RecordingUploadResponseSchema(BaseModel):
-    """Response schema with presigned upload URL."""
 
-    upload_url: str = Field(..., description="Presigned URL for uploading the audio")
+class RecordingUploadResponseSchema(UploadForm):
     recording_id: str = Field(..., description="Short unique recording ID")
     storage_key: str = Field(..., description="Storage key where file will be uploaded")
 
@@ -24,13 +24,13 @@ class FileDescriptor(BaseModel):
     file_size: int = Field(
         ...,
         gt=0,
-        le=5_242_880,
+        le=RECORDING.max_bytes,
         description="File size in bytes (max 5MB)",
     )
 
 
 class BatchRecordingUploadRequestSchema(BaseModel):
-    """Request schema for getting presigned upload URLs for one or more files."""
+    """Request one signed upload form for each recording."""
 
     files: List[FileDescriptor] = Field(
         ..., min_length=1, max_length=20, description="List of files to upload"
@@ -38,10 +38,10 @@ class BatchRecordingUploadRequestSchema(BaseModel):
 
 
 class BatchRecordingUploadResponseSchema(BaseModel):
-    """Response schema with presigned upload URLs."""
+    """Signed POST forms in the same order as the requested files."""
 
     items: List[RecordingUploadResponseSchema] = Field(
-        ..., description="Upload URLs for each file"
+        ..., description="Signed form for each file"
     )
 
 

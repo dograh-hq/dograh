@@ -43,19 +43,19 @@ class RateLimiter:
         rate_limit: int = 1,
         *,
         scope_key: str | None = None,
+        window_seconds: int = 1,
+        raise_on_error: bool = False,
     ) -> bool:
         """
-        Enforces strict rate limit: max N calls per rolling second window
+        Enforce at most rate_limit calls per rolling window.
         Returns True if allowed, False if rate limited
 
         ``scope_key`` creates an isolated rate-limit bucket without touching
         organization concurrency counters or fleet-wide call metrics.
         """
-        redis_client = await self._get_redis()
-
         key = f"rate_limit:{scope_key or organization_id}"
         now = time.time()
-        window_start = now - 1.0  # 1 second sliding window
+        window_start = now - window_seconds
 
         # Lua script for atomic sliding window operation
         lua_script = """
@@ -73,7 +73,7 @@ class RateLimiter:
         if current_requests < max_requests then
             -- Add current timestamp
             redis.call('ZADD', key, now, ARGV[4])
-            redis.call('EXPIRE', key, 2)  -- Expire after 2 seconds
+            redis.call('EXPIRE', key, ARGV[5])
             return 1
         else
             return 0
@@ -81,17 +81,32 @@ class RateLimiter:
         """
 
         try:
+            redis_client = await self._get_redis()
             result = await redis_client.eval(
-                lua_script, 1, key, now, window_start, rate_limit, uuid.uuid4().hex
+                lua_script,
+                1,
+                key,
+                now,
+                window_start,
+                rate_limit,
+                uuid.uuid4().hex,
+                window_seconds + 1,
             )
             return bool(result)
         except Exception as e:
+            if raise_on_error:
+                raise
             logger.error(f"Rate limiter error: {e}")
             # On error, be conservative and deny
             return False
 
     async def get_next_available_slot(
-        self, organization_id: int, rate_limit: int = 1, *, scope_key: str | None = None
+        self,
+        organization_id: int,
+        rate_limit: int = 1,
+        *,
+        scope_key: str | None = None,
+        window_seconds: int = 1,
     ) -> float:
         """
         Returns seconds until next available slot
@@ -108,13 +123,13 @@ class RateLimiter:
                 return 0.0  # Can call immediately
 
             oldest_time = oldest[0][1]
-            next_available = oldest_time + 1.0  # 1 second after oldest
+            next_available = oldest_time + window_seconds
             wait_time = max(0, next_available - time.time())
 
             return wait_time
         except Exception as e:
             logger.error(f"Rate limiter get_next_available_slot error: {e}")
-            return 1.0  # Default wait time on error
+            return float(window_seconds)
 
     async def try_acquire_concurrent_slot(
         self, organization_id: int, max_concurrent: int = 20
@@ -276,9 +291,21 @@ class RateLimiter:
         Public status reads set ``raise_on_error`` so an unavailable count is
         not reported as zero. The default preserves existing admission logging.
         """
-        redis_client = await self._get_redis()
-        concurrent_key = f"concurrent_calls:{organization_id}"
+        return await self._live_count(
+            f"concurrent_calls:{organization_id}", raise_on_error=raise_on_error
+        )
 
+    async def get_scope_concurrent_count(
+        self, scope_key: str, *, raise_on_error: bool = False
+    ) -> int:
+        """Active calls in a secondary counter such as ``campaign:<id>``,
+        with the same stale-slot expiry as the org counter."""
+        return await self._live_count(
+            f"concurrent_calls:{scope_key}", raise_on_error=raise_on_error
+        )
+
+    async def _live_count(self, concurrent_key: str, *, raise_on_error: bool) -> int:
+        redis_client = await self._get_redis()
         try:
             # Clean up stale entries first
             stale_cutoff = time.time() - self.stale_call_timeout
@@ -384,6 +411,13 @@ class RateLimiter:
             logger.error(f"Error storing workflow slot mapping if absent: {e}")
             return False
 
+    async def has_workflow_slot(self, workflow_run_id: int) -> bool:
+        """Recovery must distinguish a missing slot from an unavailable Redis."""
+        redis_client = await self._get_redis()
+        return bool(
+            await redis_client.exists(f"workflow_slot_mapping:{workflow_run_id}")
+        )
+
     async def get_workflow_slot_mapping(
         self, workflow_run_id: int
     ) -> Optional[tuple[int, str, str | None]]:
@@ -407,37 +441,6 @@ class RateLimiter:
         except Exception as e:
             logger.error(f"Error getting workflow slot mapping: {e}")
             return None
-
-    async def reconcile_workflow_slot_mapping(
-        self,
-        workflow_run_id: int,
-        *,
-        organization_id: int,
-        slot_id: str | None = None,
-        scope_key: str | None = None,
-    ) -> None:
-        """Durable cleanup, including after the workflow mapping's TTL expires.
-
-        Errors propagate so the DB cleanup marker stays pending until every
-        counter and the mapping have been cleared. Repeating cleanup is safe.
-        """
-        redis_client = await self._get_redis()
-        mapping_key = f"workflow_slot_mapping:{workflow_run_id}"
-        mapping = await redis_client.hgetall(mapping_key)
-        slots = {(slot_id, scope_key)} if slot_id else set()
-        if mapping:
-            if int(mapping["org_id"]) != organization_id:
-                raise ValueError(
-                    f"Slot mapping organization mismatch for run {workflow_run_id}"
-                )
-            slots.add((mapping["slot_id"], mapping.get("scope_key") or None))
-        for reserved_slot_id, reserved_scope in slots:
-            released = await self.release_concurrent_slot(
-                organization_id, reserved_slot_id, scope_key=reserved_scope
-            )
-            if released is None:
-                raise ConnectionError(f"Slot cleanup failed for run {workflow_run_id}")
-        await redis_client.delete(mapping_key)
 
     async def delete_workflow_slot_mapping(self, workflow_run_id: int) -> bool:
         """

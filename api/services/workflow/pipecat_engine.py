@@ -1,17 +1,16 @@
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
-    Awaitable,
-    Callable,
-    Iterable,
     Literal,
-    Mapping,
     Optional,
-    Sequence,
     Union,
 )
 
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from opentelemetry import trace as otel_trace
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -33,9 +32,13 @@ from api.errors.failure import (
     failure_metadata_for_processor,
     log_failure,
 )
-from api.schemas.workflow_configurations import CallDispositionOption
+from api.schemas.workflow_configurations import (
+    CallDispositionOption,
+    PromptVariablesConfiguration,
+)
 from api.services.pipecat.audio_playback import play_audio
 from api.services.pipecat.call_monitor_processor import CallMonitorProcessor
+from api.services.pipecat.call_opening import CallOpening
 from api.services.pipecat.greeting import GreetingController
 from api.services.pipecat.speech_playback import (
     PlaybackOutcome,
@@ -52,16 +55,23 @@ if TYPE_CHECKING:
     from pipecat.services.openai.llm import OpenAILLMService
     from pipecat.utils.tracing.tracing_context import TracingContext
 
+    from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+
     LLMService = Union[OpenAILLMService, AnthropicLLMService, GoogleLLMService]
 
 import asyncio
 import time
+from functools import partial
 
 from loguru import logger
 
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
 from api.services.workflow import pipecat_engine_callbacks as engine_callbacks
 from api.services.workflow.answer_handling import ANSWER_TERMINAL_REASONS, handle_answer
+from api.services.workflow.conversation_history import (
+    build_conversation_history,
+    normalize_conversation,
+)
 from api.services.workflow.disposition_extraction import (
     CALL_DISPOSITION_CONTEXT_KEY,
     DispositionExtractionService,
@@ -83,7 +93,16 @@ from api.services.workflow.pipecat_engine_custom_tools import (
     CustomToolManager,
 )
 from api.services.workflow.pipecat_engine_variable_extractor import (
+    ENGINE_OWNED_CONTEXT_KEYS,
     VariableExtractionManager,
+    extraction_prompt_is_static,
+)
+from api.services.workflow.prompt_variables import (
+    call_variable_context,
+    node_has_jinja_prompt,
+    prompt_templates,
+    resolve_call_variables,
+    update_call_context,
 )
 from api.services.workflow.tools.knowledge_base import (
     retrieve_from_knowledge_base,
@@ -92,21 +111,6 @@ from api.utils.template_renderer import render_template
 
 CALL_STATUS_CONTEXT_KEY = "call_status"
 
-# Gathered-context keys the engine records itself. Variable extraction merges
-# its results into the same dict, so these are held back from that merge.
-#
-# The call disposition is recorded only by the engine, which keeps its mapped
-# counterpart in sync for reporting, filters and external-PBX write-backs.
-ENGINE_OWNED_CONTEXT_KEYS = frozenset(
-    {
-        CALL_DISPOSITION_CONTEXT_KEY,
-        "mapped_call_disposition",
-        CALL_STATUS_CONTEXT_KEY,
-        "call_tags",
-        "answer_supervisor",
-    }
-)
-
 # How long the terminal extraction gets before the call is disposed of without
 # it. In-pipeline cancellations funnel through `end_call_with_reason`, so this
 # coroutine is now the only thing that ends the pipeline: an LLM that never
@@ -114,6 +118,8 @@ ENGINE_OWNED_CONTEXT_KEYS = frozenset(
 # service behind it open indefinitely. Measured on the abrupt-hangup path at
 # p50 1.4s / p90 4.0s / max 21.3s, so this cuts off the tail and nothing else.
 FINAL_EXTRACTION_TIMEOUT_SECONDS = 10.0
+PROMPT_EXTRACTION_WAIT_SECONDS = 2.0
+INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS = 20.0
 
 
 @dataclass(frozen=True)
@@ -128,29 +134,35 @@ class PipecatEngine:
     def __init__(
         self,
         *,
-        task: Optional[PipelineWorker] = None,
+        task: PipelineWorker | None = None,
         llm: Optional["LLMService"] = None,
         inference_llm: Optional["LLMService"] = None,
         variable_extraction_llm: Optional["LLMService"] = None,
-        context: Optional[LLMContext] = None,
+        context: LLMContext | None = None,
         workflow: WorkflowGraph,
         call_context_vars: dict,
-        workflow_run_id: Optional[int] = None,
-        node_transition_callback: Optional[
-            Callable[[str, str, Optional[str], Optional[str], bool], Awaitable[None]]
-        ] = None,
-        embeddings_api_key: Optional[str] = None,
-        embeddings_model: Optional[str] = None,
-        embeddings_base_url: Optional[str] = None,
-        embeddings_provider: Optional[str] = None,
-        embeddings_endpoint: Optional[str] = None,
-        embeddings_api_version: Optional[str] = None,
+        workflow_run_id: int | None = None,
+        on_agent_configured: Callable[["EffectiveAIModelConfiguration"], None]
+        | None = None,
+        node_transition_callback: Callable[
+            [str, str, str | None, str | None, bool], Awaitable[None]
+        ]
+        | None = None,
+        embeddings_api_key: str | None = None,
+        embeddings_model: str | None = None,
+        embeddings_base_url: str | None = None,
+        embeddings_provider: str | None = None,
+        embeddings_endpoint: str | None = None,
+        embeddings_api_version: str | None = None,
         has_recordings: bool = False,
         is_realtime: bool = False,
         context_compaction_enabled: bool = False,
         run_transition_variable_extraction_in_background: bool = True,
         call_dispositions: Sequence[CallDispositionOption] | None = None,
+        defer_final_extraction: bool = False,
+        prompt_variables: PromptVariablesConfiguration | None = None,
     ):
+        self._on_agent_configured = on_agent_configured
         self._call_worker = task
         self._is_realtime = is_realtime
         # LLM used for out-of-band inference (variable extraction, context
@@ -175,6 +187,11 @@ class PipecatEngine:
             worker=task,
             is_realtime=is_realtime,
             entered_at=time.time(),
+            prompt_variables=(
+                PromptVariablesConfiguration()
+                if is_realtime
+                else prompt_variables or PromptVariablesConfiguration()
+            ),
         )
         self._active_agent.greeting_override = (call_context_vars or {}).get(
             GREETING_OVERRIDE_CONTEXT_KEY
@@ -199,9 +216,15 @@ class PipecatEngine:
         self._initialized = False
         self._call_disposed = False
         self._shutdown_task: asyncio.Task | None = None
+        self._initial_agent_startup: asyncio.Task[bool] | None = None
         self._gathered_context: dict = {}
-        self._response_timeout_task: Optional[asyncio.Task] = None
+        self._response_timeout_task: asyncio.Task | None = None
         self._pending_extraction_tasks: set[asyncio.Task] = set()
+        self._prompt_prewarm_tasks: set[asyncio.Task] = set()
+        self._pending_extraction_requests: dict[asyncio.Task, dict] = {}
+        self._defer_final_extraction = defer_final_extraction
+        self._final_extraction_snapshot: dict | None = None
+        self._final_extraction_metadata: dict = {}
         # True once terminal call disposal has run its synchronous extraction.
         # Recoverable operations such as a failed transfer use a repeatable
         # flush and must not consume this one-shot finalization state.
@@ -210,9 +233,7 @@ class PipecatEngine:
         # Will be set later in initialize() when we have
         # access to _context
         self._variable_extraction_manager = None
-        self._disposition_extraction_service: Optional[DispositionExtractionService] = (
-            None
-        )
+        self._disposition_extraction_service: DispositionExtractionService | None = None
 
         # Track current LLM reference text for TTS aggregation correction
         self._current_llm_generation_reference_text: str = ""
@@ -223,6 +244,7 @@ class PipecatEngine:
         self._answer_user_aggregator = None
 
         self.speech_playback = SpeechPlaybackTracker()
+        self.opening = CallOpening()
         self.call_monitor = CallMonitorProcessor(
             response_source=lambda: (
                 None if self.transfer_in_progress else self.active_agent.llm
@@ -230,6 +252,11 @@ class PipecatEngine:
             on_response_timeout=self._on_response_timeout,
             on_user_idle=self._on_user_idle,
             conversation_enabled=self._conversation_enabled,
+            greeting_finished=lambda: (
+                self.speech_playback.greeting is not None
+                and self.speech_playback.greeting.outcome
+                in (PlaybackOutcome.PLAYED, PlaybackOutcome.INTERRUPTED)
+            ),
             max_duration_end_task_callback=self.create_max_duration_callback(),
         )
         self.speech_playback.add_observer(self.call_monitor)
@@ -246,10 +273,10 @@ class PipecatEngine:
         self._bot_is_speaking: bool = False
 
         # Custom tool manager (initialized in initialize())
-        self._custom_tool_manager: Optional[CustomToolManager] = None
+        self._custom_tool_manager: CustomToolManager | None = None
 
         # Cached organization ID (resolved lazily from workflow run)
-        self._organization_id: Optional[int] = None
+        self._organization_id: int | None = None
 
         # The organization's disposition mapping, loaded once in initialize().
         # Held on the engine rather than fetched where it is used because the
@@ -260,12 +287,12 @@ class PipecatEngine:
         self._disposition_mapping: dict[str, str] = {}
 
         # Embeddings configuration (passed from run_pipeline.py)
-        self._embeddings_api_key: Optional[str] = embeddings_api_key
-        self._embeddings_model: Optional[str] = embeddings_model
-        self._embeddings_base_url: Optional[str] = embeddings_base_url
-        self._embeddings_provider: Optional[str] = embeddings_provider
-        self._embeddings_endpoint: Optional[str] = embeddings_endpoint
-        self._embeddings_api_version: Optional[str] = embeddings_api_version
+        self._embeddings_api_key: str | None = embeddings_api_key
+        self._embeddings_model: str | None = embeddings_model
+        self._embeddings_base_url: str | None = embeddings_base_url
+        self._embeddings_provider: str | None = embeddings_provider
+        self._embeddings_endpoint: str | None = embeddings_endpoint
+        self._embeddings_api_version: str | None = embeddings_api_version
 
         # Audio configuration (set via set_audio_config from _run_pipeline)
         self._audio_config = None
@@ -283,9 +310,7 @@ class PipecatEngine:
 
         # Background context summarization on node transitions
         self._context_compaction_enabled: bool = context_compaction_enabled
-        self._context_summarization_manager: Optional[ContextSummarizationManager] = (
-            None
-        )
+        self._context_summarization_manager: ContextSummarizationManager | None = None
 
     @property
     def active_agent(self) -> AgentRuntime:
@@ -293,12 +318,12 @@ class PipecatEngine:
         return self._active_agent
 
     @property
-    def pending_agent(self) -> Optional[AgentRuntime]:
+    def pending_agent(self) -> AgentRuntime | None:
         """An agent prepared for a handoff that has not committed yet."""
         return self.__dict__.get("_pending_agent")
 
     @property
-    def call_worker(self) -> Optional[PipelineWorker]:
+    def call_worker(self) -> PipelineWorker | None:
         """The worker that lives for the whole call.
 
         Transport, recording, recognition, the shared aggregators and the call
@@ -311,7 +336,7 @@ class PipecatEngine:
         return self.__dict__.get("_call_worker")
 
     @call_worker.setter
-    def call_worker(self, worker: Optional[PipelineWorker]) -> None:
+    def call_worker(self, worker: PipelineWorker | None) -> None:
         """Bind the call-scoped worker, which is built after the engine.
 
         A realtime call's only agent runs in this same worker, so binding the
@@ -322,7 +347,7 @@ class PipecatEngine:
         if not self._active_agent.is_child and self._active_agent.worker is None:
             self._active_agent.worker = worker
 
-    async def _get_organization_id(self) -> Optional[int]:
+    async def _get_organization_id(self) -> int | None:
         """Get and cache the organization ID from workflow run."""
         if self._organization_id is None:
             self._organization_id = (
@@ -345,6 +370,22 @@ class PipecatEngine:
             return None
         return tracing_ctx.get_turn_context() or tracing_ctx.get_conversation_context()
 
+    def _conversation_trace_parent(self) -> dict | None:
+        """Identify the conversation span so post-call work can nest under it."""
+        tracing_ctx: TracingContext | None = getattr(
+            self.call_worker, "_tracing_context", None
+        )
+        context = tracing_ctx.get_conversation_context() if tracing_ctx else None
+        if context is None:
+            return None
+        span_context = otel_trace.get_current_span(context).get_span_context()
+        if not span_context.is_valid:
+            return None
+        return {
+            "trace_id": format(span_context.trace_id, "032x"),
+            "span_id": format(span_context.span_id, "016x"),
+        }
+
     async def initialize(self):
         # TODO: May be set_node in a separate task so that we return from initialize immediately
         if self._initialized:
@@ -357,8 +398,10 @@ class PipecatEngine:
             self._variable_extraction_manager = VariableExtractionManager(self)
 
             if self._call_dispositions:
+                # A cascade agent's extraction client is bound after the
+                # pre-call fetch, so resolve it when a disposition is needed.
                 self._disposition_extraction_service = DispositionExtractionService(
-                    llm=self.active_agent.variable_extraction_llm,
+                    llm_getter=lambda: self.active_agent.variable_extraction_llm,
                     context=self.context,
                     options=self._call_dispositions,
                     template_context=self._call_context_vars,
@@ -412,16 +455,32 @@ class PipecatEngine:
 
     def _format_prompt(self, prompt: str) -> str:
         """Delegate prompt formatting to the shared workflow.utils implementation."""
-
+        if not prompt:
+            return ""
         return render_template(prompt, self._call_context_vars)
+
+    def _update_call_context_variables(self) -> None:
+        agent = self.__dict__.get("_active_agent")
+        if (
+            agent is None
+            or agent.prompt_variables.mode != "call_context"
+            or self.context is None
+        ):
+            return
+        values = resolve_call_variables(
+            prompt_templates(agent.workflow),
+            call_variable_context(self._call_context_vars, self._gathered_context),
+            include_weekday=agent.prompt_variables.include_weekday,
+        )
+        update_call_context(self.context.messages, values)
 
     async def _create_transition_func(
         self,
         name: str,
         transition_to_node: str,
-        transition_speech: Optional[str] = None,
-        transition_speech_type: Optional[str] = None,
-        transition_speech_recording_id: Optional[str] = None,
+        transition_speech: str | None = None,
+        transition_speech_type: str | None = None,
+        transition_speech_recording_id: str | None = None,
         *,
         agent: AgentRuntime | None = None,
     ):
@@ -456,7 +515,9 @@ class PipecatEngine:
                         recording_pk=int(transition_speech_recording_id), mute_user=True
                     )
                 elif transition_speech:
-                    await self.queue_text_message(transition_speech, mute_user=True)
+                    text = self._format_prompt(transition_speech)
+                    if text:
+                        await self.queue_text_message(text, mute_user=True)
 
                 # Set context for the new node, so that when the function call result
                 # frame is received by LLMContextAggregator and an LLM generation
@@ -498,19 +559,19 @@ class PipecatEngine:
                 )
 
             except Exception as e:
-                logger.error(f"Error in transition function {name}: {str(e)}")
+                logger.error(f"Error in transition function {name}: {e!s}")
                 error_result = {"status": "error", "error": str(e)}
                 await function_call_params.result_callback(error_result)
 
-        return agent.bind_tool(self, transition_func)
+        return agent.bind_tool(self, transition_func, is_node_transition=True)
 
     async def _register_transition_function_with_llm(
         self,
         name: str,
         transition_to_node: str,
-        transition_speech: Optional[str] = None,
-        transition_speech_type: Optional[str] = None,
-        transition_speech_recording_id: Optional[str] = None,
+        transition_speech: str | None = None,
+        transition_speech_type: str | None = None,
+        transition_speech_recording_id: str | None = None,
         *,
         agent: AgentRuntime | None = None,
     ):
@@ -549,6 +610,36 @@ class PipecatEngine:
         )
 
         agent = agent or self.active_agent
+        # Bind retrieval to this visit's resolved setup. A transfer can use a
+        # different embedding connection, and active_agent may change before a
+        # previously registered callback completes.
+        if agent.user_config is not None:
+            from api.services.configuration.ai_model_configuration import (
+                apply_managed_embeddings_base_url,
+            )
+
+            embeddings = agent.user_config.embeddings
+            provider = getattr(embeddings, "provider", None)
+            embedding_settings = {
+                "embeddings_api_key": getattr(embeddings, "api_key", None),
+                "embeddings_model": getattr(embeddings, "model", None),
+                "embeddings_provider": provider,
+                "embeddings_base_url": apply_managed_embeddings_base_url(
+                    provider=provider,
+                    base_url=getattr(embeddings, "base_url", None),
+                ),
+                "embeddings_endpoint": getattr(embeddings, "endpoint", None),
+                "embeddings_api_version": getattr(embeddings, "api_version", None),
+            }
+        else:
+            embedding_settings = {
+                "embeddings_api_key": self._embeddings_api_key,
+                "embeddings_model": self._embeddings_model,
+                "embeddings_base_url": self._embeddings_base_url,
+                "embeddings_provider": self._embeddings_provider,
+                "embeddings_endpoint": self._embeddings_endpoint,
+                "embeddings_api_version": self._embeddings_api_version,
+            }
 
         async def retrieve_kb_func(function_call_params: FunctionCallParams) -> None:
             logger.info("LLM Function Call EXECUTED: retrieve_from_knowledge_base")
@@ -568,12 +659,7 @@ class PipecatEngine:
                     organization_id=organization_id,
                     document_uuids=document_uuids,
                     limit=3,  # Return top 3 most relevant chunks
-                    embeddings_api_key=self._embeddings_api_key,
-                    embeddings_model=self._embeddings_model,
-                    embeddings_base_url=self._embeddings_base_url,
-                    embeddings_provider=self._embeddings_provider,
-                    embeddings_endpoint=self._embeddings_endpoint,
-                    embeddings_api_version=self._embeddings_api_version,
+                    **embedding_settings,
                     correlation_id=self._call_context_vars.get(
                         MPS_CORRELATION_ID_CONTEXT_KEY
                     ),
@@ -595,9 +681,9 @@ class PipecatEngine:
 
     async def _perform_variable_extraction_if_needed(
         self,
-        node: Optional[Node],
+        node: Node | None,
         run_in_background: bool = True,
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """Perform variable extraction if the node has extraction enabled.
 
         Args:
@@ -633,7 +719,7 @@ class PipecatEngine:
             for v in node_variables
         ]
 
-        async def _do_extraction() -> Optional[dict]:
+        async def _do_extraction() -> dict | None:
             try:
                 logger.debug(f"Starting variable extraction for node: {node.name}")
                 extracted_data = (
@@ -677,6 +763,7 @@ class PipecatEngine:
                     "extracted_variables", {}
                 )
                 extracted_variables.update(extracted_data)
+                self._update_call_context_variables()
                 logger.debug(
                     f"Variable extraction completed for node: {node.name}. Extracted: {extracted_data}"
                 )
@@ -702,10 +789,21 @@ class PipecatEngine:
             logger.debug(
                 f"Scheduling background variable extraction for node: {node.name}"
             )
+            request = None
+            if self._defer_final_extraction:
+                request = self._snapshot_extraction_request(node)
+                request["conversation_history"] = build_conversation_history(
+                    self.context
+                )
             task = asyncio.create_task(
                 _do_extraction(), name=f"variable-extraction:{node.name}"
             )
             self._pending_extraction_tasks.add(task)
+            if request is not None:
+                self._pending_extraction_requests[task] = request
+                task.add_done_callback(
+                    lambda done: self._pending_extraction_requests.pop(done, None)
+                )
             task.add_done_callback(self._pending_extraction_tasks.discard)
             return None
         else:
@@ -750,7 +848,7 @@ class PipecatEngine:
                 f"Incomplete: {incomplete}"
             )
 
-    async def flush_variable_extraction(self) -> Optional[dict]:
+    async def flush_variable_extraction(self) -> dict | None:
         """Refresh extracted variables without marking the call finalized.
 
         This operation is intentionally repeatable. Transfer routing and
@@ -763,24 +861,138 @@ class PipecatEngine:
             run_in_background=False,
         )
 
-    async def extract_variables_standalone(self, node: Node) -> Optional[dict]:
-        """Run one node's extraction on an engine that never owned a pipeline.
+    async def freeze_final_extraction_standalone(
+        self,
+        node: Node | None,
+        *,
+        call_status: str,
+        disposition_mapping: dict[str, str],
+    ) -> None:
+        """Freeze the final extraction on an engine that never owned a pipeline.
 
-        A text chat ends outside any pipeline -- every turn builds and tears one
-        down, and the session-end request arrives with none running -- so its
-        final extraction cannot come through ``_end_call``. This hands that path
-        the single piece of ``initialize`` extraction needs, without opening MCP
-        sessions or pushing LLM settings for a conversation that is already over.
-
-        Callers own the resulting values; ``self._gathered_context`` is updated
-        in place as usual, but nothing here persists it.
+        A text chat ended by the user or by inactivity has no running engine --
+        every turn builds and tears down its own pipeline -- so ``_end_call``
+        never runs for it. This records the same handoff ``_end_call`` records
+        for a deferred call, with ``call_status`` as the disposition fallback,
+        so the completion worker extracts the node's variables and the
+        disposition. Callers persist ``final_extraction_logs`` and
+        ``final_extraction_metadata``.
         """
-        if self._variable_extraction_manager is None:
-            self._variable_extraction_manager = VariableExtractionManager(self)
         self.active_agent.current_node = node
-        return await self._perform_variable_extraction_if_needed(
-            node, run_in_background=False
+        self._disposition_mapping = dict(disposition_mapping)
+        self._gathered_context[CALL_DISPOSITION_CONTEXT_KEY] = call_status
+        await self._defer_terminal_extraction(
+            call_status, should_extract_disposition=True
         )
+
+    def _snapshot_extraction_request(self, node: Node | None) -> dict | None:
+        if not (node and node.extraction_enabled and node.extraction_variables):
+            return None
+        variables = [
+            variable.model_copy(update={"prompt": self._format_prompt(variable.prompt)})
+            if variable.prompt
+            else variable
+            for variable in node.extraction_variables
+            if variable.name not in ENGINE_OWNED_CONTEXT_KEYS
+        ]
+        if not variables:
+            return None
+        agent = self.active_agent
+        return {
+            "workflow_id": agent.workflow_id,
+            "definition_id": agent.definition_id,
+            "node_id": node.id,
+            "variables": [v.model_dump(mode="json") for v in variables],
+            "prompt": self._format_prompt(node.extraction_prompt),
+            "cache_static_prompt": extraction_prompt_is_static(
+                node.extraction_prompt, node.extraction_variables
+            ),
+            "model_configuration_snapshot": deepcopy(
+                agent.model_configuration_snapshot
+            ),
+        }
+
+    async def _defer_terminal_extraction(
+        self,
+        call_status: str,
+        should_extract_disposition: bool,
+    ) -> None:
+        """Freeze unfinished work before releasing the live inference clients."""
+        pending = [
+            (task, request)
+            for task, request in self._pending_extraction_requests.items()
+            if not task.done()
+        ]
+        for task, _ in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*(task for task, _ in pending), return_exceptions=True)
+        skipped = call_status in (
+            EndTaskReason.PIPELINE_ERROR.value,
+            EndTaskReason.VOICEMAIL_DETECTED.value,
+            *ANSWER_TERMINAL_REASONS,
+        )
+        requests = [request for _, request in pending] if not skipped else []
+        current = self._snapshot_extraction_request(self.active_agent.current_node)
+        if current and not skipped:
+            # A transition may still be extracting the active node. Its final
+            # request uses the latest conversation and replaces that older work.
+            requests = [
+                request
+                for request in requests
+                if request["workflow_id"] != current["workflow_id"]
+                or request["definition_id"] != current["definition_id"]
+                or request["node_id"] != current["node_id"]
+            ]
+            requests.append(current)
+        options = (
+            [
+                option.model_copy(
+                    update={"description": self._format_prompt(option.description)}
+                ).model_dump(mode="json")
+                for option in self._call_dispositions
+            ]
+            if should_extract_disposition and not skipped
+            else []
+        )
+        agent = self.active_agent
+        self._final_extraction_snapshot = {
+            "version": 1,
+            # Read before teardown: the conversation span is gone once the
+            # pipeline finishes, and the worker extracts after that.
+            "trace_parent": self._conversation_trace_parent(),
+            "requests": requests,
+            "disposition": {
+                "options": options,
+                "fallback": self._gathered_context[CALL_DISPOSITION_CONTEXT_KEY],
+                "mapping": dict(self._disposition_mapping),
+                "workflow_id": agent.workflow_id,
+                "definition_id": agent.definition_id,
+                "model_configuration_snapshot": deepcopy(
+                    agent.model_configuration_snapshot
+                ),
+            },
+        }
+        self._final_extraction_metadata = {
+            "status": "pending" if requests or options else "skipped",
+            "created_at": datetime.now(UTC).isoformat(),
+            "definition_id": agent.definition_id,
+            "node_ids": [request["node_id"] for request in requests],
+        }
+        self._final_extraction_done = True
+
+    def final_extraction_metadata(self) -> dict:
+        """Return extraction state for the run's completion metadata in extra."""
+        return deepcopy(self._final_extraction_metadata)
+
+    def final_extraction_logs(self) -> dict:
+        """Return the durable handoff after the conversation's writers have drained."""
+        if self._final_extraction_snapshot is None:
+            return {}
+        return {
+            "conversation": normalize_conversation(self.context),
+            "final_extraction": deepcopy(self._final_extraction_snapshot),
+        }
 
     async def perform_final_variable_extraction(self) -> None:
         """Perform the one-shot variable extraction used during call disposal.
@@ -823,17 +1035,70 @@ class PipecatEngine:
             await self._register_knowledge_base_function(
                 node.document_uuids, agent=agent
             )
+        cache_enabled = agent.prompt_variables.mode == "call_context"
+        format_prompt = self._format_prompt
+        if cache_enabled and node_has_jinja_prompt(node, agent.workflow):
+            cache_enabled = False
+            # A transition can schedule extraction before entering this node.
+            # Wait before taking the context snapshot. Cancelling node preparation
+            # must leave the call-owned extraction tasks running.
+            if self._pending_extraction_tasks:
+                _, pending = await asyncio.wait(
+                    tuple(self._pending_extraction_tasks),
+                    timeout=PROMPT_EXTRACTION_WAIT_SECONDS,
+                )
+                if pending:
+                    logger.bind(node_id=node.id, pending_count=len(pending)).warning(
+                        "Rendering Jinja prompt with available values after extraction wait expired"
+                    )
+            context = call_variable_context(
+                self._call_context_vars, self._gathered_context
+            )
+            format_prompt = partial(render_template, context=context)
         prompt = compose_system_prompt_for_node(
             node=node,
             workflow=agent.workflow,
-            format_prompt=self._format_prompt,
+            format_prompt=format_prompt,
             has_recordings=self._has_recordings,
+            prompt_variables=agent.prompt_variables,
         )
         functions = await compose_functions_for_node(
             node=node, custom_tool_manager=manager
         )
         agent.tools = ToolsSchema(standard_tools=functions)
         agent.system_prompt = prompt.text
+        configure_cache = getattr(agent.llm, "configure_prompt_cache", None)
+        try:
+            if configure_cache and not cache_enabled:
+                configure_cache(
+                    organization_id=0,
+                    workflow_id=agent.workflow_id,
+                    node_id=node.id,
+                    enabled=False,
+                )
+            if configure_cache and cache_enabled:
+                organization_id = await self._get_organization_id()
+                if organization_id:
+                    configure_cache(
+                        organization_id=organization_id,
+                        workflow_id=agent.workflow_id,
+                        node_id=node.id,
+                        enabled=True,
+                    )
+                    agent.llm.prewarm_prompt_cache(
+                        node_id=node.id,
+                        system_instruction=prompt.text,
+                        tools=agent.tools,
+                    )
+                    task = asyncio.create_task(
+                        self._prewarm_reachable_prompts(agent, node, manager)
+                    )
+                    self._prompt_prewarm_tasks.add(task)
+                    task.add_done_callback(self._prompt_prewarm_tasks.discard)
+        except Exception:
+            logger.warning(
+                "Prompt prewarm unavailable; conversation will use inline requests"
+            )
         if agent.recording_router is not None:
             agent.recording_router.set_enabled(prompt.recording_enabled)
         if apply_settings:
@@ -841,10 +1106,42 @@ class PipecatEngine:
                 LLMSettings(system_instruction=prompt.text)
             )
 
+    async def _prewarm_reachable_prompts(self, agent, node, manager) -> None:
+        for target in node.out.values():
+            if target.id in agent.prompt_prewarm_nodes or node_has_jinja_prompt(
+                target, agent.workflow
+            ):
+                continue
+            agent.prompt_prewarm_nodes.add(target.id)
+            try:
+                prompt = compose_system_prompt_for_node(
+                    node=target,
+                    workflow=agent.workflow,
+                    format_prompt=self._format_prompt,
+                    has_recordings=self._has_recordings,
+                    prompt_variables=agent.prompt_variables,
+                )
+                functions = await compose_functions_for_node(
+                    node=target, custom_tool_manager=manager
+                )
+                agent.llm.prewarm_prompt_cache(
+                    node_id=target.id,
+                    system_instruction=prompt.text,
+                    tools=ToolsSchema(standard_tools=functions),
+                )
+            except Exception as error:
+                agent.prompt_prewarm_nodes.discard(target.id)
+                # Provider/tool exceptions can contain credentials or prompt
+                # values. Keep diagnostics scoped and avoid raw exception text.
+                logger.bind(node_id=target.id, error_type=type(error).__name__).warning(
+                    "Reachable-node prompt prewarm unavailable"
+                )
+
     async def _setup_llm_context(self, node: Node) -> None:
         agent = self.active_agent
         await self._prepare_node(agent, node, apply_settings=False)
         if agent is self.active_agent:
+            self._update_call_context_variables()
             self.context.set_otel_span_name(f"llm-{node.name}")
             await self._update_llm_context(
                 agent.system_prompt, agent.tools.standard_tools
@@ -855,7 +1152,7 @@ class PipecatEngine:
         node_id: str,
         emit_transition_event: bool = True,
         *,
-        origin_visit_id: Optional[str] = None,
+        origin_visit_id: str | None = None,
     ):
         """
         Simplified set_node implementation according to v2 PRD.
@@ -937,13 +1234,14 @@ class PipecatEngine:
 
     def set_answer_supervisor(self, supervisor, user_aggregator, idle_timeout: float):
         self.answer_supervisor = supervisor
+        self.greeting.on_background_turn = supervisor.observe_background_turn
         self._answer_user_aggregator = user_aggregator
         self.call_monitor.bind_user(user_aggregator, idle_timeout=idle_timeout)
 
     async def handle_answer_supervision(self):
         await handle_answer(self, self.answer_supervisor)
 
-    def get_node_greeting(self, node_id: str) -> Optional[tuple[str, Optional[str]]]:
+    def get_node_greeting(self, node_id: str) -> tuple[str, str | None] | None:
         """Return the greeting info for a node, or None if not configured.
 
         Returns:
@@ -977,7 +1275,11 @@ class PipecatEngine:
 
         greeting_type = node.greeting_type or "text"
 
-        if greeting_type == "audio" and node.greeting_recording_id:
+        if (
+            greeting_type == "audio"
+            and node.greeting_recording_id
+            and node.greeting_recording_id.strip()
+        ):
             return ("audio", node.greeting_recording_id)
 
         if node.greeting:
@@ -985,7 +1287,7 @@ class PipecatEngine:
 
         return None
 
-    def get_start_greeting(self) -> Optional[tuple[str, Optional[str]]]:
+    def get_start_greeting(self) -> tuple[str, str | None] | None:
         """Return the greeting info for the start node, or None if not configured."""
         return self.get_node_greeting(self.active_agent.workflow.start_node_id)
 
@@ -993,20 +1295,20 @@ class PipecatEngine:
         self,
         *,
         node_id: str,
-        previous_node_id: Optional[str] = None,
+        previous_node_id: str | None = None,
         generate_if_no_greeting: bool = False,
-        origin_visit_id: Optional[str] = None,
+        origin_visit_id: str | None = None,
         wait_for_playback: bool = False,
         mute_user: bool = False,
         opening_context: LLMContext | None = None,
     ) -> NodeOpeningResult:
         """Queue the opening behavior for a node.
 
-        This is the shared source of truth for how a node begins once the
-        engine is ready and the node has already been set on the context.
+        Recorded openings use call-owned playback while generation prepares.
+        Text and generated openings wait for the agent and its node context.
         Cascade openings share the same greeting policy at call startup and
-        after agent transfers: two words interrupt, and only completed
-        greetings enter assistant context.
+        after agent transfers: the opening node controls interruption, and
+        delivered greeting text enters both assistant context and transcript.
 
         Args:
             node_id: The node being opened.
@@ -1037,8 +1339,19 @@ class PipecatEngine:
 
         if previous_node_id != node_id:
             greeting_info = self.get_node_greeting(node_id)
+            if self._active_agent is not agent:
+                return NodeOpeningResult("none")
             if greeting_info:
                 greeting_type, greeting_value = greeting_info
+                if (
+                    greeting_type
+                    not in {
+                        "audio",
+                        "audio_recording_id",
+                    }
+                    and not await self.wait_for_generation_ready()
+                ):
+                    return NodeOpeningResult("none")
                 if (
                     greeting_type in {"audio", "audio_recording_id"}
                     and greeting_value
@@ -1056,7 +1369,8 @@ class PipecatEngine:
                         append_to_context=True,
                         persist_to_logs=False,
                         mute_user=mute_user,
-                        greeting=not self._is_realtime,
+                        greeting=True,
+                        greeting_node=agent.workflow.nodes.get(node_id),
                     )
                     if speech.outcome is not PlaybackOutcome.FAILED:
                         if wait_for_playback:
@@ -1075,8 +1389,12 @@ class PipecatEngine:
                         # Realtime adapters consume the opening text as a prompt
                         # and generate a response; configured tool text is skipped.
                         speech = self.speech_playback.expect_response(
-                            source=agent.llm, mute_user=mute_user
+                            source=agent.llm, mute_user=mute_user, greeting=True
                         )
+                        self._configure_greeting(
+                            speech, agent.workflow.nodes.get(node_id)
+                        )
+                        speech.manage_text = False
                         try:
                             await agent.speak(
                                 greeting_value,
@@ -1093,6 +1411,7 @@ class PipecatEngine:
                             persist_to_logs=False,
                             mute_user=mute_user,
                             greeting=True,
+                            greeting_node=agent.workflow.nodes.get(node_id),
                         )
                     if wait_for_playback:
                         await speech.wait()
@@ -1103,18 +1422,19 @@ class PipecatEngine:
             and agent.llm is not None
             and self.context is not None
         ):
+            if not await self.wait_for_generation_ready():
+                return NodeOpeningResult("none")
             logger.debug("Queueing initial LLM generation for node opening")
             # Queue after the voicemail detector in the live pipeline so the
             # detector can gate initial generations when needed.
-            speech = (
-                self.speech_playback.expect_response(
-                    source=agent.llm,
-                    mute_user=mute_user,
-                    greeting=not self._is_realtime,
-                )
-                if wait_for_playback or mute_user or not self._is_realtime
-                else None
+            speech = self.speech_playback.expect_response(
+                source=agent.llm,
+                mute_user=mute_user,
+                greeting=True,
             )
+            if speech is not None:
+                self._configure_greeting(speech, agent.workflow.nodes.get(node_id))
+                speech.manage_text = not self._is_realtime
             try:
                 self.expect_response()
                 await agent.run_llm(opening_context or self.context)
@@ -1127,6 +1447,37 @@ class PipecatEngine:
             return NodeOpeningResult("llm", speech)
 
         return NodeOpeningResult("none")
+
+    def _configure_greeting(self, speech: SpeechPlayback, node: Node | None) -> None:
+        speech.context = self.context
+        speech.connection_started_at = self.opening.deadline.armed_at
+        if node is not None:
+            # Playback may start before generation enters the node.
+            speech.log_context.update(node_id=node.id, node_name=node.name)
+        speech.allow_interrupt = getattr(node, "allow_greeting_interrupt", True)
+        speech.interrupt_min_words = getattr(node, "greeting_interrupt_min_words", 2)
+        speech.log_context["pipeline_type"] = (
+            "realtime" if self._is_realtime else "cascade"
+        )
+        speech.log_context["interruption_mode"] = (
+            "disabled"
+            if not speech.allow_interrupt
+            else "provider"
+            if self._is_realtime
+            else "word_count"
+        )
+        logger.bind(**speech.log_context).info(
+            "Greeting requested: speech_id={} allow_interrupt={} requested_min_words={}",
+            speech.id,
+            speech.allow_interrupt,
+            speech.interrupt_min_words,
+        )
+        if self._is_realtime and speech.allow_interrupt:
+            logger.info(
+                "Realtime greeting uses provider interruption detection; "
+                "the configured word threshold ({}) is unsupported",
+                speech.interrupt_min_words,
+            )
 
     async def _open_realtime_after_recorded_greeting(
         self, transcript: str | None
@@ -1154,7 +1505,32 @@ class PipecatEngine:
         )
         if handle_prerecorded_greeting is None:
             return
+        # Seeding a stateful session needs the node's prompt and tools even
+        # though the recording itself can already be playing on the call.
+        if not await self.wait_for_generation_ready():
+            return
         await handle_prerecorded_greeting(self.context, transcript)
+
+    async def release_opening_input(self, speech: SpeechPlayback | None = None) -> None:
+        """Release retained caller input once the selected backend can accept it."""
+        gate = self.opening.input_gate
+        if gate is None:
+            return
+        try:
+            if not await self.wait_for_generation_ready():
+                return
+            if self._is_realtime:
+                service = self.active_agent.llm
+                async with asyncio.timeout(INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS):
+                    await service.wait_for_input_ready()
+            if speech is not None and not speech.allow_interrupt:
+                await speech.wait()
+            if not self.is_call_disposed():
+                await gate.release()
+        except Exception:  # noqa: BLE001 - failed readiness must terminate the call
+            logger.exception("Could not release opening caller input")
+            if not self.is_call_disposed():
+                await self.end_call_with_reason(EndTaskReason.PIPELINE_ERROR.value)
 
     async def _handle_end_node(self, node: Node) -> None:
         """Handle end node execution."""
@@ -1232,6 +1608,7 @@ class PipecatEngine:
         end instead of several that have to be reconciled.
         """
         self._gathered_context.update(values)
+        self._update_call_context_variables()
 
     def record_call_tags(self, tags: Iterable[str] = ()) -> None:
         """Add call tags, along with any carried by ``tag_*`` context keys.
@@ -1262,6 +1639,11 @@ class PipecatEngine:
             )
         await asyncio.shield(self._shutdown_task)
 
+    async def wait_for_call_shutdown(self) -> None:
+        """Wait for teardown started by ``end_call_with_reason`` to finish."""
+        if self._shutdown_task is not None:
+            await asyncio.shield(self._shutdown_task)
+
     async def _end_call(
         self,
         call_status: str,
@@ -1278,16 +1660,39 @@ class PipecatEngine:
             return
 
         self._call_disposed = True
+        await self.opening.close()
+        await self.cancel_initial_agent_startup()
+        prewarm_tasks = list(self.__dict__.get("_prompt_prewarm_tasks", ()))
+        for task in prewarm_tasks:
+            task.cancel()
+        await asyncio.gather(*prewarm_tasks, return_exceptions=True)
         self.speech_playback.cancel_all()
 
         # Mute the pipeline
         self._mute_pipeline = True
+        await self.greeting.flush()
 
-        # A handoff in flight is invalidated before anything else, so no later
-        # phase can activate an agent into a call that is ending.
+        # Workflow control is no longer valid. Ordinary tools have a separate
+        # owner and keep running while their pipeline waiters are torn down.
+        await asyncio.gather(
+            *(
+                agent.cancel_tools()
+                for agent in [
+                    self.active_agent,
+                    self.pending_agent,
+                    *self._retired_agents,
+                ]
+                if agent is not None
+            )
+        )
+
+        # Invalidate any handoff before retiring workers, so no later phase
+        # can activate an agent into a call that is ending.
         coordinator = self.__dict__.get("_transfer_coordinator")
         if coordinator is not None:
             await coordinator.invalidate(call_status)
+
+        await self.finish_tool_calls()
 
         # The call status is the observed termination mechanism. It is never
         # generated by an LLM.
@@ -1320,7 +1725,11 @@ class PipecatEngine:
         # mapping-less view of a run is read from.
         self.record_call_tags([call_disposition])
 
-        if call_status not in (
+        if self._defer_final_extraction:
+            await self._defer_terminal_extraction(
+                call_status, should_extract_disposition
+            )
+        elif call_status not in (
             EndTaskReason.PIPELINE_ERROR.value,
             EndTaskReason.VOICEMAIL_DETECTED.value,
             *ANSWER_TERMINAL_REASONS,
@@ -1360,7 +1769,9 @@ class PipecatEngine:
         # nothing else, so a child left running would be cancelled later by the
         # runner -- losing its last audio and its usage metrics -- instead of
         # draining into a transport that is still up.
-        await self.retire_agents(call_status, drain=not abort_immediately)
+        await self.retire_agents(
+            call_status, drain=not abort_immediately and self.generation_ready
+        )
 
         # One run row anchors the call, so which agents it visited, on which
         # definitions and models, is recorded on its gathered context. Written
@@ -1405,6 +1816,9 @@ class PipecatEngine:
         mute_user: bool = False,
         timeout: float = 35,
         greeting: bool = False,
+        greeting_node: Node | None = None,
+        origin_agent: AgentRuntime | None = None,
+        can_queue: Callable[[], bool] | None = None,
     ) -> SpeechPlayback:
         """Queue one message and return its independently owned playback result.
 
@@ -1425,6 +1839,10 @@ class PipecatEngine:
             raise ValueError("Provide exactly one speech source")
 
         speech = self.speech_playback.create(timeout=timeout, greeting=greeting)
+        if greeting:
+            self._configure_greeting(
+                speech, greeting_node or self.active_agent.current_node
+            )
 
         def completed(outcome):
             speech.finish(outcome)
@@ -1433,6 +1851,8 @@ class PipecatEngine:
         try:
             if self.is_call_disposed():
                 return completed(PlaybackOutcome.CLOSED)
+            if can_queue is not None and not can_queue():
+                return completed(PlaybackOutcome.SKIPPED)
             if text is not None and (self._is_realtime or not text.strip()):
                 return completed(PlaybackOutcome.SKIPPED)
             if recording_pk is not None or recording_id is not None:
@@ -1456,14 +1876,19 @@ class PipecatEngine:
 
             if self.is_call_disposed():
                 return completed(PlaybackOutcome.CLOSED)
+            if can_queue is not None and not can_queue():
+                return completed(PlaybackOutcome.SKIPPED)
+            speech_agent = origin_agent or self.active_agent
             frames = []
             if greeting:
                 append_to_context = False
-                persist_to_logs = True
+                persist_to_logs = False
             if text is not None:
-                if self.active_agent.worker is None:
+                if not await self.wait_for_generation_ready():
+                    return completed(PlaybackOutcome.CLOSED)
+                if speech_agent.worker is None:
                     return completed(PlaybackOutcome.FAILED)
-                queue_frame = self.active_agent.queue_frame
+                queue_frame = speech_agent.queue_frame
                 frames.append(
                     TTSSpeakFrame(
                         text,
@@ -1494,7 +1919,17 @@ class PipecatEngine:
 
             if speech.done:
                 return speech
+            if can_queue is not None and not can_queue():
+                return completed(PlaybackOutcome.SKIPPED)
             speech.text = text if text is not None else (transcript or "")
+            if greeting and audio is not None:
+                sample_rate = (
+                    self._audio_config.pipeline_sample_rate
+                    if self._audio_config
+                    else 16000
+                )
+                speech.recording_duration = len(audio) / (sample_rate * 2)
+                speech.timing_source = "estimated" if transcript else "unavailable"
             speech.mute_user = mute_user
             await queue_frame(SpeechBoundaryFrame(speech.id, beginning=True))
             for frame in frames:
@@ -1564,7 +1999,7 @@ class PipecatEngine:
     def should_interrupt_user_turn(self) -> bool:
         """Greeting word thresholds are enforced by the active start strategy."""
         if self.speech_playback.greeting_pending:
-            return True
+            return self.speech_playback.greeting.allow_interrupt
         return (
             self.answer_supervisor is None or not self.answer_supervisor.blocks_workflow
         )
@@ -1586,7 +2021,7 @@ class PipecatEngine:
         """
         return engine_callbacks.create_max_duration_callback(self)
 
-    def create_generation_started_callback(self, visit_id: Optional[str] = None):
+    def create_generation_started_callback(self, visit_id: str | None = None):
         """
         This callback is called when a new generation starts.
         This is used to reset the flags that control the flow of the engine.
@@ -1600,7 +2035,7 @@ class PipecatEngine:
             self, visit_id=visit_id
         )
 
-    def create_llm_text_frame_callback(self, visit_id: Optional[str] = None):
+    def create_llm_text_frame_callback(self, visit_id: str | None = None):
         """Return the text accumulator for one agent visit's generation stage."""
 
         async def accumulate(text: str) -> None:
@@ -1608,7 +2043,7 @@ class PipecatEngine:
 
         return accumulate
 
-    def owns_generation(self, visit_id: Optional[str]) -> bool:
+    def owns_generation(self, visit_id: str | None) -> bool:
         """Whether ``visit_id`` is the agent currently owning the call."""
         return visit_id is None or visit_id == self._active_agent.visit_id
 
@@ -1657,7 +2092,7 @@ class PipecatEngine:
 
     @property
     def transfer_in_progress(self) -> bool:
-        """Whether a handoff is running, so ordinary prompting must hold off."""
+        """Whether a handoff is running, including the destination's opening."""
         coordinator = self.__dict__.get("_transfer_coordinator")
         return coordinator is not None and coordinator.in_progress
 
@@ -1677,6 +2112,35 @@ class PipecatEngine:
     def transport_output_queue_frame(self):
         """Frame sink that reaches the caller without passing through STT."""
         return self._transport_output.queue_frame
+
+    def _notify_agent_configured(self, config) -> None:
+        """Observe only the finalized first visit or a committed destination."""
+        if self._on_agent_configured is not None and config is not None:
+            try:
+                self._on_agent_configured(config)
+            except Exception as exc:  # noqa: BLE001 - telemetry cannot abort a handoff
+                logger.warning(
+                    "Agent configuration observer failed: {}", type(exc).__name__
+                )
+
+    def finalize_initial_agent(self, user_config) -> None:
+        """Bind the first visit's services once the pre-call fetch has settled.
+
+        A cascade agent's LLM and TTS are created here from the configuration
+        the fetch may have patched; a realtime agent's service is call-owned
+        and already in the pipeline. Both record what actually runs on the
+        call context for post-call analytics.
+        """
+        agent = self._active_agent
+        if agent.is_child:
+            if self._agent_factory is None:
+                raise RuntimeError("Cannot build the initial agent without a factory")
+            self._agent_factory.populate(agent, user_config=user_config)
+        self._call_context_vars["runtime_configuration"] = dict(
+            agent.runtime_configuration
+        )
+
+        self._notify_agent_configured(user_config)
 
     async def start_initial_agent(self, timeout: float = 10.0) -> bool:
         """Attach and activate the agent the call starts on.
@@ -1698,6 +2162,58 @@ class PipecatEngine:
         if not await agent.wait_until_started(timeout=timeout):
             return False
         return await self.activate_agent(agent, timeout=timeout)
+
+    def begin_initial_agent_startup(self) -> None:
+        """Prepare generation while call-owned playback and recognition continue."""
+        if self._initial_agent_startup is None and not self.is_call_disposed():
+            self._initial_agent_startup = asyncio.create_task(
+                self._prepare_initial_agent(), name="initial-agent-startup"
+            )
+
+    async def _prepare_initial_agent(self) -> bool:
+        try:
+            async with asyncio.timeout(INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS):
+                started = await self.start_initial_agent()
+                if self.is_call_disposed():
+                    return False
+                if not started:
+                    raise RuntimeError("Initial agent never became ready")
+                await self.set_node(self.active_agent.workflow.start_node_id)
+                return not self.is_call_disposed()
+        except Exception:  # noqa: BLE001 - all provider/setup failures must end the call
+            logger.exception("Initial agent preparation failed")
+            if not self.is_call_disposed():
+                await self.end_call_with_reason(EndTaskReason.PIPELINE_ERROR.value)
+            return False
+
+    async def wait_for_generation_ready(self) -> bool:
+        """Wait at a generation boundary without cancelling shared preparation."""
+        task = self.__dict__.get("_initial_agent_startup")
+        if task is not None:
+            try:
+                if not await asyncio.shield(task):
+                    return False
+            except asyncio.CancelledError:
+                if task.cancelled():
+                    return False
+                raise
+        return not self.is_call_disposed()
+
+    @property
+    def generation_ready(self) -> bool:
+        task = self.__dict__.get("_initial_agent_startup")
+        return task is None or (
+            task.done()
+            and not task.cancelled()
+            and task.exception() is None
+            and task.result()
+        )
+
+    async def cancel_initial_agent_startup(self) -> None:
+        task = self.__dict__.get("_initial_agent_startup")
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def build_agent(self, *, workflow_id: int, visit_id: str) -> AgentRuntime:
         """Build a destination agent and attach it to the call, inactive."""
@@ -1722,24 +2238,31 @@ class PipecatEngine:
 
     def commit_agent(self, runtime: AgentRuntime, snapshot) -> None:
         """The only handoff commit point. No awaits and no provider work."""
-        from api.services.workflow.agent_handoff_context import messages_after_boundary
+        from api.services.workflow.agent_handoff_context import (
+            complete_handoff_message,
+        )
 
-        tail = messages_after_boundary(self.context, snapshot.boundary)
-        self.context.set_messages([*snapshot.messages, *tail])
+        self.context.set_messages([complete_handoff_message(self.context, snapshot)])
         self.context.set_tools(runtime.tools)
         self.context.set_otel_span_name(f"llm-{runtime.current_node.name}")
         runtime.entered_at = time.time()
         self.install_agent(runtime, previous=self.active_agent)
+        self._update_call_context_variables()
         self._custom_tool_manager = CustomToolManager(self, runtime)
         self._agent_on_hold = False
         nodes = self._gathered_context.setdefault("nodes_visited", [])
         if runtime.current_node.name not in nodes:
             nodes.append(runtime.current_node.name)
+        self._notify_agent_configured(runtime.user_config)
         logger.info(
             f"[transfer] installed {runtime.visit_id}: "
-            f"{len(snapshot.messages)} handoff messages (summarized={snapshot.summarized}) "
-            f"+ {len(tail)} live messages"
+            "conversation handed over as one transcript message"
         )
+
+    async def retune_agent_stt(self, runtime: AgentRuntime) -> None:
+        """Update recognition for the committed visit before its opening."""
+        if self._agent_factory is not None:
+            await self._agent_factory.retune_stt_for(runtime)
 
     async def notify_agent_entered(self, runtime: AgentRuntime) -> None:
         node = runtime.current_node
@@ -1758,11 +2281,24 @@ class PipecatEngine:
     def agent_can_act(self, runtime: AgentRuntime) -> bool:
         return not self._call_disposed and self.selected_visit_id == runtime.visit_id
 
+    def agent_can_generate(self, runtime: AgentRuntime) -> bool:
+        """Allow the selected agent's turns once a handoff reaches its opening.
+
+        The handoff still owns its request until the opening has been queued,
+        but tool results during that opening must be able to run the LLM again.
+        """
+        from api.services.workflow.agent_transfer import TransferPhase
+
+        coordinator = self._transfer_coordinator
+        return self.agent_can_act(runtime) and (
+            not self.transfer_in_progress or coordinator.phase is TransferPhase.OPENING
+        )
+
     def install_agent(
         self,
         runtime: AgentRuntime,
         *,
-        previous: Optional[AgentRuntime] = None,
+        previous: AgentRuntime | None = None,
         previous_exit_reason: str = "transferred",
     ) -> None:
         """Make ``runtime`` the agent that owns the call.
@@ -1824,6 +2360,7 @@ class PipecatEngine:
         a rolled-back handoff activates the same worker again.
         """
         self.call_monitor.cancel()
+        runtime.stop_tool_messages()
         if not runtime.is_child or self._call_worker is None:
             return
         self._agent_on_hold = True
@@ -1927,18 +2464,10 @@ class PipecatEngine:
     def _conversation_enabled(self) -> bool:
         return self.agent_can_act(self.active_agent) and not self.transfer_in_progress
 
-    def _response_watch_enabled(self, runtime: AgentRuntime) -> bool:
-        from api.services.workflow.agent_transfer import TransferPhase
-
-        coordinator = self._transfer_coordinator
-        return self.agent_can_act(runtime) and (
-            not self.transfer_in_progress or coordinator.phase is TransferPhase.OPENING
-        )
-
     def _bind_call_monitor(self, runtime: AgentRuntime) -> None:
         self.speech_playback.observe_responses(runtime.llm)
         self.call_monitor.bind_source(
-            runtime.llm, enabled=lambda: self._response_watch_enabled(runtime)
+            runtime.llm, enabled=lambda: self.agent_can_generate(runtime)
         )
 
     def expect_response(self) -> None:
@@ -1952,7 +2481,7 @@ class PipecatEngine:
             # An interruption or handoff can win the race with this task.
             if (
                 source is not self.active_agent.llm
-                or not self._response_watch_enabled(self.active_agent)
+                or not self.agent_can_generate(self.active_agent)
                 or not self.call_monitor.response_timed_out(source)
             ):
                 return
@@ -1986,7 +2515,7 @@ class PipecatEngine:
         logger.debug(f"Setting pipeline mute state to: {mute}")
         self._mute_pipeline = mute
 
-    async def handle_llm_text_frame(self, text: str, visit_id: Optional[str] = None):
+    async def handle_llm_text_frame(self, text: str, visit_id: str | None = None):
         """Accumulate LLM text frames to build reference text.
 
         The reference text corrects the assistant aggregator's transcript, and
@@ -2009,7 +2538,29 @@ class PipecatEngine:
         recorders. Still shallow -- nested values are shared -- so treat the
         result as read-only rather than as an isolated snapshot.
         """
-        return self._gathered_context.copy()
+        context = self._gathered_context.copy()
+        fallback_metrics = [
+            visit["llm_fallback_metrics"]
+            for visit in self.agent_visits
+            if "llm_fallback_metrics" in visit
+        ]
+        previous_metrics = context.get("llm_fallback_metrics")
+        if isinstance(previous_metrics, dict):
+            # Text chat restores completed turns into a fresh engine.
+            fallback_metrics.append(previous_metrics)
+        if fallback_metrics:
+            context["llm_fallback_metrics"] = {
+                key: sum(
+                    value
+                    for metrics in fallback_metrics
+                    if isinstance(metrics, dict)
+                    and isinstance(value := metrics.get(key, 0), int)
+                    and not isinstance(value, bool)
+                    and value >= 0
+                )
+                for key in ("started", "won")
+            }
+        return context
 
     async def _open_mcp_sessions(self, agent: AgentRuntime | None = None) -> None:
         """Connect every MCP-category tool referenced by any workflow node.
@@ -2072,10 +2623,19 @@ class PipecatEngine:
                 agent.mcp_sessions[tool.tool_uuid] = session
                 await session.start_managed()
         except Exception as e:
-            logger.warning(
+            logger.opt(exception=True).warning(
                 f"Failed to open MCP sessions; call proceeds without MCP tools: {e}",
-                exc_info=True,
             )
+
+    def record_tool_result(self, result: dict) -> None:
+        """Keep tool outcomes even when no live pipeline can consume their frames."""
+        self._gathered_context.setdefault("tool_results", []).append(result)
+
+    async def finish_tool_calls(self) -> None:
+        agents = [self.active_agent, self.pending_agent, *self._retired_agents]
+        await asyncio.gather(
+            *(agent.finish_tool_calls() for agent in agents if agent is not None)
+        )
 
     async def close_mcp_sessions(self) -> None:
         """Release connection owners, including on early call startup failure."""
@@ -2089,7 +2649,17 @@ class PipecatEngine:
         Connection owners are finalized by close_mcp_sessions() in the run
         finally block, including failures before the pipeline starts.
         """
+        prewarm_tasks = list(self.__dict__.get("_prompt_prewarm_tasks", ()))
+        for task in prewarm_tasks:
+            task.cancel()
+        await asyncio.gather(*prewarm_tasks, return_exceptions=True)
+        await self.opening.close()
+        await self.cancel_initial_agent_startup()
+        for agent in [self.active_agent, self.pending_agent, *self._retired_agents]:
+            if agent is not None:
+                agent.stop_tool_messages()
         self.speech_playback.cancel_all()
+        await self.greeting.flush()
         # Cancel any pending timeout tasks
         if self._response_timeout_task and not self._response_timeout_task.done():
             self._response_timeout_task.cancel()

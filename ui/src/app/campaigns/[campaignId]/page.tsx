@@ -16,6 +16,7 @@ import {
     startCampaignApiV1CampaignCampaignIdStartPost,
 } from '@/client/sdk.gen';
 import type { CampaignResponse } from '@/client/types.gen';
+import { PageShell } from '@/components/layout/PageShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
@@ -29,6 +30,7 @@ import { Separator } from '@/components/ui/separator';
 import { CampaignRuns } from '@/components/workflow-runs';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { useAuth } from '@/lib/auth';
+import { campaignListPath, campaignPath } from '@/lib/campaignNavigation';
 import { formatDate, formatDateTime } from '@/lib/dateTime';
 
 import CampaignTrafficStats from '../CampaignTrafficStats';
@@ -39,6 +41,7 @@ export default function CampaignDetailPage() {
     const router = useRouter();
     const params = useParams();
     const searchParams = useSearchParams();
+    const listQuery = searchParams.get('list');
     const campaignId = parseInt(params.campaignId as string);
 
     // Redirect if not authenticated
@@ -104,7 +107,7 @@ export default function CampaignDetailPage() {
 
     // Handle back navigation
     const handleBack = () => {
-        router.push('/campaigns');
+        router.push(campaignListPath(listQuery));
     };
 
     // Handle CSV download
@@ -305,7 +308,7 @@ export default function CampaignDetailPage() {
             if (response.data) {
                 toast.success('Redial campaign created');
                 setIsRedialDialogOpen(false);
-                router.push(`/campaigns/${response.data.id}`);
+                router.push(campaignPath(response.data.id, listQuery));
             } else if (response.error) {
                 let errorMsg = 'Failed to create redial campaign';
                 if (typeof response.error === 'string') {
@@ -407,7 +410,7 @@ export default function CampaignDetailPage() {
         if (!campaign || isExecutingAction) return null;
 
         const editButton = canEdit ? (
-            <Button variant="outline" onClick={() => router.push(`/campaigns/${campaignId}/edit`)}>
+            <Button variant="outline" onClick={() => router.push(campaignPath(campaignId, listQuery, true))}>
                 <Pencil className="h-4 w-4 mr-2" />
                 Edit Campaign
             </Button>
@@ -461,25 +464,27 @@ export default function CampaignDetailPage() {
 
     if (isLoadingCampaign) {
         return (
-            <div className="container mx-auto p-6 space-y-6">
+            <PageShell className="space-y-6">
                 <div className="animate-pulse">
                     <div className="h-8 bg-muted rounded w-1/4 mb-4"></div>
                     <div className="h-64 bg-muted rounded"></div>
                 </div>
-            </div>
+            </PageShell>
         );
     }
 
     if (!campaign) {
         return (
-            <div className="container mx-auto p-6 space-y-6">
+            <PageShell className="space-y-6">
                 <p className="text-center text-muted-foreground">Campaign not found</p>
-            </div>
+            </PageShell>
         );
     }
 
+    const { parent_campaign_id: parentId, redialed_campaign_id: redialId } = campaign;
+
     return (
-        <div className="container mx-auto p-6 space-y-6">
+        <PageShell className="space-y-6">
             <div>
                 <Button
                     variant="ghost"
@@ -651,28 +656,28 @@ export default function CampaignDetailPage() {
                                     {campaign.executed_count} / {campaign.total_queued_count}
                                 </dd>
                             </div>
-                            {campaign.parent_campaign_id && (
+                            {parentId && (
                                 <div>
                                     <dt className="text-sm font-medium">Redial Of</dt>
                                     <dd className="mt-1">
                                         <button
-                                            onClick={() => router.push(`/campaigns/${campaign.parent_campaign_id}`)}
+                                            onClick={() => router.push(campaignPath(parentId, listQuery))}
                                             className="text-blue-600 hover:text-blue-800 hover:underline"
                                         >
-                                            Campaign #{campaign.parent_campaign_id}
+                                            Campaign #{parentId}
                                         </button>
                                     </dd>
                                 </div>
                             )}
-                            {campaign.redialed_campaign_id && (
+                            {redialId && (
                                 <div>
                                     <dt className="text-sm font-medium">Redialed As</dt>
                                     <dd className="mt-1">
                                         <button
-                                            onClick={() => router.push(`/campaigns/${campaign.redialed_campaign_id}`)}
+                                            onClick={() => router.push(campaignPath(redialId, listQuery))}
                                             className="text-blue-600 hover:text-blue-800 hover:underline"
                                         >
-                                            Campaign #{campaign.redialed_campaign_id}
+                                            Campaign #{redialId}
                                         </button>
                                     </dd>
                                 </div>
@@ -937,6 +942,6 @@ export default function CampaignDetailPage() {
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>
-        </div>
+        </PageShell>
     );
 }

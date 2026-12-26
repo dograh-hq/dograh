@@ -131,6 +131,7 @@ reason. Prefer the standard pattern: collect live, deliver after the call.
 `IntegrationRuntimeContext` gives you:
 
 - `workflow_run_id`
+- `organization_id` (the workflow owner's workspace, or `None` if unavailable)
 - `workflow_run`
 - `workflow_graph`
 - `run_definition`

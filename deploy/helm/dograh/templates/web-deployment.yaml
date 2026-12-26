@@ -1,10 +1,12 @@
 {{- /* The preStop drain runs preStopSleepSeconds THEN loops up to
        drainMaxWaitSeconds; if their sum reaches terminationGracePeriodSeconds the
        kubelet SIGKILLs mid-drain and cuts live calls. Fail the render instead of
-       shipping that. 30s headroom covers SIGTERM handling / uvicorn shutdown. */}}
-{{- $drainBudget := add (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) 30 }}
+       shipping that. 60s headroom covers text-chat finalization (20s) in parallel
+       with managed call enqueues (10s plus 1s for cancellation), followed by event delivery (15s)
+       and SIGTERM handling / resource shutdown. */}}
+{{- $drainBudget := add (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) 60 }}
 {{- if gt $drainBudget (int .Values.web.terminationGracePeriodSeconds) }}
-{{- fail (printf "web.preStopSleepSeconds (%d) + web.drainMaxWaitSeconds (%d) + 30s headroom = %ds exceeds web.terminationGracePeriodSeconds (%d); raise the grace period or lower the drain window" (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) $drainBudget (int .Values.web.terminationGracePeriodSeconds)) }}
+{{- fail (printf "web.preStopSleepSeconds (%d) + web.drainMaxWaitSeconds (%d) + 60s headroom = %ds exceeds web.terminationGracePeriodSeconds (%d); raise the grace period or lower the drain window" (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) $drainBudget (int .Values.web.terminationGracePeriodSeconds)) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -82,6 +84,14 @@ spec:
               value: {{ .Values.web.preStopSleepSeconds | quote }}
             - name: DRAIN_MAX_WAIT
               value: {{ .Values.web.drainMaxWaitSeconds | quote }}
+            # Enterprise live calls: the web pod that receives a supervisor's
+            # stream dials the pod that owns the call, on a private listener
+            # that binds to and advertises this address. It has to be the pod's
+            # own IP, because the default (loopback) only reaches the same pod.
+            - name: LIVE_CALLS_BIND_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             {{- include "dograh.dbEnv" . | nindent 12 }}
           # Distinct probes: readiness flips fast (drain), liveness is
           # slower (process aliveness).

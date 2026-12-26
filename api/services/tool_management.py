@@ -8,24 +8,36 @@ consistent.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 from loguru import logger
+from redis.exceptions import RedisError
 
+from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import PostHogEvent, ToolCategory
+from api.enums import PostHogEvent, ToolCategory, ToolStatus
 from api.schemas.tool import (
     CreatedByResponse,
     CreateToolRequest,
     McpRefreshResponse,
     ToolResponse,
+    UpdateToolRequest,
 )
-from api.services.posthog_client import capture_event
+from api.services.call_concurrency.rate_limiter import rate_limiter
+from api.services.posthog_tenant import capture_tenant_event
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
 from api.services.workflow.tools.mcp_tool import (
     McpDefinitionError,
     validate_mcp_definition,
+)
+from api.utils.request_actor import actor_fields
+from api.utils.url_security import (
+    Destination,
+    DestinationResolutionError,
+    resolve_destination,
+    validate_outbound_headers,
 )
 
 
@@ -37,6 +49,50 @@ class ToolManagementError(ValueError):
         self.error_code = error_code
         self.message = message
         self.status_code = status_code
+
+
+async def enforce_tool_authoring_limit(organization_id: int) -> None:
+    """Share the hosted budget across creation, interactive tests and MCP discovery."""
+    if DEPLOYMENT_MODE == "oss":
+        return
+    org = await db_client.get_organization_by_id(organization_id)
+    if org is None:
+        raise ToolManagementError(
+            "organization_not_found", "Organization not found", status_code=404
+        )
+    is_new = not org.created_at or org.created_at > datetime.now(UTC) - timedelta(
+        days=1
+    )
+    try:
+        allowed = await rate_limiter.acquire_token(
+            organization_id,
+            5 if is_new else 60,
+            scope_key=f"tool_authoring:{organization_id}",
+            window_seconds=60,
+            raise_on_error=True,
+        )
+    except (RedisError, OSError) as exc:
+        logger.bind(organization_id=organization_id).error(
+            "Tool rate limiter unavailable"
+        )
+        raise ToolManagementError(
+            "tool_limiter_unavailable",
+            "Tool requests are temporarily unavailable. Try again shortly.",
+            status_code=503,
+        ) from exc
+    if not allowed:
+        logger.bind(
+            **{
+                **actor_fields(),
+                "security_event": "tool_authoring_limited",
+                "organization_id": organization_id,
+            }
+        ).warning("Tool creation and testing limit reached")
+        raise ToolManagementError(
+            "tool_rate_limit",
+            "Tool request limit reached. Try again in a minute.",
+            status_code=429,
+        )
 
 
 def build_tool_response(tool: Any, include_created_by: bool = False) -> ToolResponse:
@@ -141,6 +197,53 @@ async def validate_tool_references(
                 status_code=404,
             )
 
+    recording_ids = {
+        message["recording_id"]
+        for message in definition.get("messages", [])
+        if message.get("type") == "audio"
+    }
+    if recording_ids:
+        accessible_ids = await db_client.get_active_recording_ids(
+            recording_ids, organization_id
+        )
+        if recording_ids != accessible_ids:
+            raise ToolManagementError(
+                "recording_not_found",
+                "A tool message recording was not found in this organization.",
+                status_code=404,
+            )
+
+
+async def validate_tool_destination(definition: dict[str, Any]) -> None:
+    """Check the effective definition, including a nested transfer resolver."""
+    config = definition.get("config") or {}
+    category = definition.get("type")
+    if category == ToolCategory.MCP.value:
+        purpose, label = Destination.MCP, "MCP server"
+    elif category == ToolCategory.HTTP_API.value:
+        purpose, label = Destination.HTTP_TEMPLATE, "HTTP tool"
+    elif category == ToolCategory.TRANSFER_CALL.value and config.get("resolver"):
+        config = config["resolver"]
+        purpose, label = Destination.HTTP, "Transfer resolver"
+    else:
+        return
+    try:
+        validate_outbound_headers(config.get("headers"))
+    except ValueError as exc:
+        raise ToolManagementError("invalid_tool_headers", str(exc)) from exc
+    try:
+        await resolve_destination(config.get("url"), purpose)
+    except DestinationResolutionError as exc:
+        raise ToolManagementError(
+            f"invalid_{category}_url",
+            f"Could not resolve the {label} hostname. Check the hostname or retry.",
+        ) from exc
+    except ValueError as exc:
+        raise ToolManagementError(
+            f"invalid_{category}_url",
+            f"{label} URL must resolve to a public HTTP(S) destination.",
+        ) from exc
+
 
 async def populate_discovered_tools(
     definition: dict[str, Any], *, organization_id: int
@@ -167,8 +270,10 @@ async def populate_discovered_tools(
                 timeout_secs=cfg["timeout_secs"],
                 sse_read_timeout_secs=cfg["sse_read_timeout_secs"],
             )
-        except BaseException as e:  # noqa: BLE001
-            logger.warning(f"MCP discovery failed; caching empty list: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning("MCP discovery failed ({})", type(e).__name__)
             return []
 
     discovered = await asyncio.ensure_future(_run())
@@ -181,6 +286,7 @@ async def create_tool_for_user(
     user: UserModel,
     *,
     source: str = "api",
+    operation_id: str | None = None,
 ) -> ToolResponse:
     """Create a reusable tool for the authenticated user's selected org."""
     if not user.selected_organization_id:
@@ -190,10 +296,19 @@ async def create_tool_for_user(
             status_code=400,
         )
 
+    if operation_id is not None:
+        previous = await db_client.get_tool_mutation_receipt(
+            operation_id, user.selected_organization_id
+        )
+        if previous is not None:
+            return build_tool_response(previous)
+
+    await enforce_tool_authoring_limit(user.selected_organization_id)
     definition = request.definition.model_dump()
     await validate_tool_references(
         definition, organization_id=user.selected_organization_id
     )
+    await validate_tool_destination(definition)
     definition = await populate_discovered_tools(
         definition,
         organization_id=user.selected_organization_id,
@@ -208,19 +323,166 @@ async def create_tool_for_user(
         description=request.description,
         icon=request.icon,
         icon_color=request.icon_color,
+        **({"operation_id": operation_id} if operation_id is not None else {}),
     )
 
-    capture_event(
+    await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.TOOL_CREATED,
+        organization_id=user.selected_organization_id,
         properties={
             "tool_name": request.name,
             "tool_category": request.category,
             "source": source,
-            "organization_id": user.selected_organization_id,
         },
     )
 
+    return build_tool_response(tool)
+
+
+async def get_tool_for_user(
+    tool_uuid: str,
+    user: UserModel,
+    *,
+    include_archived: bool = True,
+) -> ToolResponse:
+    """Read one tool's full definition for the user's selected org."""
+    if not user.selected_organization_id:
+        raise ToolManagementError(
+            "organization_required",
+            "No organization selected for the user",
+            status_code=400,
+        )
+
+    tool = await db_client.get_tool_by_uuid(
+        tool_uuid, user.selected_organization_id, include_archived=include_archived
+    )
+    if not tool:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+
+    return build_tool_response(tool, include_created_by=True)
+
+
+async def update_tool_for_user(
+    tool_uuid: str,
+    request: UpdateToolRequest,
+    user: UserModel,
+    *,
+    source: str = "api",
+    operation_id: str | None = None,
+) -> ToolResponse:
+    """Apply a partial update to a tool in the user's selected org.
+
+    `definition`, when given, is the FULL replacement definition -- not a
+    field-level patch: read the tool first, change what you need, and send the
+    whole definition back. Its `type` must equal the tool's existing category,
+    because a tool cannot change category and the runtime dispatches on it.
+    Reference checks and MCP discovery mirror `create_tool_for_user`.
+    """
+    if not user.selected_organization_id:
+        raise ToolManagementError(
+            "organization_required",
+            "No organization selected for the user",
+            status_code=400,
+        )
+
+    if operation_id is not None:
+        previous = await db_client.get_tool_mutation_receipt(
+            operation_id, user.selected_organization_id
+        )
+        if previous is not None:
+            return build_tool_response(previous)
+
+    existing = await db_client.get_tool_by_uuid(
+        tool_uuid, user.selected_organization_id, include_archived=True
+    )
+    if not existing:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+
+    if request.status is not None:
+        valid_statuses = [s.value for s in ToolStatus]
+        if request.status not in valid_statuses:
+            raise ToolManagementError(
+                "validation_error",
+                f"Invalid status '{request.status}'. Must be one of: "
+                f"{', '.join(valid_statuses)}.",
+            )
+
+    definition = None
+    if request.definition is not None:
+        definition = request.definition.model_dump()
+        if definition.get("type") != existing.category:
+            raise ToolManagementError(
+                "category_mismatch",
+                (
+                    f"This tool's category is '{existing.category}', and a tool "
+                    f"cannot change category. The supplied definition has type "
+                    f"'{definition.get('type')}'. Create a new tool instead."
+                ),
+            )
+        await validate_tool_references(
+            definition, organization_id=user.selected_organization_id
+        )
+        if existing.category in {
+            ToolCategory.MCP.value,
+            ToolCategory.HTTP_API.value,
+        } or definition.get("config", {}).get("resolver"):
+            await enforce_tool_authoring_limit(user.selected_organization_id)
+        await validate_tool_destination(definition)
+        definition = await populate_discovered_tools(
+            definition,
+            organization_id=user.selected_organization_id,
+        )
+
+    elif (
+        request.status == ToolStatus.ACTIVE.value
+        and existing.status == ToolStatus.ARCHIVED.value
+    ):
+        await validate_tool_destination(existing.definition)
+
+    tool = await db_client.update_tool(
+        tool_uuid=tool_uuid,
+        organization_id=user.selected_organization_id,
+        name=request.name,
+        description=request.description,
+        definition=definition,
+        icon=request.icon,
+        icon_color=request.icon_color,
+        status=request.status,
+        **({"operation_id": operation_id} if operation_id is not None else {}),
+    )
+    if not tool:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+
+    await capture_tenant_event(
+        distinct_id=str(user.provider_id),
+        event=PostHogEvent.TOOL_UPDATED,
+        organization_id=user.selected_organization_id,
+        properties={
+            "tool_name": tool.name,
+            "tool_category": tool.category,
+            "source": source,
+        },
+    )
+
+    return build_tool_response(tool, include_created_by=source == "api")
+
+
+async def unarchive_tool_for_user(tool_uuid: str, user: UserModel) -> ToolResponse:
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise ToolManagementError(
+            "organization_required", "No organization selected for the user"
+        )
+    existing = await db_client.get_tool_by_uuid(
+        tool_uuid, organization_id, include_archived=True
+    )
+    if not existing:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+    await validate_tool_destination(existing.definition)
+    tool = await db_client.unarchive_tool(tool_uuid, organization_id)
+    if not tool:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
     return build_tool_response(tool)
 
 
@@ -255,6 +517,8 @@ async def refresh_mcp_tool_for_user(
             status_code=400,
         ) from e
 
+    await enforce_tool_authoring_limit(user.selected_organization_id)
+    await validate_tool_destination(tool.definition)
     credential = await fetch_credential(
         cfg.get("credential_uuid"), user.selected_organization_id
     )
@@ -267,7 +531,7 @@ async def refresh_mcp_tool_for_user(
             sse_read_timeout_secs=cfg["sse_read_timeout_secs"],
         )
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"MCP refresh discovery failed: {e}")
+        logger.warning("MCP refresh discovery failed ({})", type(e).__name__)
         discovered = []
 
     if not discovered:

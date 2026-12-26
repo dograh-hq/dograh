@@ -18,3 +18,15 @@ class ConcurrentSlotAcquisitionError(Exception):
 
 class CampaignRateLimitTimeout(Exception):
     """Temporary dial-rate contention; return the undispatched contact to the queue."""
+
+
+class CampaignAdmissionDeferred(CampaignRateLimitTimeout):
+    """Retry after the hosted admission window rather than immediately."""
+
+    def __init__(self, message: str, retry_after: int):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class CampaignDispatchPaused(Exception):
+    """Campaign stopped before dialing; keep the contact queued for resume."""

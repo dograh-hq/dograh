@@ -1,4 +1,5 @@
 export type ConversationStatus = "ready" | "live" | "ended";
+export type ToolCallStatus = "running" | "completed" | "timeout" | "failed" | "cancelled";
 
 export type RealtimeFeedbackMessageType =
     | "user-transcription"
@@ -14,6 +15,7 @@ export interface RealtimeFeedbackMessage {
     type: RealtimeFeedbackMessageType;
     text: string;
     final?: boolean;
+    duplexSession?: string;
     timestamp: string;
     functionName?: string;
     toolCallId?: string;
@@ -85,7 +87,7 @@ export interface ConversationToolCallItem extends ConversationItemBase {
     kind: "tool-call";
     functionName: string;
     toolCallId?: string;
-    status: "running" | "completed";
+    status: ToolCallStatus;
     arguments?: unknown;
     result?: unknown;
 }

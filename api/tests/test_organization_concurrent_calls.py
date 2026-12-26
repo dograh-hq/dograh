@@ -39,6 +39,10 @@ def endpoint(monkeypatch):
             )
         ),
     )
+    # The key's owner is a member of both organizations.
+    monkeypatch.setattr(
+        auth_depends.db_client, "get_membership_role", AsyncMock(return_value="owner")
+    )
     count = AsyncMock(return_value=0)
     monkeypatch.setattr(concurrency_service.rate_limiter, "get_concurrent_count", count)
     app = FastAPI()

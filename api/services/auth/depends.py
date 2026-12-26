@@ -1,21 +1,28 @@
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, Query, WebSocket
 from loguru import logger
 
-from api.constants import AUTH_PROVIDER
+from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE, DOGRAH_DEPLOYMENT_ID
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent
+from api.services import account_policy
 from api.services.auth.stack_auth import stackauth
+from api.services.authz.permissions import Role
+from api.services.mps_billing import ensure_signup_grant
 from api.services.organization_bootstrap import ensure_organization_bootstrapped
-from api.services.posthog_client import (
-    POSTHOG_ORGANIZATION_GROUP_TYPE,
-    capture_event,
-    group_identify,
-    set_person_properties,
-)
+from api.services.posthog_client import capture_event, set_person_properties
+from api.services.posthog_tenant import identify_account, tenant_groups
 from api.utils.auth import decode_jwt_token
+from api.utils.request_actor import clear_actor, set_actor
+
+# Set on the user object returned by ``get_user``: the caller's role in their
+# selected organization (None when they have no workspace). Read by
+# ``api.services.authz.context``; routes never look at it directly.
+ORGANIZATION_ROLE_ATTR = "organization_role"
 
 
 async def require_local_auth() -> None:
@@ -30,10 +37,43 @@ async def require_local_auth() -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
+@dataclass(frozen=True, repr=False)
+class StackWorkspaceSession:
+    provider_id: str
+    access_token: str
+    verified_email: str | None
+    deleted_team_id: str | None = None
+
+
+workspace_session: ContextVar[StackWorkspaceSession | None] = ContextVar(
+    "stack_workspace_session", default=None
+)
+
+
 async def get_user(
     authorization: Annotated[str | None, Header()] = None,
     x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
 ) -> UserModel:
+    return await _authenticate_user(authorization, x_api_key, allow_teamless=False)
+
+
+async def get_workspace_user(
+    authorization: Annotated[str | None, Header()] = None,
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+) -> UserModel:
+    """Workspace discovery, creation and invitation acceptance also serve teamless users."""
+    return await _authenticate_user(authorization, x_api_key, allow_teamless=True)
+
+
+async def _authenticate_user(authorization, x_api_key, *, allow_teamless):
+    clear_actor()
+    user = await _resolve_user(authorization, x_api_key, allow_teamless=allow_teamless)
+    set_actor(user)
+    return user
+
+
+async def _resolve_user(authorization, x_api_key, *, allow_teamless):
+    workspace_session.set(None)
     # ------------------------------------------------------------------
     # Check if API key is provided (takes precedence)
     # ------------------------------------------------------------------
@@ -62,7 +102,8 @@ async def get_user(
     if not selected_team_id and stack_user.get("selected_team"):
         selected_team_id = stack_user["selected_team"].get("id")
 
-    if not selected_team_id:
+    await account_policy.require_session(stack_user, selected_team_id)
+    if not selected_team_id and not allow_teamless:
         raise HTTPException(status_code=400, detail="No team selected")
 
     # ------------------------------------------------------------------
@@ -80,8 +121,10 @@ async def get_user(
             "primary_email"
         )
         if stack_email and user_model.email != stack_email:
-            await db_client.update_user_email(user_model.id, stack_email)
-            user_model.email = stack_email
+            existing = await db_client.get_user_by_email(stack_email)
+            if existing is None or existing.id == user_model.id:
+                await db_client.update_user_email(user_model.id, stack_email)
+                user_model.email = stack_email
 
         if user_was_created:
             capture_event(
@@ -89,6 +132,8 @@ async def get_user(
                 event=PostHogEvent.SIGNED_UP,
                 properties={
                     "auth_provider": "stack",
+                    "organization_provider_id": selected_team_id,
+                    "deployment_id": DOGRAH_DEPLOYMENT_ID,
                 },
             )
     except Exception as e:
@@ -97,6 +142,14 @@ async def get_user(
         )
 
     # ------------------------------------------------------------------
+    workspace_session.set(
+        StackWorkspaceSession(stack_user["id"], authorization, stack_email or None)
+    )
+    if not selected_team_id:
+        user_model.selected_organization_id = None
+        setattr(user_model, ORGANIZATION_ROLE_ATTR, None)
+        return user_model
+
     # 4. Persist Organization (team) and mapping in local database
     # ------------------------------------------------------------------
 
@@ -105,7 +158,34 @@ async def get_user(
             organization,
             org_was_created,
         ) = await db_client.get_or_create_organization_by_provider_id(
-            org_provider_id=selected_team_id, user_id=user_model.id
+            org_provider_id=selected_team_id,
+            user_id=user_model.id,
+            authorize_registration=lambda: account_policy.require_provisioning(
+                stack_user["id"], selected_team_id
+            ),
+        )
+        # Stack can still select a team after the workspace was deleted in
+        # Dograh. Never rejoin, provision or issue grants for that workspace.
+        if getattr(organization, "deleted_at", None) is not None:
+            if not allow_teamless:
+                raise HTTPException(
+                    status_code=403, detail="This workspace was deleted."
+                )
+            workspace_session.set(
+                StackWorkspaceSession(
+                    stack_user["id"],
+                    authorization,
+                    stack_email or None,
+                    selected_team_id,
+                )
+            )
+            user_model.selected_organization_id = None
+            setattr(user_model, ORGANIZATION_ROLE_ATTR, None)
+            return user_model
+        identify_account(
+            selected_team_id,
+            name=_stack_team_name(stack_user),
+            distinct_id=str(stack_user["id"]),
         )
         if org_was_created:
             _sync_created_organization_to_posthog(
@@ -113,10 +193,27 @@ async def get_user(
                 stack_user=stack_user,
             )
 
+        # Stack owns the team name; mirror it so workspaces have a display name.
+        team_name = _stack_team_name(stack_user)
+        if team_name and getattr(organization, "name", None) != team_name:
+            await db_client.set_organization_name_if_changed(organization.id, team_name)
+
+        # Stack decides who is on the team; the role lives in our membership
+        # row. A member we have not seen before gets a row now: owner if they
+        # are the first member, otherwise their invited role or the team default.
+        role = await db_client.get_membership_role(user_model.id, organization.id)
+        if role is None:
+            role = await db_client.join_organization(
+                user_model.id,
+                organization.id,
+                default_role=getattr(organization, "default_member_role", None)
+                or Role.ADMIN.value,
+                verified_email=stack_email or None,
+            )
+        setattr(user_model, ORGANIZATION_ROLE_ATTR, role)
+
         # Check if user's selected organization differs from the current organization
         if user_model.selected_organization_id != organization.id:
-            await db_client.add_user_to_organization(user_model.id, organization.id)
-
             # Update user's selected organization
             await db_client.update_user_selected_organization(
                 user_model.id, organization.id
@@ -132,6 +229,8 @@ async def get_user(
                 org_was_created=org_was_created,
             )
 
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -149,7 +248,83 @@ async def get_user(
         created_by=str(stack_user["id"]),
     )
 
+    # Only admitted accounts reach trial provisioning.
+    # Retry on later authenticated requests if MPS was unavailable at signup.
+    await ensure_signup_grant(organization.id, created_by=str(stack_user["id"]))
+
     return user_model
+
+
+async def get_service_key_user(
+    user: UserModel = Depends(get_user),
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserModel:
+    """Hosted account keys require a verified email.
+
+    Self-hosted installs never mint keys here; they connect a Dograh account
+    and collect a key bound to it (``routes/dograh_account_connect``).
+    """
+    if DEPLOYMENT_MODE == "oss":
+        raise HTTPException(
+            status_code=403,
+            detail="Connect your Dograh account on the Models page to use Dograh models",
+        )
+    return await get_verified_stack_user(user, authorization)
+
+
+@dataclass(frozen=True)
+class VerifiedStackIdentity:
+    """A signed-in user, with the Stack identity that verified them."""
+
+    user: UserModel
+    identity: dict
+
+    @property
+    def team_name(self) -> str | None:
+        return _stack_team_name(self.identity)
+
+
+async def get_verified_stack_user(
+    user: UserModel = Depends(get_user),
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserModel:
+    """Key issuance requires a current verified Stack identity, never OSS/API auth."""
+    return (await get_verified_stack_identity(user, authorization)).user
+
+
+async def get_verified_stack_identity(
+    user: UserModel = Depends(get_user),
+    authorization: Annotated[str | None, Header()] = None,
+) -> VerifiedStackIdentity:
+    """Like ``get_verified_stack_user``, keeping the identity Stack returned."""
+    if AUTH_PROVIDER != "stack" or DEPLOYMENT_MODE == "oss":
+        raise HTTPException(
+            status_code=403,
+            detail="Get a service key at https://app.dograh.com/get-service-key",
+        )
+    identity = await stackauth.get_user(authorization)
+    if not identity or str(identity.get("id")) != str(user.provider_id):
+        raise HTTPException(
+            status_code=401, detail="Sign in with your verified email to create a key"
+        )
+    if not identity.get("primary_email_verified") or not identity.get("primary_email"):
+        raise HTTPException(
+            status_code=403, detail="Verify your email before creating a service key"
+        )
+    team_id = identity.get("selected_team_id") or (
+        identity.get("selected_team") or {}
+    ).get("id")
+    await account_policy.require_session(identity, team_id)
+    organization = await db_client.get_organization_by_id(user.selected_organization_id)
+    if not team_id or not organization or organization.provider_id != team_id:
+        raise HTTPException(
+            status_code=403, detail="Selected team does not match your organization"
+        )
+    return VerifiedStackIdentity(user=user, identity=identity)
+
+
+def _stack_team_name(stack_user: dict) -> str | None:
+    return (stack_user.get("selected_team") or {}).get("display_name") or None
 
 
 def _sync_created_organization_to_posthog(
@@ -158,34 +333,28 @@ def _sync_created_organization_to_posthog(
     stack_user: dict | None = None,
     created_by_provider_id: str | None = None,
 ) -> None:
-    """Create/update the PostHog organization group for a newly-created org."""
+    """Record organization_created in the new organization's account group.
+
+    The group itself is identified by get_user, for new and existing accounts.
+    """
     try:
-        organization_id = int(organization.id)
         organization_provider_id = getattr(organization, "provider_id", None)
         created_by = created_by_provider_id
         if created_by is None and stack_user and stack_user.get("id"):
             created_by = str(stack_user["id"])
-        properties = {
-            "organization_id": organization_id,
-            "organization_provider_id": organization_provider_id,
-            "auth_provider": "stack",
-        }
-        if created_by:
-            properties["created_by_provider_id"] = created_by
-
-        group_identify(
-            POSTHOG_ORGANIZATION_GROUP_TYPE,
-            str(organization_id),
-            properties,
+        if not created_by:
+            return
+        capture_event(
             distinct_id=created_by,
+            event=PostHogEvent.ORGANIZATION_CREATED,
+            properties={
+                "organization_provider_id": organization_provider_id,
+                "auth_provider": "stack",
+                "created_by_provider_id": created_by,
+                "deployment_id": DOGRAH_DEPLOYMENT_ID,
+            },
+            groups=tenant_groups(organization_provider_id),
         )
-        if created_by:
-            capture_event(
-                distinct_id=created_by,
-                event=PostHogEvent.ORGANIZATION_CREATED,
-                properties=properties,
-                groups={POSTHOG_ORGANIZATION_GROUP_TYPE: str(organization_id)},
-            )
     except Exception:
         logger.exception("Failed to sync created organization to PostHog")
 
@@ -197,47 +366,37 @@ def _associate_user_with_posthog_organization(
     stack_user: dict | None = None,
     user_distinct_id: str | None = None,
     org_was_created: bool,
-    organization_ids: list[int] | None = None,
-    selected_organization_id: int | None = None,
     selected_organization_provider_id: str | None = None,
 ) -> None:
-    """Attach the Stack user to the PostHog organization group."""
+    """Attach the Stack user to the PostHog account group."""
     try:
-        organization_id = int(organization.id)
         organization_provider_id = getattr(organization, "provider_id", None)
         if user_distinct_id is None:
             if stack_user and stack_user.get("id"):
                 user_distinct_id = str(stack_user["id"])
             else:
                 user_distinct_id = str(user.provider_id)
-        selected_org_id = selected_organization_id or organization_id
-        selected_org_provider_id = (
-            selected_organization_provider_id or organization_provider_id
-        )
         person_properties = {
-            "user_id": user.id,
             "user_provider_id": user_distinct_id,
-            "selected_organization_id": selected_org_id,
-            "selected_organization_provider_id": selected_org_provider_id,
+            "selected_organization_provider_id": (
+                selected_organization_provider_id or organization_provider_id
+            ),
         }
-        if organization_ids is not None:
-            person_properties["organization_ids"] = organization_ids
         if user.email:
             person_properties["email"] = user.email
         set_person_properties(user_distinct_id, person_properties)
         event_properties = {
-            "user_id": user.id,
-            "organization_id": organization_id,
             "organization_provider_id": organization_provider_id,
             "auth_provider": "stack",
             "organization_was_created": org_was_created,
+            "deployment_id": DOGRAH_DEPLOYMENT_ID,
         }
 
         capture_event(
             distinct_id=user_distinct_id,
             event=PostHogEvent.ORGANIZATION_USER_ASSOCIATED,
             properties=event_properties,
-            groups={POSTHOG_ORGANIZATION_GROUP_TYPE: str(organization_id)},
+            groups=tenant_groups(organization_provider_id),
         )
     except Exception:
         logger.exception("Failed to associate user with PostHog organization")
@@ -251,11 +410,11 @@ async def get_user_with_selected_organization(
     return user
 
 
-async def _handle_oss_auth(authorization: str | None) -> UserModel:
-    """
-    Handle authentication for OSS deployment mode.
-    Validates JWT tokens issued by the email/password auth flow.
-    """
+async def get_local_session_user(
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserModel:
+    """Authenticate a local session without accepting API keys or requiring a workspace."""
+    await require_local_auth()
     if not authorization:
         raise HTTPException(status_code=401, detail="Authorization header required")
 
@@ -274,10 +433,19 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
         user = await db_client.get_user_by_id(int(payload["sub"]))
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
+        # Sessions issued before versioning remain valid until the first change.
+        if payload.get("password_version", 0) != user.password_version:
+            raise HTTPException(status_code=401, detail="Please sign in again")
+        return user
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+
+async def _handle_oss_auth(authorization: str | None) -> UserModel:
+    user = await get_local_session_user(authorization)
+    await _resolve_local_membership(user)
 
     # Deliberately outside the try above: a provisioning failure must not be
     # reported to the user as an expired token.
@@ -288,6 +456,30 @@ async def _handle_oss_auth(authorization: str | None) -> UserModel:
         )
 
     return user
+
+
+async def _resolve_local_membership(user: UserModel) -> None:
+    """Check the user still belongs to their selected workspace and load their role.
+
+    The token only proves who the user is. If they were removed from the
+    workspace they had selected, move them to another one they belong to, or
+    to none; they must never keep acting in a workspace they left.
+    """
+    role = None
+    if user.selected_organization_id:
+        role = await db_client.get_membership_role(
+            user.id, user.selected_organization_id
+        )
+        if role is None:
+            memberships = await db_client.list_user_memberships(user.id)
+            fallback = memberships[0] if memberships else None
+            new_organization_id = fallback.organization_id if fallback else None
+            await db_client.update_user_selected_organization(
+                user.id, new_organization_id
+            )
+            user.selected_organization_id = new_organization_id
+            role = fallback.role if fallback else None
+    setattr(user, ORGANIZATION_ROLE_ATTR, role)
 
 
 async def _handle_api_key_auth(api_key: str) -> UserModel:
@@ -309,9 +501,29 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
     user = await db_client.get_user_by_id(api_key_model.created_by)
     if not user:
         raise HTTPException(status_code=401, detail="API key owner not found")
+    await account_policy.require_creator(
+        api_key_model.created_by, api_key_model.organization_id, owner=user
+    )
 
-    # Set the organization context to the API key's organization
+    # An API key acts as the person who created it, with the role they hold
+    # in the key's organization *now*. Once they leave the organization (or
+    # lose a permission) the key does too.
+    role = None
+    if api_key_model.organization_id:
+        role = await db_client.get_membership_role(
+            user.id, api_key_model.organization_id
+        )
+        if role is None:
+            raise HTTPException(
+                status_code=401,
+                detail="API key owner is no longer a member of this organization",
+            )
+
+    # A workspace credential only carries permissions in its own workspace.
+    user.is_superuser = False
+    user.api_key_id = getattr(api_key_model, "id", None)
     user.selected_organization_id = api_key_model.organization_id
+    setattr(user, ORGANIZATION_ROLE_ATTR, role)
 
     logger.debug(
         f"Authenticated via API key: {api_key_model.key_prefix}... "
@@ -329,7 +541,9 @@ async def get_superuser(
     Dependency to check if the authenticated user is a superuser.
     Raises HTTPException if user is not authenticated or not a superuser.
     """
-    user = await get_user(authorization, x_api_key)
+    if x_api_key:
+        raise HTTPException(403, "A superuser session is required.")
+    user = await get_user(authorization)
 
     if not user.is_superuser:
         raise HTTPException(
@@ -346,8 +560,18 @@ async def get_user_ws(
 ) -> UserModel:
     """
     WebSocket authentication dependency.
-    Uses token or api_key from query parameters for authentication.
+    Browser clients can offer ["dograh.bearer", token] as WebSocket
+    subprotocols to keep the bearer token out of request URLs and access logs.
     """
+    api_key = api_key or websocket.headers.get("x-api-key")
+    protocols = websocket.scope.get("subprotocols", [])
+    if (
+        not token
+        and not api_key
+        and len(protocols) == 2
+        and protocols[0] == "dograh.bearer"
+    ):
+        token = protocols[1]
     if not token and not api_key:
         await websocket.close(code=1008, reason="Missing authentication token")
         raise HTTPException(status_code=401, detail="Missing authentication token")

@@ -1,9 +1,11 @@
 import csv
 import hashlib
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional
 
-import httpx
+import aiofiles
 from loguru import logger
 
 from api.db import db_client
@@ -12,15 +14,13 @@ from api.services.campaign.source_sync import (
     ValidationError,
     ValidationResult,
 )
+from api.services.filesystem.errors import storage_error_details
 from api.services.storage import storage_fs
+from api.utils.storage_keys import CAMPAIGNS_PREFIX, is_organization_storage_key
 
 
 class CSVSyncService(CampaignSourceSyncService):
     """Implementation for CSV file synchronization"""
-
-    GREETING_OVERRIDE_TYPE_COLUMN = "greeting_override_type"
-    GREETING_OVERRIDE_TEXT_COLUMN = "greeting_override_text"
-    GREETING_OVERRIDE_RECORDING_ID_COLUMN = "greeting_override_recording_id"
 
     @classmethod
     def _build_context_variables(
@@ -53,21 +53,24 @@ class CSVSyncService(CampaignSourceSyncService):
 
     async def _fetch_csv_data(self, file_key: str) -> List[List[str]]:
         """Download and parse CSV file from storage. Returns all rows including header."""
-        signed_url = await storage_fs.aget_signed_url(
-            file_key, expiration=3600, use_internal_endpoint=True
-        )
-
-        if not signed_url:
-            raise ValueError(f"Failed to access CSV file: {file_key}")
-
-        async with httpx.AsyncClient() as client:
-            try:
-                response = await client.get(signed_url)
-                response.raise_for_status()
-                csv_content = response.text
-            except httpx.HTTPError as e:
-                logger.error(f"Failed to download CSV file: {e} for url: {signed_url}")
-                raise ValueError(f"Failed to download CSV file from storage: {str(e)}")
+        # Use the authenticated storage client. A presigned URL can otherwise
+        # wind up in HTTP request logs, exceptions and validation responses.
+        try:
+            with TemporaryDirectory() as folder:
+                path = str(Path(folder) / "contacts.csv")
+                if not await storage_fs.adownload_file(file_key, path):
+                    raise OSError("CSV download failed")
+                # Match the previous httpx response.text decoder for CSVs
+                # exported with non-UTF-8 bytes and tolerate a UTF-8 BOM.
+                async with aiofiles.open(
+                    path, encoding="utf-8-sig", errors="replace", newline=""
+                ) as f:
+                    csv_content = await f.read()
+        except Exception as exc:
+            logger.error(
+                "Campaign CSV download failed ({})", storage_error_details(exc)
+            )
+            raise ValueError("Failed to download CSV file from storage") from None
 
         return self._parse_csv(csv_content)
 
@@ -80,6 +83,10 @@ class CSVSyncService(CampaignSourceSyncService):
     ) -> ValidationResult:
         """Validate a CSV source file for campaign creation."""
         try:
+            if organization_id is None or not is_organization_storage_key(
+                source_id, organization_id, CAMPAIGNS_PREFIX
+            ):
+                raise ValueError("CSV file not found")
             csv_data = await self._fetch_csv_data(source_id)
         except ValueError as e:
             return ValidationResult(
@@ -110,6 +117,10 @@ class CSVSyncService(CampaignSourceSyncService):
             raise ValueError(f"Campaign {campaign_id} not found")
 
         file_key = campaign.source_id
+        if not is_organization_storage_key(
+            file_key, campaign.organization_id, CAMPAIGNS_PREFIX
+        ):
+            raise ValueError("CSV file not found")
         csv_data = await self._fetch_csv_data(file_key)
 
         if not csv_data or len(csv_data) < 2:
@@ -163,7 +174,7 @@ class CSVSyncService(CampaignSourceSyncService):
     def _parse_csv(self, csv_content: str) -> List[List[str]]:
         """Parse CSV content into rows"""
         try:
-            csv_file = StringIO(csv_content)
+            csv_file = StringIO(csv_content.removeprefix("\ufeff"))
             reader = csv.reader(csv_file)
             return list(reader)
         except Exception as e:

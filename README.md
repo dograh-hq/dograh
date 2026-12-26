@@ -17,7 +17,7 @@
     <img src="https://img.shields.io/badge/⚡_Self--host_in_60s-One_command-111827?style=for-the-badge" alt="Self-host in 60s">
   </a>
   &nbsp;
-  <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g">
+  <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ">
     <img src="https://img.shields.io/badge/💬_Join_Slack-Community-4A154B?style=for-the-badge&logo=slack" alt="Join Slack">
   </a>
 </p>
@@ -99,6 +99,9 @@ An honest comparison on the axes that matter most to teams evaluating voice AI p
 curl -o docker-compose.yaml https://raw.githubusercontent.com/dograh-hq/dograh/main/docker-compose.yaml && curl -o start_docker.sh https://raw.githubusercontent.com/dograh-hq/dograh/main/scripts/start_docker.sh && chmod +x start_docker.sh && ./start_docker.sh
 ```
 
+> **Note**
+> By default the quickstart starts a public `*.trycloudflare.com` quick tunnel to the API (for inbound telephony webhooks), and signup is enabled. After creating your first account, you can close signup by setting `ENABLE_SIGNUP=false` in `.env` and re-running `./start_docker.sh` (`docker compose restart` does not apply `.env` changes).
+
 > **⚡ Prefer an AI agent to set it up for you?**
 > If you use **Claude Code** or **Codex**, install the official [Dograh setup skill](https://github.com/dograh-hq/dograh-plugins) and let your agent handle installation, configuration, and troubleshooting — it detects your OS, picks the right deploy path, runs Dograh's own setup scripts, and verifies the result.
 >
@@ -148,7 +151,7 @@ See the [MCP guide](https://docs.dograh.com/integrations/mcp) to connect your as
 
 ### Voice & Telephony
 
-- Built-in telephony integrations including Twilio, Vonage, Telnyx, Plivo, Vobiz, Cloudonix, and Asterisk ARI
+- Built-in telephony integrations including Twilio, Vonage, Telnyx, Plivo, Vobiz, Cloudonix, Asterisk ARI and Dial
 - Human handoff with call transfer on supported telephony providers
 - Bring your own LLM, TTS, STT, and telephony providers; store artifacts in bundled MinIO or AWS/S3-compatible storage
 
@@ -167,6 +170,8 @@ Refer [Local Setup](https://docs.dograh.com/contribution/setup)
 ### Self-Hosted Deployment
 
 For detailed deployment instructions including remote server setup with HTTPS, see our [Docker Deployment Guide](https://docs.dograh.com/deployment/docker#option-2-remote-server-deployment).
+
+Self-hosting for your team? [Explore Dograh Enterprise and request a license](https://docs.dograh.com/deployment/enterprise).
 
 ### Cloud Version
 
@@ -189,7 +194,7 @@ You can go to [https://docs.dograh.com](https://docs.dograh.com/) for our docume
 - **GitHub Discussions** — share use cases, ask questions, swap workflow recipes.
 - **GitHub Issues** — report bugs or request features.
 
-👉 Join us → [Dograh Community Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g)
+👉 Join us → [Dograh Community Slack](https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ)
 
 ## 🙌 Contributing
 
@@ -221,5 +226,5 @@ Founded by YC alumni and exit founders committed to keeping voice AI open and ac
   <p align="center">
     <a href="https://github.com/dograh-hq/dograh">⭐ Star us on GitHub</a> |
     <a href="https://app.dograh.com">☁️ Try Cloud Version</a> |
-    <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g">💬 Join Slack</a>
+    <a href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ">💬 Join Slack</a>
   </p>

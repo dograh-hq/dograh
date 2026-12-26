@@ -31,6 +31,10 @@ class TransferEvent:
     status: Optional[str] = None
     action: Optional[str] = None
     reason: Optional[str] = None
+    # Provider-reported failure detail, surfaced from the status callback so a
+    # failed transfer can be told apart (invalid number vs busy vs rejected).
+    telephony_error_code: Optional[str] = None
+    telephony_sip_code: Optional[str] = None
     end_call: bool = False
     timestamp: Optional[float] = None
 
@@ -53,6 +57,8 @@ class TransferEvent:
             "transfer_call_sid": self.transfer_call_sid,
             "original_call_sid": self.original_call_sid,
             "reason": self.reason,
+            "telephony_error_code": self.telephony_error_code,
+            "telephony_sip_code": self.telephony_sip_code,
         }
         return result
 
@@ -72,6 +78,7 @@ class TransferContext:
     # conference_id: set by providers that seed the conference on answer (Telnyx).
     workflow_run_id: Optional[int] = None
     conference_id: Optional[str] = None
+    introduction_audio_url: str | None = None
 
     def to_json(self) -> str:
         """Convert context to JSON string."""

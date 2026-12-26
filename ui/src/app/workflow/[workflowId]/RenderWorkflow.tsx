@@ -6,12 +6,12 @@ import {
     Panel,
     ReactFlow,
 } from "@xyflow/react";
-import { BrushCleaning, Maximize2, Minus, Plus, Settings } from 'lucide-react';
+import { BrushCleaning, Maximize2, Minus, Plus } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { createWorkflowDraftApiV1WorkflowWorkflowIdCreateDraftPost, getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet, listDocumentsApiV1KnowledgeBaseDocumentsGet, listRecordingsApiV1WorkflowRecordingsGet, listToolsApiV1ToolsGet } from '@/client';
+import { createWorkflowDraftApiV1WorkflowWorkflowIdCreateDraftPost, getWorkflowApiV1WorkflowFetchWorkflowIdGet, getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet, listDocumentsApiV1KnowledgeBaseDocumentsGet, listRecordingsApiV1WorkflowRecordingsGet, listToolsApiV1ToolsGet } from '@/client';
 import type { DocumentResponseSchema, RecordingResponseSchema, ToolResponse, WorkflowVersionResponse } from '@/client/types.gen';
 import { useNodeSpecs } from "@/components/flow/renderer";
 import { FlowEdge, FlowNode, NodeType } from "@/components/flow/types";
@@ -19,13 +19,17 @@ import { HireExpertNudge } from "@/components/lead-forms/HireExpertNudge";
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAccess } from "@/context/AccessContext";
 import { useOnboarding } from '@/context/OnboardingContext';
+import { UnsavedChangesProvider, useUnsavedChangesContext } from '@/context/UnsavedChangesContext';
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from '@/lib/apiError';
 import { WorkflowConfigurations } from '@/types/workflow-configurations';
 
 import AddNodePanel from "../../../components/flow/AddNodePanel";
 import CustomEdge from "../../../components/flow/edges/CustomEdge";
 import { GenericNode } from "../../../components/flow/nodes/GenericNode";
+import { EditorSetup, type EditorView, isEditorView } from './components/EditorSetup';
 import { PhoneCallDialog } from './components/PhoneCallDialog';
 import { VersionHistoryPanel } from './components/VersionHistoryPanel';
 import type { WorkflowRuntimeNodeTransition } from './components/workflow-tester/types';
@@ -33,8 +37,9 @@ import { WorkflowEditorHeader } from "./components/WorkflowEditorHeader";
 import { WorkflowTesterPanel } from './components/WorkflowTesterPanel';
 import { WorkflowVersionDiffDialog } from './components/WorkflowVersionDiffDialog';
 import { WorkflowProvider } from "./contexts/WorkflowContext";
-import { useWorkflowState } from "./hooks/useWorkflowState";
-import { layoutNodes } from './utils/layoutNodes';
+import { type SavedVersion, useWorkflowState } from "./hooks/useWorkflowState";
+import { useWorkflowStore } from './stores/workflowStore';
+import { applyLayoutPositions, layoutNodes } from './utils/layoutNodes';
 
 const edgeTypes = {
     custom: CustomEdge,
@@ -62,10 +67,24 @@ interface RenderWorkflowProps {
     initialVersionNumber?: number | null;
     initialVersionStatus?: string | null;
     initialSelectedVersion?: WorkflowVersionResponse;
+    // How the agent was first created (builder | template | blank | unknown),
+    // for analytics attribution on manual editor/test actions. Immutable.
+    initialCreatedVia?: string | null;
     user: { id: string; email?: string };
 }
 
-function RenderWorkflow({
+// The settings views register unsaved edits with this provider, so leaving
+// them, whether by switching view, picking a version from History, or
+// navigating away, asks first.
+function RenderWorkflow(props: RenderWorkflowProps) {
+    return (
+        <UnsavedChangesProvider>
+            <WorkflowEditor {...props} />
+        </UnsavedChangesProvider>
+    );
+}
+
+function WorkflowEditor({
     initialWorkflowName,
     workflowId,
     workflowUuid,
@@ -77,10 +96,12 @@ function RenderWorkflow({
     initialVersionNumber,
     initialVersionStatus,
     initialSelectedVersion,
+    initialCreatedVia,
     user,
 }: RenderWorkflowProps) {
     const router = useRouter();
     const searchParams = useSearchParams();
+    const { confirmNavigate } = useUnsavedChangesContext();
     const { specs } = useNodeSpecs();
     const { hasCompletedAction } = useOnboarding();
     const [isPhoneCallDialogOpen, setIsPhoneCallDialogOpen] = useState(false);
@@ -102,7 +123,35 @@ function RenderWorkflow({
     // Version info that updates immediately from the GET/save/publish responses.
     const [currentVersionNumber, setCurrentVersionNumber] = useState<number | null>(initialVersionNumber ?? null);
     const [currentVersionStatus, setCurrentVersionStatus] = useState<string | null>(initialVersionStatus ?? null);
+    // What the editor body shows. It lives in the URL (`?view=`) so a refresh
+    // or a shared link lands on the same view. Every view is spelled out,
+    // the canvas included: a URL without a view, or with an unknown one, is
+    // rewritten to `?view=canvas`.
+    const viewParam = searchParams.get('view');
+    const editorView: EditorView = isEditorView(viewParam) ? viewParam : 'canvas';
+    const setEditorView = useCallback((view: EditorView) => {
+        const query = new URLSearchParams(searchParams.toString());
+        query.set('view', view);
+        router.replace(`/workflow/${workflowId}?${query.toString()}`, { scroll: false });
+    }, [router, searchParams, workflowId]);
+    useEffect(() => {
+        if (!isEditorView(viewParam)) setEditorView('canvas');
+    }, [viewParam, setEditorView]);
     const versionsFetched = useRef(false);
+    // The version bookkeeping for settings saves lives below, after the
+    // version fetcher it needs; the state hook reaches it through this ref.
+    const applySavedVersionRef = useRef<(version: SavedVersion) => void>(() => undefined);
+    const onVersionSaved = useCallback((version: SavedVersion) => applySavedVersionRef.current(version), []);
+    // A model edit waiting to save or still saving: publishing or testing now
+    // would use the previous settings.
+    const [settingsSaving, setSettingsSaving] = useState(false);
+    const [builderBusy, setBuilderBusy] = useState(false);
+    // A member whose role cannot edit agents gets the canvas read-only. The
+    // API refuses their saves regardless; this keeps the editor from offering
+    // changes that cannot be kept.
+    const { can } = useAccess();
+    const canEdit = can(Perm.WORKFLOWS_WRITE);
+    const canRun = can(Perm.CALLS_CREATE);
     const [documents, setDocuments] = useState<DocumentResponseSchema[] | undefined>(undefined);
     const [tools, setTools] = useState<ToolResponse[] | undefined>(undefined);
     const [recordings, setRecordings] = useState<RecordingResponseSchema[]>([]);
@@ -125,6 +174,14 @@ function RenderWorkflow({
         saveWorkflow,
         workflowConfigurations,
         saveWorkflowConfigurations,
+        saveTemplateContextVariables,
+        defaultCallDispositions,
+        defaultAnswerClassifierPrompt,
+        textChatInactivityTimeoutConstraints,
+        widgetTextDefaults,
+        dictionary,
+        saveDictionary,
+        loadSaved,
         onConnect,
         onEdgesChange,
         onNodesChange,
@@ -135,7 +192,10 @@ function RenderWorkflow({
         initialFlow,
         initialTemplateContextVariables,
         initialWorkflowConfigurations,
+        createdVia: initialCreatedVia,
         user,
+        onVersionSaved,
+        editingDisabled: builderBusy,
     });
 
     // Single generic component for every node type. Seed with core node types
@@ -303,8 +363,9 @@ function RenderWorkflow({
     const handleSelectVersion = useCallback((version: WorkflowVersionResponse) => {
         const isCurrentVersion = version.status === 'draft'
             || (version.status === 'published' && !hasDraft);
-        navigateToVersion(isCurrentVersion ? null : version.version_number);
-    }, [hasDraft, navigateToVersion]);
+        // Opening a version remounts the editor, so unsaved settings would be lost.
+        confirmNavigate(() => navigateToVersion(isCurrentVersion ? null : version.version_number));
+    }, [confirmNavigate, hasDraft, navigateToVersion]);
 
     // Determine if we are viewing a historical (non-current) version.
     // The "current" version is the draft if one exists, otherwise the published version.
@@ -365,6 +426,48 @@ function RenderWorkflow({
         fetchVersions(true);
     }, [fetchVersions]);
 
+    // A save can turn a published workflow into a draft. If the versions list
+    // has been fetched (user interacted with versioning or published), refresh
+    // it so that activeVersionId points to the correct version: otherwise it
+    // would still point to the old published version, making
+    // isViewingHistoricalVersion true and locking the editor read-only.
+    const applySavedVersion = useCallback(async (version: SavedVersion) => {
+        if (versionsFetched.current) {
+            await fetchVersions(true);
+            return;
+        }
+        if (version.versionNumber != null) setCurrentVersionNumber(version.versionNumber);
+        if (version.versionStatus) setCurrentVersionStatus(version.versionStatus);
+    }, [fetchVersions]);
+    applySavedVersionRef.current = (version) => { void applySavedVersion(version); };
+
+    const refreshTools = useCallback(async () => {
+        try {
+            const response = await listToolsApiV1ToolsGet({});
+            if (response.error) throw new Error(detailFromError(response.error, 'Could not refresh tools.'));
+            if (!response.data) throw new Error('Could not load tools.');
+            setTools(response.data);
+        } catch (error) {
+            // A catalog failure must not prevent loading the saved workflow
+            // or discard its tool bindings.
+            console.error('Failed to refresh tools:', error);
+            toast.error('Could not refresh tools. Reload to try again.');
+        }
+    }, []);
+
+    const handleBuilderSaved = useCallback(async () => {
+        const response = await getWorkflowApiV1WorkflowFetchWorkflowIdGet({ path: { workflow_id: workflowId } });
+        if (response.error) throw new Error(detailFromError(response.error, 'Draft saved, but the canvas could not be refreshed. Reload to try again.'));
+        if (!response.data) throw new Error('Draft saved, but the workflow could not be loaded.');
+        await refreshTools();
+        setNodes((response.data.workflow_definition.nodes ?? []) as FlowNode[]);
+        setEdges((response.data.workflow_definition.edges ?? []) as FlowEdge[]);
+        loadSaved(response.data);
+        setIsDirty(false);
+        await applySavedVersion({ versionNumber: response.data.version_number ?? undefined, versionStatus: response.data.version_status ?? undefined });
+        toast.success('Agent updated');
+    }, [workflowId, setNodes, setEdges, loadSaved, setIsDirty, applySavedVersion, refreshTools]);
+
     // Compute version label for the header.
     // Uses currentVersionNumber/Status which update immediately from save responses,
     // falling back to the versions list for history navigation.
@@ -387,17 +490,26 @@ function RenderWorkflow({
     }, [activeVersionId, versions, currentVersionNumber, currentVersionStatus, initialSelectedVersion]);
 
     const testerDisabledReason = useMemo(() => {
+        if (!canRun) {
+            return "Your role in this workspace does not allow starting test calls.";
+        }
+        if (builderBusy) {
+            return "Wait for the builder to finish updating your agent.";
+        }
         if (isViewingHistoricalVersion) {
             return "Return to the draft before starting a new test session.";
         }
         if (isDirty) {
             return "Save the latest draft before testing so the session uses the workflow you are looking at.";
         }
+        if (settingsSaving) {
+            return "Wait for the model settings to finish saving so the session uses them.";
+        }
         if (workflowValidationErrors.length > 0) {
             return "Resolve the current validation errors before starting another test.";
         }
         return null;
-    }, [isDirty, isViewingHistoricalVersion, workflowValidationErrors.length]);
+    }, [builderBusy, canRun, isDirty, isViewingHistoricalVersion, settingsSaving, workflowValidationErrors.length]);
 
     const handleOpenTester = useCallback(() => {
         if (window.innerWidth >= 1280) {
@@ -443,10 +555,7 @@ function RenderWorkflow({
                 }
 
                 // Fetch tools
-                const toolsResponse = await listToolsApiV1ToolsGet({});
-                if (toolsResponse.data) {
-                    setTools(toolsResponse.data);
-                }
+                await refreshTools();
 
                 // Fetch org-level recordings
                 try {
@@ -465,7 +574,7 @@ function RenderWorkflow({
         };
 
         fetchData();
-    }, [workflowId]);
+    }, [workflowId, refreshTools]);
 
     // Memoize defaultEdgeOptions to prevent unnecessary re-renders
     const defaultEdgeOptions = useMemo(() => ({
@@ -518,23 +627,10 @@ function RenderWorkflow({
     // Cmd+S, node edit dialogs, stale doc/tool cleanup, etc.
     // Uses the save response to immediately update version label and hasDraft.
     const guardedSaveWorkflow = useCallback(async (updateWorkflowDefinition?: boolean) => {
-        if (isViewingHistoricalVersion) return;
+        if (isViewingHistoricalVersion || builderBusy || !canEdit) return;
         const result = await saveWorkflow(updateWorkflowDefinition);
-        if (result) {
-            // If the versions list has been fetched (user interacted with versioning
-            // or published), refresh it so that activeVersionId points to the correct
-            // version.  This is critical when a save creates a new draft from a
-            // published version: without refreshing, activeVersionId would still
-            // point to the old published version, causing isViewingHistoricalVersion
-            // to incorrectly return true and lock the editor into read-only mode.
-            if (versionsFetched.current) {
-                await fetchVersions(true);
-            } else {
-                if (result.versionNumber != null) setCurrentVersionNumber(result.versionNumber);
-                if (result.versionStatus) setCurrentVersionStatus(result.versionStatus);
-            }
-        }
-    }, [saveWorkflow, isViewingHistoricalVersion, fetchVersions]);
+        if (result) await applySavedVersion(result);
+    }, [saveWorkflow, isViewingHistoricalVersion, builderBusy, canEdit, applySavedVersion]);
 
     const renameWorkflow = useCallback(async (newName: string) => {
         // The header doesn't render the pencil until the page has mounted with
@@ -565,7 +661,7 @@ function RenderWorkflow({
         tools,
         updateTool,
         recordings,
-        readOnly: isViewingHistoricalVersion,
+        readOnly: isViewingHistoricalVersion || builderBusy || !canEdit,
     }), [
         guardedSaveWorkflow,
         documents,
@@ -573,6 +669,8 @@ function RenderWorkflow({
         updateTool,
         recordings,
         isViewingHistoricalVersion,
+        builderBusy,
+        canEdit,
     ]);
 
     return (
@@ -596,6 +694,8 @@ function RenderWorkflow({
                     isViewingHistoricalVersion={isViewingHistoricalVersion}
                     onBackToDraft={handleBackToDraft}
                     hasDraft={hasDraft}
+                    savingSettings={settingsSaving || builderBusy}
+                    showSave={editorView !== 'builder' || isDirty}
                     onPublished={handlePublished}
                     renameWorkflow={renameWorkflow}
                 />
@@ -604,6 +704,7 @@ function RenderWorkflow({
                 <div className="flex-1 min-h-0">
                     <div className="flex h-full min-w-0">
                         <div className="relative min-w-0 flex-1">
+                            <div className="h-full" inert={builderBusy}>
                             <ReactFlow
                                 key={activeVersionId ?? 'current'}
                                 nodes={displayNodes}
@@ -613,7 +714,7 @@ function RenderWorkflow({
                                 onDelete={onDelete}
                                 nodeTypes={nodeTypes}
                                 edgeTypes={edgeTypes}
-                                onConnect={isViewingHistoricalVersion ? undefined : onConnect}
+                                onConnect={isViewingHistoricalVersion || !canEdit ? undefined : onConnect}
                                 minZoom={0.2}
                                 onInit={(instance) => {
                                     rfInstance.current = instance;
@@ -624,11 +725,11 @@ function RenderWorkflow({
                                 }}
                                 defaultEdgeOptions={defaultEdgeOptions}
                                 defaultViewport={initialFlow?.viewport}
-                                nodesDraggable={!isViewingHistoricalVersion}
-                                nodesConnectable={!isViewingHistoricalVersion}
-                                edgesReconnectable={!isViewingHistoricalVersion}
+                                nodesDraggable={!isViewingHistoricalVersion && !builderBusy && canEdit}
+                                nodesConnectable={!isViewingHistoricalVersion && !builderBusy && canEdit}
+                                edgesReconnectable={!isViewingHistoricalVersion && !builderBusy && canEdit}
                                 zoomOnDoubleClick={false}
-                                deleteKeyCode={isViewingHistoricalVersion ? null : "Backspace"}
+                                deleteKeyCode={isViewingHistoricalVersion || builderBusy || !canEdit ? null : "Backspace"}
                             >
                                 <Background
                                     variant={BackgroundVariant.Dots}
@@ -637,8 +738,8 @@ function RenderWorkflow({
                                     color="#94a3b8"
                                 />
 
-                                {/* Top-right controls - vertical layout (hidden when viewing history) */}
-                                {!isViewingHistoricalVersion && (
+                                {/* Top-right controls (hidden when viewing history or read-only) */}
+                                {!isViewingHistoricalVersion && canEdit && (
                                     <Panel position="top-right">
                                         <TooltipProvider>
                                             <div className="flex flex-col gap-2">
@@ -657,27 +758,12 @@ function RenderWorkflow({
                                                         <p>Add node</p>
                                                     </TooltipContent>
                                                 </Tooltip>
-
-                                                <Tooltip>
-                                                    <TooltipTrigger asChild>
-                                                        <Button
-                                                            variant="outline"
-                                                            size="icon"
-                                                            onClick={() => router.push(`/workflow/${workflowId}/settings`)}
-                                                            className="bg-white shadow-sm hover:shadow-md"
-                                                        >
-                                                            <Settings className="h-4 w-4" />
-                                                        </Button>
-                                                    </TooltipTrigger>
-                                                    <TooltipContent side="left">
-                                                        <p>Workflow settings</p>
-                                                    </TooltipContent>
-                                                </Tooltip>
                                             </div>
                                         </TooltipProvider>
                                     </Panel>
                                 )}
                             </ReactFlow>
+                            </div>
 
                             {/* Bottom-left controls - horizontal layout with custom buttons */}
                             <div className="absolute bottom-12 left-8 z-10 flex gap-2">
@@ -730,15 +816,23 @@ function RenderWorkflow({
                                         </TooltipContent>
                                     </Tooltip>
 
-                                    {!isViewingHistoricalVersion && (
+                                    {!isViewingHistoricalVersion && canEdit && (
                                         <Tooltip>
                                             <TooltipTrigger asChild>
                                                 <Button
                                                     variant="outline"
                                                     size="icon"
+                                                    disabled={builderBusy}
                                                     onClick={() => {
-                                                        setNodes(layoutNodes(nodes, edges, 'TB', rfInstance));
-                                                        setIsDirty(true);
+                                                        void layoutNodes(nodes, edges, 'TB', rfInstance)
+                                                            .then((positioned) => {
+                                                                if (positioned === nodes) return;
+                                                                setNodes(applyLayoutPositions(useWorkflowStore.getState().nodes, positioned));
+                                                                setIsDirty(true);
+                                                            })
+                                                            .catch((err: unknown) => {
+                                                                toast.error(err instanceof Error ? err.message : 'Could not tidy up the canvas.');
+                                                            });
                                                     }}
                                                     className="bg-white shadow-sm hover:shadow-md h-8 w-8"
                                                 >
@@ -752,6 +846,33 @@ function RenderWorkflow({
                                     )}
                                 </TooltipProvider>
                             </div>
+
+                            {/* Editor views cover the canvas while keeping it mounted. */}
+                            {!isViewingHistoricalVersion && canEdit && (
+                                <EditorSetup
+                                    view={editorView}
+                                    onViewChange={setEditorView}
+                                    onSavingChange={setSettingsSaving}
+                                    workflowId={workflowId}
+                                    workflowName={workflowName}
+                                    workflowUuid={workflowUuid}
+                                    builderDisabled={isDirty || settingsSaving}
+                                    builderBusy={builderBusy}
+                                    onBuilderSaved={handleBuilderSaved}
+                                    onBuilderBusyChange={setBuilderBusy}
+                                    nodes={nodes}
+                                    workflowConfigurations={workflowConfigurations}
+                                    defaultCallDispositions={defaultCallDispositions}
+                                    defaultAnswerClassifierPrompt={defaultAnswerClassifierPrompt}
+                                    textChatInactivityTimeoutConstraints={textChatInactivityTimeoutConstraints}
+                                    widgetTextDefaults={widgetTextDefaults}
+                                    templateContextVariables={templateContextVariables}
+                                    dictionary={dictionary}
+                                    saveWorkflowConfigurations={saveWorkflowConfigurations}
+                                    saveTemplateContextVariables={saveTemplateContextVariables}
+                                    saveDictionary={saveDictionary}
+                                />
+                            )}
                         </div>
 
                         {isTesterRailOpen && (
@@ -762,6 +883,7 @@ function RenderWorkflow({
                                     disabled={testerDisabledReason !== null}
                                     disabledReason={testerDisabledReason}
                                     showWebCallOnboarding={shouldShowWebCallOnboarding}
+                                    workflowOrigin={initialCreatedVia ?? undefined}
                                     isVisible={isDesktopViewport}
                                     onClose={() => setIsTesterRailOpen(false)}
                                     onRuntimeNodeTransition={handleRuntimeNodeTransition}
@@ -778,6 +900,7 @@ function RenderWorkflow({
                                 disabled={testerDisabledReason !== null}
                                 disabledReason={testerDisabledReason}
                                 showWebCallOnboarding={shouldShowWebCallOnboarding}
+                                workflowOrigin={initialCreatedVia ?? undefined}
                                 isVisible={isTesterSheetOpen}
                                 onRuntimeNodeTransition={handleRuntimeNodeTransition}
                             />
@@ -793,6 +916,7 @@ function RenderWorkflow({
                 />
 
                 <VersionHistoryPanel
+                    workflowId={workflowId}
                     isOpen={isVersionPanelOpen}
                     onClose={() => setIsVersionPanelOpen(false)}
                     versions={versions}
@@ -804,6 +928,9 @@ function RenderWorkflow({
                     hasMore={versionsHasMore}
                     loadingMore={versionsLoadingMore}
                     onLoadMore={handleLoadMoreVersions}
+                    onVersionUpdated={(metadata) => setVersions((previous) => previous.map((version) => (
+                        version.id === metadata.id ? { ...version, ...metadata } : version
+                    )))}
                 />
 
                 {versionDiffPair && (

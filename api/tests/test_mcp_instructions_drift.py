@@ -1,7 +1,7 @@
-"""Drift guards between the static MCP guide and the live tool surface.
+"""Drift guards between authoring bootstraps and the live tool surfaces.
 
-`api/mcp_server/instructions.py` is free text baked into the client
-system prompt. It is *not* the authoritative description of the tools —
+`api/mcp_server/instructions.py` supplies guidance for MCP hosts to consume.
+It is *not* the authoritative description of the tools —
 names, signatures, and per-tool error codes reach the model dynamically
 via `tools/list`, derived from each tool's own function signature and
 docstring. These tests fail on the two classic drift modes:
@@ -29,6 +29,15 @@ from api.mcp_server.tools import create_workflow as create_workflow_module
 from api.mcp_server.tools import save_workflow as save_workflow_module
 from api.mcp_server.tools import tool_creation as tool_creation_module
 from api.services import tool_management as tool_management_module
+from api.services.workflow.authoring import authoring_stage
+from api.services.workflow.authoring.contracts import AuthoringStage
+from api.services.workflow.builder import BUILDER_TOOLS
+from api.services.workflow.builder_runtime import registry
+from api.services.workflow.builder_runtime.agent import (
+    LOCAL_TOOLS,
+    builder_instructions,
+)
+from api.services.workflow.builder_runtime.prompt import toolkit_howto
 
 # Every registered MCP tool name starts with one of these verbs. A
 # backticked snake_case token in the guide whose leading word is a verb is
@@ -49,6 +58,10 @@ _TOOL_VERB_PREFIXES = frozenset(
         "add",
         "remove",
         "set",
+        "ask",
+        "propose",
+        "submit",
+        "request",
     }
 )
 
@@ -133,6 +146,11 @@ def _service_error_codes(tool_name: str) -> set[str]:
 async def test_guide_only_references_registered_tools():
     registered = {tool.name for tool in await mcp.list_tools()}
     referenced = _referenced_tool_names(instructions_module.DOGRAH_MCP_INSTRUCTIONS)
+    for stage in AuthoringStage:
+        referenced |= _referenced_tool_names(authoring_stage(stage)["instructions"])
+        referenced |= _referenced_tool_names(
+            authoring_stage(stage, iteration=True)["instructions"]
+        )
 
     assert referenced, "no tool references extracted — the regex likely broke"
     unknown = sorted(referenced - registered)
@@ -141,6 +159,48 @@ async def test_guide_only_references_registered_tools():
         f"Rename/remove the reference or register the tool. "
         f"Registered tools: {sorted(registered)}."
     )
+
+
+@pytest.mark.asyncio
+async def test_builder_guide_only_references_available_tools():
+    tools = await mcp.list_tools()
+    registered = {tool.name for tool in tools}
+    specs = [tool.to_mcp_tool().model_dump(by_alias=True) for tool in tools]
+    # Everything the builder may relay is a registered tool, and every local
+    # tool the registry names has an implementation.
+    assert registry.relayed_tool_names() == BUILDER_TOOLS
+    assert BUILDER_TOOLS <= registered
+    for pack in registry.PACKS:
+        for tool in pack.tools:
+            assert (tool.name in LOCAL_TOOLS) == (tool.source == "local"), tool.name
+    # A deployment with every tool registered offers every pack.
+    assert registry.available_packs(registered) == list(registry.PACKS)
+
+    def always(holder: str) -> set[str]:
+        return {
+            tool.name
+            for name in registry.always_loaded(holder)
+            for tool in registry.pack_tools(name, registered)
+        }
+
+    # A system prompt is read before anything loads, so it may name only the
+    # tools its specialist always has. None names another specialist's tools.
+    for item in registry.SPECIALISTS:
+        referenced = _referenced_tool_names(builder_instructions(specs, item.name))
+        assert referenced, item.name
+        assert not referenced - always(item.name), (
+            item.name,
+            referenced - always(item.name),
+        )
+    # A toolkit's instructions are read by the specialist that loads it. They
+    # may name the toolkit's own tools and the ones that specialist always has.
+    for item in registry.SPECIALISTS:
+        for name in item.toolkits:
+            own = {tool.name for tool in registry.pack_tools(name, registered)}
+            referenced = _referenced_tool_names(toolkit_howto(name, item.name))
+            assert referenced, name
+            allowed = own | always(item.name)
+            assert not referenced - allowed, (name, referenced - allowed)
 
 
 @pytest.mark.asyncio

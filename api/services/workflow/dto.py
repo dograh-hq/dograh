@@ -1,7 +1,13 @@
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from api.schemas.answer_supervisor import DEFAULT_LISTENING_WINDOW_SECONDS
 from api.services.integrations import (
@@ -16,7 +22,9 @@ from api.services.workflow.node_specs._base import (
     GraphConstraints,
     NodeCategory,
     NodeExample,
+    NumberInputOptions,
     PropertyOption,
+    PropertyRendererOptions,
     PropertyType,
 )
 from api.services.workflow.node_specs.constants import DEFAULT_QA_SYSTEM_PROMPT
@@ -182,6 +190,20 @@ class _ToolDocumentRefsMixin(BaseModel):
     )
 
 
+# Request body sent by the Start-node pre-call fetch when the node has no
+# custom body. Also pre-fills the body editor, so editing starts from the
+# payload endpoints already receive.
+DEFAULT_PRE_CALL_FETCH_BODY: Dict[str, Any] = {
+    "event": "call_inbound",
+    "call_inbound": {
+        "agent_id": "{{agent_id}}",
+        "workflow_run_id": "{{workflow_run_id}}",
+        "from_number": "{{caller_number}}",
+        "to_number": "{{called_number}}",
+    },
+}
+
+
 @node_spec(
     name="startCall",
     display_name="Start Call",
@@ -189,7 +211,11 @@ class _ToolDocumentRefsMixin(BaseModel):
     llm_hint=(
         "The entry point of every workflow (exactly one required). Plays an "
         "optional greeting, can fetch context from an external API before the "
-        "call begins, and executes the first conversational turn."
+        "call begins, and executes the first conversational turn. The pre-call "
+        "fetch URL, header values and JSON body accept {{template_variables}} "
+        "from the call's initial context (including campaign CSV columns), plus "
+        "`agent_id` and `workflow_run_id`; a missing variable renders as an "
+        "empty string."
     ),
     category=NodeCategory.call_node,
     icon="Play",
@@ -216,6 +242,8 @@ class _ToolDocumentRefsMixin(BaseModel):
         "greeting_type",
         "greeting",
         "greeting_recording_id",
+        "allow_greeting_interrupt",
+        "greeting_interrupt_min_words",
         "prompt",
         "allow_interrupt",
         "add_global_prompt",
@@ -227,8 +255,11 @@ class _ToolDocumentRefsMixin(BaseModel):
         "tool_uuids",
         "document_uuids",
         "pre_call_fetch_mode",
+        "pre_call_fetch_method",
         "pre_call_fetch_url",
         "pre_call_fetch_credential_uuid",
+        "pre_call_fetch_headers",
+        "pre_call_fetch_body",
     ),
     field_overrides={
         "name": {
@@ -266,16 +297,17 @@ class _ToolDocumentRefsMixin(BaseModel):
         },
         "greeting_recording_id": {
             "display_name": "Greeting Recording",
-            "description": "Pre-recorded audio file played at the start of the call.",
+            "description": "Pre-recorded audio file played at the start of the call. Required when Greeting Type is Pre-recorded Audio.",
             "ui_type": PropertyType.recording_ref,
             "llm_hint": (
-                "Value is the `recording_id` string. Use the `list_recordings` "
+                "Value is the numeric database `id` as a string. Use the `list_recordings` "
                 "MCP tool to discover available recordings."
             ),
             "display_options": DisplayOptions(show={"greeting_type": ["audio"]}),
         },
         "allow_interrupt": {
-            "description": "When true, the user can interrupt the agent mid-utterance.",
+            "display_name": "Allow Interruptions After Greeting",
+            "description": "Allow the caller to interrupt responses after the opening greeting.",
         },
         "tool_uuids": {
             "description": "Tools the agent can invoke during the opening turn.",
@@ -286,25 +318,26 @@ class _ToolDocumentRefsMixin(BaseModel):
         "delayed_start": {
             "display_name": "Delayed Start",
             "description": (
-                "Set the initial listening window for outbound voicemail and screening "
-                "handling. A brief human greeting can end the wait sooner."
+                "Listen before the opening in cascade and realtime calls. "
+                "If the caller speaks first, respond to them instead. Enabled "
+                "voicemail handling can resolve a human answer sooner."
             ),
         },
         "delayed_start_duration": {
             "display_name": "Delay Duration (seconds)",
             "description": (
-                "Seconds to listen for a silent answer before opening. 0.1–10. "
-                "Replaces the default 1.2-second listening window."
+                "Seconds to listen for a silent answer before opening. 0–10. "
+                "With voicemail handling, replaces its default 1.2-second window."
             ),
             "spec_default": DEFAULT_LISTENING_WINDOW_SECONDS,
-            "min_value": 0.1,
+            "min_value": 0.0,
             "max_value": 10.0,
             "display_options": DisplayOptions(show={"delayed_start": [True]}),
         },
         "pre_call_fetch_mode": {
             "display_name": "Pre-Call Data Fetch",
             "description": (
-                "Controls when a POST request is made to enrich the call context "
+                "Controls when an HTTP request is made to enrich the call context "
                 "before the Start node opens."
             ),
             "options": [
@@ -315,11 +348,24 @@ class _ToolDocumentRefsMixin(BaseModel):
             ],
             "spec_default": "disabled",
         },
+        "pre_call_fetch_method": {
+            "display_name": "HTTP Method",
+            "description": "HTTP verb used for the pre-call request.",
+            "options": [
+                PropertyOption(value="POST", label="POST"),
+                PropertyOption(value="GET", label="GET"),
+            ],
+            "spec_default": "POST",
+            "display_options": DisplayOptions(
+                show={"pre_call_fetch_mode": ["always", "inbound", "outbound"]}
+            ),
+        },
         "pre_call_fetch_url": {
             "display_name": "Endpoint URL",
             "description": (
-                "URL the pre-call POST request is sent to. The request body "
-                "includes caller and called numbers."
+                "URL the pre-call request is sent to. Supports "
+                "{{template_variables}}, e.g. `?zone={{zone_id}}`; values are "
+                "URL-encoded and missing ones render empty."
             ),
             "ui_type": PropertyType.url,
             "display_options": DisplayOptions(
@@ -336,6 +382,34 @@ class _ToolDocumentRefsMixin(BaseModel):
                 show={"pre_call_fetch_mode": ["always", "inbound", "outbound"]}
             ),
         },
+        "pre_call_fetch_headers": {
+            "display_name": "Custom Headers",
+            "description": (
+                "Additional HTTP headers sent with the pre-call request. Values "
+                "support {{template_variables}}."
+            ),
+            "display_options": DisplayOptions(
+                show={"pre_call_fetch_mode": ["always", "inbound", "outbound"]}
+            ),
+        },
+        "pre_call_fetch_body": {
+            "display_name": "Request Body",
+            "description": (
+                "JSON body of the POST request. Values support "
+                "{{template_variables}} from the call's initial context, such as "
+                "campaign CSV columns, plus `{{agent_id}}` and "
+                "`{{workflow_run_id}}`. A value that is exactly one variable keeps "
+                "its type; missing variables render as empty strings."
+            ),
+            "ui_type": PropertyType.json,
+            "spec_default": DEFAULT_PRE_CALL_FETCH_BODY,
+            "display_options": DisplayOptions(
+                show={
+                    "pre_call_fetch_mode": ["always", "inbound", "outbound"],
+                    "pre_call_fetch_method": ["POST"],
+                }
+            ),
+        },
     },
 )
 class StartCallNodeData(
@@ -350,7 +424,36 @@ class StartCallNodeData(
         default=None, ui_type=PropertyType.options
     )
     greeting_recording_id: Optional[str] = spec_field(
-        default=None, ui_type=PropertyType.recording_ref
+        default=None,
+        ui_type=PropertyType.recording_ref,
+    )
+    allow_greeting_interrupt: bool = spec_field(
+        default=True,
+        ui_type=PropertyType.boolean,
+        display_name="Allow Greeting Interruption",
+        description=(
+            "Let the caller interrupt the opening greeting. When off, caller speech "
+            "is retained until the greeting finishes. Applies to cascade and "
+            "realtime openings. Realtime uses provider or local speech detection "
+            "according to the adapter when interruptions are allowed."
+        ),
+    )
+    greeting_interrupt_min_words: int = spec_field(
+        default=2,
+        ge=1,
+        strict=True,
+        ui_type=PropertyType.number,
+        display_name="Minimum Words to Interrupt",
+        description=(
+            "Cascade only: interrupt when the caller's transcription contains at "
+            "least this many words. Realtime providers do not support this word "
+            "threshold; they use provider or local speech detection according "
+            "to the adapter."
+        ),
+        display_options=DisplayOptions(show={"allow_greeting_interrupt": [True]}),
+        renderer_options=PropertyRendererOptions(
+            number_input=NumberInputOptions(fractional=False)
+        ),
     )
     delayed_start: bool = spec_field(default=False, ui_type=PropertyType.boolean)
     delayed_start_duration: Optional[float] = spec_field(
@@ -364,6 +467,13 @@ class StartCallNodeData(
     )
     pre_call_fetch_credential_uuid: Optional[str] = spec_field(
         default=None, ui_type=PropertyType.credential_ref
+    )
+    pre_call_fetch_method: Optional[Literal["POST", "GET"]] = spec_field(
+        default=None, ui_type=PropertyType.options
+    )
+    pre_call_fetch_headers: Optional[list[CustomHeaderDTO]] = spec_field(default=None)
+    pre_call_fetch_body: Optional[dict] = spec_field(
+        default=None, ui_type=PropertyType.json
     )
 
     @model_validator(mode="before")
@@ -900,6 +1010,7 @@ class WebhookNodeData(BaseNodeData):
                 PropertyOption(value="openai", label="OpenAI"),
                 PropertyOption(value="azure", label="Azure OpenAI"),
                 PropertyOption(value="openrouter", label="OpenRouter"),
+                PropertyOption(value="google", label="Google Gemini"),
                 PropertyOption(value="anthropic", label="Anthropic"),
             ],
             "display_options": DisplayOptions(show={"qa_use_workflow_llm": [False]}),
@@ -1170,6 +1281,10 @@ def _sanitize_node(node):
     raw_data = node.get("data")
     if not data_cls or not isinstance(raw_data, dict):
         return node
+    if data_cls is StartCallNodeData:
+        # The deprecated toggle isn't a model field; translate it before the
+        # filter below drops it, or an enabled fetch is saved as disabled.
+        raw_data = StartCallNodeData._accept_legacy_pre_call_fetch_toggle(raw_data)
     allowed = data_cls.model_fields.keys()
     return {**node, "data": {k: v for k, v in raw_data.items() if k in allowed}}
 

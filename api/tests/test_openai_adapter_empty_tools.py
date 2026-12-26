@@ -1,8 +1,10 @@
 """Unit tests for OpenAILLMAdapter handling of empty tools and tool messages."""
 
+import pytest
 from openai._types import NOT_GIVEN as OPENAI_NOT_GIVEN
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from pipecat.adapters.services.open_ai_adapter import (
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.adapters.llm.services.open_ai_adapter import (
     OpenAILLMAdapter,
     openai_from_llm_context_tools,
 )
@@ -15,7 +17,8 @@ def test_openai_from_llm_context_tools_omits_empty_tools():
     assert openai_from_llm_context_tools(None) == OPENAI_NOT_GIVEN
 
 
-def test_adapter_sanitizes_tool_messages_when_tools_is_empty():
+@pytest.mark.asyncio
+async def test_adapter_sanitizes_tool_messages_when_tools_is_empty():
     """Verify that orphaned tool messages and tool calls are flattened when tools is empty."""
     adapter = OpenAILLMAdapter()
 
@@ -42,7 +45,9 @@ def test_adapter_sanitizes_tool_messages_when_tools_is_empty():
     ]
 
     context = LLMContext(messages=messages, tools=ToolsSchema(standard_tools=[]))
-    params = adapter.get_llm_invocation_params(context, convert_developer_to_user=True)
+    params = await adapter.get_llm_invocation_params(
+        context, convert_developer_to_user=True
+    )
 
     # 1. Tools and tool_choice should be omitted
     assert params["tools"] == OPENAI_NOT_GIVEN
@@ -76,7 +81,8 @@ def test_adapter_sanitizes_tool_messages_when_tools_is_empty():
     assert messages[3]["content"] == "Transitioned successfully"
 
 
-def test_adapter_preserves_tool_messages_when_tools_are_present():
+@pytest.mark.asyncio
+async def test_adapter_preserves_tool_messages_when_tools_are_present():
     """Verify that when tools are actively present, messages are passed through unchanged."""
     adapter = OpenAILLMAdapter()
 
@@ -100,8 +106,6 @@ def test_adapter_preserves_tool_messages_when_tools_are_present():
         },
     ]
 
-    from pipecat.adapters.schemas.tools_schema import FunctionSchema
-
     dummy_func = FunctionSchema(
         name="book",
         description="Book appointment",
@@ -111,7 +115,9 @@ def test_adapter_preserves_tool_messages_when_tools_are_present():
     context = LLMContext(
         messages=messages, tools=ToolsSchema(standard_tools=[dummy_func])
     )
-    params = adapter.get_llm_invocation_params(context, convert_developer_to_user=True)
+    params = await adapter.get_llm_invocation_params(
+        context, convert_developer_to_user=True
+    )
 
     # Tools should be present
     assert params["tools"] != OPENAI_NOT_GIVEN
@@ -123,7 +129,8 @@ def test_adapter_preserves_tool_messages_when_tools_are_present():
     assert wire_messages[2]["role"] == "tool"
 
 
-def test_adapter_handles_complex_content_types_when_sanitizing():
+@pytest.mark.asyncio
+async def test_adapter_handles_complex_content_types_when_sanitizing():
     """Verify that list content (multimodal) and None content are handled without errors."""
     adapter = OpenAILLMAdapter()
 
@@ -147,7 +154,9 @@ def test_adapter_handles_complex_content_types_when_sanitizing():
     ]
 
     context = LLMContext(messages=messages, tools=ToolsSchema(standard_tools=[]))
-    params = adapter.get_llm_invocation_params(context, convert_developer_to_user=True)
+    params = await adapter.get_llm_invocation_params(
+        context, convert_developer_to_user=True
+    )
 
     wire_messages = params["messages"]
     assert wire_messages[0]["role"] == "assistant"
@@ -157,7 +166,8 @@ def test_adapter_handles_complex_content_types_when_sanitizing():
     assert wire_messages[1]["content"] == [{"type": "text", "text": "Available"}]
 
 
-def test_adapter_sanitizes_unpaired_assistant_tool_call_without_tool_result():
+@pytest.mark.asyncio
+async def test_adapter_sanitizes_unpaired_assistant_tool_call_without_tool_result():
     """Verify orphaned assistant tool_call with no matching tool response is sanitized."""
     adapter = OpenAILLMAdapter()
 
@@ -179,7 +189,9 @@ def test_adapter_sanitizes_unpaired_assistant_tool_call_without_tool_result():
     ]
 
     context = LLMContext(messages=messages, tools=ToolsSchema(standard_tools=[]))
-    params = adapter.get_llm_invocation_params(context, convert_developer_to_user=True)
+    params = await adapter.get_llm_invocation_params(
+        context, convert_developer_to_user=True
+    )
 
     wire_messages = params["messages"]
     assert len(wire_messages) == 3
@@ -203,7 +215,8 @@ def test_adapter_sanitizes_unpaired_assistant_tool_call_without_tool_result():
     assert messages[1]["content"] == "Cancelling now..."
 
 
-def test_adapter_sanitizes_unpaired_tool_message_without_assistant_call():
+@pytest.mark.asyncio
+async def test_adapter_sanitizes_unpaired_tool_message_without_assistant_call():
     """Verify orphaned tool result with no preceding assistant tool_call is sanitized."""
     adapter = OpenAILLMAdapter()
 
@@ -218,7 +231,9 @@ def test_adapter_sanitizes_unpaired_tool_message_without_assistant_call():
     ]
 
     context = LLMContext(messages=messages, tools=ToolsSchema(standard_tools=[]))
-    params = adapter.get_llm_invocation_params(context, convert_developer_to_user=True)
+    params = await adapter.get_llm_invocation_params(
+        context, convert_developer_to_user=True
+    )
 
     wire_messages = params["messages"]
     assert len(wire_messages) == 2

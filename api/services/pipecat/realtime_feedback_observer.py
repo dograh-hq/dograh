@@ -21,15 +21,16 @@ node changes.
 """
 
 import json
-from typing import TYPE_CHECKING, Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Optional
 
 from loguru import logger
 
 from api.errors.failure import (
-    classify_exception,
-    classify_message,
-    failure_metadata_for_processor,
+    classify_error_frame,
+    describe_exception,
     log_failure,
+    response_body_detail,
 )
 from api.services.observability.call_events.metrics import ttfb_kind
 from api.services.pipecat.agent_bridge import AgentWorker
@@ -45,6 +46,7 @@ from api.services.pipecat.realtime_feedback_events import (
 if TYPE_CHECKING:
     from api.services.observability.call_events.recorder import CallEventRecorder
     from api.services.pipecat.in_memory_buffers import InMemoryLogsBuffer
+    from api.services.pipecat.speech_playback import SpeechPlayback
     from api.services.pipecat.transcript_log_coordinator import (
         TranscriptLogCoordinator,
     )
@@ -93,7 +95,7 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     def __init__(
         self,
-        ws_sender: Callable[[dict], Awaitable[None]],
+        ws_sender: Callable[[dict], Awaitable[None]] | None,
         logs_buffer: Optional["InMemoryLogsBuffer"] = None,
         selected_visit: Callable[[], str | None] | None = None,
         call_event_recorder: "CallEventRecorder | None" = None,
@@ -107,6 +109,7 @@ class RealtimeFeedbackObserver(BaseObserver):
         """
         super().__init__()
         self._ws_sender = ws_sender
+        self.on_live_feedback: Callable[[dict], None] | None = None
         self._logs_buffer = logs_buffer
         self._selected_visit = selected_visit
         self._call_event_recorder = call_event_recorder
@@ -114,7 +117,78 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     async def log_speech(self, text: str):
         """Persist speech that is intentionally excluded from assistant context."""
-        await self._append_to_buffer(build_bot_text_event(text=text))
+        from pipecat.utils.text.transforms.spoken_text import SpokenTextTransform
+
+        # Queued announcements can be logged before reaching the TTS service.
+        text = await SpokenTextTransform()(text, "sentence")
+        if text.strip():
+            await self._append_to_buffer(build_bot_text_event(text=text))
+
+    def speech_log_context(self) -> dict:
+        if self._logs_buffer is None:
+            return {}
+        return {
+            "turn": self._logs_buffer.current_turn,
+            "node_id": self._logs_buffer.current_node_id,
+            "node_name": self._logs_buffer.current_node_name,
+        }
+
+    async def log_background_greeting_speech(
+        self,
+        speech: "SpeechPlayback",
+        text: str,
+        started_at: str | None,
+        stopped_at: str | None,
+    ) -> None:
+        if not text or self._logs_buffer is None:
+            return
+        event = build_user_transcription_event(
+            text=text, final=True, timestamp=started_at, end_timestamp=stopped_at
+        )
+        event["payload"]["background_greeting_id"] = speech.id
+        # Group background speech before the greeting in the transcript. Actual
+        # speech times remain in the payload, including their overlap.
+        await self._logs_buffer.append(
+            event,
+            timestamp=speech.first_output_at or speech.finished_at,
+            use_current_node=False,
+            use_current_turn=False,
+            **{
+                key: speech.log_context[key]
+                for key in ("turn", "node_id", "node_name")
+                if key in speech.log_context
+            },
+        )
+
+    async def log_greeting(self, speech: "SpeechPlayback") -> None:
+        if not speech.delivered_text or self._logs_buffer is None:
+            return
+        event = build_bot_text_event(
+            text=speech.delivered_text,
+            timestamp=speech.first_output_at,
+            end_timestamp=speech.finished_at,
+        )
+        event["payload"].update(
+            speech_id=speech.id,
+            outcome=speech.outcome.value,
+            interrupted=speech.outcome.value == "interrupted",
+            played_ms=round(speech.played_seconds * 1000),
+            timing_source=speech.timing_source,
+            **{
+                key: speech.log_context[key]
+                for key in ("pipeline_type", "interruption_mode")
+                if key in speech.log_context
+            },
+        )
+        await self._logs_buffer.append(
+            event,
+            timestamp=speech.first_output_at,
+            use_current_node=False,
+            use_current_turn=False,
+            turn=speech.log_context.get("turn"),
+            node_id=speech.log_context.get("node_id"),
+            node_name=speech.log_context.get("node_name"),
+        )
 
     async def on_push_frame(self, data: FramePushed):
         """Process frames and send relevant ones to the client."""
@@ -186,27 +260,17 @@ class RealtimeFeedbackObserver(BaseObserver):
             await self._send_ws(
                 {"type": RealtimeFeedbackType.USER_MUTE_STOPPED.value, "payload": {}}
             )
-        # Handle user transcriptions (interim) - WebSocket only
-        elif isinstance(frame, InterimTranscriptionFrame):
-            await self._send_ws(
-                build_user_transcription_event(
-                    text=frame.text,
-                    final=False,
-                    user_id=frame.user_id,
-                    timestamp=frame.timestamp,
-                )
+        # Duplex user and model transcripts may be open at the same time.
+        elif isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame)):
+            message = build_user_transcription_event(
+                text=frame.text,
+                final=not isinstance(frame, InterimTranscriptionFrame),
+                user_id=frame.user_id,
+                timestamp=frame.timestamp,
             )
-        # Handle user transcriptions (final) - WebSocket only
-        # Complete turn text is persisted via register_turn_handlers
-        elif isinstance(frame, TranscriptionFrame):
-            await self._send_ws(
-                build_user_transcription_event(
-                    text=frame.text,
-                    final=True,
-                    user_id=frame.user_id,
-                    timestamp=frame.timestamp,
-                )
-            )
+            if transcript_id := frame.metadata.get("duplex_transcript_id"):
+                message["payload"]["duplex_transcript_id"] = transcript_id
+            await self._send_ws(message)
         # Handle engine-queued speech (transition/tool messages) marked for
         # log persistence. The downstream TTSTextFrame(s) from the TTS service
         # still stream to WS as normal; we persist the full utterance once here
@@ -220,6 +284,8 @@ class RealtimeFeedbackObserver(BaseObserver):
         # transcripts from play_audio) which bypass the aggregator path.
         elif isinstance(frame, TTSTextFrame):
             message = build_bot_text_event(text=frame.text)
+            if transcript_id := frame.metadata.get("duplex_transcript_id"):
+                message["payload"]["duplex_transcript_id"] = transcript_id
 
             if getattr(frame, "persist_to_logs", False):
                 await self._send_message(message)
@@ -235,6 +301,7 @@ class RealtimeFeedbackObserver(BaseObserver):
                     function_name=frame.function_name,
                     tool_call_id=frame.tool_call_id,
                     arguments=dict(frame.arguments or {}),
+                    group_id=frame.group_id,
                 )
             )
         # Handle function call result
@@ -278,30 +345,18 @@ class RealtimeFeedbackObserver(BaseObserver):
             # them (e.g. google.genai APIError: code=1008, status=None,
             # message="Your project has been denied access...").
             exc = frame.exception
-            metadata = failure_metadata_for_processor(frame.processor)
-            if exc is not None:
-                failure = classify_exception(
-                    exc,
-                    source=metadata.source,
-                    provider=metadata.provider,
-                    error_owner=metadata.error_owner,
-                )
-            else:
-                failure = classify_message(
-                    frame.error,
-                    source=metadata.source,
-                    provider=metadata.provider,
-                    error_owner=metadata.error_owner,
-                )
-            log_failure(
-                failure,
-                fatal=fatal,
-            )
+            log_failure(classify_error_frame(frame), fatal=fatal)
 
+            error_text = frame.error
             if exc is not None:
                 exc_type = type(exc).__name__
                 extra_payload["exception_type"] = exc_type
-                extra_payload["exception_message"] = str(exc)
+                extra_payload["exception_message"] = describe_exception(exc)
+                # A rejected handshake stringifies to just the status code; the
+                # server's reason is what makes the error actionable.
+                detail = response_body_detail(exc)
+                if detail and detail not in error_text:
+                    error_text = f"{error_text} ({detail})"
                 for attr in ("code", "status", "message", "details"):
                     value = getattr(exc, attr, None)
                     if value is None or attr in extra_payload:
@@ -315,7 +370,7 @@ class RealtimeFeedbackObserver(BaseObserver):
                         extra_payload[attr] = str(value)
             await self._send_message(
                 build_pipeline_error_event(
-                    error=frame.error,
+                    error=error_text,
                     fatal=fatal,
                     processor=processor_name,
                     extra_payload=extra_payload or None,
@@ -324,6 +379,11 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     async def _send_ws(self, message: dict):
         """Send message via WebSocket only, handling errors gracefully."""
+        if self.on_live_feedback:
+            try:
+                self.on_live_feedback(message)
+            except Exception:  # noqa: BLE001 - never interrupt a call for monitoring
+                logger.exception("Could not update live call feedback")
         if not self._ws_sender:
             return
         try:

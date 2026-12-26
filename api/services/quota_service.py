@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
@@ -20,10 +21,14 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.services import account_policy
 from api.services.configuration.ai_model_configuration import (
     get_effective_ai_model_configuration_for_workflow,
 )
 from api.services.configuration.registry import ServiceProviders
+from api.services.configuration.run_model_configuration import (
+    resolve_run_model_configuration,
+)
 from api.services.managed_model_services import (
     MPS_CORRELATION_ID_CONTEXT_KEY,
     get_dograh_service_api_key,
@@ -64,6 +69,17 @@ SERVICE_TOKEN_ORG_MISMATCH_MESSAGE = (
 )
 
 
+def _admission_retry_after(exc: HTTPException) -> int | None:
+    if exc.status_code not in (429, 503):
+        return None
+    try:
+        seconds = int((exc.headers or {}).get("Retry-After", "30"))
+    except (ValueError, TypeError):
+        return 30
+    # Bound untrusted upstream values before adding them to a timestamp.
+    return seconds if 0 < seconds <= 86400 else 30
+
+
 @dataclass
 class QuotaCheckResult:
     """Result of a quota check."""
@@ -71,6 +87,8 @@ class QuotaCheckResult:
     has_quota: bool
     error_message: str = ""
     error_code: str = ""
+    status_code: int = 402
+    retry_after: int | None = None
 
 
 def _log_mps_exception(
@@ -285,7 +303,7 @@ async def _store_run_correlation_id(
 
 async def _authorize_hosted_workflow_run_start(
     *,
-    workflow_owner: UserModel,
+    actor_user: UserModel | None,
     organization_id: int | None,
     workflow_id: int | None,
     workflow_run_id: int | None,
@@ -324,14 +342,14 @@ async def _authorize_hosted_workflow_run_start(
             service_key=service_key,
             require_correlation_id=requires_correlation,
             minimum_credits=MINIMUM_DOGRAH_CREDITS_FOR_CALL,
-            created_by=(
-                str(workflow_owner.provider_id)
-                if workflow_owner.provider_id is not None
-                else None
-            ),
+            created_by=actor_user.provider_id if actor_user is not None else None,
             metadata={
-                "dograh_user_id": str(workflow_owner.id),
                 "workflow_id": workflow_id,
+                **(
+                    {"dograh_user_id": str(actor_user.id)}
+                    if actor_user is not None
+                    else {}
+                ),
             },
         )
     except _MPS_UNREACHABLE_ERRORS as e:
@@ -629,8 +647,9 @@ async def authorize_workflow_run_start(
     """Authorize a workflow run before any billable call/text runtime starts.
 
     The workflow organization is the billing subject for hosted deployments.
-    OSS deployments are billed per service key instead. The workflow owner is
-    used only as billing metadata.
+    OSS deployments are billed per service key. Only an authenticated actor
+    participates in admission. Inbound and scheduled runs use the workspace.
+    The workflow creator is historical attribution.
     """
     if organization_id is None:
         logger.warning(
@@ -720,18 +739,6 @@ async def authorize_workflow_run_start(
                     error_message="Workflow not found",
                 )
 
-        # A DB read failure here is a "cannot verify" condition, not a
-        # definitive "not found": let it fall through to the outer handler so
-        # it fails closed. The None case below is a genuine missing row and keeps
-        # its specific code.
-        workflow_owner = await db_client.get_user_by_id(workflow.user_id)
-        if not workflow_owner:
-            return QuotaCheckResult(
-                has_quota=False,
-                error_code="user_not_found",
-                error_message="User not found",
-            )
-
         # The run executes its pinned definition's configuration, so the MPS
         # correlation must be minted for the service key in that snapshot.
         # workflow.workflow_configurations is a legacy column synced to the
@@ -739,7 +746,7 @@ async def authorize_workflow_run_start(
         # the definition the run will actually use.
         workflow_configurations = workflow.workflow_configurations
         if workflow_run_id is not None:
-            # As with the owner lookup, a DB read failure falls through to the
+            # A DB read failure falls through to the
             # outer fail-closed handler; only a genuinely missing/mismatched run
             # returns the specific code below.
             workflow_run = await db_client.get_workflow_run(
@@ -773,14 +780,39 @@ async def authorize_workflow_run_start(
                 )
             workflow_configurations = definition.workflow_configurations
 
-        user_config = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=organization_id,
-            workflow_configurations=workflow_configurations,
-        )
+        try:
+            await account_policy.consume(
+                "calls.create",
+                organization_id,
+                user=actor_user,
+                # Campaign variant preflight checks standing without spending a dial.
+                units=int(workflow_run_id is not None),
+                workflow_run_id=workflow_run_id,
+            )
+        except HTTPException as exc:
+            return QuotaCheckResult(
+                has_quota=False,
+                error_code="admission_denied",
+                error_message=exc.detail,
+                status_code=exc.status_code,
+                retry_after=_admission_retry_after(exc),
+            )
+
+        if workflow_run_id is not None:
+            # Pins the call-scoped setup the run will execute, so the key
+            # authorized here is the key the pipeline uses.
+            user_config = await resolve_run_model_configuration(
+                organization_id=organization_id, workflow_run=workflow_run
+            )
+        else:
+            user_config = await get_effective_ai_model_configuration_for_workflow(
+                organization_id=organization_id,
+                workflow_configurations=workflow_configurations,
+            )
 
         if DEPLOYMENT_MODE != "oss":
             return await _authorize_hosted_workflow_run_start(
-                workflow_owner=workflow_owner,
+                actor_user=actor_user,
                 organization_id=organization_id,
                 workflow_id=workflow.id,
                 workflow_run_id=workflow_run_id,
@@ -827,6 +859,17 @@ async def authorize_workflow_run_start(
             user_config=user_config,
         )
 
+    except HTTPException as exc:
+        return QuotaCheckResult(
+            has_quota=False,
+            error_code="invalid_model_configuration",
+            error_message=(
+                exc.detail
+                if isinstance(exc.detail, str)
+                else "Invalid run model configuration."
+            ),
+            status_code=exc.status_code,
+        )
     except Exception as e:
         log_failure(
             classify_exception(e, source=ErrorSource.PLATFORM),

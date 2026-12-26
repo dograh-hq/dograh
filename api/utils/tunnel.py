@@ -7,6 +7,8 @@ from typing import Optional
 import aiohttp
 from loguru import logger
 
+from api.constants import CLOUDFLARED_METRICS_URL
+
 
 class TunnelURLProvider:
     """Provider for getting tunnel URLs from cloudflared service."""
@@ -44,11 +46,10 @@ class TunnelURLProvider:
         Returns:
             Optional[tuple[str, str]]: (https_url, wss_url) with full protocols, or None if not found
         """
+        metrics_url = CLOUDFLARED_METRICS_URL
+        if not metrics_url:
+            return None
         try:
-            # Try to connect to cloudflared metrics endpoint
-            # The service name in docker-compose is 'cloudflared'
-            metrics_url = "http://cloudflared:2000/metrics"
-
             async with aiohttp.ClientSession() as session:
                 async with session.get(
                     metrics_url, timeout=aiohttp.ClientTimeout(total=5)

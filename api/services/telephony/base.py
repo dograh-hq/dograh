@@ -9,8 +9,63 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from api.enums import TelephonyCallStatus
+
 if TYPE_CHECKING:
     from fastapi import WebSocket
+
+
+TERMINAL_NOT_CONNECTED_STATUSES = frozenset(
+    {
+        TelephonyCallStatus.FAILED,
+        TelephonyCallStatus.BUSY,
+        TelephonyCallStatus.NO_ANSWER,
+        TelephonyCallStatus.CANCELED,
+        TelephonyCallStatus.ERROR,
+    }
+)
+TERMINAL_CALL_STATUSES = TERMINAL_NOT_CONNECTED_STATUSES | {
+    TelephonyCallStatus.COMPLETED
+}
+
+
+@dataclass(frozen=True)
+class CarrierCallRecord:
+    """Facts returned by an authenticated carrier lookup, independent of the callback."""
+
+    call_id: str | None
+    destination: str | None
+    ended: bool
+
+    @classmethod
+    def from_status(cls, call_id: str | None, destination: str | None, status: object):
+        return cls(
+            call_id,
+            destination,
+            TelephonyCallStatus.from_raw(status) in TERMINAL_CALL_STATUSES,
+        )
+
+    def confirms(self, call_id: str, destination: str) -> bool:
+        # Compare the complete number. Never match by suffix or guess a country.
+        return (
+            self.ended
+            and self.call_id == call_id
+            and isinstance(self.destination, str)
+            and isinstance(destination, str)
+            and destination.removeprefix("+").isdigit()
+            and self.destination.removeprefix("+") == destination.removeprefix("+")
+        )
+
+
+@dataclass(frozen=True)
+class VerifiedAgentStream:
+    """Provider-verified metadata. Transport credentials stay in memory only."""
+
+    call_id: str
+    initial_context: dict
+    gathered_context: dict
+    logs: dict
+    transport_kwargs: dict = field(repr=False)
 
 
 @dataclass
@@ -68,6 +123,27 @@ class SIPConnectivityDetails:
     regions: list[SIPRegionDetails]
 
 
+class CallInitiationUncertainError(ConnectionError):
+    """The carrier may have placed the call despite an inconclusive response."""
+
+
+def attempt_callback_url(url: str, attempt_id: str | None) -> str:
+    """Only carry the placement marker on a provider's status callback."""
+    if not attempt_id:
+        return url
+    from urllib.parse import urlencode
+
+    separator = "&" if "?" in url else "?"
+    return url + separator + urlencode({"attempt_token": attempt_id})
+
+
+def placement_payload(value: object) -> dict:
+    """A malformed success response cannot establish that the call failed."""
+    if not isinstance(value, dict):
+        raise CallInitiationUncertainError("Invalid call placement response")
+    return value
+
+
 class ProviderPhoneNumberLookupError(Exception):
     """The provider could not determine whether it owns a phone number.
 
@@ -90,6 +166,22 @@ class ProviderPhoneNumberLookupError(Exception):
         self.status_code = status_code
 
 
+@dataclass(frozen=True)
+class ProviderPhoneNumber:
+    """One phone number the provider account holds, as the provider reports it.
+
+    ``address`` is canonical (E.164 for PSTN) so callers can match it against
+    ``telephony_phone_numbers.address_normalized`` directly. ``external_id`` is
+    the provider's own identifier for the number when it has one, and
+    ``metadata`` carries whatever else is worth keeping on the row.
+    """
+
+    address: str
+    external_id: str | None = None
+    label: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
 @dataclass
 class NormalizedInboundData:
     """Standardized inbound call data across all providers."""
@@ -104,6 +196,11 @@ class NormalizedInboundData:
     from_country: Optional[str] = None  # Country code of caller
     to_country: Optional[str] = None  # Country code of called number
     raw_data: Dict[str, Any] = field(default_factory=dict)  # Original webhook data
+    # Caller-side SIP identifier, distinct from the provider's call_id.
+    sip_call_id: Optional[str] = None
+    # Normalized forwarded headers for diagnostics. Keep these in inbound logs;
+    # consumers must select which headers may be exported to third parties.
+    sip_headers: Dict[str, str] = field(default_factory=dict)
 
 
 class TelephonyProvider(ABC):
@@ -165,6 +262,10 @@ class TelephonyProvider(ABC):
             return random.choice(self.from_numbers)
         return None
 
+    # Adapters that can return a verified attempt identity consume the
+    # attempt_id keyword locally. Never forward it as an arbitrary API field.
+    SUPPORTS_ATTEMPT_ID = False
+
     @abstractmethod
     async def initiate_call(
         self,
@@ -190,6 +291,16 @@ class TelephonyProvider(ABC):
             CallInitiationResult with standardized call details
         """
         pass
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        """Status alone can close an already bound call. It cannot create a binding."""
+        return CarrierCallRecord.from_status(
+            None, None, data.get("status") or data.get("call_status")
+        )
+
+    async def call_has_ended(self, call_id: str) -> bool:
+        """Recovery requires positive evidence of a terminal provider status."""
+        return self.parse_call_record(await self.get_call_status(call_id)).ended
 
     @abstractmethod
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
@@ -439,30 +550,6 @@ class TelephonyProvider(ABC):
         """
         pass
 
-    async def handle_external_websocket(
-        self,
-        websocket: "WebSocket",
-        *,
-        organization_id: int,
-        workflow_id: int,
-        workflow_run_id: int,
-        params: Dict[str, str],
-    ) -> None:
-        """Handle the provider-specific agent-stream WebSocket.
-
-        Used by ``/api/v1/agent-stream/{provider_name}/{workflow_uuid}`` when
-        the caller carries a provider stream protocol. ``organization_id`` is
-        passed so providers can scope any config lookups to the workflow's org.
-        Default raises so providers that haven't opted in fail loudly.
-
-        The route holds an org concurrency slot while this runs, so
-        implementations must bound their pre-pipeline handshake reads with a
-        timeout — an idle socket must not hold the slot indefinitely.
-        """
-        raise NotImplementedError(
-            f"Agent-stream not supported for provider {self.PROVIDER_NAME}"
-        )
-
     async def configure_inbound(
         self, address: str, webhook_url: Optional[str]
     ) -> ProviderSyncResult:
@@ -493,6 +580,22 @@ class TelephonyProvider(ABC):
         bypass validation.
         """
         raise NotImplementedError
+
+    async def list_provider_phone_numbers(self) -> List[ProviderPhoneNumber]:
+        """Every phone number the provider account holds.
+
+        Backs the "refresh numbers" sync, which imports the account's inventory
+        instead of asking the customer to type each number. Providers opt in by
+        setting ``supports_phone_number_sync=True`` on their spec and overriding
+        this; the default refuses so the shared route never reports an empty
+        inventory for a provider that simply has no listing.
+
+        Raises ``ProviderPhoneNumberLookupError`` when the provider could not
+        be asked, with the provider's HTTP status when it answered.
+        """
+        raise NotImplementedError(
+            f"Phone-number listing not supported for provider {self.PROVIDER_NAME}"
+        )
 
     @staticmethod
     @abstractmethod
@@ -541,6 +644,10 @@ class TelephonyProvider(ABC):
             ValueError: If provider configuration is invalid
         """
         pass
+
+    def supports_transfer_introduction(self) -> bool:
+        """Whether both legs can play introduction audio before being bridged."""
+        return False
 
     @abstractmethod
     def supports_transfers(self) -> bool:

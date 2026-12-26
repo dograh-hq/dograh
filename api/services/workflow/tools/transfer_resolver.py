@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -12,9 +13,14 @@ from loguru import logger
 
 from api.db import db_client
 from api.services.workflow.tools.custom_tool import _resolve_preset_parameters
+from api.utils.campaign_context import CampaignContext, template_value
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import render_template
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import (
+    effective_http_timeout,
+    user_http_client,
+    validate_outbound_headers,
+)
 
 
 @dataclass
@@ -41,7 +47,7 @@ def _render_value(
     call_context_vars: Optional[Dict[str, Any]],
     gathered_context_vars: Optional[Dict[str, Any]],
 ) -> str:
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     render_context: Dict[str, Any] = {
         **initial_context,
         "initial_context": initial_context,
@@ -149,7 +155,11 @@ def _read_context_path(context: Dict[str, Any], parts: list[str]) -> Any:
     for part in parts:
         if not isinstance(current, dict):
             return None
-        current = current.get(part)
+        current = (
+            template_value(current, part)
+            if type(current) is CampaignContext
+            else current.get(part)
+        )
     return current
 
 
@@ -281,7 +291,6 @@ async def _execute_http_resolver(
     resolution_id: str,
 ) -> dict[str, Any]:
     url = resolver.get("url", "")
-    validate_user_configured_service_url(url, field_name="config.resolver.url")
 
     method = "POST"
     headers = dict(resolver.get("headers", {}) or {})
@@ -303,7 +312,9 @@ async def _execute_http_resolver(
 
     body = resolved_arguments
 
-    timeout_seconds = float(resolver.get("timeout_ms", 3000)) / 1000.0
+    timeout_seconds = effective_http_timeout(
+        float(resolver.get("timeout_ms", 3000)) / 1000.0
+    )
     logger.debug(
         "Transfer resolver request prepared "
         f"resolution_id={resolution_id} method={method} "
@@ -313,7 +324,8 @@ async def _execute_http_resolver(
 
     try:
         started_at = time.monotonic()
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        validate_outbound_headers(headers)
+        async with user_http_client(timeout=timeout_seconds) as client:
             response = await client.request(
                 method=method,
                 url=url,
@@ -326,7 +338,7 @@ async def _execute_http_resolver(
             "resolver_timeout",
             f"Transfer resolver timed out after {timeout_seconds:.1f} seconds",
         ) from exc
-    except httpx.RequestError as exc:
+    except (httpx.RequestError, ValueError) as exc:
         raise TransferResolutionError(
             "resolver_request_failed", f"Transfer resolver request failed: {exc}"
         ) from exc
@@ -412,8 +424,11 @@ async def resolve_transfer_config(
 
     destination_source = config.get("destination_source", "static")
     if destination_source == "context_mapping":
-        resolved = _resolve_context_mapping_transfer(
-            config, call_context_vars, gathered_context_vars
+        resolved = await asyncio.to_thread(
+            _resolve_context_mapping_transfer,
+            config,
+            call_context_vars,
+            gathered_context_vars,
         )
         logger.info(
             "Transfer destination resolved from context mapping "
@@ -429,8 +444,8 @@ async def resolve_transfer_config(
     if config.get("destination_source", "static") != "dynamic" or not isinstance(
         resolver, dict
     ):
-        resolved = _resolve_static_transfer(
-            config, call_context_vars, gathered_context_vars
+        resolved = await asyncio.to_thread(
+            _resolve_static_transfer, config, call_context_vars, gathered_context_vars
         )
         logger.info(
             "Transfer destination resolved "
@@ -448,7 +463,8 @@ async def resolve_transfer_config(
         f"timeout_ms={resolver.get('timeout_ms', 3000)}"
     )
 
-    resolved_arguments = _resolver_arguments(
+    resolved_arguments = await asyncio.to_thread(
+        _resolver_arguments,
         resolver=resolver,
         arguments=arguments,
         call_context_vars=call_context_vars,

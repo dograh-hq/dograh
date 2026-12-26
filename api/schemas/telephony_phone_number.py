@@ -118,3 +118,52 @@ class PhoneNumberResponse(BaseModel):
 
 class PhoneNumberListResponse(BaseModel):
     phone_numbers: list[PhoneNumberResponse]
+
+
+class AvailablePhoneNumber(BaseModel):
+    """A number the organization could rent on a managed configuration."""
+
+    number: str
+    country_iso: str
+    number_type: str
+    region: Optional[str] = None
+    city: Optional[str] = None
+    rate_center: Optional[str] = None
+    # Decimal string, as MPS prices it; Dograh only displays it.
+    monthly_price_credits: str
+
+
+class AvailablePhoneNumbersResponse(BaseModel):
+    numbers: list[AvailablePhoneNumber]
+
+
+class PhoneNumberPurchaseRequest(BaseModel):
+    """Rent a number found through ``available-phone-numbers``."""
+
+    number: str = Field(..., pattern=r"^\+[1-9][0-9]{6,14}$")
+    # Generated once per purchase attempt by the client and reused on retry,
+    # so a timed-out request can never buy (or charge for) a second number.
+    idempotency_key: str = Field(..., min_length=8, max_length=64)
+    label: Optional[str] = Field(default=None, max_length=64)
+
+
+class PhoneNumberSyncSkipped(BaseModel):
+    """A provider number the sync could not import, and why."""
+
+    address: str
+    reason: str
+
+
+class PhoneNumberSyncResponse(BaseModel):
+    """Outcome of importing the provider account's numbers into a configuration.
+
+    Rows are only ever added or refreshed. A number the provider no longer
+    reports is listed under ``missing_at_provider`` for the operator to act
+    on; the sync never deactivates or deletes it, because a transient listing
+    gap must not silence a live number.
+    """
+
+    created: list[PhoneNumberResponse]
+    updated: list[PhoneNumberResponse]
+    skipped: list[PhoneNumberSyncSkipped]
+    missing_at_provider: list[PhoneNumberResponse]

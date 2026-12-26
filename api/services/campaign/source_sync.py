@@ -28,10 +28,33 @@ class ValidationResult:
 class CampaignSourceSyncService(ABC):
     """Base class for campaign data source synchronization"""
 
-    @staticmethod
-    def normalize_headers(headers: List[str]) -> List[str]:
-        """Normalize headers by stripping whitespace and lowercasing."""
-        return [h.strip().lower() for h in headers]
+    GREETING_OVERRIDE_TYPE_COLUMN = "greeting_override_type"
+    GREETING_OVERRIDE_TEXT_COLUMN = "greeting_override_text"
+    GREETING_OVERRIDE_RECORDING_ID_COLUMN = "greeting_override_recording_id"
+    _CONTROL_COLUMNS = frozenset(
+        {
+            "phone_number",
+            GREETING_OVERRIDE_TYPE_COLUMN,
+            GREETING_OVERRIDE_TEXT_COLUMN,
+            GREETING_OVERRIDE_RECORDING_ID_COLUMN,
+        }
+    )
+
+    @classmethod
+    def normalize_headers(cls, headers: List[str]) -> List[str]:
+        """Preserve customer spelling, canonicalizing only campaign controls."""
+        names = []
+        seen = set()
+        for header in headers:
+            name = header.strip()
+            folded = name.casefold()
+            if folded in seen:
+                raise ValueError(
+                    f"Duplicate CSV column '{name}'. Column names must be unique ignoring case."
+                )
+            seen.add(folded)
+            names.append(folded if folded in cls._CONTROL_COLUMNS else name)
+        return names
 
     @staticmethod
     def _format_rows(row_indexes: List[int]) -> str:
@@ -63,7 +86,12 @@ class CampaignSourceSyncService(ABC):
         Returns:
             ValidationResult with is_valid=True if valid, or error details if invalid
         """
-        normalized_headers = CampaignSourceSyncService.normalize_headers(headers)
+        try:
+            normalized_headers = CampaignSourceSyncService.normalize_headers(headers)
+        except ValueError as exc:
+            return ValidationResult(
+                is_valid=False, error=ValidationError(message=str(exc))
+            )
 
         # Check for phone_number column
         if "phone_number" not in normalized_headers:
@@ -145,10 +173,16 @@ class CampaignSourceSyncService(ABC):
         required_columns: Set[str],
     ) -> ValidationResult:
         """Validate that template variable columns exist and are non-empty in all rows."""
-        normalized_headers = CampaignSourceSyncService.normalize_headers(headers)
+        try:
+            normalized_headers = CampaignSourceSyncService.normalize_headers(headers)
+        except ValueError as exc:
+            return ValidationResult(
+                is_valid=False, error=ValidationError(message=str(exc))
+            )
 
         # Check for missing columns
-        missing = required_columns - set(normalized_headers)
+        columns = {name.casefold(): i for i, name in enumerate(normalized_headers)}
+        missing = {name for name in required_columns if name.casefold() not in columns}
         if missing:
             missing_str = ", ".join(f"'{c}'" for c in sorted(missing))
             return ValidationResult(
@@ -160,7 +194,7 @@ class CampaignSourceSyncService(ABC):
             )
 
         # Check for empty values in required columns
-        col_indices = {col: normalized_headers.index(col) for col in required_columns}
+        col_indices = {col: columns[col.casefold()] for col in required_columns}
 
         for col, idx in col_indices.items():
             empty_rows = []

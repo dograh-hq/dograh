@@ -34,7 +34,8 @@ from api.constants import (
 )
 from api.db.models import UserModel
 from api.enums import Environment
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 
 router = APIRouter(prefix="/turn", tags=["turn"])
 
@@ -133,7 +134,7 @@ def generate_turn_credentials(user_id: str, ttl: int = TURN_CREDENTIAL_TTL) -> d
 
 @router.get("/credentials", response_model=TurnCredentialsResponse)
 async def get_turn_credentials(
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_CREATE)),
 ) -> TurnCredentialsResponse:
     """Get time-limited TURN credentials for WebRTC connections.
 

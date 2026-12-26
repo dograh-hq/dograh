@@ -17,7 +17,6 @@ TURN Authentication:
 import asyncio
 import ipaddress
 import os
-from datetime import UTC, datetime
 from enum import Enum
 from typing import Dict, List, Optional, Set
 
@@ -45,7 +44,8 @@ from api.routes.turn_credentials import (
     TURN_SECRET,
     generate_turn_credentials,
 )
-from api.services.auth.depends import get_user_ws
+from api.services.authz.context import require_ws
+from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     WorkflowRunSlotAlreadyBoundError,
@@ -57,7 +57,10 @@ from api.services.pipecat.ws_sender_registry import (
     unregister_ws_sender,
 )
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.workflow.embed_session_service import validate_embed_origin
+from api.services.workflow.embed_session_service import (
+    EmbedSessionValidationError,
+    resolve_embed_session,
+)
 
 router = APIRouter(prefix="/ws")
 
@@ -298,7 +301,7 @@ def get_ice_servers(user_id: Optional[str] = None) -> List[RTCIceServer]:
             )
         )
         logger.warning(
-            f"TURN server configured with static credentials (consider using TURN_SECRET for time-limited auth)"
+            "TURN server configured with static credentials (consider using TURN_SECRET for time-limited auth)"
         )
 
     return servers
@@ -838,7 +841,7 @@ async def signaling_websocket(
     websocket: WebSocket,
     workflow_id: int,
     workflow_run_id: int,
-    user: UserModel = Depends(get_user_ws),
+    user: UserModel = Depends(require_ws(Perm.CALLS_CREATE)),
 ):
     """WebSocket endpoint for WebRTC signaling with ICE trickling."""
     if not user.selected_organization_id:
@@ -884,21 +887,11 @@ async def public_signaling_websocket(
     3. Handles WebRTC signaling without requiring authentication
     """
 
-    # Validate session token
-    embed_session = await db_client.get_embed_session_by_token(session_token)
-    if not embed_session:
-        await websocket.close(code=1008, reason="Invalid session token")
-        return
-
-    # Check if session is expired
-    if embed_session.expires_at and embed_session.expires_at < datetime.now(UTC):
-        await websocket.close(code=1008, reason="Session expired")
-        return
-
-    # Get the embed token for user information
-    embed_token = await db_client.get_embed_token_by_id(embed_session.embed_token_id)
-    if not embed_token:
-        await websocket.close(code=1008, reason="Invalid embed token")
+    origin = websocket.headers.get("origin") or websocket.headers.get("referer", "")
+    try:
+        embed_session, embed_token = await resolve_embed_session(session_token, origin)
+    except (EmbedSessionValidationError, HTTPException):
+        await websocket.close(code=1008, reason="Embed session unavailable")
         return
 
     workflow_run = await db_client.get_workflow_run(
@@ -915,18 +908,6 @@ async def public_signaling_websocket(
     # its textchat run — chat sessions speak REST (public_embed_chat), not this.
     if workflow_run.mode != WorkflowRunMode.SMALLWEBRTC.value:
         await websocket.close(code=1008, reason="Not a voice session")
-        return
-
-    # Enforce the embed token's allowed-domain policy on the public signaling
-    # path, mirroring the HTTP embed endpoints (issue #330). Without this a
-    # leaked or replayed session token could attach from an arbitrary origin.
-    origin = websocket.headers.get("origin") or websocket.headers.get("referer", "")
-    if not validate_embed_origin(origin, embed_token.allowed_domains or []):
-        logger.warning(
-            f"Domain validation failed for public signaling: {origin} "
-            f"not in {embed_token.allowed_domains}"
-        )
-        await websocket.close(code=1008, reason="Domain not allowed")
         return
 
     # Create a minimal user object for compatibility with signaling manager

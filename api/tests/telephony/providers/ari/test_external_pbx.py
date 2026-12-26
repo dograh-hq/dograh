@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import redis.asyncio as aioredis
+from aiohttp import ClientConnectionError
 from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
@@ -355,7 +356,14 @@ async def test_vicidial_update_lead_never_puts_a_mapped_field_first():
 
 
 @pytest.mark.asyncio
-async def test_vicidial_update_lead_rejects_fields_shadowing_control_params():
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"format": "json", "custom_fields": "N", "function": "add_lead"},
+        {"bad name)": "value"},
+    ],
+)
+async def test_vicidial_update_lead_rejects_invalid_or_reserved_fields(fields):
     """Mapped fields are appended last, so a collision would hijack the call."""
     adapter = create_adapter(_vicidial_config())
     session = _StubSession(
@@ -366,12 +374,78 @@ async def test_vicidial_update_lead_rejects_fields_shadowing_control_params():
         "api.services.telephony.providers.ari.external_pbx.vicidial.aiohttp.ClientSession",
         return_value=session,
     ):
-        await adapter.update_fields(
+        result = await adapter.update_fields(
             {"lead_id": "42"},
-            {"format": "json", "custom_fields": "N", "function": "add_lead"},
+            fields,
         )
 
-    assert not session.requests, "a request with only reserved names must not be sent"
+    assert not session.requests, "a request with no valid fields must not be sent"
+    assert not result.ok
+    assert not result.retryable
+
+
+async def _call_pbx_operation(adapter, operation):
+    identity = {"lead_id": "42", "callerid": "M123", "agent_user": "agent"}
+    if operation == "update":
+        return await adapter.update_fields(identity, {"comments": "note"})
+    if operation == "hangup":
+        return await adapter.hangup(identity)
+    if operation == "suppression":
+        identity["lead"] = {"phone_number": "15551234567"}
+    return await adapter.apply_do_not_call(identity, "DNC")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation", ["update", "hangup", "suppression", "phone_lookup"]
+)
+@pytest.mark.parametrize(
+    ("status", "retryable"),
+    [
+        (200, False),
+        (403, False),
+        (408, True),
+        (429, True),
+        (503, True),
+    ],
+)
+async def test_pbx_retries_only_transient_http_failures(operation, status, retryable):
+    adapter = create_adapter(_vicidial_config())
+    session = _StubSession(_StubResponse(status, "ERROR: request rejected"))
+    with patch(
+        "api.services.telephony.providers.ari.external_pbx.vicidial.aiohttp.ClientSession",
+        return_value=session,
+    ):
+        result = await _call_pbx_operation(adapter, operation)
+    assert len(session.requests) == 1
+    assert not result.ok
+    assert result.retryable is retryable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation", ["update", "hangup", "suppression", "phone_lookup"]
+)
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        (TimeoutError("Timed out"), True),
+        (ClientConnectionError("Connection reset"), True),
+        (ValueError("Invalid request"), False),
+    ],
+)
+async def test_pbx_retries_transport_errors_but_not_invalid_requests(
+    operation, error, retryable
+):
+    adapter = create_adapter(_vicidial_config())
+    with patch(
+        "api.services.telephony.providers.ari.external_pbx.vicidial.aiohttp.ClientSession",
+        side_effect=error,
+    ) as session:
+        result = await _call_pbx_operation(adapter, operation)
+    session.assert_called_once()
+    assert not result.ok
+    assert result.retryable is retryable
 
 
 @pytest.mark.asyncio
@@ -791,8 +865,10 @@ async def test_context_mapping_is_available_without_external_pbx_configuration()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
 async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
     monkeypatch,
+    legacy,
 ):
     """The lead write-back moved to workflow completion.
 
@@ -800,23 +876,26 @@ async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
     every call the customer hung up on first.
     """
     redis = AsyncMock()
-    redis.get.return_value = "11"
+    redis.get.side_effect = [None, "11"] if legacy else ["11"]
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
     run = SimpleNamespace(
+        mode="ari",
         initial_context={
+            "telephony_configuration_id": 42,
             "external_pbx_call": {
                 "type": "vicidial",
                 "callerid": "M123",
                 "agent_user": "agent",
                 "lead_id": "42",
-            }
+            },
         },
-        gathered_context={"extracted_variables": {"qualified": "yes"}},
+        gathered_context={
+            "call_id": "channel-1",
+            "extracted_variables": {"qualified": "yes"},
+        },
         workflow=SimpleNamespace(organization_id=7),
     )
-    monkeypatch.setattr(
-        db_client, "get_workflow_run_by_id", AsyncMock(return_value=run)
-    )
+    monkeypatch.setattr(db_client, "get_workflow_run", AsyncMock(return_value=run))
     monkeypatch.setattr(
         db_client,
         "get_workflow_run_configurations",
@@ -838,9 +917,15 @@ async def test_hangup_strategy_ends_the_customer_leg_without_writing_the_lead(
         hangup=AsyncMock(return_value=ExternalPBXResult(True, "hangup", "ok")),
     )
 
-    await ARIHangupStrategy(adapter)._terminate_external_pbx_if_any("channel-1")
+    await ARIHangupStrategy(
+        adapter, organization_id=7, configuration_id=42
+    )._terminate_external_pbx_if_any("channel-1")
 
     adapter.update_fields.assert_not_awaited()
+    db_client.get_workflow_run.assert_awaited_once_with(11, organization_id=7)
+    redis.get.assert_awaited_with(
+        "ari:channel:channel-1" if legacy else "ari:channel:42:channel-1"
+    )
     adapter.hangup.assert_awaited_once_with(run.initial_context["external_pbx_call"])
     redis.aclose.assert_awaited_once_with()
 
@@ -851,7 +936,9 @@ async def test_hangup_strategy_closes_redis_when_channel_has_no_run(monkeypatch)
     redis.get.return_value = None
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
 
-    await ARIHangupStrategy()._terminate_external_pbx_if_any("missing-channel")
+    await ARIHangupStrategy(
+        organization_id=7, configuration_id=42
+    )._terminate_external_pbx_if_any("missing-channel")
 
     redis.aclose.assert_awaited_once_with()
 
@@ -896,15 +983,17 @@ class _ARISession:
 
 def _external_pbx_run(**gathered) -> SimpleNamespace:
     return SimpleNamespace(
+        mode="ari",
         initial_context={
+            "telephony_configuration_id": 42,
             "external_pbx_call": {
                 "type": "vicidial",
                 "callerid": "M123",
                 "agent_user": "agent",
                 "lead_id": "42",
-            }
+            },
         },
-        gathered_context=gathered,
+        gathered_context={"call_id": "channel-1", **gathered},
         workflow=SimpleNamespace(organization_id=7),
     )
 
@@ -921,9 +1010,11 @@ def _stub_run_lookup(monkeypatch, run) -> AsyncMock:
     redis = AsyncMock()
     redis.get.return_value = "11"
     monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: redis)
-    monkeypatch.setattr(
-        db_client, "get_workflow_run_by_id", AsyncMock(return_value=run)
-    )
+
+    async def lookup(run_id, *, organization_id):
+        return run if (run_id, organization_id) == (11, 7) else None
+
+    monkeypatch.setattr(db_client, "get_workflow_run", lookup)
     return redis
 
 
@@ -943,7 +1034,9 @@ async def test_hangup_lets_the_external_pbx_send_the_bye(monkeypatch):
     session = _ARISession(gone_after=2)
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     assert len(session.get_calls) == 3
@@ -960,7 +1053,9 @@ async def test_hangup_falls_back_when_the_external_pbx_never_sends_the_bye(monke
     session = _ARISession()
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     assert session.get_calls
@@ -975,7 +1070,9 @@ async def test_hangup_does_not_wait_when_the_external_pbx_rejects_it(monkeypatch
     session = _ARISession()
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     assert session.get_calls == []
@@ -990,7 +1087,9 @@ async def test_hangup_does_not_wait_for_a_call_already_transferred_away(monkeypa
     session = _ARISession()
 
     with patch("aiohttp.ClientSession", return_value=session):
-        result = await ARIHangupStrategy(adapter).execute_hangup(_HANGUP_CONTEXT)
+        result = await ARIHangupStrategy(
+            adapter, organization_id=7, configuration_id=42
+        ).execute_hangup(_HANGUP_CONTEXT)
 
     assert result is True
     adapter.hangup.assert_not_awaited()
@@ -1120,6 +1219,84 @@ async def test_completion_records_the_disposition_without_any_workflow_mapping(
     await sync_external_pbx_call_record(11)
 
     adapter.update_fields.assert_awaited_once_with(identity, {"status": "AA"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["exception", "rejected", "suppression"])
+async def test_retryable_completion_write_failure_reaches_worker(monkeypatch, failure):
+    from api.services.telephony.external_pbx_writeback import (
+        sync_external_pbx_call_record,
+    )
+
+    _, run = _writeback_run("AA")
+    adapter = _patch_writeback(monkeypatch, run, [])
+    adapter.apply_do_not_call = AsyncMock(return_value=None)
+    if failure == "exception":
+        adapter.update_fields.side_effect = TimeoutError("PBX unavailable")
+    elif failure == "rejected":
+        adapter.update_fields.return_value = ExternalPBXResult(
+            False, "update_lead", "rejected", retryable=True
+        )
+    else:
+        adapter.apply_do_not_call.return_value = ExternalPBXResult(
+            False, "dnc", "rejected", retryable=True
+        )
+
+    with pytest.raises((TimeoutError, RuntimeError)):
+        await sync_external_pbx_call_record(11)
+    if failure != "exception":
+        adapter.apply_do_not_call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lead_id", [None, "", "  "])
+async def test_missing_lead_identity_is_not_retryable(lead_id):
+    adapter = create_adapter(_vicidial_config())
+    identity = {"type": "vicidial", "callerid": "M123", "lead_id": lead_id}
+    with patch(
+        "api.services.telephony.providers.ari.external_pbx.vicidial.aiohttp.ClientSession"
+    ) as session:
+        update = await adapter.update_fields(identity, {"status": "DNC"})
+        suppression = await adapter.apply_do_not_call(identity, "DNC")
+    assert not update.ok
+    assert not update.retryable
+    assert not suppression.ok
+    assert not suppression.retryable
+    session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_phone_lookup_failure_with_lead_id_remains_retryable(monkeypatch):
+    adapter = create_adapter(_vicidial_config())
+    # A failed lookup can recover because the call captured a usable lead ID.
+    lookup = AsyncMock(return_value=("", True))
+    monkeypatch.setattr(adapter, "_lead_phone_number", lookup)
+    identity = {"type": "vicidial", "lead_id": "42"}
+    result = await adapter.apply_do_not_call(identity, "DNC")
+    lookup.assert_awaited_once_with(identity)
+    assert not result.ok
+    assert result.retryable
+
+
+@pytest.mark.asyncio
+async def test_missing_lead_id_does_not_skip_retryable_suppression(monkeypatch):
+    from api.services.telephony import external_pbx_writeback
+
+    identity, run = _writeback_run("DNC")
+    identity["lead_id"] = ""
+    identity["lead"] = {"phone_number": "15551234567"}
+    adapter = _patch_writeback(monkeypatch, run, [])
+    adapter.update_fields.return_value = ExternalPBXResult(
+        False, "update_lead", "No lead ID", retryable=False
+    )
+    adapter.apply_do_not_call = AsyncMock(
+        return_value=ExternalPBXResult(
+            False, "add_dnc_phone", "Temporarily unavailable", retryable=True
+        )
+    )
+    with pytest.raises(RuntimeError, match="do-not-call write-back rejected"):
+        await external_pbx_writeback.sync_external_pbx_call_record(11)
+    adapter.apply_do_not_call.assert_awaited_once_with(identity, "DNC")
 
 
 @pytest.mark.asyncio

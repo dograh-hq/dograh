@@ -9,10 +9,11 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from loguru import logger
-from pipecat.adapters.schemas.function_schema import FunctionSchema
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import FunctionCallResultProperties
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.utils.enums import EndTaskReason
@@ -24,7 +25,16 @@ from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlayback
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
 from api.services.telephony.factory import get_telephony_provider_for_run
-from api.services.telephony.transfer_event_protocol import TransferContext
+from api.services.telephony.transfer_event_protocol import (
+    TransferContext,
+    TransferEvent,
+    TransferEventType,
+)
+from api.services.workflow.tool_messages import (
+    first_start_message,
+    speech_source,
+    tool_messages,
+)
 from api.services.workflow.tools.calculator import get_calculator_tools, safe_calculator
 from api.services.workflow.tools.custom_tool import (
     execute_http_tool,
@@ -34,6 +44,7 @@ from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
     resolve_transfer_config,
 )
+from api.services.workflow.transfer_introduction import prepare_transfer_introduction
 from api.utils.template_renderer import render_template
 
 if TYPE_CHECKING:
@@ -45,6 +56,12 @@ _TRANSFER_PLAYBACK_START_TIMEOUT_SECS = 5.0
 _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS = 30.0
 _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS = 30.0
 _TRANSFER_POST_HANDOFF_DELAY_SECS = 4.0
+# A transfer introduction delays the destination's readiness signal by the
+# clip's playback. The clip is capped at ~15s (synthesize_speech max_duration),
+# so this grace -- added to the wait but NOT the ring timeout -- keeps a valid
+# introduction from tripping the completion timeout, for providers that only
+# report readiness on conference-join (e.g. Cloudonix).
+_TRANSFER_INTRODUCTION_WAIT_GRACE_SECS = 20.0
 
 
 def _render_transfer_destination(
@@ -54,7 +71,7 @@ def _render_transfer_destination(
 ) -> str:
     """Resolve a transfer destination template into a concrete provider target."""
 
-    initial_context = dict(call_context_vars or {})
+    initial_context = (call_context_vars or {}).copy()
     render_context: Dict[str, Any] = {
         **initial_context,
         "initial_context": initial_context,
@@ -89,6 +106,43 @@ def get_function_schema(
     )
 
 
+def _build_transfer_record(result: dict) -> dict:
+    """Build the single ``transfer_result`` object persisted to gathered_context.
+
+    Pure: derives the record from a standardized transfer result dict. A
+    success is any ``destination_answered`` outcome; everything else is a
+    failure. Fields the caller does not know stay null rather than guessed.
+    Shared by the normal transfer path and the external-PBX success path so
+    the recorded shape is identical regardless of how the transfer completed.
+    """
+
+    def _iso_ts(value):
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value, timezone.utc).isoformat()
+        return str(value)
+
+    action = result.get("action", "")
+    succeeded = action == "destination_answered"
+    return {
+        "attempted": True,
+        "status": "success" if succeeded else "failed",
+        "reason": None if succeeded else (result.get("reason") or "unknown"),
+        "provider": result.get("provider"),
+        "destination": result.get("destination"),
+        "transfer_call_sid": result.get("transfer_call_sid"),
+        "original_call_sid": result.get("original_call_sid"),
+        "transfer_id": result.get("transfer_id"),
+        "telephony_error_code": result.get("telephony_error_code"),
+        "telephony_sip_code": result.get("telephony_sip_code"),
+        "initiated_at": _iso_ts(result.get("initiated_at")),
+        # When we concluded the attempt (event received or timeout) -- NOT when
+        # the underlying call ended, which we cannot observe.
+        "resolved_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 class CustomToolManager:
     """Manager for custom tool registration and execution.
 
@@ -103,105 +157,33 @@ class CustomToolManager:
         self._engine = engine
         self._agent = agent or engine.active_agent
 
-    async def _play_config_message(
-        self, config: dict, *, append_to_context: bool = False
+    async def _play_tool_message(
+        self, definition: dict, *, append_to_context: bool = False
     ) -> SpeechPlayback | None:
-        """Queue configured text or audio, returning its playback operation."""
-        message_type = config.get("messageType", "none")
-        if message_type == "audio" and config.get("audioRecordingId"):
-            return await self._engine.queue_speech(
-                recording_pk=int(config["audioRecordingId"]),
-                append_to_context=append_to_context,
-            )
-        if message_type == "custom" and config.get("customMessage"):
-            return await self._engine.queue_speech(
-                config["customMessage"], append_to_context=append_to_context
-            )
-        return None
+        """Control tools retain their playback policy using the shared format."""
+        message = first_start_message(definition)
+        if message is None:
+            return None
+        return await self._engine.queue_speech(
+            **speech_source(message), append_to_context=append_to_context
+        )
 
     async def get_organization_id(self) -> Optional[int]:
         """Get the organization ID from the engine (shared cache)."""
         return await self._engine._get_organization_id()
 
     async def get_tool_schemas(
-        self,
-        tool_uuids: list[str],
-        mcp_tool_filters: Optional[dict[str, list[str]]] = None,
+        self, tool_uuids: list[str], mcp_tool_filters=None
     ) -> list[FunctionSchema]:
-        """Fetch custom tools and convert them to function schemas.
-
-        Args:
-            tool_uuids: List of tool UUIDs to fetch
-            mcp_tool_filters: Optional per-node filter mapping tool_uuid → list of
-                raw MCP tool names to expose. None (default) exposes all tools.
-                Empty dict or entry with [] suppresses all tools for that uuid.
-
-        Returns:
-            List of FunctionSchema objects for LLM
-        """
         organization_id = await self.get_organization_id()
         if not organization_id:
-            logger.warning("Cannot fetch custom tools: organization_id not available")
             return []
-
-        try:
-            tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
-
-            schemas: list[FunctionSchema] = []
-            for tool in tools:
-                if tool.category == ToolCategory.CALCULATOR.value:
-                    # Built-in calculator: return pre-defined schemas
-                    for tool_def in get_calculator_tools():
-                        func = tool_def["function"]
-                        schemas.append(
-                            get_function_schema(
-                                func["name"],
-                                func["description"],
-                                properties=func["parameters"]["properties"],
-                                required=func["parameters"]["required"],
-                            )
-                        )
-                    continue
-
-                if tool.category == ToolCategory.MCP.value:
-                    session = self._agent.mcp_sessions.get(tool.tool_uuid)
-                    if session is None or not session.available:
-                        logger.warning(
-                            f"MCP tool '{tool.name}' ({tool.tool_uuid}) "
-                            f"unavailable; skipping"
-                        )
-                        continue
-                    allowed = (
-                        None
-                        if mcp_tool_filters is None
-                        else set(mcp_tool_filters.get(tool.tool_uuid, []))
-                    )
-                    schemas.extend(session.function_schemas(allowed))
-                    continue
-
-                raw_schema = tool_to_function_schema(tool)
-                function_name = raw_schema["function"]["name"]
-
-                # Convert to FunctionSchema object for compatibility with update_llm_context
-                func_schema = get_function_schema(
-                    function_name,
-                    raw_schema["function"]["description"],
-                    properties=raw_schema["function"]["parameters"].get(
-                        "properties", {}
-                    ),
-                    required=raw_schema["function"]["parameters"].get("required", []),
-                )
-                schemas.append(func_schema)
-
-            logger.debug(
-                f"Loaded {len(schemas)} custom tools for node: "
-                f"{[s.name for s in schemas]}"
-            )
-            return schemas
-
-        except Exception as e:
-            logger.error(f"Failed to fetch custom tools: {e}")
-            return []
+        return await load_tool_schemas(
+            organization_id,
+            tool_uuids,
+            mcp_sessions=self._agent.mcp_sessions,
+            mcp_tool_filters=mcp_tool_filters,
+        )
 
     async def register_handlers(
         self,
@@ -253,7 +235,10 @@ class CustomToolManager:
                         self._agent.llm.register_function(
                             fs.name,
                             self._agent.bind_tool(
-                                self._engine, self._create_mcp_handler(session, fs.name)
+                                self._engine,
+                                self._create_mcp_handler(session, fs.name),
+                                timeout_secs=session.call_timeout_secs,
+                                messages=tool_messages(tool.definition),
                             ),
                             timeout_secs=session.call_timeout_secs,
                         )
@@ -279,7 +264,15 @@ class CustomToolManager:
                 }
                 self._agent.llm.register_function(
                     function_name,
-                    self._agent.bind_tool(self._engine, handler),
+                    self._agent.bind_tool(
+                        self._engine,
+                        handler,
+                        is_node_transition=is_node_transition,
+                        timeout_secs=timeout_secs,
+                        messages=tool_messages(tool.definition)
+                        if not is_node_transition
+                        else None,
+                    ),
                     timeout_secs=timeout_secs,
                     is_node_transition=is_node_transition,
                 )
@@ -393,25 +386,6 @@ class CustomToolManager:
             logger.info(f"Arguments: {function_call_params.arguments}")
 
             try:
-                # Queue custom message before executing the API call
-                # Queue custom message (text or audio) before executing the API call
-                config = tool.definition.get("config", {}) if tool.definition else {}
-                custom_msg_type = config.get("customMessageType", "text")
-                custom_message = config.get("customMessage", "")
-                if custom_msg_type == "audio":
-                    recording_pk = config.get("customMessageRecordingId")
-                    if recording_pk and self._engine._fetch_recording_audio:
-                        logger.info(
-                            f"Playing audio message before HTTP tool: pk={recording_pk}"
-                        )
-                        await self._engine.queue_speech(
-                            recording_pk=int(recording_pk), mute_user=True
-                        )
-                elif custom_message:
-                    await self._engine.queue_text_message(
-                        custom_message, mute_user=True
-                    )
-
                 result = await execute_http_tool(
                     tool=tool,
                     arguments=function_call_params.arguments,
@@ -499,7 +473,7 @@ class CustomToolManager:
                     properties=properties,
                 )
 
-                speech = await self._play_config_message(config)
+                speech = await self._play_tool_message(tool.definition)
                 if speech is not None and speech.outcome not in (
                     PlaybackOutcome.FAILED,
                     PlaybackOutcome.SKIPPED,
@@ -571,11 +545,20 @@ class CustomToolManager:
                 )
                 return
 
-            announcement = config.get("message")
+            message = first_start_message(tool.definition)
+            announcement = message.text if message and message.type == "text" else None
             announcement = (
-                engine._format_prompt(str(announcement)) if announcement else None
+                await asyncio.to_thread(engine._format_prompt, str(announcement))
+                if announcement
+                else None
             )
 
+            greeting_mode = config.get("greeting_mode", "start_greeting")
+            introduction = (
+                config.get("introduction")
+                if greeting_mode == "introduce_and_continue"
+                else None
+            )
             request = TransferRequest(
                 destination_workflow_id=workflow_id,
                 # The tool's own name is what the caller-facing recovery
@@ -583,7 +566,13 @@ class CustomToolManager:
                 destination_label=tool.name,
                 origin_visit_id=self._agent.visit_id,
                 announcement=announcement,
-                play_greeting=config.get("play_greeting", True),
+                greeting_mode=greeting_mode,
+                # Formatted like the announcement so template variables apply.
+                introduction=(
+                    await asyncio.to_thread(engine._format_prompt, str(introduction))
+                    if introduction
+                    else None
+                ),
             )
 
             if not engine.transfer_coordinator.accept(request):
@@ -758,7 +747,7 @@ class CustomToolManager:
                 if resolved_transfer.message:
                     speech = await self._engine.queue_speech(resolved_transfer.message)
                 else:
-                    speech = await self._play_config_message(config)
+                    speech = await self._play_tool_message(tool.definition)
 
                 if external_pbx_call:
                     transfer_disposition = (
@@ -800,15 +789,43 @@ class CustomToolManager:
                             # that handler records this completed transfer as a
                             # user hangup.
                             self._engine.set_call_disposition(transfer_disposition)
+                            # This success path does not go through
+                            # _handle_transfer_result (it owns its own handoff +
+                            # teardown), so record transfer_result here. It rides
+                            # the same explicit DB write because the PBX drops our
+                            # leg before normal teardown would persist it.
+                            external_gathered = {
+                                "external_pbx_transferred": True,
+                                "call_disposition": transfer_disposition,
+                                "mapped_call_disposition": self._engine.map_disposition(
+                                    transfer_disposition
+                                ),
+                            }
+                            try:
+                                external_gathered["transfer_result"] = (
+                                    _build_transfer_record(
+                                        {
+                                            **external_result,
+                                            # Force success classification; the
+                                            # PBX result carries its own action.
+                                            "action": "destination_answered",
+                                            "provider": getattr(
+                                                provider, "PROVIDER_NAME", None
+                                            ),
+                                            "destination": destination,
+                                            "original_call_sid": workflow_run.gathered_context.get(
+                                                "call_id"
+                                            ),
+                                        }
+                                    )
+                                )
+                            except Exception as record_error:
+                                logger.warning(
+                                    f"Failed to build external-PBX transfer_result: {record_error}"
+                                )
                             await db_client.update_workflow_run(
                                 run_id=self._engine._workflow_run_id,
-                                gathered_context={
-                                    "external_pbx_transferred": True,
-                                    "call_disposition": transfer_disposition,
-                                    "mapped_call_disposition": self._engine.map_disposition(
-                                        transfer_disposition
-                                    ),
-                                },
+                                gathered_context=external_gathered,
                             )
                             await function_call_params.result_callback(
                                 external_result, properties=properties
@@ -825,6 +842,13 @@ class CustomToolManager:
                                 {
                                     **external_result,
                                     "action": "transfer_failed",
+                                    "provider": getattr(
+                                        provider, "PROVIDER_NAME", None
+                                    ),
+                                    "destination": destination,
+                                    "original_call_sid": workflow_run.gathered_context.get(
+                                        "call_id"
+                                    ),
                                 },
                                 function_call_params,
                                 properties,
@@ -853,6 +877,42 @@ class CustomToolManager:
 
                 # Store initial transfer context in Redis before provider call to avoid race condition
                 call_transfer_manager = await get_call_transfer_manager()
+                introduction_audio_url = None
+                if (
+                    config.get("introduction_enabled")
+                    and getattr(
+                        provider, "supports_transfer_introduction", lambda: False
+                    )()
+                ):
+                    # Finish the caller-facing announcement, then cover the
+                    # bounded summary + TTS preparation with hold audio.
+                    if speech is not None:
+                        await speech.wait()
+                    self._engine.set_mute_pipeline(True)
+                    preparation_stop = asyncio.Event()
+                    preparation_hold = asyncio.create_task(
+                        play_audio_loop(
+                            stop_event=preparation_stop,
+                            sample_rate=(
+                                self._engine._audio_config.transport_out_sample_rate
+                                if self._engine._audio_config
+                                else 8000
+                            ),
+                            queue_frame=self._engine._transport_output.queue_frame,
+                        )
+                    )
+                    try:
+                        introduction_audio_url = await prepare_transfer_introduction(
+                            self._engine, config, organization_id
+                        )
+                    finally:
+                        preparation_stop.set()
+                        await asyncio.gather(preparation_hold, return_exceptions=True)
+                        self._engine.set_mute_pipeline(False)
+                    if introduction_audio_url:
+                        # A retry must never rejoin a previous transfer attempt.
+                        conference_name = f"transfer-{transfer_id}"
+
                 transfer_context = TransferContext(
                     transfer_id=transfer_id,
                     call_sid=None,  # Will be updated after provider response
@@ -862,6 +922,7 @@ class CustomToolManager:
                     conference_name=conference_name,
                     initiated_at=time.time(),
                     workflow_run_id=self._engine._workflow_run_id,
+                    introduction_audio_url=introduction_audio_url,
                 )
                 await call_transfer_manager.store_transfer_context(transfer_context)
 
@@ -879,11 +940,22 @@ class CustomToolManager:
                         f"resolution_id={resolved_transfer.resolution_id or ''} "
                         f"destination={masked_destination} timeout={timeout_seconds}"
                     )
+                    transfer_options: dict[str, Any] = {}
+                    if introduction_audio_url:
+                        transfer_options["introduction_audio_url"] = (
+                            introduction_audio_url
+                        )
+                    # Other providers may forward arbitrary kwargs to their carrier.
+                    if getattr(provider, "is_managed", False) is True:
+                        transfer_options["workflow_run_id"] = (
+                            self._engine._workflow_run_id
+                        )
                     transfer_result = await provider.transfer_call(
                         destination=destination,
                         transfer_id=transfer_id,
                         conference_name=conference_name,
                         timeout=timeout_seconds,
+                        **transfer_options,
                     )
                 except Exception as e:
                     logger.error(f"Transfer provider failed: {e}")
@@ -894,6 +966,16 @@ class CustomToolManager:
                         "message": f"Transfer provider failed: {e}",
                         "action": "transfer_failed",
                         "reason": "provider_error",
+                        "provider": getattr(provider, "PROVIDER_NAME", None),
+                        "destination": destination,
+                        "original_call_sid": original_call_sid,
+                        "transfer_id": transfer_id,
+                        "initiated_at": transfer_context.initiated_at,
+                        # Present when the provider raised a structured error
+                        # (e.g. a synchronous Twilio API rejection).
+                        "telephony_error_code": getattr(
+                            e, "telephony_error_code", None
+                        ),
                     }
                     await self._handle_transfer_result(
                         provider_error_result, function_call_params, properties
@@ -939,11 +1021,20 @@ class CustomToolManager:
                         )
                     )
 
-                    # Wait for transfer completion using Redis pub/sub
+                    # Wait for transfer completion using Redis pub/sub. With an
+                    # introduction, the destination's readiness (and thus our
+                    # success signal) is delayed by the clip playback; the ring
+                    # timeout does not cover that, so extend the wait -- not the
+                    # ring -- so a valid introduction cannot trip the timeout.
+                    wait_timeout = timeout_seconds + (
+                        _TRANSFER_INTRODUCTION_WAIT_GRACE_SECS
+                        if introduction_audio_url
+                        else 0
+                    )
                     logger.info("Waiting for transfer completion via Redis pub/sub...")
                     transfer_event = (
                         await call_transfer_manager.wait_for_transfer_completion(
-                            transfer_id, timeout_seconds
+                            transfer_id, wait_timeout
                         )
                     )
 
@@ -962,9 +1053,42 @@ class CustomToolManager:
                         await hold_music_task
                     self._engine.set_mute_pipeline(False)
 
+                if not transfer_event and introduction_audio_url and call_sid:
+                    # Claim the timeout atomically against a concurrent answer.
+                    # If the answer won, continue the transfer and keep its leg.
+                    transfer_event = await call_transfer_manager.publish_transfer_event(
+                        TransferEvent(
+                            type=TransferEventType.TRANSFER_FAILED,
+                            transfer_id=transfer_id,
+                            original_call_sid=original_call_sid,
+                            status="failed",
+                            action="transfer_failed",
+                            reason="timeout",
+                        ),
+                        only_if_pending=True,
+                    )
+                    if (
+                        transfer_event is None
+                        or transfer_event.type != TransferEventType.DESTINATION_ANSWERED
+                    ):
+                        await provider.end_transfer_leg(call_sid)
+
                 # Handle result (after cleanup)
                 if transfer_event:
                     final_result = transfer_event.to_result_dict()
+                    # The completion event does not carry the dialed destination,
+                    # provider, or initiation time; source them from the handler's
+                    # scope / TransferContext so transfer_result is complete.
+                    final_result.update(
+                        {
+                            "provider": getattr(provider, "PROVIDER_NAME", None),
+                            "destination": destination,
+                            "transfer_call_sid": final_result.get("transfer_call_sid")
+                            or call_sid,
+                            "transfer_id": transfer_id,
+                            "initiated_at": transfer_context.initiated_at,
+                        }
+                    )
                     await self._handle_transfer_result(
                         final_result,
                         function_call_params,
@@ -980,6 +1104,12 @@ class CustomToolManager:
                         "message": "I'm sorry, but the call is taking longer than expected to connect. The person might not be available right now. Please try calling back later.",
                         "action": "transfer_failed",
                         "reason": "timeout",
+                        "provider": getattr(provider, "PROVIDER_NAME", None),
+                        "destination": destination,
+                        "transfer_call_sid": call_sid,
+                        "original_call_sid": original_call_sid,
+                        "transfer_id": transfer_id,
+                        "initiated_at": transfer_context.initiated_at,
                     }
                     await self._handle_transfer_result(
                         timeout_result, function_call_params, properties
@@ -1026,6 +1156,21 @@ class CustomToolManager:
         status = result.get("status", "")
 
         logger.info(f"Handling transfer result: action={action}, status={status}")
+
+        # Persist a single, final transfer_result onto gathered_context so the
+        # transfer outcome is visible in call details and forwardable via
+        # webhook. Every exit path that funnels through here (failure, timeout,
+        # provider error, validation, and normal destination-answered success)
+        # is covered. The external-PBX success path does not reach this method
+        # and records the outcome itself (see transfer_call_handler). Fields a
+        # completion event cannot carry (e.g. the SID on a timeout) are sourced
+        # upstream from the TransferContext; unknowns stay null, not guessed.
+        try:
+            self._engine.record_context(
+                {"transfer_result": _build_transfer_record(result)}
+            )
+        except Exception as record_error:
+            logger.warning(f"Failed to record transfer_result: {record_error}")
 
         if action == "destination_answered":
             # Transfer destination answered - proceeding with bridge swap/conference join
@@ -1076,3 +1221,68 @@ class CustomToolManager:
             # Unknown action, treat as generic success
             logger.warning(f"Unknown transfer action: {action}, treating as success")
             await function_call_params.result_callback(result)
+
+
+async def load_tool_schemas(
+    organization_id: int,
+    tool_uuids: list[str],
+    *,
+    mcp_sessions=None,
+    mcp_tool_filters=None,
+) -> list[FunctionSchema]:
+    """Load organization-scoped tool declarations for runtime, preview and prewarm."""
+    try:
+        tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
+
+        schemas: list[FunctionSchema] = []
+        for tool in tools:
+            if tool.category == ToolCategory.CALCULATOR.value:
+                # Built-in calculator: return pre-defined schemas
+                for tool_def in get_calculator_tools():
+                    func = tool_def["function"]
+                    schemas.append(
+                        get_function_schema(
+                            func["name"],
+                            func["description"],
+                            properties=func["parameters"]["properties"],
+                            required=func["parameters"]["required"],
+                        )
+                    )
+                continue
+
+            if tool.category == ToolCategory.MCP.value:
+                session = (mcp_sessions or {}).get(tool.tool_uuid)
+                if session is None or not session.available:
+                    logger.warning(
+                        f"MCP tool '{tool.name}' ({tool.tool_uuid}) "
+                        f"unavailable; skipping"
+                    )
+                    continue
+                allowed = (
+                    None
+                    if mcp_tool_filters is None
+                    else set(mcp_tool_filters.get(tool.tool_uuid, []))
+                )
+                schemas.extend(session.function_schemas(allowed))
+                continue
+
+            raw_schema = tool_to_function_schema(tool)
+            function_name = raw_schema["function"]["name"]
+
+            # Convert to FunctionSchema object for compatibility with update_llm_context
+            func_schema = get_function_schema(
+                function_name,
+                raw_schema["function"]["description"],
+                properties=raw_schema["function"]["parameters"].get("properties", {}),
+                required=raw_schema["function"]["parameters"].get("required", []),
+            )
+            schemas.append(func_schema)
+
+        logger.debug(
+            f"Loaded {len(schemas)} custom tools for node: {[s.name for s in schemas]}"
+        )
+        return schemas
+
+    except Exception as e:
+        logger.error(f"Failed to fetch custom tools: {e}")
+        return []

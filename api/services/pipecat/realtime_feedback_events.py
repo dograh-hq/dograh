@@ -71,6 +71,7 @@ def build_function_call_start_event(
     function_name: str | None,
     tool_call_id: str | None,
     arguments: dict[str, Any] | None = None,
+    group_id: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "function_name": function_name,
@@ -78,6 +79,8 @@ def build_function_call_start_event(
     }
     if arguments is not None:
         payload["arguments"] = arguments
+    if group_id is not None:
+        payload["group_id"] = group_id
     return {
         "type": RealtimeFeedbackType.FUNCTION_CALL_START.value,
         "payload": payload,
@@ -171,6 +174,9 @@ def stamp_realtime_feedback_event(
     return stamped
 
 
-def realtime_feedback_event_sort_key(event: dict[str, Any]) -> str:
-    payload_timestamp = (event.get("payload") or {}).get("timestamp")
-    return event.get("timestamp") or payload_timestamp or ""
+def realtime_feedback_event_sort_key(event: dict[str, Any]) -> tuple[str, int]:
+    payload = event.get("payload") or {}
+    timestamp = event.get("timestamp") or payload.get("timestamp") or ""
+    # A completed greeting answers speech heard in its background. Both events
+    # share an ordering timestamp; keep the user first without altering audio times.
+    return timestamp, 0 if payload.get("background_greeting_id") else 1

@@ -24,6 +24,7 @@ import {
     deleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDelete as deleteLink,
     listShareLinksApiV1WorkflowWorkflowIdShareLinksGet as listLinks,
     updateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatch as updateLink,
+    updateWorkflowApiV1WorkflowWorkflowIdPut as updateAgent,
 } from "@/client/sdk.gen";
 import type { ShareLink, ShareLinks, ShareLinkSettings } from "@/client/types.gen";
 import { PageShell } from "@/components/layout/PageShell";
@@ -190,7 +191,7 @@ function LinkForm({
     return (
         <form onSubmit={submit} className="space-y-5">
             <div className="space-y-2">
-                <Label htmlFor="share-name">Link name</Label>
+                <Label htmlFor="share-name">Internal link label</Label>
                 <Input
                     id="share-name"
                     placeholder={fallback}
@@ -198,7 +199,9 @@ function LinkForm({
                     maxLength={80}
                     onChange={(e) => setName(e.target.value)}
                 />
-                <p className="text-xs text-muted-foreground">Only visible in your workspace.</p>
+                <p className="text-xs text-muted-foreground">
+                    Helps your team identify this link in call history. Visitors won’t see it.
+                </p>
             </div>
             <details
                 className="group rounded-lg border px-3"
@@ -307,19 +310,21 @@ export default function ShareAgentPage() {
     );
 }
 
-function BackToAgent({ workflowId, name }: { workflowId: number; name?: string }) {
+function BackToAgent({ workflowId }: { workflowId: number }) {
     return (
         <Link
             href={`/workflow/${workflowId}`}
             className="inline-flex max-w-full items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
         >
             <ArrowLeft className="size-4 shrink-0" />
-            <span className="truncate">Back to {name || "agent"}</span>
+            Back to editor
         </Link>
     );
 }
 
 function AgentLinks({ workflowId }: { workflowId: number }) {
+    const { can } = useAccess();
+    const [nameDraft, setNameDraft] = useState<string | null>(null);
     const [screen, setScreen] = useState<Screen>({ kind: "list" });
     const [data, setData] = useState<ShareLinks>();
     const [error, setError] = useState("");
@@ -344,6 +349,26 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
             });
         return () => controller.abort();
     }, [workflowId, retry]);
+
+    async function renameAgent(event: React.FormEvent) {
+        event.preventDefault();
+        const name = nameDraft?.trim();
+        if (!data || !name || busy) return;
+        setBusy(true);
+        try {
+            const result = await updateAgent({ path, body: { name } });
+            if (result.error || !result.data) {
+                toast.error(detailFromError(result.error, "Couldn’t rename the agent."));
+                return;
+            }
+            setData({ ...data, agent_name: result.data.name });
+            setNameDraft(null);
+        } catch {
+            toast.error("Couldn’t rename the agent. Please try again.");
+        } finally {
+            setBusy(false);
+        }
+    }
 
     async function change(link?: ShareLink, settings?: ShareLinkSettings | { active: boolean }) {
         if (!data || busy) return;
@@ -428,7 +453,7 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
 
     return (
         <>
-            <BackToAgent workflowId={workflowId} name={data?.agent_name} />
+            <BackToAgent workflowId={workflowId} />
             <header className="mt-6 space-y-2 border-b pb-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <h1 className="text-2xl font-semibold tracking-tight">Share Agent</h1>
@@ -439,9 +464,60 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
                     )}
                 </div>
                 <p className="text-sm text-muted-foreground">
-                    Anyone with an active link can call the latest published version of this agent. Calls use workspace
-                    credits.
+                    Anyone with a link can call the latest published version. Calls use workspace credits.
                 </p>
+                {data &&
+                    (nameDraft !== null && can(Perm.WORKFLOWS_WRITE) ? (
+                        <form onSubmit={renameAgent} className="space-y-2 pt-2">
+                            <Label htmlFor="agent-name">Agent name</Label>
+                            <div className="flex flex-wrap gap-2">
+                                <Input
+                                    id="agent-name"
+                                    className="min-w-40 flex-1"
+                                    autoFocus
+                                    disabled={busy}
+                                    value={nameDraft}
+                                    onChange={(event) => setNameDraft(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === "Escape") setNameDraft(null);
+                                    }}
+                                />
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    disabled={busy}
+                                    onClick={() => setNameDraft(null)}
+                                >
+                                    Cancel
+                                </Button>
+                                <Button
+                                    type="submit"
+                                    disabled={busy || !nameDraft.trim() || nameDraft.trim() === data.agent_name}
+                                >
+                                    Save name
+                                </Button>
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                                This changes the agent name in your workspace and on all its share links.
+                            </p>
+                        </form>
+                    ) : (
+                        <div className="flex items-center gap-2 text-sm">
+                            <p className="min-w-0 break-words">
+                                Visitors see <strong dir="auto">{data.agent_name}</strong>
+                            </p>
+                            {can(Perm.WORKFLOWS_WRITE) && (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => setNameDraft(data.agent_name)}
+                                >
+                                    <Pencil /> Rename agent
+                                </Button>
+                            )}
+                        </div>
+                    ))}
             </header>
 
             {error && action.kind === "list" && (

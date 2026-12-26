@@ -952,12 +952,23 @@ class WorkflowClient(BaseDBClient):
         Raises:
             ValueError: If the workflow with the given ID is not found
         """
-        async with self.async_session() as session:
-            query = (
-                select(WorkflowModel)
-                .options(selectinload(WorkflowModel.current_definition))
-                .where(WorkflowModel.id == workflow_id)
+        has_versioned_changes = any(
+            value is not None
+            for value in (
+                workflow_definition,
+                workflow_configurations,
+                template_context_variables,
             )
+        )
+        async with self.async_session() as session:
+            query = select(WorkflowModel).where(WorkflowModel.id == workflow_id)
+            # A rename returns this instance after the session closes. Draft
+            # saves reload both definitions below via get_workflow instead.
+            if not has_versioned_changes:
+                query = query.options(
+                    selectinload(WorkflowModel.current_definition),
+                    selectinload(WorkflowModel.released_definition),
+                )
 
             if organization_id:
                 query = query.where(WorkflowModel.organization_id == organization_id)
@@ -981,14 +992,6 @@ class WorkflowClient(BaseDBClient):
             await session.refresh(workflow)
 
         # Save versioned changes as a draft
-        has_versioned_changes = any(
-            v is not None
-            for v in [
-                workflow_definition,
-                workflow_configurations,
-                template_context_variables,
-            ]
-        )
         if has_versioned_changes:
             await self.save_workflow_draft(
                 workflow_id=workflow_id,

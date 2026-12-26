@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db.models import EmbedTokenModel, WorkflowRunModel
 from api.routes.webrtc_signaling import SignalingManager
@@ -100,6 +101,40 @@ async def test_independent_links_and_widget(test_client_factory, db_session):
         assert (await client.delete(target)).status_code == 204
         assert (await client.get(config)).status_code == 404
         assert (await client.get(url)).json()["links"] == [second]
+
+
+async def test_existing_links_follow_agent_renames_and_keep_labels_private(
+    test_client_factory, db_session, db_connection, monkeypatch
+):
+    user, url = await agent(db_session)
+    # Close each session like the app does. A single test session can serve
+    # the published definition from memory even if a rename didn't load it.
+    monkeypatch.setattr(
+        db_session,
+        "async_session",
+        async_sessionmaker(db_connection, join_transaction_mode="create_savepoint"),
+    )
+    async with test_client_factory(user) as client:
+        first = (await client.post(url, json={"name": "Sales"})).json()
+        second = (await client.post(url, json={"name": "QA"})).json()
+        public = "/api/v1/public/embed/config/"
+        before = await client.get(public + first["token"])
+        assert before.json()["shared_agent_name"] == "Front desk"
+
+        renamed = await client.put(
+            url.removesuffix("/share-links"), json={"name": "Some Testing"}
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["version_status"] == "published"
+        assert (await client.get(url)).json()["agent_name"] == "Some Testing"
+        label = await client.patch(
+            f"{url}/{first['id']}", json={"name": "Private demo"}
+        )
+        assert label.status_code == 204
+        for link in (first, second):
+            config = await client.get(public + link["token"])
+            assert config.json()["shared_agent_name"] == "Some Testing"
+            assert "Private demo" not in config.text
 
 
 async def test_private_context_attribution_and_call_counts(

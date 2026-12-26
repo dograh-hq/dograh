@@ -29,6 +29,7 @@ from api.services.workflow.node_specs import (
     PropertySpec,
     PropertyType,
     all_specs,
+    get_spec,
 )
 from api.services.workflow.workflow_graph import Node
 
@@ -617,3 +618,37 @@ def test_to_mcp_dict_retains_authoring_signal_startcall():
         "min_instances": 1,
         "max_instances": 1,
     }
+
+
+def _qa_runtime_template_keys() -> list[set[str]]:
+    """Keys of every ``template_context`` dict QA analysis renders the prompt with."""
+    import ast
+    import inspect
+
+    from api.services.workflow.qa import analysis
+
+    tree = ast.parse(inspect.getsource(analysis))
+    return [
+        {key.value for key in node.value.keys}
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "template_context" for t in node.targets)
+        and isinstance(node.value, ast.Dict)
+    ]
+
+
+def test_qa_prompt_placeholders_in_the_help_text_render():
+    """The documented placeholders must be the ones QA analysis substitutes."""
+    from api.utils.template_renderer import render_template
+
+    prop = next(p for p in get_spec("qa").properties if p.name == "qa_system_prompt")
+    documented = re.findall(r"`(\{[^`]*\})`", prop.description)
+    assert documented
+    names = {re.sub(r"[{}]", "", placeholder) for placeholder in documented}
+
+    runtime_contexts = _qa_runtime_template_keys()
+    assert runtime_contexts
+    for keys in runtime_contexts:
+        assert names == keys
+        rendered = render_template(" ".join(documented), {k: "X" for k in keys})
+        assert rendered == " ".join("X" for _ in documented)

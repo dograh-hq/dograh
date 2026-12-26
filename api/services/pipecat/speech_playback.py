@@ -110,6 +110,7 @@ class SpeechPlayback:
         self._deadline = asyncio.get_running_loop().call_later(
             timeout, self.finish, PlaybackOutcome.TIMED_OUT
         )
+        self._start_deadline: asyncio.TimerHandle | None = None
 
     @property
     def done(self) -> bool:
@@ -127,6 +128,8 @@ class SpeechPlayback:
         if self.done:
             return
         self._deadline.cancel()
+        if self._start_deadline is not None:
+            self._start_deadline.cancel()
         self._owner.pending.pop(self.id, None)
         if outcome is PlaybackOutcome.TIMED_OUT:
             logger.warning(f"Speech {self.id} timed out; releasing its wait and mute")
@@ -212,23 +215,37 @@ class SpeechPlaybackTracker:
             observer.on_playback_expected(speech.id)
         return speech
 
-    def expect_response(self, *, source=None, **kwargs) -> SpeechPlayback:
+    def expect_response(
+        self, *, source=None, start_timeout: float | None = None, **kwargs
+    ) -> SpeechPlayback:
         """Own the next response emitted by the LLM, before requesting it.
 
         Tag both boundaries at the source so buffered responses retain ownership
         through timeout or interruption. Source-free adapters must deliver their
         response boundaries in order.
+
+        ``start_timeout`` gives up on a response that hasn't started by then. One
+        that has started keeps the full playback timeout.
         """
         if self._expected_response and not self._expected_response.done:
             raise RuntimeError("A generated response is already pending")
         speech = self.create(**kwargs)
         self._expected_response = speech
         self._expected_source = source if isinstance(source, FrameProcessor) else None
+        if start_timeout is not None:
+            speech._start_deadline = asyncio.get_running_loop().call_later(
+                start_timeout, self._expire_unstarted_response, speech
+            )
         if self._expected_source:
             self._bind_response_boundaries(source)
             for observer in self._observers:
                 observer.on_response_expected(source)
         return speech
+
+    def _expire_unstarted_response(self, speech: SpeechPlayback) -> None:
+        # A response that started is no longer the expected one.
+        if self._expected_response is speech:
+            speech.finish(PlaybackOutcome.TIMED_OUT)
 
     def _bind_response_boundaries(self, source: FrameProcessor) -> None:
         if source not in self._response_sources:

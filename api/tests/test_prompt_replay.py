@@ -324,3 +324,26 @@ def test_sample_metrics_use_gross_input_and_exclude_failed_requests():
     assert metrics["A1"]["production_action_agreement"] == 1
     assert metrics["A2"]["failed_requests"] == 1
     assert metrics["A2"]["cached_share"] is None
+
+
+@pytest.mark.parametrize(
+    ("n", "expected_rank"),
+    [(1, 1), (5, 5), (9, 9), (10, 9), (20, 18), (70, 63)],
+)
+def test_ttft_p90_is_the_nearest_rank_value(n, expected_rank):
+    """With 10 turns (the default) p90 must not be the slowest turn."""
+
+    def sample(ttft):
+        return {"tool_calls": [], "error": None, "ttft_seconds": ttft, "usage": {}}
+
+    rows = [
+        {
+            "inline": [sample(rank), sample(rank)],
+            "call_context": [sample(rank), sample(rank)],
+            "expected": {"tool_calls": []},
+        }
+        for rank in range(1, n + 1)
+    ]
+    metrics = replay_sample_metrics(rows)
+    assert metrics["A1"]["ttft_p90_seconds"] == expected_rank
+    assert metrics["B2"]["ttft_p90_seconds"] == expected_rank

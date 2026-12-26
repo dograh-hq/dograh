@@ -103,7 +103,7 @@ async def test_independent_links_and_widget(test_client_factory, db_session):
         assert (await client.get(url)).json()["links"] == [second]
 
 
-async def test_existing_links_follow_agent_renames_and_keep_labels_private(
+async def test_public_previews_are_independent_of_agent_and_private_names(
     test_client_factory, db_session, db_connection, monkeypatch
 ):
     user, url = await agent(db_session)
@@ -115,11 +115,15 @@ async def test_existing_links_follow_agent_renames_and_keep_labels_private(
         async_sessionmaker(db_connection, join_transaction_mode="create_savepoint"),
     )
     async with test_client_factory(user) as client:
-        first = (await client.post(url, json={"name": "Sales"})).json()
+        preview = {"display_name": "Reception", "description": "Ask about hours."}
+        first = (await client.post(url, json={"name": "Sales", **preview})).json()
         second = (await client.post(url, json={"name": "QA"})).json()
         public = "/api/v1/public/embed/config/"
         before = await client.get(public + first["token"])
-        assert before.json()["shared_agent_name"] == "Front desk"
+        assert before.json()["share_preview"] == preview
+        assert before.headers["cache-control"] == "private, no-store"
+        assert "Front desk" not in before.text
+        assert "Sales" not in before.text
 
         renamed = await client.put(
             url.removesuffix("/share-links"), json={"name": "Some Testing"}
@@ -127,14 +131,52 @@ async def test_existing_links_follow_agent_renames_and_keep_labels_private(
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["version_status"] == "published"
         assert (await client.get(url)).json()["agent_name"] == "Some Testing"
-        label = await client.patch(
-            f"{url}/{first['id']}", json={"name": "Private demo"}
-        )
-        assert label.status_code == 204
-        for link in (first, second):
+        default = {"display_name": "AI voice agent", "description": ""}
+        for link, expected in [(first, preview), (second, default)]:
             config = await client.get(public + link["token"])
-            assert config.json()["shared_agent_name"] == "Some Testing"
-            assert "Private demo" not in config.text
+            assert config.json()["share_preview"] == expected
+            assert "Some Testing" not in config.text
+            assert "shared_agent_name" not in config.json()
+
+        target = f"{url}/{second['id']}"
+        updated = {"display_name": "  Appointments  ", "description": "Book a visit."}
+        assert (
+            await client.patch(target, json={"name": "Private demo", **updated})
+        ).status_code == 204
+        config = await client.get(public + second["token"])
+        assert config.json()["share_preview"] == {
+            "display_name": "Appointments",
+            "description": "Book a visit.",
+        }
+        assert "Private demo" not in config.text
+        assert (await client.get(public + first["token"])).json()[
+            "share_preview"
+        ] == preview
+        saved = (await client.get(url)).json()["links"][0]
+        assert (
+            saved["display_name"] == "Appointments"
+            and saved["description"] == "Book a visit."
+        )
+        assert (
+            await client.patch(
+                target,
+                json={"name": "Private demo", "display_name": "  ", "description": ""},
+            )
+        ).status_code == 204
+        assert (await client.get(public + second["token"])).json()[
+            "share_preview"
+        ] == default
+
+
+async def test_public_preview_length_limits(test_client_factory, db_session):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+        for field, limit in (("display_name", 80), ("description", 240)):
+            response = await client.post(
+                url, json={"name": "Demo", field: "a" * (limit + 1)}
+            )
+            assert response.status_code == 422
+        assert (await client.get(url)).json()["links"] == []
 
 
 async def test_private_context_attribution_and_call_counts(
@@ -149,7 +191,7 @@ async def test_private_context_attribution_and_call_counts(
             )
         ).json()
         config = await client.get(f"/api/v1/public/embed/config/{link['token']}")
-        assert config.json()["shared_agent_name"] == "Front desk"
+        assert config.json()["share_preview"]["display_name"] == "AI voice agent"
         assert config.json()["settings"] == {"embedMode": "headless"}
         payload = {
             "token": link["token"],
@@ -158,6 +200,7 @@ async def test_private_context_attribution_and_call_counts(
         init = await client.post("/api/v1/public/embed/init", json=payload)
         assert init.status_code == 200
         for response in [config, init]:
+            assert "Front desk" not in response.text
             assert "Internal demo" not in response.text
             assert "Example Corp" not in response.text
         run = await async_session.get(WorkflowRunModel, init.json()["workflow_run_id"])
@@ -309,6 +352,9 @@ async def test_legacy_limit_is_not_reset_by_editing(
         legacy.usage_limit = 1
         await async_session.flush()
         assert (await c.get(url)).json()["links"][0]["name"] == "Old demo"
+        config = await c.get(f"/api/v1/public/embed/config/{link['token']}")
+        assert config.json()["share_preview"]["display_name"] == "AI voice agent"
+        assert "Old demo" not in config.text and "Front desk" not in config.text
         assert (
             await c.post("/api/v1/public/embed/init", json={"token": link["token"]})
         ).status_code == 200

@@ -7,8 +7,6 @@ const api = vi.hoisted(() => ({
     workflowId: "7",
     authenticated: true,
     canPublish: true,
-    canEdit: true,
-    rename: vi.fn(),
     redirectToLogin: vi.fn(),
     list: vi.fn(),
     create: vi.fn(),
@@ -20,14 +18,13 @@ vi.mock("@/client/sdk.gen", () => ({
     listShareLinksApiV1WorkflowWorkflowIdShareLinksGet: api.list,
     createShareLinkApiV1WorkflowWorkflowIdShareLinksPost: api.create,
     updateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatch: api.update,
-    updateWorkflowApiV1WorkflowWorkflowIdPut: api.rename,
     deleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDelete: api.remove,
 }));
 vi.mock("@/lib/clipboard", () => ({ copyTextToClipboard: api.copy }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ workflowId: api.workflowId }) }));
 vi.mock("@/context/AccessContext", () => ({
     useAccess: () => ({
-        can: (permission: string) => (permission === "workflows.write" ? api.canEdit : api.canPublish),
+        can: () => api.canPublish,
     }),
 }));
 const user = { id: "1" };
@@ -35,14 +32,22 @@ vi.mock("@/lib/auth", () => ({
     useAuth: () => ({ user: api.authenticated ? user : null, loading: false, redirectToLogin: api.redirectToLogin }),
 }));
 
-const link = { id: 5, token: "abc", name: "Apollo", active: true, context: { company: "Apollo Clinic" }, calls: 2 };
+const link = {
+    id: 5,
+    token: "abc",
+    name: "Apollo",
+    display_name: "Reception",
+    description: "Book a call.",
+    active: true,
+    context: { company: "Apollo Clinic" },
+    calls: 2,
+};
 const path = { workflow_id: 7, link_id: 5 };
 beforeEach(() => {
     vi.resetAllMocks();
     api.workflowId = "7";
     api.authenticated = true;
     api.canPublish = true;
-    api.canEdit = true;
     api.list.mockResolvedValue({
         data: { agent_name: "Front desk", links: [link], variables: ["company", "language"] },
     });
@@ -65,54 +70,62 @@ it("loads links for the route’s agent and links back to its editor", async () 
     await openPage();
     expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ path: { workflow_id: 12 } }));
     expect(screen.getByRole("heading", { name: "Share Agent" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Back to editor" }).getAttribute("href")).toBe("/workflow/12");
+    expect(screen.getByRole("link", { name: "Back to Front desk" }).getAttribute("href")).toBe("/workflow/12");
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: "Options for Apollo" }), { key: "Enter" });
     expect((await screen.findByRole("menuitem", { name: "Preview" })).getAttribute("href")).toBe("/share/abc");
 });
 
-it("renames the agent shown to visitors without changing the private link label or creating a draft", async () => {
-    api.rename.mockResolvedValueOnce({ data: { name: "Some Testing" } });
+it("edits the public name and description on one link without changing the agent or the private label", async () => {
     await openPage();
-    expect(screen.getByText("Front desk").parentElement?.textContent).toContain("Visitors see");
-    fireEvent.click(screen.getByRole("button", { name: "Rename agent" }));
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: " Some Testing " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
-    await screen.findByText("Some Testing");
-    expect(api.rename).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { name: "Some Testing" } });
-    expect(screen.getByText("Apollo")).toBeTruthy();
-    expect(api.update).not.toHaveBeenCalled();
-});
-
-it("leaves the visitor name alone when editing a link label", async () => {
-    await openPage();
-    await menu("Edit");
-    fireEvent.change(screen.getByLabelText("Internal link label"), { target: { value: "Sales team" } });
-    fireEvent.click(screen.getByText("Save changes"));
-    await screen.findByText("Sales team");
-    expect(screen.getByText("Front desk")).toBeTruthy();
-    expect(api.rename).not.toHaveBeenCalled();
-});
-
-it("keeps failed edits available for retry and supports cancelling without changing the name", async () => {
-    api.rename.mockResolvedValueOnce({ error: { detail: "Couldn’t save" } });
-    await openPage();
-    fireEvent.click(screen.getByText("Rename agent"));
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "New name" } });
-    fireEvent.click(screen.getByText("Save name"));
-    await waitFor(() =>
-        expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save name" }).disabled).toBe(false),
-    );
-    expect(screen.getByDisplayValue("New name")).toBeTruthy();
-    fireEvent.click(screen.getByText("Cancel"));
-    expect(screen.getByText("Front desk")).toBeTruthy();
-});
-
-it("only offers to rename the agent to users who can edit it", async () => {
-    api.canEdit = false;
-    await openPage();
-    expect(screen.getByText("Front desk")).toBeTruthy();
     expect(screen.queryByText("Rename agent")).toBeNull();
+    expect(screen.getByText("Reception")).toBeTruthy();
+    await menu("Edit");
+    expect(screen.getByDisplayValue("Book a call.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Public name"), { target: { value: "  Appointments " } });
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: "Ask about availability." } });
+    fireEvent.click(screen.getByText("Save changes"));
+    await screen.findByText("Appointments");
+    expect(api.update).toHaveBeenCalledWith({
+        path,
+        body: {
+            name: "Apollo",
+            display_name: "Appointments",
+            description: "Ask about availability.",
+            context: link.context,
+        },
+    });
+    expect(screen.getByText("Back to Front desk")).toBeTruthy();
+    expect(api.create).not.toHaveBeenCalled();
+});
+
+it("never prefills the public fields from a private label or agent name on an old link", async () => {
+    api.list.mockResolvedValueOnce({
+        data: {
+            agent_name: "Private",
+            links: [{ ...link, display_name: undefined, description: undefined }],
+            variables: [],
+        },
+    });
+    await openPage();
+    expect(screen.getByText("AI voice agent")).toBeTruthy();
+    await menu("Edit");
+    expect(screen.getByLabelText<HTMLInputElement>("Public name").value).toBe("");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Description/).value).toBe("");
+    expect(screen.getByLabelText<HTMLInputElement>("Internal link label").value).toBe("Apollo");
+});
+
+it("creates a new share with its own public copy", async () => {
+    await openPage();
+    fireEvent.click(screen.getByText("New share link"));
+    fireEvent.change(screen.getByLabelText("Public name"), { target: { value: "Scheduling" } });
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: "Choose a time." } });
+    fireEvent.click(screen.getByText("Create link"));
+    await screen.findByText("Scheduling");
+    expect(api.create).toHaveBeenCalledWith({
+        path: { workflow_id: 7 },
+        body: { name: "Share link 1", display_name: "Scheduling", description: "Choose a time.", context: {} },
+    });
 });
 
 it("requires login on a direct visit", () => {
@@ -136,7 +149,7 @@ it("does not show another agent's links while the next route is loading", async 
     api.list.mockResolvedValueOnce({ data: { agent_name: "Second", links: [], variables: [] } });
     view.rerender(<ShareAgentPage />);
     expect(screen.queryByText("Apollo")).toBeNull();
-    await screen.findByText("Second");
+    await screen.findByText("Back to Second");
     expect(screen.getByText("Create link")).toBeTruthy();
 });
 
@@ -169,7 +182,7 @@ it("only copies when requested, and switches off the selected link", async () =>
 it("suggests blank variable values and gives unnamed links a default name", async () => {
     await openPage();
     fireEvent.click(screen.getByText("New share link"));
-    fireEvent.click(screen.getByText("Context variables"));
+    fireEvent.click(screen.getByText("Context and internal label"));
     const input = screen.getByLabelText<HTMLInputElement>("Value for company");
     expect(input.value).toBe("");
     fireEvent.change(input, { target: { value: "Clinic" } });
@@ -177,7 +190,7 @@ it("suggests blank variable values and gives unnamed links a default name", asyn
     await screen.findByText("Share link 1");
     expect(api.create).toHaveBeenCalledWith({
         path: { workflow_id: 7 },
-        body: { name: "Share link 1", context: { company: "Clinic" } },
+        body: { name: "Share link 1", display_name: "", description: "", context: { company: "Clinic" } },
     });
     expect(api.copy).not.toHaveBeenCalled();
 });
@@ -187,7 +200,12 @@ it("copies the settings but creates a separate link on duplication", async () =>
     await menu("Duplicate");
     fireEvent.click(screen.getByText("Create link"));
     await screen.findByText("Apollo (copy)");
-    expect(api.create.mock.calls[0][0].body.context).toEqual(link.context);
+    expect(api.create.mock.calls[0][0].body).toEqual({
+        name: "Apollo (copy)",
+        display_name: link.display_name,
+        description: link.description,
+        context: link.context,
+    });
     expect(api.update).not.toHaveBeenCalled();
     expect(screen.getAllByRole("switch")).toHaveLength(2);
 });
@@ -198,7 +216,15 @@ it("edits future context without creating a new URL", async () => {
     fireEvent.change(screen.getByLabelText("Value for company"), { target: { value: "New clinic" } });
     fireEvent.click(screen.getByText("Save changes"));
     await screen.findByText("Apollo");
-    expect(api.update).toHaveBeenCalledWith({ path, body: { name: "Apollo", context: { company: "New clinic" } } });
+    expect(api.update).toHaveBeenCalledWith({
+        path,
+        body: {
+            name: "Apollo",
+            display_name: link.display_name,
+            description: link.description,
+            context: { company: "New clinic" },
+        },
+    });
     expect(api.create).not.toHaveBeenCalled();
 });
 
@@ -220,7 +246,7 @@ it("opens the first link form directly without creating a link or requesting cli
     render(<ShareAgentPage />);
     await screen.findByText("Create link");
     expect(screen.getByPlaceholderText("Share link 1")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Back to editor" }).getAttribute("href")).toBe("/workflow/7");
+    expect(screen.getByRole("link", { name: "Back to Front desk" }).getAttribute("href")).toBe("/workflow/7");
     expect(api.create).not.toHaveBeenCalled();
     expect(api.copy).not.toHaveBeenCalled();
 });

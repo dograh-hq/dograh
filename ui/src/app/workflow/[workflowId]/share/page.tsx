@@ -24,7 +24,6 @@ import {
     deleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDelete as deleteLink,
     listShareLinksApiV1WorkflowWorkflowIdShareLinksGet as listLinks,
     updateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatch as updateLink,
-    updateWorkflowApiV1WorkflowWorkflowIdPut as updateAgent,
 } from "@/client/sdk.gen";
 import type { ShareLink, ShareLinks, ShareLinkSettings } from "@/client/types.gen";
 import { PageShell } from "@/components/layout/PageShell";
@@ -40,11 +39,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/context/AccessContext";
 import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
+
+const DEFAULT_DISPLAY_NAME = "AI voice agent";
 
 type Screen = { kind: "list" } | { kind: "new" } | { kind: "edit" | "duplicate" | "delete"; link: ShareLink };
 
@@ -66,6 +68,7 @@ function LinkRow({
     const [copied, setCopied] = useState(false);
     const count = Object.keys(link.context ?? {}).length;
     const live = link.active && !link.unavailable;
+    const displayName = link.display_name || DEFAULT_DISPLAY_NAME;
     useEffect(() => {
         if (!copied) return;
         const timer = setTimeout(() => setCopied(false), 2200);
@@ -84,10 +87,11 @@ function LinkRow({
     return (
         <div className="flex items-center gap-2 py-4">
             <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium" title={link.name}>
-                    {link.name}
+                <p className="truncate text-sm font-medium" title={displayName} dir="auto">
+                    {displayName}
                 </p>
-                <p className="text-xs text-muted-foreground">
+                <p className="truncate text-xs text-muted-foreground" title={link.name}>
+                    <span>{link.name}</span> ·{" "}
                     {link.unavailable ? (
                         "Unavailable · Duplicate to share again"
                     ) : (
@@ -167,6 +171,8 @@ function LinkForm({
     let number = 1;
     while (data.links.some((link) => link.name === `Share link ${number}`)) number++;
     const fallback = `Share link ${number}`;
+    const [displayName, setDisplayName] = useState(source?.display_name ?? "");
+    const [description, setDescription] = useState(source?.description ?? "");
     const [name, setName] = useState(
         screen.kind === "duplicate" ? `${screen.link.name.slice(0, 73)} (copy)` : (source?.name ?? ""),
     );
@@ -185,22 +191,41 @@ function LinkForm({
         if (keys.some((key) => !key)) return setError("Give each value a variable name.");
         if (new Set(keys).size !== keys.length) return setError("Each variable needs a unique name.");
         setError("");
-        save({ name: name.trim() || fallback, context: Object.fromEntries(entries) });
+        save({
+            name: name.trim() || fallback,
+            display_name: displayName.trim(),
+            description: description.trim(),
+            context: Object.fromEntries(entries),
+        });
     }
 
     return (
         <form onSubmit={submit} className="space-y-5">
             <div className="space-y-2">
-                <Label htmlFor="share-name">Internal link label</Label>
+                <Label htmlFor="display-name">Public name</Label>
                 <Input
-                    id="share-name"
-                    placeholder={fallback}
-                    value={name}
+                    id="display-name"
+                    placeholder={DEFAULT_DISPLAY_NAME}
+                    value={displayName}
                     maxLength={80}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                />
+            </div>
+            <div className="space-y-2">
+                <Label htmlFor="share-description">
+                    Description <span className="font-normal text-muted-foreground">(optional)</span>
+                </Label>
+                <Textarea
+                    id="share-description"
+                    placeholder="What can visitors ask about?"
+                    value={description}
+                    maxLength={240}
+                    rows={2}
+                    onChange={(e) => setDescription(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                    Helps your team identify this link in call history. Visitors won’t see it.
+                    This name and description appear on the call page and in link previews. Your agent’s workspace name
+                    stays private.
                 </p>
             </div>
             <details
@@ -209,9 +234,21 @@ function LinkForm({
             >
                 <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-sm font-medium">
                     <ChevronDown className="size-4 -rotate-90 group-open:rotate-0" />
-                    Context variables <span className="font-normal text-muted-foreground">(optional)</span>
+                    Context and internal label
                 </summary>
                 <div className="space-y-2 pb-3">
+                    <Label htmlFor="share-name">Internal link label</Label>
+                    <Input
+                        id="share-name"
+                        placeholder={fallback}
+                        value={name}
+                        maxLength={80}
+                        onChange={(e) => setName(e.target.value)}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                        Helps your team identify this link in call history. Visitors won’t see it.
+                    </p>
+                    <h3 className="pt-3 text-sm font-medium">Context variables</h3>
                     <p className="text-xs text-muted-foreground">
                         These values apply to every call on this link. Leave values blank to omit them. The agent may
                         say them aloud, so avoid secrets and personal data.
@@ -310,21 +347,19 @@ export default function ShareAgentPage() {
     );
 }
 
-function BackToAgent({ workflowId }: { workflowId: number }) {
+function BackToAgent({ workflowId, name }: { workflowId: number; name?: string }) {
     return (
         <Link
             href={`/workflow/${workflowId}`}
             className="inline-flex max-w-full items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
         >
             <ArrowLeft className="size-4 shrink-0" />
-            Back to editor
+            <span className="truncate">Back to {name || "editor"}</span>
         </Link>
     );
 }
 
 function AgentLinks({ workflowId }: { workflowId: number }) {
-    const { can } = useAccess();
-    const [nameDraft, setNameDraft] = useState<string | null>(null);
     const [screen, setScreen] = useState<Screen>({ kind: "list" });
     const [data, setData] = useState<ShareLinks>();
     const [error, setError] = useState("");
@@ -349,26 +384,6 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
             });
         return () => controller.abort();
     }, [workflowId, retry]);
-
-    async function renameAgent(event: React.FormEvent) {
-        event.preventDefault();
-        const name = nameDraft?.trim();
-        if (!data || !name || busy) return;
-        setBusy(true);
-        try {
-            const result = await updateAgent({ path, body: { name } });
-            if (result.error || !result.data) {
-                toast.error(detailFromError(result.error, "Couldn’t rename the agent."));
-                return;
-            }
-            setData({ ...data, agent_name: result.data.name });
-            setNameDraft(null);
-        } catch {
-            toast.error("Couldn’t rename the agent. Please try again.");
-        } finally {
-            setBusy(false);
-        }
-    }
 
     async function change(link?: ShareLink, settings?: ShareLinkSettings | { active: boolean }) {
         if (!data || busy) return;
@@ -435,9 +450,7 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
             ) : (
                 <>
                     {action.kind === "edit" && (
-                        <p className="text-sm text-muted-foreground">
-                            Changes apply to future calls. The URL stays the same.
-                        </p>
+                        <p className="text-sm text-muted-foreground">Your changes will appear at the same URL.</p>
                     )}
                     <LinkForm
                         screen={action}
@@ -453,7 +466,7 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
 
     return (
         <>
-            <BackToAgent workflowId={workflowId} />
+            <BackToAgent workflowId={workflowId} name={data?.agent_name} />
             <header className="mt-6 space-y-2 border-b pb-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <h1 className="text-2xl font-semibold tracking-tight">Share Agent</h1>
@@ -466,58 +479,6 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
                 <p className="text-sm text-muted-foreground">
                     Anyone with a link can call the latest published version. Calls use workspace credits.
                 </p>
-                {data &&
-                    (nameDraft !== null && can(Perm.WORKFLOWS_WRITE) ? (
-                        <form onSubmit={renameAgent} className="space-y-2 pt-2">
-                            <Label htmlFor="agent-name">Agent name</Label>
-                            <div className="flex flex-wrap gap-2">
-                                <Input
-                                    id="agent-name"
-                                    className="min-w-40 flex-1"
-                                    autoFocus
-                                    disabled={busy}
-                                    value={nameDraft}
-                                    onChange={(event) => setNameDraft(event.target.value)}
-                                    onKeyDown={(event) => {
-                                        if (event.key === "Escape") setNameDraft(null);
-                                    }}
-                                />
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    disabled={busy}
-                                    onClick={() => setNameDraft(null)}
-                                >
-                                    Cancel
-                                </Button>
-                                <Button
-                                    type="submit"
-                                    disabled={busy || !nameDraft.trim() || nameDraft.trim() === data.agent_name}
-                                >
-                                    Save name
-                                </Button>
-                            </div>
-                            <p className="text-xs text-muted-foreground">
-                                This changes the agent name in your workspace and on all its share links.
-                            </p>
-                        </form>
-                    ) : (
-                        <div className="flex items-center gap-2 text-sm">
-                            <p className="min-w-0 break-words">
-                                Visitors see <strong dir="auto">{data.agent_name}</strong>
-                            </p>
-                            {can(Perm.WORKFLOWS_WRITE) && (
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled={busy}
-                                    onClick={() => setNameDraft(data.agent_name)}
-                                >
-                                    <Pencil /> Rename agent
-                                </Button>
-                            )}
-                        </div>
-                    ))}
             </header>
 
             {error && action.kind === "list" && (

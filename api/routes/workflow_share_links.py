@@ -33,7 +33,11 @@ router = APIRouter(prefix="/workflow/{workflow_id}/share-links")
 class ShareLinkSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    name: str = Field(min_length=1, max_length=80)
+    name: str = Field(
+        min_length=1, max_length=80, description="Private workspace label"
+    )
+    display_name: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=240)
     context: dict[str, str] = Field(
         default_factory=dict, max_length=MAX_CONTEXT_VARIABLES
     )
@@ -117,11 +121,14 @@ async def list_share_links(
                     raise
                 owners[link.created_by] = False
         unavailable = not owners[link.created_by] or legacy_limit_reached(link)
+        settings = link.settings or {}
         links.append(
             ShareLink(
                 id=link.id,
                 name=link_name(link),
-                context=(link.settings or {}).get("context", {}),
+                display_name=settings.get("display_name", ""),
+                description=settings.get("description", ""),
+                context=settings.get("context", {}),
                 token=link.token,
                 calls=calls,
                 active=link.is_active,

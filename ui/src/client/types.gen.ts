@@ -2895,10 +2895,7 @@ export type EmbedConfigResponse = {
      * Force Turn Relay
      */
     force_turn_relay: boolean;
-    /**
-     * Shared Agent Name
-     */
-    shared_agent_name?: string | null;
+    share_preview?: SharePreview | null;
 };
 
 /**
@@ -5918,8 +5915,18 @@ export type SetupStep = {
 export type ShareLink = {
     /**
      * Name
+     *
+     * Private workspace label
      */
     name: string;
+    /**
+     * Display Name
+     */
+    display_name?: string;
+    /**
+     * Description
+     */
+    description?: string;
     /**
      * Context
      */
@@ -5954,8 +5961,18 @@ export type ShareLink = {
 export type ShareLinkSettings = {
     /**
      * Name
+     *
+     * Private workspace label
      */
     name: string;
+    /**
+     * Display Name
+     */
+    display_name?: string;
+    /**
+     * Description
+     */
+    description?: string;
     /**
      * Context
      */
@@ -5990,6 +6007,22 @@ export type ShareLinks = {
      * Variables
      */
     variables: Array<string>;
+};
+
+/**
+ * SharePreview
+ *
+ * Only text explicitly chosen for public display on this link.
+ */
+export type SharePreview = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Description
+     */
+    description: string;
 };
 
 /**

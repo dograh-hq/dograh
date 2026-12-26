@@ -94,6 +94,13 @@ class InitEmbedResponse(BaseModel):
     chat_session: PublicEmbedChatSessionResponse | None = None
 
 
+class SharePreview(BaseModel):
+    """Only text explicitly chosen for public display on this link."""
+
+    display_name: str
+    description: str
+
+
 class EmbedConfigResponse(BaseModel):
     """Response model for embed configuration"""
 
@@ -116,8 +123,7 @@ class EmbedConfigResponse(BaseModel):
     # restrict ICE to relay candidates for TURN diagnostics.
     turn_enabled: bool
     force_turn_relay: bool
-    # Only public share links expose a display name.
-    shared_agent_name: str | None = None
+    share_preview: SharePreview | None = None
 
 
 def generate_session_token() -> str:
@@ -539,16 +545,18 @@ async def get_embed_config(token: str, request: Request, response: Response):
         _allow_embed_origin(response, origin)
 
     # Extract settings with defaults
-    shared_agent_name = None
+    share_preview = None
     if embed_token.kind == EmbedTokenKind.SHARE.value:
         if legacy_limit_reached(embed_token):
             raise HTTPException(403, "Link unavailable")
-        name = await db_client.get_workflow_name(
-            embed_token.workflow_id, organization_id=embed_token.organization_id
+        # Old labels and card titles can contain the private workflow name.
+        # Never infer public copy from them, including on existing links.
+        response.headers["Cache-Control"] = "private, no-store"
+        saved = embed_token.settings or {}
+        share_preview = SharePreview(
+            display_name=saved.get("display_name") or "AI voice agent",
+            description=saved.get("description") or "",
         )
-        if name is None:
-            raise HTTPException(404, "Agent unavailable")
-        shared_agent_name = name.strip() or "AI agent"
         settings = {"embedMode": "headless"}
     else:
         settings = embed_token.settings or {}
@@ -565,7 +573,7 @@ async def get_embed_config(token: str, request: Request, response: Response):
         auto_start=settings.get("autoStart", False),
         turn_enabled=_turn_credentials_available(),
         force_turn_relay=FORCE_TURN_RELAY,
-        shared_agent_name=shared_agent_name,
+        share_preview=share_preview,
     )
 
 

@@ -33,10 +33,44 @@ it("renders closed, widget and unreachable links without call controls", async (
     }
 });
 
+it("uses only the link's public copy on the page and in link preview metadata", async () => {
+    const display_name = 'Booking & "hours" <test>';
+    const description = 'Ask about "hours". <script>alert(1)</script> & more.';
+    config.mockResolvedValueOnce({
+        data: {
+            share_preview: { display_name, description },
+            shared_agent_name: "Private agent",
+            settings: { name: "Private label", context: { company: "Private customer" } },
+        },
+    });
+    const response = await load();
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(html).not.toContain("Private");
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.title).toBe(display_name + " · Dograh");
+    expect(doc.querySelector("h1")?.textContent).toBe(display_name);
+    expect(doc.querySelector("main p")?.textContent).toBe(description);
+    expect(doc.querySelectorAll("script:not([src])")).toHaveLength(0);
+    for (const selector of ['[property="og:title"]', '[name="twitter:title"]']) {
+        expect(doc.querySelector(selector)?.getAttribute("content")).toBe(display_name);
+    }
+    for (const selector of ['[name="description"]', '[property="og:description"]', '[name="twitter:description"]']) {
+        expect(doc.querySelector(selector)?.getAttribute("content")).toBe(description);
+    }
+});
+
+it("does not fall back to a workspace name from an older server", async () => {
+    config.mockResolvedValueOnce({ data: { shared_agent_name: "Private agent" } });
+    const response = await load();
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain("Private agent");
+});
+
 it("uses the headless voice widget only after a click and releases the microphone on hangup", async () => {
     config.mockResolvedValueOnce({
         data: {
-            shared_agent_name: "Front </script><script>desk</script>",
+            share_preview: { display_name: "Front </script><script>desk</script>", description: "" },
             settings: { embedMode: "headless" },
             turn_enabled: false,
             workflow_id: 1,
@@ -114,7 +148,7 @@ it("uses the headless voice widget only after a click and releases the microphon
 it("cancels a pending microphone prompt without reserving a call or holding the mic", async () => {
     config.mockResolvedValueOnce({
         data: {
-            shared_agent_name: "Reception",
+            share_preview: { display_name: "Reception", description: "" },
             settings: { embedMode: "headless" },
             turn_enabled: false,
             texts: {

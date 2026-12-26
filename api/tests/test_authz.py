@@ -303,6 +303,17 @@ async def test_viewer_gets_metadata_only():
     assert RUN["transcript_url"] == "transcripts/5.txt"
 
 
+async def test_viewer_sees_share_source_without_private_label_or_other_annotations():
+    annotations = {
+        "embed": {"source": "share_link", "link_name": "Private", "link_id": 17},
+        "note": "Private note",
+    }
+    run = WorkflowRunResponseSchema.model_validate({**RUN, "annotations": annotations})
+    visible = await redact_run(run, _context("viewer"))
+    assert visible.annotations == {"embed": {"source": "share_link"}}
+    assert run.annotations == annotations
+
+
 async def test_redaction_works_on_response_models():
     model = WorkflowRunResponseSchema.model_validate(RUN)
     [redacted] = await redact_runs([model], _context("viewer"))

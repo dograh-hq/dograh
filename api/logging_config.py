@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 
 import loguru
@@ -28,6 +29,12 @@ _FALLBACK_ERROR_CLASSIFICATION = {
 }
 
 
+_PUBLIC_TOKEN_PATH = re.compile(
+    r"(/(?:public/embed/(?:config|turn-credentials|chat)|"
+    r'public/download/workflow|ws/public/signaling)/)[^\s?"/]+'
+)
+
+
 class InterceptHandler(logging.Handler):
     """
     Intercept standard library logging calls and redirect them to loguru.
@@ -45,7 +52,7 @@ class InterceptHandler(logging.Handler):
         # This preserves the logger name (e.g., "uvicorn.access") in the logs
         loguru.logger.patch(lambda r: r.update(name=record.name)).opt(
             exception=record.exc_info
-        ).log(level, record.getMessage())
+        ).log(level, _PUBLIC_TOKEN_PATH.sub(r"\1[redacted]", record.getMessage()))
 
 
 def enrich_log_record(record):

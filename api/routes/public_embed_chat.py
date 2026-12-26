@@ -13,7 +13,6 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from api.routes.public_embed import (
     _allow_embed_origin,
     _session_preflight_response,
-    get_request_origin,
 )
 from api.schemas.embed_chat import (
     PublicEmbedChatEndRequest,
@@ -25,6 +24,7 @@ from api.services.workflow.embed_session_service import (
     EmbedSessionNotFoundError,
     EmbedSessionValidationError,
     EmbedTokenNotFoundError,
+    get_request_origin,
 )
 from api.services.workflow.embed_text_chat_service import (
     EmbedChatCompletedError,

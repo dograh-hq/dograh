@@ -30,6 +30,7 @@ _ACTIVE_TOKEN = SimpleNamespace(
     usage_limit=None,
     usage_count=0,
     settings={},
+    kind="widget",
 )
 
 _RESTRICTED_TOKEN = SimpleNamespace(
@@ -43,6 +44,7 @@ _RESTRICTED_TOKEN = SimpleNamespace(
     usage_limit=None,
     usage_count=0,
     settings={},
+    kind="widget",
 )
 
 _LOCALHOST_TOKEN = SimpleNamespace(
@@ -56,6 +58,7 @@ _LOCALHOST_TOKEN = SimpleNamespace(
     usage_limit=None,
     usage_count=0,
     settings={},
+    kind="widget",
 )
 
 

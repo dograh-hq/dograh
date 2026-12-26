@@ -103,6 +103,7 @@ from api.services.workflow.initial_context import (
     run_template_context,
 )
 from api.services.workflow.pipecat_engine import PipecatEngine
+from api.services.workflow.share_links import cap_call_seconds
 from api.services.workflow.workflow_graph import WorkflowGraph
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
@@ -1171,7 +1172,9 @@ async def _run_pipeline_impl(
 
     # One call monitor owns user-idle, response and duration limits in both shapes.
     call_monitor_processor = engine.call_monitor
-    call_monitor_processor.max_call_duration_seconds = max_call_duration_seconds
+    call_monitor_processor.max_call_duration_seconds = cap_call_seconds(
+        max_call_duration_seconds, workflow_run.annotations
+    )
     call_monitor_processor.bind_user(
         user_context_aggregator, idle_timeout=max_user_idle_timeout
     )

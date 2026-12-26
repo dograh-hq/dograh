@@ -1,0 +1,36 @@
+---
+title: Share Agent
+description: Give people a link to call a published agent in their browser. Set different context for each link and turn links off independently.
+tag: "NEW"
+---
+
+Publish your agent and check that its voice models are configured. You need permission to publish agents and start calls to create a link.
+
+1. In the agent editor, open the **⋮** menu and select **Share Agent**.
+2. If you already have links, select **New share link**. Enter a **Public name** and an optional **Description**. Visitors see both on the call page and in supported link previews.
+3. Optionally, expand **Context and internal label** to add context variables or a private label for your team.
+4. Select **Create link**, then **Copy link**. To check the visitor page first, open the link's menu and select **Preview**.
+
+Anyone with the link can select **Start call** and allow microphone access. Calls use your workspace credits and always use the latest published version. Draft changes stay private.
+
+## Give each link its own context
+
+For example, if the greeting uses `{{company}}`, create a link with `company` set to `Oak Dental`. Select **Duplicate** and change the value to `Elm Dental` for a second link. Both use the same agent.
+
+Visitors can't edit the context, but the agent can say these values aloud. Avoid secrets and personal data. Leave a value blank to omit it.
+
+## Customize a link’s public page
+
+Open the link’s menu, choose **Edit**, then update its **Public name** and **Description**. For example, use “Oak Dental Reception” and “Ask about opening hours or book your next visit.” Select **Save changes** to update the same URL. Other links keep their own names and descriptions.
+
+If you leave the public name blank, visitors see “AI voice agent.” Dograh keeps the agent’s workspace name and **Internal link label** off the public page. Messaging apps may cache earlier previews.
+
+## Manage access
+
+- Turn a link off to block new calls. Existing calls can finish. Turn it back on to reuse the same URL.
+- Choose **Edit** to change a link’s internal label or context. Call history keeps the label used when each call started.
+- Choose **Delete** to retire the URL permanently. Past calls remain in your history. Other links and your [website widget](/voice-agent/add-to-website) keep working.
+
+New links have no expiration or lifetime call limit. Each call lasts up to five minutes, or less if your agent has a shorter limit. Dograh limits each link to ten call attempts per minute. If the creator loses access to make calls, a teammate with permission can duplicate the link and share the new URL.
+
+If you host Dograh yourself, use a public HTTPS address so visitors can reach your agent and grant microphone access.

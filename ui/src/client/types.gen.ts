@@ -2895,6 +2895,7 @@ export type EmbedConfigResponse = {
      * Force Turn Relay
      */
     force_turn_relay: boolean;
+    share_preview?: SharePreview | null;
 };
 
 /**
@@ -5906,6 +5907,122 @@ export type SetupStep = {
      * Blocks Outbound
      */
     blocks_outbound?: boolean;
+};
+
+/**
+ * ShareLink
+ */
+export type ShareLink = {
+    /**
+     * Name
+     *
+     * Private workspace label
+     */
+    name: string;
+    /**
+     * Display Name
+     */
+    display_name?: string;
+    /**
+     * Description
+     */
+    description?: string;
+    /**
+     * Context
+     */
+    context?: {
+        [key: string]: string;
+    };
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Token
+     */
+    token: string;
+    /**
+     * Active
+     */
+    active: boolean;
+    /**
+     * Unavailable
+     */
+    unavailable: boolean;
+    /**
+     * Calls
+     */
+    calls: number;
+};
+
+/**
+ * ShareLinkSettings
+ */
+export type ShareLinkSettings = {
+    /**
+     * Name
+     *
+     * Private workspace label
+     */
+    name: string;
+    /**
+     * Display Name
+     */
+    display_name?: string;
+    /**
+     * Description
+     */
+    description?: string;
+    /**
+     * Context
+     */
+    context?: {
+        [key: string]: string;
+    };
+};
+
+/**
+ * ShareLinkToggle
+ */
+export type ShareLinkToggle = {
+    /**
+     * Active
+     */
+    active: boolean;
+};
+
+/**
+ * ShareLinks
+ */
+export type ShareLinks = {
+    /**
+     * Agent Name
+     */
+    agent_name: string;
+    /**
+     * Links
+     */
+    links: Array<ShareLink>;
+    /**
+     * Variables
+     */
+    variables: Array<string>;
+};
+
+/**
+ * SharePreview
+ *
+ * Only text explicitly chosen for public display on this link.
+ */
+export type SharePreview = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Description
+     */
+    description: string;
 };
 
 /**
@@ -17909,6 +18026,193 @@ export type CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostRespons
 };
 
 export type CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponse = CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponses[keyof CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponses];
+
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links';
+};
+
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetError = ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetErrors[keyof ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetErrors];
+
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ShareLinks;
+};
+
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponse = ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponses[keyof ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponses];
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostData = {
+    body: ShareLinkSettings;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links';
+};
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostError = CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostErrors[keyof CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostErrors];
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: ShareLink;
+};
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponse = CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponses[keyof CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponses];
+
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+        /**
+         * Link Id
+         */
+        link_id: number;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links/{link_id}';
+};
+
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteError = DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteErrors[keyof DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteErrors];
+
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponse = DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponses[keyof DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponses];
+
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchData = {
+    /**
+     * Change
+     */
+    body: ShareLinkSettings | ShareLinkToggle;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+        /**
+         * Link Id
+         */
+        link_id: number;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links/{link_id}';
+};
+
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchError = UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchErrors[keyof UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchErrors];
+
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponse = UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponses[keyof UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponses];
 
 export type GetUploadUrlApiV1KnowledgeBaseUploadUrlPostData = {
     body: DocumentUploadRequestSchema;

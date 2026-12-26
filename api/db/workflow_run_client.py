@@ -326,7 +326,7 @@ class WorkflowRunClient(BaseDBClient):
                 voice_recovery_at=deadline,
                 annotations={"embed": {"source": "embed_widget", "modality": "text"}}
                 if embed and mode == WorkflowRunMode.TEXTCHAT.value
-                else {},
+                else (embed.annotations if embed else None) or {},
                 name=name,
                 workflow=workflow,
                 mode=mode,
@@ -867,6 +867,10 @@ class WorkflowRunClient(BaseDBClient):
                         "initial_context": run.initial_context,
                         "gathered_context": run.gathered_context,
                         "call_type": run.call_type,
+                        "annotations": {"embed": run.annotations["embed"]}
+                        if isinstance((run.annotations or {}).get("embed"), dict)
+                        and run.annotations["embed"].get("source") == "share_link"
+                        else None,
                     }
                 )
                 for run in result.scalars().all()

@@ -66,6 +66,13 @@ describe('middleware (local auth)', () => {
     expect(response.headers.get('location')).toBeNull();
   });
 
+  it.each(['/share/sample', '/a/card_token'])('allows a public link %s without a session', async (path) => {
+    const response = await middleware(request(path));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect((await middleware(request('/share-admin'))).status).toBe(307);
+  });
+
   it('does not treat a sibling of a public path as public', async () => {
     const response = await middleware(request('/invite-admin'));
     expect(response.status).toBe(307);

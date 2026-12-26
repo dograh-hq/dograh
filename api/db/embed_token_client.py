@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import List, Optional
 
 from loguru import logger
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.base_client import BaseDBClient
@@ -16,7 +16,9 @@ from api.db.models import (
     EmbedTokenModel,
     OrganizationModel,
     WorkflowModel,
+    WorkflowRunModel,
 )
+from api.enums import EmbedTokenKind, WorkflowRunState
 
 
 class EmbedUsageUnavailable(Exception):
@@ -31,6 +33,8 @@ class EmbedReservation:
     user_agent: str
     origin: str
     expires_at: datetime
+    # Stored on the run it creates
+    annotations: dict | None = None
 
 
 async def reserve_embed_use(
@@ -108,6 +112,7 @@ class EmbedTokenClient(BaseDBClient):
             token = await session.scalar(
                 select(EmbedTokenModel)
                 .where(
+                    EmbedTokenModel.kind == EmbedTokenKind.WIDGET.value,
                     EmbedTokenModel.workflow_id == workflow_id,
                     EmbedTokenModel.organization_id == organization_id,
                 )
@@ -160,9 +165,12 @@ class EmbedTokenClient(BaseDBClient):
             return result.scalar_one_or_none()
 
     async def get_embed_tokens_by_workflow(
-        self, workflow_id: int, organization_id: int, active_only: bool = True
+        self,
+        workflow_id: int,
+        organization_id: int,
+        active_only: bool = True,
     ) -> List[EmbedTokenModel]:
-        """Get all embed tokens for a workflow.
+        """Get website widget tokens for a workflow.
 
         Args:
             workflow_id: ID of the workflow
@@ -177,6 +185,7 @@ class EmbedTokenClient(BaseDBClient):
                 and_(
                     EmbedTokenModel.workflow_id == workflow_id,
                     EmbedTokenModel.organization_id == organization_id,
+                    EmbedTokenModel.kind == EmbedTokenKind.WIDGET.value,
                 )
             )
 
@@ -189,9 +198,11 @@ class EmbedTokenClient(BaseDBClient):
             return result.scalars().all()
 
     async def deactivate_workflow_embed_tokens(
-        self, workflow_id: int, organization_id: int
+        self,
+        workflow_id: int,
+        organization_id: int,
     ) -> bool:
-        """Disable all active secrets, including duplicates from older deployments."""
+        """Disable active widget secrets, including duplicates from older deployments."""
         async with self.async_session() as session:
             if not await self._lock_embed_workflow(
                 session, workflow_id, organization_id
@@ -202,6 +213,7 @@ class EmbedTokenClient(BaseDBClient):
                 .where(
                     EmbedTokenModel.workflow_id == workflow_id,
                     EmbedTokenModel.organization_id == organization_id,
+                    EmbedTokenModel.kind == EmbedTokenKind.WIDGET.value,
                     EmbedTokenModel.is_active.is_(True),
                 )
                 .values(is_active=False, updated_at=datetime.now(UTC))
@@ -368,3 +380,108 @@ class EmbedTokenClient(BaseDBClient):
                 else None,
                 "allowed_domains": token.allowed_domains,
             }
+
+    @staticmethod
+    def _share_scope(workflow_id: int, organization_id: int):
+        return and_(
+            EmbedTokenModel.workflow_id == workflow_id,
+            EmbedTokenModel.organization_id == organization_id,
+            EmbedTokenModel.kind == EmbedTokenKind.SHARE.value,
+        )
+
+    async def list_share_links(self, workflow_id: int, organization_id: int):
+        # Opening a session isn't a call. Count only runs that started, excluding
+        # abandoned reservations whose sessions are removed by voice recovery.
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(EmbedTokenModel, func.count(WorkflowRunModel.id))
+                .outerjoin(
+                    EmbedSessionModel,
+                    EmbedSessionModel.embed_token_id == EmbedTokenModel.id,
+                )
+                .outerjoin(
+                    WorkflowRunModel,
+                    and_(
+                        WorkflowRunModel.id == EmbedSessionModel.workflow_run_id,
+                        WorkflowRunModel.workflow_id == workflow_id,
+                        WorkflowRunModel.state != WorkflowRunState.INITIALIZED.value,
+                    ),
+                )
+                .where(self._share_scope(workflow_id, organization_id))
+                .group_by(EmbedTokenModel.id)
+                .order_by(EmbedTokenModel.id.desc())
+            )
+            return result.all()
+
+    async def create_share_link(
+        self,
+        workflow_id: int,
+        organization_id: int,
+        created_by: int,
+        settings: dict,
+        *,
+        authorize_creation: Callable[[], Awaitable[None]],
+    ) -> EmbedTokenModel | None:
+        async with self.async_session() as session:
+            if not await self._lock_embed_workflow(
+                session, workflow_id, organization_id
+            ):
+                return None
+            await authorize_creation()
+            link = EmbedTokenModel(
+                token=secrets.token_urlsafe(24),
+                kind=EmbedTokenKind.SHARE.value,
+                workflow_id=workflow_id,
+                organization_id=organization_id,
+                created_by=created_by,
+                settings=settings,
+            )
+            session.add(link)
+            await session.commit()
+            await session.refresh(link)
+            return link
+
+    async def update_share_link(
+        self,
+        workflow_id: int,
+        organization_id: int,
+        link_id: int,
+        *,
+        settings: dict | None,
+        active: bool | None,
+        validate_owner: Callable[[EmbedTokenModel], Awaitable[None]],
+    ) -> EmbedTokenModel | None:
+        async with self.async_session() as session:
+            link = await session.scalar(
+                select(EmbedTokenModel)
+                .where(
+                    self._share_scope(workflow_id, organization_id),
+                    EmbedTokenModel.id == link_id,
+                )
+                .with_for_update()
+            )
+            if link is None:
+                return None
+            if active is True:
+                await validate_owner(link)
+            if active is not None:
+                link.is_active = active
+            if settings is not None:
+                link.settings = settings
+            link.updated_at = datetime.now(UTC)
+            await session.commit()
+            await session.refresh(link)
+            return link
+
+    async def delete_share_link(
+        self, workflow_id: int, organization_id: int, link_id: int
+    ) -> bool:
+        async with self.async_session() as session:
+            result = await session.execute(
+                delete(EmbedTokenModel).where(
+                    self._share_scope(workflow_id, organization_id),
+                    EmbedTokenModel.id == link_id,
+                )
+            )
+            await session.commit()
+            return result.rowcount > 0

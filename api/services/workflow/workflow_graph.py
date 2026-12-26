@@ -90,16 +90,19 @@ def validate_unique_transition_tool_names(
     return errors
 
 
-def extract_template_variables(text: str) -> Set[str]:
-    """Extract template variable names from a string, excluding nested paths,
-    variables with a fallback filter, system-injected variables, and local
-    loop/set variables.
+def extract_template_variables(
+    text: str, *, for_initial_context: bool = False
+) -> set[str]:
+    """Extract required inputs, excluding system variables and template locals.
+
+    Initial context suggestions also include optional inputs and explicit
+    initial_context.<key> references. Campaign validation only needs required inputs.
     """
     if not text or ("{{" not in text and "{%" not in text):
         return set()
 
     if not uses_jinja(text):
-        return _legacy_variables(text)
+        return _legacy_variables(text, for_initial_context=for_initial_context)
 
     # Attempt Jinja AST parsing to accurately exclude local loop/set variables
     try:
@@ -124,12 +127,21 @@ def extract_template_variables(text: str) -> Set[str]:
                 if (
                     node.ctx == "load"
                     and node.name not in local
+                    and node.name not in _SYSTEM_VARIABLES
                     and not is_builtin_variable(node.name)
                 ):
                     required.add(node.name)
                 return
             if isinstance(node, nodes.Getattr):
-                if not isinstance(node.node, nodes.Name):
+                if (
+                    for_initial_context
+                    and isinstance(node.node, nodes.Name)
+                    and node.node.name == "initial_context"
+                    and "initial_context" not in local
+                    and node.attr not in _SYSTEM_VARIABLES
+                ):
+                    required.add(node.attr)
+                elif not isinstance(node.node, nodes.Name):
                     visit(node.node, local)
                 return
             if isinstance(node, nodes.Getitem):
@@ -137,10 +149,10 @@ def extract_template_variables(text: str) -> Set[str]:
                     visit(node.node, local)
                 visit(node.arg, local)
                 return
-            if isinstance(node, nodes.Filter) and node.name in (
-                "default",
-                "fallback",
-                "d",
+            if (
+                not for_initial_context
+                and isinstance(node, nodes.Filter)
+                and node.name in ("default", "fallback", "d")
             ):
                 target = node.node
                 while isinstance(target, nodes.Filter):
@@ -161,22 +173,25 @@ def extract_template_variables(text: str) -> Set[str]:
                 return
             visit_scoped_children(node, local, visit)
 
-        visit(ast, set(_SYSTEM_VARIABLES))
+        visit(ast, set())
         return {alias_to_original.get(v, v) for v in required}
     except Exception:  # noqa: BLE001
         # Fallback to legacy regex extraction if template is malformed or in legacy syntax
-        return _legacy_variables(text)
+        return _legacy_variables(text, for_initial_context=for_initial_context)
 
 
-def _legacy_variables(text: str) -> Set[str]:
-    variables: Set[str] = set()
+def _legacy_variables(text: str, *, for_initial_context: bool) -> set[str]:
+    variables: set[str] = set()
+    excluded = _SYSTEM_VARIABLES if for_initial_context else CAMPAIGN_SUPPLIED_VARIABLES
     for match in re.finditer(TEMPLATE_VAR_PATTERN, text):
         var_name = match.group(1).strip()
         filter_name = match.group(2).strip() if match.group(2) else None
 
-        if "." in var_name or filter_name is not None:
+        if for_initial_context:
+            var_name = var_name.removeprefix("initial_context.")
+        if "." in var_name or (filter_name is not None and not for_initial_context):
             continue
-        if var_name in CAMPAIGN_SUPPLIED_VARIABLES or is_builtin_variable(var_name):
+        if var_name in excluded or is_builtin_variable(var_name):
             continue
 
         variables.add(var_name)

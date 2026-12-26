@@ -41,6 +41,7 @@ from api.services.workflow.embed_session_service import (
     EmbedSessionValidationError,
     EmbedTokenNotFoundError,
     authorize_embed_workflow_run_start,
+    get_request_origin,
     require_embed_creator,
     resolve_embed_session,
     validate_embed_origin,
@@ -129,14 +130,6 @@ class EmbedConfigResponse(BaseModel):
 def generate_session_token() -> str:
     """Generate a cryptographically secure session token"""
     return f"emb_session_{secrets.token_urlsafe(32)}"
-
-
-def get_request_origin(request: Request) -> str:
-    """Extract origin from request headers, falling back to referer if not present."""
-    origin = request.headers.get("origin", "")
-    if not origin:
-        origin = request.headers.get("referer", "")
-    return origin
 
 
 def _cors_response(origin: str, methods: str) -> Response:
@@ -549,6 +542,10 @@ async def get_embed_config(token: str, request: Request, response: Response):
     if embed_token.kind == EmbedTokenKind.SHARE.value:
         if legacy_limit_reached(embed_token):
             raise HTTPException(403, "Link unavailable")
+        if not await db_client.has_published_workflow(
+            embed_token.workflow_id, embed_token.organization_id
+        ):
+            raise HTTPException(403, "Agent unavailable")
         # Old labels and card titles can contain the private workflow name.
         # Never infer public copy from them, including on existing links.
         response.headers["Cache-Control"] = "private, no-store"

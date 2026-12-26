@@ -30,7 +30,8 @@ _FALLBACK_ERROR_CLASSIFICATION = {
 
 
 _PUBLIC_TOKEN_PATH = re.compile(
-    r'(/(?:public/embed/(?:config|turn-credentials)|ws/public/signaling)/)[^\s?"/]+'
+    r"(/(?:public/embed/(?:config|turn-credentials|chat)|"
+    r'public/download/workflow|ws/public/signaling)/)[^\s?"/]+'
 )
 
 

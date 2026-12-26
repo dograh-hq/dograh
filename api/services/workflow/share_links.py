@@ -15,7 +15,7 @@ from api.services.configuration.run_model_configuration import (
 from api.services.workflow.embed_context import MAX_KEY_LENGTH
 from api.services.workflow.initial_context import RUN_OWNED_FIELDS
 from api.services.workflow.workflow_graph import extract_template_variables
-from api.utils.template_renderer import TEMPLATE_VAR_PATTERN, is_builtin_variable
+from api.utils.template_renderer import is_builtin_variable
 
 MAX_CALL_SECONDS = 300
 
@@ -42,11 +42,8 @@ def suggested_variables(workflow: WorkflowModel) -> list[str]:
         for field in ("prompt", "greeting", "transition_speech"):
             value = data.get(field)
             if isinstance(value, str):
-                variables.update(extract_template_variables(value))
-                # Include optional values and explicit initial_context paths too.
                 variables.update(
-                    match.group(1).removeprefix("initial_context.")
-                    for match in re.finditer(TEMPLATE_VAR_PATTERN, value)
+                    extract_template_variables(value, for_initial_context=True)
                 )
     return sorted(name for name in variables if valid_variable(name))
 

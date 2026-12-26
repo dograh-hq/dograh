@@ -59,6 +59,7 @@ from api.services.pipecat.ws_sender_registry import (
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.embed_session_service import (
     EmbedSessionValidationError,
+    get_request_origin,
     resolve_embed_session,
 )
 
@@ -446,7 +447,7 @@ class SignalingManager:
                     try:
                         await resolve_embed_session(
                             websocket.path_params["session_token"],
-                            websocket.headers.get("origin", ""),
+                            get_request_origin(websocket),
                         )
                     except (EmbedSessionValidationError, HTTPException):
                         await websocket.close(code=1008, reason="Share unavailable")
@@ -906,7 +907,7 @@ async def public_signaling_websocket(
     3. Handles WebRTC signaling without requiring authentication
     """
 
-    origin = websocket.headers.get("origin") or websocket.headers.get("referer", "")
+    origin = get_request_origin(websocket)
     try:
         embed_session, embed_token = await resolve_embed_session(session_token, origin)
     except (EmbedSessionValidationError, HTTPException):

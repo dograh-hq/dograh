@@ -1,8 +1,40 @@
+import logging
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
 from pipecat.utils.run_context import run_id_var
 
-from api.logging_config import enrich_log_record
+from api.logging_config import InterceptHandler, enrich_log_record
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "public/embed/config/secret",
+        "public/embed/turn-credentials/secret",
+        "public/embed/chat/secret",
+        "public/embed/chat/secret/messages/stream",
+        "public/download/workflow/secret/recording?inline=true",
+        "ws/public/signaling/secret",
+    ],
+)
+def test_public_credentials_redacted_in_formatted_access_records(monkeypatch, path):
+    sink = Mock()
+    monkeypatch.setattr("api.logging_config.loguru.logger.patch", lambda _: sink)
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        "GET /api/v1/%s HTTP/1.1",
+        (path,),
+        None,
+    )
+    InterceptHandler().emit(record)
+    assert sink.opt.return_value.log.call_args.args[1] == (
+        f"GET /api/v1/{path.replace('secret', '[redacted]')} HTTP/1.1"
+    )
 
 
 def _record(level: int, extra: dict | None = None) -> dict:

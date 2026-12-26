@@ -822,6 +822,19 @@ class WorkflowClient(BaseDBClient):
             )
             return result.scalar_one_or_none()
 
+    async def has_published_workflow(
+        self, workflow_id: int, organization_id: int
+    ) -> bool:
+        """Check publication without loading the graph for a public link preview."""
+        async with tenant_read(self.async_session, organization_id) as session:
+            released_id = await session.scalar(
+                select(WorkflowModel.released_definition_id).where(
+                    WorkflowModel.id == workflow_id,
+                    WorkflowModel.organization_id == organization_id,
+                )
+            )
+            return released_id is not None
+
     async def get_workflow(
         self,
         workflow_id: int,

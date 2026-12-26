@@ -150,9 +150,14 @@ async def create_share_link(
 ) -> ShareLink:
     workflow = await _workflow(workflow_id, user)
     await require_shareable(workflow)
-    await account_policy.consume("embed.create", workflow.organization_id, user=user)
     link = await db_client.create_share_link(
-        workflow.id, workflow.organization_id, user.id, settings.model_dump()
+        workflow.id,
+        workflow.organization_id,
+        user.id,
+        settings.model_dump(),
+        authorize_creation=lambda: account_policy.consume(
+            "embed.create", workflow.organization_id, user=user
+        ),
     )
     if link is None:
         raise HTTPException(404, "Agent not found.")

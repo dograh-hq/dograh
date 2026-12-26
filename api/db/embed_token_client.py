@@ -414,13 +414,20 @@ class EmbedTokenClient(BaseDBClient):
             return result.all()
 
     async def create_share_link(
-        self, workflow_id: int, organization_id: int, created_by: int, settings: dict
+        self,
+        workflow_id: int,
+        organization_id: int,
+        created_by: int,
+        settings: dict,
+        *,
+        authorize_creation: Callable[[], Awaitable[None]],
     ) -> EmbedTokenModel | None:
         async with self.async_session() as session:
             if not await self._lock_embed_workflow(
                 session, workflow_id, organization_id
             ):
                 return None
+            await authorize_creation()
             link = EmbedTokenModel(
                 token=secrets.token_urlsafe(24),
                 kind=EmbedTokenKind.SHARE.value,

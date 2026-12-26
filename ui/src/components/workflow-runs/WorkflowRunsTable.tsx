@@ -65,9 +65,13 @@ export interface WorkflowRunsTableProps {
 
 function ShareSource({ run }: { run: WorkflowRunResponseSchema }) {
     const embed = run.annotations?.embed;
-    if (!embed || typeof embed !== "object" || !("source" in embed) || embed.source !== "share_link"
-        || !("link_name" in embed) || typeof embed.link_name !== "string") return null;
-    return <div className="mt-1 max-w-48 truncate text-xs text-muted-foreground" title={embed.link_name}>Share · {embed.link_name}</div>;
+    if (!embed || typeof embed !== "object" || !("source" in embed) || embed.source !== "share_link") return null;
+    const name = "link_name" in embed && typeof embed.link_name === "string" ? embed.link_name : undefined;
+    return (
+        <div className="mt-1 max-w-48 truncate text-xs text-muted-foreground" title={name}>
+            {name ? `Share · ${name}` : "Shared link"}
+        </div>
+    );
 }
 
 export function WorkflowRunsTable({

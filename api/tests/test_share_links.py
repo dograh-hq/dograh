@@ -5,18 +5,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from api.db.models import EmbedTokenModel, WorkflowRunModel
-from api.routes.webrtc_signaling import SignalingManager
+from api.db.models import EmbedTokenModel, WorkflowModel, WorkflowRunModel
+from api.routes.webrtc_signaling import SignalingManager, public_signaling_websocket
 from api.services.auth.depends import ORGANIZATION_ROLE_ATTR
 from api.services.configuration.model_connections import dograh_model_configuration_spec
 from api.services.workflow.embed_session_service import (
     EmbedTokenInactiveError,
     resolve_embed_session,
 )
-from api.services.workflow.share_links import cap_call_seconds
+from api.services.workflow.share_links import cap_call_seconds, suggested_variables
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +63,60 @@ async def agent(db, role="owner", models=True):
     user = await db.get_user_by_id(user.id)
     setattr(user, ORGANIZATION_ROLE_ATTR, role)
     return user, f"/api/v1/workflow/{workflow.id}/share-links"
+
+
+def test_suggestions_ignore_jinja_locals_and_keep_optional_variables():
+    prompt = (
+        "{% set label = company %}{{ label }} "
+        "{% for name in names %}{{ name | default('guest') }}{% endfor %} "
+        "{{ initial_context.city }} {{ department | default('sales') }}"
+    )
+    workflow = SimpleNamespace(
+        released_definition=SimpleNamespace(
+            workflow_json={"nodes": [{"data": {"prompt": prompt}}]}
+        )
+    )
+    assert suggested_variables(workflow) == ["city", "company", "department", "names"]
+
+
+async def test_creation_charges_only_after_locking_the_workflow(
+    test_client_factory, db_session, monkeypatch
+):
+    user, url = await agent(db_session)
+    consume = AsyncMock()
+    monkeypatch.setattr(
+        "api.routes.workflow_share_links.account_policy.consume", consume
+    )
+    async with test_client_factory(user) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                db_session, "_lock_embed_workflow", AsyncMock(return_value=False)
+            )
+            assert (await client.post(url, json={"name": "Test"})).status_code == 404
+        consume.assert_not_awaited()
+        assert (await client.post(url, json={"name": "Test"})).status_code == 201
+        consume.assert_awaited_once_with(
+            "embed.create", user.selected_organization_id, user=user
+        )
+
+
+async def test_unpublished_share_is_unavailable_for_both_preview_and_init(
+    test_client_factory, db_session, async_session
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+        link = (await client.post(url, json={"name": "Test"})).json()
+        row = await async_session.get(EmbedTokenModel, link["id"])
+        workflow = await async_session.get(WorkflowModel, row.workflow_id)
+        workflow.released_definition_id = None
+        await async_session.flush()
+        async_session.expire(workflow, ["released_definition"])
+        config = await client.get(f"/api/v1/public/embed/config/{link['token']}")
+        init = await client.post(
+            "/api/v1/public/embed/init", json={"token": link["token"]}
+        )
+        assert config.status_code == init.status_code == 403
+        assert "share_preview" not in config.json()
 
 
 async def test_independent_links_and_widget(test_client_factory, db_session):
@@ -304,6 +358,37 @@ async def test_revocation_and_outages(test_client_factory, db_session, monkeypat
         assert (await c.patch(target, json={"active": True})).status_code == 409
         assert (await c.get(url)).json()["links"][0]["unavailable"]
         assert (await c.delete(target)).status_code == 204
+
+
+async def test_share_offer_reuses_handshake_referer(
+    test_client_factory, db_session, async_session, monkeypatch
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+        link = (await client.post(url, json={"name": "Test"})).json()
+        row = await async_session.get(EmbedTokenModel, link["id"])
+        row.allowed_domains = ["example.test"]
+        await async_session.flush()
+        headers = {"referer": "https://example.test/page"}
+        session = await client.post(
+            "/api/v1/public/embed/init", json={"token": link["token"]}, headers=headers
+        )
+        token = session.json()["session_token"]
+        ws = SimpleNamespace(
+            accept=AsyncMock(),
+            close=AsyncMock(),
+            headers=headers,
+            path_params={"session_token": token},
+            receive_json=AsyncMock(
+                side_effect=[{"type": "offer"}, WebSocketDisconnect()]
+            ),
+        )
+        manager = SignalingManager()
+        manager._handle_message = AsyncMock()
+        monkeypatch.setattr("api.routes.webrtc_signaling.signaling_manager", manager)
+        await public_signaling_websocket(ws, token)
+        manager._handle_message.assert_awaited_once()
+        ws.close.assert_not_awaited()
 
 
 async def test_disabled_after_handshake_blocks_offer(test_client_factory, db_session):

@@ -85,3 +85,90 @@ async def test_marking_running_is_organization_scoped(run_db):
         is False
     )
     assert await _state(client, run_id) == WorkflowRunState.INITIALIZED.value
+
+
+_CLOSE = dict(
+    gathered_context={"call_disposition": "agent_not_started"},
+    call_tags=["agent_not_started"],
+    usage_info={"call_duration_seconds": 11},
+)
+
+
+@pytest.mark.asyncio
+async def test_closing_an_initialized_run_and_starting_it_are_mutually_exclusive(
+    run_db,
+):
+    client, organization_id, run_id = run_db
+    await client.update_workflow_run(
+        run_id, gathered_context={"call_id": "c-1", "call_tags": ["existing"]}
+    )
+
+    assert (
+        await client.complete_workflow_run_if_initialized(
+            run_id, organization_id, **_CLOSE
+        )
+        is True
+    )
+    async with client.async_session() as session:
+        run = await session.get(WorkflowRunModel, run_id)
+    assert run.state == WorkflowRunState.COMPLETED.value
+    assert run.is_completed is True
+    assert run.usage_info == {"call_duration_seconds": 11}
+    assert run.gathered_context == {
+        "call_id": "c-1",
+        "call_tags": ["existing", "agent_not_started"],
+        "call_disposition": "agent_not_started",
+    }
+
+    # Closed: neither a second callback nor a late stream start can take it.
+    assert (
+        await client.complete_workflow_run_if_initialized(
+            run_id, organization_id, **_CLOSE
+        )
+        is False
+    )
+    assert await client.mark_workflow_run_running(run_id, organization_id) is False
+
+
+@pytest.mark.asyncio
+async def test_running_run_is_not_closed_as_never_started(run_db):
+    client, organization_id, run_id = run_db
+    assert await client.mark_workflow_run_running(run_id, organization_id) is True
+
+    assert (
+        await client.complete_workflow_run_if_initialized(
+            run_id, organization_id, **_CLOSE
+        )
+        is False
+    )
+    assert await _state(client, run_id) == WorkflowRunState.RUNNING.value
+
+
+@pytest.mark.asyncio
+async def test_closing_an_initialized_run_is_organization_scoped(run_db):
+    client, organization_id, run_id = run_db
+
+    assert (
+        await client.complete_workflow_run_if_initialized(
+            run_id, organization_id + 1000000, **_CLOSE
+        )
+        is False
+    )
+    assert await _state(client, run_id) == WorkflowRunState.INITIALIZED.value
+
+
+@pytest.mark.asyncio
+async def test_answer_state_reads_the_three_polled_columns(run_db):
+    client, _organization_id, run_id = run_db
+    await client.update_workflow_run(
+        run_id,
+        gathered_context={"call_id": "c-1"},
+        logs={"telephony_status_callbacks": [{"status": "in-progress"}]},
+    )
+
+    assert await client.get_workflow_run_answer_state(run_id) == (
+        False,
+        {"call_id": "c-1"},
+        {"telephony_status_callbacks": [{"status": "in-progress"}]},
+    )
+    assert await client.get_workflow_run_answer_state(-1) is None

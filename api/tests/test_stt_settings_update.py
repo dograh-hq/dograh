@@ -59,6 +59,18 @@ from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
             {"language": Language.OR_IN},
         ),
         (
+            "OpenAISTTConfiguration",
+            "OpenAISTTService",
+            {},
+            {"language": "en"},
+        ),
+        (
+            "OpenAISTTConfiguration",
+            "OpenAISTTService",
+            {"language": "pt"},
+            {"language": "pt"},
+        ),
+        (
             "SpeachesSTTConfiguration",
             "SpeachesSTTService",
             {"language": "pt"},
@@ -205,14 +217,14 @@ async def test_google_clears_alternate_language_representation_on_each_transfer(
     stt._name = "GoogleSTT"
     stt._settings = GoogleSTTSettings(languages=[Language.EN_US], language_codes=None)
     stt.set_usable = AsyncMock()
-    stt._reconnect_if_needed = AsyncMock()
+    stt._request_reconnect = AsyncMock()
     factory = factory_for(stt, config)
     assert await retune(factory, config.model_copy(update={"language": "cmn-Hans-CN"}))
     assert stt._get_language_codes() == ["cmn-Hans-CN"]
     assert await retune(factory, config.model_copy(update={"language": "pt-BR"}))
     assert stt._get_language_codes() == ["pt-BR"]
     assert stt._settings.language_codes is None
-    assert stt._reconnect_if_needed.await_count == 2
+    assert stt._request_reconnect.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -283,7 +295,6 @@ def test_key_pool_comparison_does_not_select_new_credentials():
             {"model": "universal-streaming-multilingual"},
             {"language": "pt"},
         ),
-        ("OpenAISTTConfiguration", {}, {}),
     ],
 )
 def test_unsupported_updates_do_not_mutate_service(

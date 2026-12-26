@@ -21,6 +21,7 @@ from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tools._workflow_projection import project_workflow_to_sdk_view
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError
+from api.services.authz.permissions import Perm
 
 
 @traced_tool
@@ -32,7 +33,7 @@ async def get_workflow_code(workflow_id: int) -> dict[str, Any]:
 
     The LLM edits `code`, then calls `save_workflow(workflow_id, code)`.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_READ)
 
     workflow = await db_client.get_workflow(
         workflow_id, organization_id=user.selected_organization_id

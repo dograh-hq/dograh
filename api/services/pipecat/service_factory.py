@@ -16,10 +16,24 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.services.configuration.model_destinations import (
+    guard_openai_service,
+    validate_derived_destinations,
+    validate_provider_origin,
+    validate_service_destinations,
+)
 from api.services.configuration.options import (
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_DEFAULT_ENDPOINTING_MS,
     DEEPGRAM_FLUX_MODELS,
     GOOGLE_VERTEX_DEFAULT_LOCATION,
+    GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
+)
+from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
+from api.services.configuration.options.openai import (
+    ASTRA_MODEL_PATTERN,
+    LUNA_MODEL_PATTERN,
+    openai_uses_responses,
 )
 from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
@@ -35,14 +49,18 @@ from api.services.pipecat.fallback_llm import FallbackLLMProcessor, FallbackRout
 from api.services.pipecat.gemini_json_schema_adapter import (
     DograhGeminiJSONSchemaAdapter,
 )
+from api.services.pipecat.gemini_prompt_cache import GeminiPromptCacheMixin
 from api.services.pipecat.gemini_spoken_tool_calls import GeminiSpokenToolCallMixin
 from api.services.pipecat.google_credentials import (
     get_google_credentials,
     prepare_google_credentials,
 )
+from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
+from api.services.pipecat.tts_cache.runtime import get_speech_cache
 from api.utils.url_security import validate_user_configured_service_url
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessorSetup
@@ -111,11 +129,21 @@ from pipecat.services.minimax.tts import MiniMaxTTSService, MiniMaxTTSSettings
 from pipecat.services.openai._constants import OPENAI_SAMPLE_RATE
 from pipecat.services.openai.base_llm import OpenAILLMSettings
 from pipecat.services.openai.llm import OpenAILLMService as BaseOpenAILLMService
+from pipecat.services.openai.responses.llm import (
+    OpenAIResponsesLLMSettings,
+    OpenAIResponsesReasoningConfig,
+)
 from pipecat.services.openai.stt import (
     OpenAISTTService,
     OpenAISTTSettings,
 )
-from pipecat.services.openai.tts import OpenAITTSService, OpenAITTSSettings
+from pipecat.services.openai.tts import (
+    VALID_VOICES as OPENAI_TTS_VALID_VOICES,
+)
+from pipecat.services.openai.tts import (
+    OpenAITTSService,
+    OpenAITTSSettings,
+)
 from pipecat.services.openrouter.llm import (
     OpenRouterLLMService as BaseOpenRouterLLMService,
 )
@@ -178,6 +206,8 @@ def _report_service_factory_failures(
                 "operator" if str(provider_value).lower() == "dograh" else "user"
             )
             try:
+                if config_section:
+                    validate_service_destinations(config)
                 service = factory(*args, **kwargs)
             except Exception as exc:
                 log_failure(
@@ -259,6 +289,22 @@ def _resolve_elevenlabs_stt_language(
         return Language(language_code)
     except ValueError:
         return language_code
+
+
+def _sarvam_keyterms(model: str, keyterms: list[str] | None) -> list[str] | None:
+    """Keep dictionary order and deduplicate after applying Sarvam's length limit."""
+    if model != "saaras:v4" or not keyterms:
+        return None
+
+    # https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/how-to/keyterms
+    terms: dict[str, None] = {}
+    for term in keyterms:
+        term = term.strip()[:64].rstrip()
+        if term:
+            terms[term] = None
+            if len(terms) == 50:
+                break
+    return list(terms) or None
 
 
 MURF_STREAM_PATH = "/v1/speech/stream-input"
@@ -365,11 +411,15 @@ class SpeachesLLMService(OpenAISpokenToolCallMixin, BaseSpeachesLLMService):
     """Speaches streaming service with spoken-tool recovery."""
 
 
-class DograhGoogleLLMService(GeminiSpokenToolCallMixin, GoogleLLMService):
+class DograhGoogleLLMService(
+    GeminiPromptCacheMixin, GeminiSpokenToolCallMixin, GoogleLLMService
+):
     adapter_class = DograhGeminiJSONSchemaAdapter
 
 
-class DograhGoogleVertexLLMService(GeminiSpokenToolCallMixin, GoogleVertexLLMService):
+class DograhGoogleVertexLLMService(
+    GeminiPromptCacheMixin, GeminiSpokenToolCallMixin, GoogleVertexLLMService
+):
     """Vertex text service with Dograh schemas and nonblocking authentication."""
 
     adapter_class = DograhGeminiJSONSchemaAdapter
@@ -400,12 +450,15 @@ class DograhGoogleVertexLLMService(GeminiSpokenToolCallMixin, GoogleVertexLLMSer
         return await super()._stream_content(context)
 
 
-def _validate_runtime_service_url(url: str, field_name: str) -> None:
+def _validate_runtime_service_url(
+    url: str, field_name: str, provider: str = ""
+) -> None:
     try:
         validate_user_configured_service_url(
             url,
             field_name=field_name,
         )
+        validate_provider_origin(url, provider)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -426,7 +479,7 @@ def _deepgram_base_url(service_config) -> str:
     # TLS rather than reject a value that is obviously well intentioned.
     if "://" not in base_url:
         base_url = f"https://{base_url}"
-    _validate_runtime_service_url(base_url, "base_url")
+    _validate_runtime_service_url(base_url, "base_url", "deepgram")
     return base_url.rstrip("/")
 
 
@@ -449,7 +502,12 @@ def _deepgram_websocket_url(base_url: str, path: str = "") -> str:
     )
 
 
-def _google_vertex_location(location: str | None, service: str) -> str:
+def _google_vertex_location(
+    location: str | None,
+    service: str,
+    *,
+    default_location: str = GOOGLE_VERTEX_DEFAULT_LOCATION,
+) -> str:
     """Resolve the Vertex location a service will connect to.
 
     Vertex derives its endpoint from the location, and only the regional and
@@ -465,15 +523,14 @@ def _google_vertex_location(location: str | None, service: str) -> str:
         # service being created - one decision, one line.
         return resolved
 
-    # Unset is the one case where nobody picked the endpoint, and the default
-    # carries no residency commitment, so it gets a line of its own rather than
-    # riding along with the successful cases.
+    # No endpoint was chosen, so make the fallback and its residency impact
+    # visible rather than silently choosing where to process requests.
     logger.warning(
         f"Google Vertex {service}: no location configured, falling back to "
-        f"{GOOGLE_VERTEX_DEFAULT_LOCATION!r}, which carries no data residency "
-        f"guarantee"
+        f"{default_location!r}. Set location explicitly to match your data residency "
+        "requirements."
     )
-    return GOOGLE_VERTEX_DEFAULT_LOCATION
+    return default_location
 
 
 def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str, Any]:
@@ -558,7 +615,9 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
             return {"language": Language.EN}
     if provider == ServiceProviders.ELEVENLABS:
         return {"language": _resolve_elevenlabs_stt_language(language)}
-    return {}  # OpenAI currently exposes no per-agent settings besides model.
+    if provider == ServiceProviders.OPENAI:
+        return {"language": language or "en"}
+    return {}
 
 
 def get_stt_settings_update(
@@ -627,7 +686,7 @@ def create_stt_service(
 
     Args:
         user_config: User configuration containing STT settings
-        keyterms: Optional list of keyterms for speech recognition boosting (Deepgram only)
+        keyterms: Workflow dictionary terms for providers that support recognition hints.
     """
     # Resolved before the line below so that where the audio is processed is
     # recorded alongside what processes it. The endpoint decides which
@@ -648,9 +707,11 @@ def create_stt_service(
         if user_config.stt.model in DEEPGRAM_FLUX_MODELS:
             settings_kwargs = {
                 "model": user_config.stt.model,
-                "eot_timeout_ms": 3000,
-                "eot_threshold": 0.7,
-                "eager_eot_threshold": 0.5,
+                "eot_timeout_ms": getattr(user_config.stt, "eot_timeout_ms", 3000),
+                "eot_threshold": getattr(user_config.stt, "eot_threshold", 0.7),
+                "eager_eot_threshold": getattr(
+                    user_config.stt, "eager_eot_threshold", 0.5
+                ),
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }
@@ -673,7 +734,10 @@ def create_stt_service(
             settings=DeepgramSTTSettings(
                 **configurable_settings,
                 profanity_filter=False,
-                endpointing=100,
+                # Turn detection is fixed for the call, like keyterms, so it is
+                # not part of the live settings delta.
+                endpointing=getattr(user_config.stt, "endpointing_ms", None)
+                or DEEPGRAM_DEFAULT_ENDPOINTING_MS,
                 model=user_config.stt.model,
                 keyterm=keyterms or [],
             ),
@@ -686,11 +750,17 @@ def create_stt_service(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
-        return OpenAISTTService(
-            api_key=user_config.stt.api_key,
-            settings=OpenAISTTSettings(model=user_config.stt.model),
-            should_interrupt=False,  # Let UserAggregator own interruption confirmation.
-            **kwargs,
+        return guard_openai_service(
+            OpenAISTTService(
+                api_key=user_config.stt.api_key,
+                settings=OpenAISTTSettings(
+                    model=user_config.stt.model,
+                    **configurable_settings,
+                ),
+                should_interrupt=False,  # Let UserAggregator own interruption confirmation.
+                **kwargs,
+            ),
+            base_url,
         )
     elif user_config.stt.provider == ServiceProviders.GOOGLE.value:
         location = getattr(user_config.stt, "location", None) or "global"
@@ -762,25 +832,29 @@ def create_stt_service(
                 model=user_config.stt.model,
                 **configurable_settings,
             ),
+            keyterms=_sarvam_keyterms(user_config.stt.model, keyterms),
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SPEACHES.value:
         _validate_runtime_service_url(user_config.stt.base_url, "base_url")
-        return SpeachesSTTService(
-            base_url=user_config.stt.base_url,
-            api_key=user_config.stt.api_key or "none",
-            settings=SpeachesSTTSettings(
-                model=user_config.stt.model,
-                **configurable_settings,
+        return guard_openai_service(
+            SpeachesSTTService(
+                base_url=user_config.stt.base_url,
+                api_key=user_config.stt.api_key or "none",
+                settings=SpeachesSTTSettings(
+                    model=user_config.stt.model,
+                    **configurable_settings,
+                ),
+                sample_rate=audio_config.transport_in_sample_rate,
             ),
-            sample_rate=audio_config.transport_in_sample_rate,
+            user_config.stt.base_url,
         )
     elif user_config.stt.provider == ServiceProviders.HUGGINGFACE.value:
         base_url = (
             getattr(user_config.stt, "base_url", None)
             or "https://router.huggingface.co/hf-inference"
         )
-        _validate_runtime_service_url(base_url, "base_url")
+        _validate_runtime_service_url(base_url, "base_url", "huggingface")
         return HuggingFaceSTTService(
             api_key=user_config.stt.api_key,
             base_url=base_url,
@@ -862,7 +936,9 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.ELEVENLABS.value:
-        _validate_runtime_service_url(user_config.stt.base_url, "base_url")
+        _validate_runtime_service_url(
+            user_config.stt.base_url, "base_url", "elevenlabs"
+        )
         elevenlabs_host = _elevenlabs_realtime_stt_host(user_config.stt.base_url)
 
         return ElevenLabsRealtimeSTTService(
@@ -898,8 +974,8 @@ def create_tts_service(
         audio_config: Pipeline and transport audio configuration.
         correlation_id: Managed model services correlation ID.
         organization_id: Trusted tenant scope for TTS caching.
-        tts_cache_enabled: Whether the workflow enables the speech cache. No provider
-            uses it at present; MiniMax logs a warning when it is set.
+        tts_cache_enabled: Whether the workflow enables the speech cache. Supported
+            for MiniMax.
     """
     # Synthesis carries the same residency question as transcription - the text
     # sent for speaking is drawn from the conversation - so the endpoint is
@@ -946,13 +1022,23 @@ def create_tts_service(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
-        return OpenAITTSService(
-            api_key=user_config.tts.api_key,
-            sample_rate=OPENAI_SAMPLE_RATE,
-            settings=OpenAITTSSettings(model=user_config.tts.model),
-            skip_text_types=["recording_router", "recording"],
-            silence_time_s=1.0,
-            **kwargs,
+        voice = getattr(user_config.tts, "voice", None) or "alloy"
+        if voice not in OPENAI_TTS_VALID_VOICES:
+            # Pipecat rejects any other name, which would leave the call silent.
+            logger.warning(
+                f"OpenAI TTS voice {voice!r} is not supported, using 'alloy'"
+            )
+            voice = "alloy"
+        return guard_openai_service(
+            OpenAITTSService(
+                api_key=user_config.tts.api_key,
+                sample_rate=OPENAI_SAMPLE_RATE,
+                settings=OpenAITTSSettings(model=user_config.tts.model, voice=voice),
+                skip_text_types=["recording_router", "recording"],
+                silence_time_s=1.0,
+                **kwargs,
+            ),
+            base_url,
         )
     elif user_config.tts.provider == ServiceProviders.GOOGLE.value:
         model = getattr(user_config.tts, "model", None) or "chirp_3_hd"
@@ -986,7 +1072,9 @@ def create_tts_service(
         # ElevenLabs TTS consumes the full normalized WebSocket URL. Realtime
         # STT uses the same normalization before adapting it to Pipecat's
         # scheme-less base_url contract.
-        _validate_runtime_service_url(user_config.tts.base_url, "base_url")
+        _validate_runtime_service_url(
+            user_config.tts.base_url, "base_url", "elevenlabs"
+        )
         elevenlabs_url = _elevenlabs_websocket_url(user_config.tts.base_url)
         if re.match(ELEVENLABS_DIALOGUE_TTS_MODEL_PATTERN, user_config.tts.model):
             tts_service_cls = ElevenLabsDialogueTTSService
@@ -1088,16 +1176,19 @@ def create_tts_service(
         return tts
     elif user_config.tts.provider == ServiceProviders.SPEACHES.value:
         _validate_runtime_service_url(user_config.tts.base_url, "base_url")
-        return SpeachesTTSService(
-            base_url=user_config.tts.base_url,
-            api_key=user_config.tts.api_key or "none",
-            settings=SpeachesTTSSettings(
-                model=user_config.tts.model,
-                voice=user_config.tts.voice,
-                speed=user_config.tts.speed,
+        return guard_openai_service(
+            SpeachesTTSService(
+                base_url=user_config.tts.base_url,
+                api_key=user_config.tts.api_key or "none",
+                settings=SpeachesTTSSettings(
+                    model=user_config.tts.model,
+                    voice=user_config.tts.voice,
+                    speed=user_config.tts.speed,
+                ),
+                skip_text_types=["recording_router", "recording"],
+                silence_time_s=1.0,
             ),
-            skip_text_types=["recording_router", "recording"],
-            silence_time_s=1.0,
+            user_config.tts.base_url,
         )
     elif user_config.tts.provider == ServiceProviders.RIME.value:
         speed = getattr(user_config.tts, "speed", None)
@@ -1162,6 +1253,8 @@ def create_tts_service(
         return SarvamTTSService(
             api_key=user_config.tts.api_key,
             settings=SarvamTTSSettings(**settings_kwargs),
+            # New models may have native timing. Opt in only after checking playback.
+            estimate_word_timestamps=model in ("bulbul:v3", "bulbul:v4-flash"),
             skip_text_types=["recording_router", "recording"],
             silence_time_s=1.0,
         )
@@ -1183,29 +1276,35 @@ def create_tts_service(
         ).rstrip("/")
         if not base_url.endswith("/t2a_v2"):
             base_url = f"{base_url}/t2a_v2"
-        _validate_runtime_service_url(base_url, "base_url")
+        _validate_runtime_service_url(base_url, "base_url", "minimax")
 
-        if tts_cache_enabled:
-            logger.warning(
-                "MiniMax TTS runs over the WebSocket API and does not use the speech "
-                "cache; every reply is synthesized"
-            )
         # One bidirectional WebSocket session serves the whole call: synthesis stops
         # when the caller interrupts, and word timestamps keep the spoken part of an
         # interrupted reply in the transcript. It is served from the same host as
         # /v1/t2a_v2.
-        return MiniMaxTTSService(
-            api_key=user_config.tts.api_key,
-            url=f"wss://{urlparse(base_url).netloc}/ws/v1/t2a_v2_bidi",
-            settings=MiniMaxTTSSettings(
+        service_kwargs = {
+            "api_key": user_config.tts.api_key,
+            "url": f"wss://{urlparse(base_url).netloc}/ws/v1/t2a_v2_bidi",
+            "settings": MiniMaxTTSSettings(
                 model=user_config.tts.model,
                 voice=voice,
                 speed=speed,
                 volume=getattr(user_config.tts, "volume", 1.0),
+                text_normalization_mode=getattr(
+                    user_config.tts, "text_normalization_mode", None
+                ),
+                pronunciation_dict=getattr(user_config.tts, "pronunciation_dict", None)
+                or None,
             ),
-            skip_text_types=["recording_router", "recording"],
-            silence_time_s=1.0,
-        )
+            "skip_text_types": ["recording_router", "recording"],
+            "silence_time_s": 1.0,
+        }
+        cache = get_speech_cache(organization_id, enabled=tts_cache_enabled)
+        if cache:
+            return MiniMaxCachingWebsocketTTSService(
+                speech_cache=cache, organization_id=organization_id, **service_kwargs
+            )
+        return MiniMaxTTSService(**service_kwargs)
     elif user_config.tts.provider == ServiceProviders.AZURE_SPEECH.value:
         region = getattr(user_config.tts, "region", None) or "eastus"
         voice = getattr(user_config.tts, "voice", None) or "en-US-AriaNeural"
@@ -1321,7 +1420,9 @@ def create_tts_service(
         model = getattr(user_config.tts, "model", None) or "falcon-2"
         locale = getattr(user_config.tts, "locale", None) or "en-US"
         base_url = getattr(user_config.tts, "base_url", None)
-        _validate_runtime_service_url(base_url or MURF_DEFAULT_BASE_URL, "base_url")
+        _validate_runtime_service_url(
+            base_url or MURF_DEFAULT_BASE_URL, "base_url", "murf"
+        )
         sample_rate = audio_config.transport_out_sample_rate
         return MurfTTSService(
             api_key=user_config.tts.api_key,
@@ -1361,6 +1462,20 @@ def _migrate_deprecated_google_model(model: str) -> str:
     return model
 
 
+# The first GPT-5 releases accept "minimal" but reject "none". Later releases
+# reverse that, and on Chat Completions they accept function tools only with
+# "none". Omitting the field does not help, because some releases default to
+# an effort that rejects tools. Workflow transitions are sent as tools, so
+# the later Chat Completions releases have to send "none".
+_GPT5_MINIMAL_EFFORT_MODEL = re.compile(r"gpt-5(?:-mini|-nano)?(?:-\d{4}-\d{2}-\d{2})?")
+
+
+def _gpt5_reasoning_effort(model: str) -> str:
+    """Lowest reasoning effort the model accepts alongside function tools."""
+    base = model.rsplit("/", 1)[-1]
+    return "minimal" if _GPT5_MINIMAL_EFFORT_MODEL.fullmatch(base) else "none"
+
+
 @_report_service_factory_failures(ErrorSource.LLM, provider_argument=0)
 def create_llm_service_from_provider(
     provider: str,
@@ -1391,6 +1506,9 @@ def create_llm_service_from_provider(
             (e.g. "voicemail_detection"). Sent as request metadata by the Dograh
             provider; ignored by other providers.
     """
+    validate_derived_destinations(
+        location=location, aws_region=aws_region, credentials=credentials
+    )
     # Vertex builds its endpoint from the location, so it is part of what this
     # service is, not a separate event. Resolved here to keep it on one line.
     vertex_location = (
@@ -1431,21 +1549,53 @@ def create_llm_service_from_provider(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
+        if provider == ServiceProviders.OPENAI.value and openai_uses_responses(
+            model, base_url
+        ):
+            # Pipecat uses low-latency defaults for known models and leaves
+            # unknown models alone. Its table doesn't cover Astra 6.3 yet.
+            responses_settings = OpenAIResponsesLLMSettings(model=model)
+            if re.search(ASTRA_MODEL_PATTERN, model):
+                responses_settings.reasoning = OpenAIResponsesReasoningConfig(
+                    effort="low"
+                )
+            return guard_openai_service(
+                DograhOpenAIResponsesLLMService(
+                    enable_direct_mode=enable_direct_mode,
+                    api_key=api_key,
+                    settings=responses_settings,
+                    **kwargs,
+                ),
+                base_url,
+            )
         if "gpt-5" in model:
-            return OpenAILLMService(
+            return guard_openai_service(
+                OpenAILLMService(
+                    enable_direct_mode=enable_direct_mode,
+                    api_key=api_key,
+                    settings=OpenAILLMSettings(
+                        model=model,
+                        extra={
+                            "reasoning_effort": _gpt5_reasoning_effort(model),
+                            "verbosity": "low",
+                        },
+                    ),
+                    **kwargs,
+                ),
+                base_url,
+            )
+        # Luna defaults to medium reasoning, which rejects Chat Completions tools.
+        settings = OpenAILLMSettings(model=model, **sampling_settings)
+        if re.search(LUNA_MODEL_PATTERN, model):
+            settings.extra = {"reasoning_effort": "none"}
+        return guard_openai_service(
+            OpenAILLMService(
                 enable_direct_mode=enable_direct_mode,
                 api_key=api_key,
-                settings=OpenAILLMSettings(
-                    model=model,
-                    extra={"reasoning_effort": "minimal", "verbosity": "low"},
-                ),
+                settings=settings,
                 **kwargs,
-            )
-        return OpenAILLMService(
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key,
-            settings=OpenAILLMSettings(model=model, **sampling_settings),
-            **kwargs,
+            ),
+            base_url,
         )
     elif provider == ServiceProviders.GROQ.value:
         return GroqLLMService(
@@ -1470,13 +1620,16 @@ def create_llm_service_from_provider(
             # OpenRouter's provider preferences are a request-body field the
             # OpenAI client does not know, so they travel in extra_body.
             extra["extra_body"] = {"provider": {"order": provider_order}}
-        return OpenRouterLLMService(
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key,
-            settings=OpenRouterLLMSettings(
-                model=model, extra=extra, **sampling_settings
+        return guard_openai_service(
+            OpenRouterLLMService(
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key,
+                settings=OpenRouterLLMSettings(
+                    model=model, extra=extra, **sampling_settings
+                ),
+                **kwargs,
             ),
-            **kwargs,
+            base_url,
         )
     elif provider in (
         ServiceProviders.GOOGLE.value,
@@ -1519,15 +1672,19 @@ def create_llm_service_from_provider(
             json.dumps([provider, connection], sort_keys=True).encode()
         ).hexdigest()
         adapter.signature_settings = service._settings
+        service.prompt_cache_scope = adapter.signature_scope
         return service
     elif provider == ServiceProviders.AZURE.value:
         if endpoint:
             _validate_runtime_service_url(endpoint, "endpoint")
-        return AzureLLMService(
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key,
-            endpoint=endpoint,
-            settings=AzureLLMSettings(model=model, **sampling_settings),
+        return guard_openai_service(
+            AzureLLMService(
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key,
+                endpoint=endpoint,
+                settings=AzureLLMSettings(model=model, **sampling_settings),
+            ),
+            endpoint,
         )
     elif provider == ServiceProviders.DOGRAH.value:
         return DograhLLMService(
@@ -1549,45 +1706,57 @@ def create_llm_service_from_provider(
     elif provider == ServiceProviders.SPEACHES.value:
         base_url = base_url or "http://localhost:11434/v1"
         _validate_runtime_service_url(base_url, "base_url")
-        return SpeachesLLMService(
-            base_url=base_url,
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key or "none",
-            settings=SpeachesLLMSettings(model=model, **sampling_settings),
+        return guard_openai_service(
+            SpeachesLLMService(
+                base_url=base_url,
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key or "none",
+                settings=SpeachesLLMSettings(model=model, **sampling_settings),
+            ),
+            base_url,
         )
     elif provider == ServiceProviders.HUGGINGFACE.value:
         base_url = base_url or "https://router.huggingface.co/v1"
         _validate_runtime_service_url(base_url, "base_url")
-        return HuggingFaceLLMService(
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key,
-            base_url=base_url,
-            bill_to=bill_to,
-            settings=HuggingFaceLLMSettings(model=model, **sampling_settings),
+        return guard_openai_service(
+            HuggingFaceLLMService(
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key,
+                base_url=base_url,
+                bill_to=bill_to,
+                settings=HuggingFaceLLMSettings(model=model, **sampling_settings),
+            ),
+            base_url,
         )
     elif provider == ServiceProviders.MINIMAX.value:
         base_url = base_url or "https://api.minimax.io/v1"
         _validate_runtime_service_url(base_url, "base_url")
-        return MiniMaxLLMService(
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key,
-            base_url=base_url,
-            settings=MiniMaxLLMService.Settings(
-                model=model,
-                **sampling_settings,
+        return guard_openai_service(
+            MiniMaxLLMService(
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key,
+                base_url=base_url,
+                settings=MiniMaxLLMService.Settings(
+                    model=model,
+                    **sampling_settings,
+                ),
             ),
+            base_url,
         )
     elif provider == ServiceProviders.SARVAM.value:
         base_url = base_url or "https://api.sarvam.ai/v1"
         _validate_runtime_service_url(base_url, "base_url")
-        return SarvamLLMService(
-            enable_direct_mode=enable_direct_mode,
-            api_key=api_key,
-            base_url=base_url,
-            settings=SarvamLLMSettings(
-                model=model,
-                **sampling_settings,
+        return guard_openai_service(
+            SarvamLLMService(
+                enable_direct_mode=enable_direct_mode,
+                api_key=api_key,
+                base_url=base_url,
+                settings=SarvamLLMSettings(
+                    model=model,
+                    **sampling_settings,
+                ),
             ),
+            base_url,
         )
     else:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
@@ -1608,7 +1777,11 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
     language = getattr(realtime_config, "language", None)
 
     vertex_location = (
-        _google_vertex_location(getattr(realtime_config, "location", None), "Realtime")
+        _google_vertex_location(
+            getattr(realtime_config, "location", None),
+            "Realtime",
+            default_location=GOOGLE_VERTEX_REALTIME_DEFAULT_LOCATION,
+        )
         if provider == ServiceProviders.GOOGLE_VERTEX_REALTIME.value
         else None
     )
@@ -1740,6 +1913,18 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
             ),
         )
     elif provider == ServiceProviders.GOOGLE_REALTIME.value:
+        if model.removeprefix("models/") == GEMINI_LIVE_DUPLEX:
+            from api.services.pipecat.realtime.gemini_duplex import (
+                DograhGeminiDuplexLLMService,
+            )
+
+            return DograhGeminiDuplexLLMService(
+                api_key=api_key,
+                settings=DograhGeminiDuplexLLMService.Settings(
+                    model=GEMINI_LIVE_DUPLEX, voice=voice or "Puck", language=language
+                ),
+            )
+
         from api.services.pipecat.realtime.gemini_live import (
             DograhGeminiLiveLLMService,
         )
@@ -1794,7 +1979,7 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
                 status_code=400,
                 detail="Azure Realtime requires an endpoint.",
             )
-        _validate_runtime_service_url(endpoint, "endpoint")
+        _validate_runtime_service_url(endpoint, "endpoint", "azure_realtime")
         api_version = getattr(realtime_config, "api_version", None) or "v1"
         parsed_endpoint = urlparse(endpoint)
         if api_version == "v1":

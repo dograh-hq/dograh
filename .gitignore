@@ -31,3 +31,10 @@ node_modules/
 .superpowers/
 docs/superpowers/
 .gstack/
+
+# Linked or staged by scripts/dev.py from the private ee and cloud submodules.
+/dograh_cloud
+/api/ee
+/api/tests/_enterprise
+/ui/src/ee.ts
+/ui/src/enterprise/

@@ -1,22 +1,18 @@
 import { defineConfig } from '@hey-api/openapi-ts';
-import { loadEnvConfig } from '@next/env';
 
-// Load .env.local / .env the same way Next.js does, so client generation targets
-// the backend THIS worktree actually runs on (per-worktree BACKEND_URL set by
-// scripts/worktree-sync-env.sh). Falls back to the default dev port if unset.
-loadEnvConfig(process.cwd());
-
-const backendUrl = (
-    process.env.BACKEND_URL ||
-    process.env.NEXT_PUBLIC_BACKEND_URL ||
-    'http://127.0.0.1:8000'
-).replace(/\/+$/, '');
+// The spec comes from the code in this checkout, not from a running server:
+// `npm run generate-client` (scripts/generate_ui_client.py) dumps it and passes
+// its path here.
+const input = process.env.OPENAPI_TS_INPUT;
+if (!input) {
+    throw new Error('Run `npm run generate-client`: it supplies the OpenAPI spec to generate from.');
+}
 
 export default defineConfig({
-    input: `${backendUrl}/api/v1/openapi.json`,
-    output: 'src/client',
+    input,
+    output: process.env.OPENAPI_TS_OUTPUT || 'src/client',
     plugins: [{
         name: '@hey-api/client-fetch',
-        runtimeConfigPath: './src/lib/apiClient',
+        runtimeConfigPath: process.env.OPENAPI_TS_RUNTIME_CONFIG || './src/lib/apiClient',
     }],
 });

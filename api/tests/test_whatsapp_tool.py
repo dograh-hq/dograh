@@ -429,11 +429,11 @@ async def test_unarchive_whatsapp_tool_enforces_single_active_tool_per_org():
     # 1. When another active whatsapp tool already exists, unarchive is refused
     with (
         patch(
-            "api.routes.tool.db_client.get_tool_by_uuid",
+            "api.services.tool_management.db_client.get_tool_by_uuid",
             AsyncMock(return_value=archived_wa_tool),
         ),
         patch(
-            "api.routes.tool.db_client.get_tools_for_organization",
+            "api.services.tool_management.db_client.get_tools_for_organization",
             AsyncMock(return_value=[MagicMock(id=99, category="whatsapp")]),
         ),
     ):
@@ -447,15 +447,15 @@ async def test_unarchive_whatsapp_tool_enforces_single_active_tool_per_org():
     # 2. When WhatsApp telephony configuration is deleted/missing, unarchive is refused
     with (
         patch(
-            "api.routes.tool.db_client.get_tool_by_uuid",
+            "api.services.tool_management.db_client.get_tool_by_uuid",
             AsyncMock(return_value=archived_wa_tool),
         ),
         patch(
-            "api.routes.tool.db_client.get_tools_for_organization",
+            "api.services.tool_management.db_client.get_tools_for_organization",
             AsyncMock(return_value=[]),
         ),
         patch(
-            "api.routes.tool.db_client.list_telephony_configurations_by_provider",
+            "api.services.tool_management.db_client.list_telephony_configurations_by_provider",
             AsyncMock(return_value=[]),
         ),
     ):
@@ -485,19 +485,19 @@ async def test_unarchive_whatsapp_tool_enforces_single_active_tool_per_org():
     )
     with (
         patch(
-            "api.routes.tool.db_client.get_tool_by_uuid",
+            "api.services.tool_management.db_client.get_tool_by_uuid",
             AsyncMock(return_value=archived_wa_tool),
         ),
         patch(
-            "api.routes.tool.db_client.get_tools_for_organization",
+            "api.services.tool_management.db_client.get_tools_for_organization",
             AsyncMock(return_value=[]),
         ),
         patch(
-            "api.routes.tool.db_client.list_telephony_configurations_by_provider",
+            "api.services.tool_management.db_client.list_telephony_configurations_by_provider",
             AsyncMock(return_value=[MagicMock(id=1)]),
         ),
         patch(
-            "api.routes.tool.db_client.unarchive_tool",
+            "api.services.tool_management.db_client.unarchive_tool",
             AsyncMock(return_value=unarchived_tool),
         ),
     ):
@@ -523,6 +523,7 @@ async def test_delete_telephony_configuration_blocks_when_active_whatsapp_tool_e
     # 1. When an active WhatsApp tool exists, deletion must raise TelephonyConfigurationInUseError
     mock_session = AsyncMock()
     mock_session.get = AsyncMock(return_value=mock_row)
+    mock_session.scalar = AsyncMock(return_value=False)
 
     mock_campaign_result = MagicMock()
     mock_campaign_result.first = MagicMock(return_value=None)

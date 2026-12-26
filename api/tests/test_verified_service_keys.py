@@ -87,14 +87,14 @@ async def test_oss_still_issues_trial_keys_without_claiming_a_tenant(monkeypatch
     assert "X-Secret-Key" not in requests[0].headers
 
 
-async def test_oss_key_route_keeps_local_auth_while_hosted_requires_verification(
-    monkeypatch,
-):
+async def test_oss_installs_connect_an_account_instead_of_minting_keys(monkeypatch):
     user = SimpleNamespace(provider_id="oss_1_user", selected_organization_id=42)
     verified_user = AsyncMock(return_value=user)
     monkeypatch.setattr(depends, "get_verified_stack_user", verified_user)
     monkeypatch.setattr(depends, "DEPLOYMENT_MODE", "oss")
-    assert await depends.get_service_key_user(user, "Bearer local-token") is user
+    with pytest.raises(HTTPException) as refused:
+        await depends.get_service_key_user(user, "Bearer local-token")
+    assert refused.value.status_code == 403
     verified_user.assert_not_awaited()
     monkeypatch.setattr(depends, "DEPLOYMENT_MODE", "saas")
     assert await depends.get_service_key_user(user, "Bearer hosted-token") is user
@@ -339,42 +339,17 @@ async def test_transcription_uses_configured_key_and_server_correlation(
     assert b'name="mps_billing_version"\r\n\r\n2' in requests[1].content
 
 
-async def test_signup_grant_passes_trusted_team_and_actor(monkeypatch):
-    monkeypatch.setattr(client_module, "DEPLOYMENT_MODE", "saas")
-    monkeypatch.setattr(client_module, "DOGRAH_MPS_SECRET_KEY", "secret")
-    monkeypatch.setattr(
-        client_module.db_client,
-        "get_organization_by_id",
-        AsyncMock(return_value=SimpleNamespace(provider_id=TEAM)),
-    )
-    requests = []
-
-    def handle(request):
-        requests.append(request)
-        return httpx.Response(200, json={"granted": True})
-
-    original = httpx.AsyncClient
-    monkeypatch.setattr(
-        client_module.httpx,
-        "AsyncClient",
-        lambda **kw: original(transport=httpx.MockTransport(handle), **kw),
-    )
-    assert await MPSServiceKeyClient().claim_signup_grant(
-        organization_id=42, created_by=USER
-    ) == {"granted": True}
-    assert requests[0].url.path == f"/api/v1/billing/teams/{TEAM}/signup-grant"
-    assert requests[0].headers["X-Secret-Key"] == "secret"
-    assert requests[0].headers["X-Stack-Team-Id"] == TEAM
-    assert requests[0].headers["X-Created-By"] == USER
-
-
 @pytest.mark.parametrize(
     "verified,email",
     [(True, "user@example.com"), (False, "user@example.com"), (None, None)],
 )
-async def test_hosted_signup_grant_does_not_require_verified_email(
-    monkeypatch, identity, verified, email
+async def test_hosted_signup_grant_sends_only_team_and_actor_regardless_of_email(
+    monkeypatch, identity, signup_state, verified, email
 ):
+    from fastapi import Depends, FastAPI
+
+    from api.services.content_access import audit_context, audit_fields
+
     identity["primary_email_verified"] = verified
     identity["primary_email"] = email
     user = SimpleNamespace(
@@ -391,8 +366,47 @@ async def test_hosted_signup_grant_does_not_require_verified_email(
         "get_or_create_organization_by_provider_id",
         AsyncMock(return_value=(organization, False)),
     )
+    monkeypatch.setattr(
+        depends.db_client, "get_membership_role", AsyncMock(return_value="owner")
+    )
     monkeypatch.setattr(depends, "ensure_organization_bootstrapped", AsyncMock())
-    grant = AsyncMock()
-    monkeypatch.setattr(depends, "ensure_signup_grant", grant)
-    assert await depends.get_user(authorization="Bearer token") is user
-    grant.assert_awaited_once_with(42, created_by=USER)
+    monkeypatch.setattr(client_module, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(client_module, "DOGRAH_MPS_SECRET_KEY", "secret")
+    monkeypatch.setattr(mps_billing, "mps_service_key_client", MPSServiceKeyClient())
+    app = FastAPI(dependencies=[Depends(audit_context)])
+
+    @app.get("/session")
+    async def session(actor=Depends(depends.get_user)):
+        assert actor is user
+        assert audit_fields()["peer_address"] == "2001:db8::7"
+        assert depends.workspace_session.get().verified_email == (
+            email if verified else None
+        )
+        return {"ok": True}
+
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json={"granted": True})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        client_module.httpx,
+        "AsyncClient",
+        lambda **kw: original(transport=httpx.MockTransport(handle), **kw),
+    )
+    # Exercise authentication and the grant client with real request context.
+    transport = httpx.ASGITransport(app=app, client=("2001:db8::7", 1234))
+    async with original(transport=transport, base_url="http://test") as client:
+        result = await client.get("/session", headers={"Authorization": "Bearer token"})
+    assert result.status_code == 200
+    signup_state.write.assert_awaited_once_with(42, mps_billing._SIGNUP_GRANT_KEY, True)
+    assert len(requests) == 1
+    assert requests[0].url.path == f"/api/v1/billing/teams/{TEAM}/signup-grant"
+    assert {
+        name: value
+        for name, value in requests[0].headers.items()
+        if name.startswith("x-")
+    } == {"x-secret-key": "secret", "x-stack-team-id": TEAM, "x-created-by": USER}
+    assert not requests[0].content

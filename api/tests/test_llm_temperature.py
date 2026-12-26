@@ -51,6 +51,8 @@ def anonymous_vertex_credentials(monkeypatch):
 
 
 def _request_temperature(service):
+    if hasattr(service, "_build_response_params"):
+        return service._build_response_params({"input": []}).get("temperature")
     if hasattr(service, "build_chat_completion_params"):
         value = service.build_chat_completion_params({"messages": []})["temperature"]
         return None if isinstance(value, OpenAINotGiven) else value
@@ -160,6 +162,8 @@ def test_sparse_temperature_serialization_distinguishes_unset_from_explicit_null
     [
         ("openai", "gpt-5"),
         ("openai", "gpt-5-mini-2025-08-07"),
+        ("openai", "gpt-6.3-astra"),
+        ("openai", "unseen-model"),
         ("openai", "o3-mini"),
         ("azure", "gpt-5-nano"),
         ("azure", "gpt-5.4-mini"),
@@ -178,6 +182,30 @@ def test_unsupported_models_omit_temperature_even_after_model_override(provider,
     user_config = EffectiveAIModelConfiguration(llm=_config(provider, temperature=0.5))
     service = create_llm_service_with_model_override(user_config, model)
     assert _request_temperature(service) is None
+
+
+@pytest.mark.parametrize(
+    "model", ["openai/gpt-6.3-astra", "openai/gpt-6.3-astra-2026-12-10"]
+)
+def test_astra_temperature_constraint_is_specific_to_openai(model):
+    for base_url in ("https://api.openai.com/v1", "https://proxy.example.com/v1"):
+        assert (
+            _config(
+                "openai", model=model, base_url=base_url, temperature=0.5
+            ).temperature
+            is None
+        )
+    assert _config("atlascloud", model=model, temperature=0.5).temperature == 0.5
+
+
+def test_unknown_openai_models_omit_temperature_only_on_openai():
+    assert _config("openai", model="unseen-model").temperature is None
+    assert (
+        _config(
+            "openai", model="unseen-model", base_url="https://proxy.example.com/v1"
+        ).temperature
+        == 0.1
+    )
 
 
 def test_model_override_enforces_the_new_model_temperature_range():

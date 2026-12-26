@@ -14,7 +14,10 @@
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    # Pinned, Debian release included: a data volume must keep running on the OS
+    # it was created under. Read "Postgres collation version mismatch" in
+    # https://docs.dograh.com/deployment/update before changing it.
+    image: pgvector/pgvector:1.0.0-pg17-bookworm
     environment:
       POSTGRES_USER: postgres
       # Sourced from .env. Defaults to "postgres"
@@ -219,6 +222,7 @@ services:
 
       # Scrape /api/v1/metrics on each worker's own port. See deploy/observability.
       ENABLE_PROMETHEUS_METRICS: "${ENABLE_PROMETHEUS_METRICS:-false}"
+      METRICS_SCRAPE_TOKEN: "${METRICS_SCRAPE_TOKEN:-}"
       DOGRAH_DEVOPS_SECRET: "${DOGRAH_DEVOPS_SECRET:-}"
 
       # Trust X-Forwarded-* headers from any peer so uvicorn honors nginx's
@@ -239,11 +243,6 @@ services:
       # LANGFUSE_PUBLIC_KEY: ""
       # LANGFUSE_HOST: ""
       # LANGFUSE_PROJECT_ID: ""
-      # Traces are private by default. Set to "true" to make traces in the
-      # project above readable by anyone holding the trace URL, with no
-      # Langfuse login. Organizations that connected their own Langfuse project
-      # in the UI carry their own visibility setting instead.
-      LANGFUSE_TRACES_PUBLIC: "${LANGFUSE_TRACES_PUBLIC:-false}"
 
       # TURN server configuration (for WebRTC NAT traversal in remote server)
       # Uses time-limited credentials via TURN REST API (HMAC-SHA1).

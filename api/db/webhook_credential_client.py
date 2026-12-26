@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 
 from api.db.base_client import BaseDBClient
 from api.db.models import ExternalCredentialModel
+from api.db.tenant_session import tenant_read
 
 
 class WebhookCredentialClient(BaseDBClient):
@@ -67,7 +68,7 @@ class WebhookCredentialClient(BaseDBClient):
         Returns:
             List of ExternalCredentialModel instances
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(ExternalCredentialModel).where(
                 ExternalCredentialModel.organization_id == organization_id
             )
@@ -93,7 +94,7 @@ class WebhookCredentialClient(BaseDBClient):
         Returns:
             ExternalCredentialModel if found and authorized, None otherwise
         """
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = select(ExternalCredentialModel).where(
                 ExternalCredentialModel.credential_uuid == credential_uuid,
                 ExternalCredentialModel.organization_id == organization_id,

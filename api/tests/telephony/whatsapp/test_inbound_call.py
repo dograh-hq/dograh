@@ -184,7 +184,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -202,11 +202,11 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot1")),
             patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(return_value=MagicMock(definition_id=1)),
             ),
             patch(
-                f"{ROUTES}.authorize_workflow_run_start",
+                "api.services.telephony.inbound_call.authorize_workflow_run_start",
                 AsyncMock(return_value=MagicMock(has_quota=True)),
             ),
             patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=mock_client),
@@ -229,6 +229,119 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
                 run_pipeline.call_args.kwargs["access_token"], "valid_token"
             )
 
+    async def test_terminate_before_the_connect_commit_prevents_answer(self):
+        config = _build_mock_config()
+        redis = AsyncMock()
+        cache = {}
+
+        async def remember(key, value, **kwargs):
+            cache[key] = value
+            return True
+
+        redis.set.side_effect = remember
+        redis.get.side_effect = cache.get
+
+        async def commit(*args, **kwargs):
+            await routes._record_termination(config, "early")
+            return MagicMock(id=101)
+
+        with (
+            patch(f"{ROUTES}._get_redis", AsyncMock(return_value=redis)),
+            patch.object(
+                db_client, "get_telephony_webhook_run", AsyncMock(return_value=None)
+            ),
+            patch.object(
+                db_client, "telephony_call_exists", AsyncMock(return_value=False)
+            ),
+            patch.object(
+                db_client,
+                "list_phone_numbers_for_config",
+                AsyncMock(return_value=[_build_mock_phone()]),
+            ),
+            patch.object(
+                db_client,
+                "get_workflow",
+                AsyncMock(return_value=MagicMock(id=99, user_id=5, organization_id=10)),
+            ),
+            patch.object(
+                db_client, "create_workflow_run", AsyncMock(side_effect=commit)
+            ),
+            patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot")),
+            patch(f"{CONCURRENCY}.release_slot", AsyncMock()) as release,
+            patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()) as bind,
+            patch(
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
+                AsyncMock(return_value=MagicMock(definition_id=1)),
+            ),
+            patch(
+                "api.services.telephony.inbound_call.mark_workflow_run_failed",
+                AsyncMock(),
+            ) as failure,
+        ):
+            await routes._answer_claimed_call(
+                "early", "+15559876543", "+15551234567", "123", {}, config
+            )
+            self.assertFalse(
+                await routes._terminated_during_connect(
+                    _build_mock_config(config_id=2), "early"
+                )
+            )
+        bind.assert_not_awaited()
+        release.assert_awaited_once_with("slot")
+        failure.assert_awaited_once_with(
+            101, "WhatsApp call ended before media setup", organization_id=10
+        )
+
+    async def test_callback_not_dispatched_is_a_start_failure(self):
+        payload = _build_webhook_payload([_call("connect", "not_dispatched")])
+        client = AsyncMock()
+        client.handle_webhook_request.return_value = True
+        with (
+            _config_lookup(_build_mock_config()),
+            patch.object(
+                db_client, "telephony_call_exists", AsyncMock(return_value=False)
+            ),
+            patch.object(
+                db_client,
+                "list_phone_numbers_for_config",
+                AsyncMock(return_value=[_build_mock_phone()]),
+            ),
+            patch.object(
+                db_client,
+                "get_workflow",
+                AsyncMock(return_value=MagicMock(id=99, user_id=5, organization_id=10)),
+            ),
+            patch.object(
+                db_client,
+                "create_workflow_run",
+                AsyncMock(return_value=MagicMock(id=101)),
+            ),
+            patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot")),
+            patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
+            patch(f"{CONCURRENCY}.unregister_active_call", AsyncMock()) as release,
+            patch(
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
+                AsyncMock(return_value=MagicMock(definition_id=1)),
+            ),
+            patch(
+                "api.services.telephony.inbound_call.authorize_workflow_run_start",
+                AsyncMock(return_value=MagicMock(has_quota=True)),
+            ),
+            patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=client),
+            patch(f"{ROUTES}._reject_whatsapp_call", AsyncMock()),
+            patch(
+                "api.services.telephony.inbound_call.mark_workflow_run_failed",
+                AsyncMock(),
+            ) as failure,
+        ):
+            await handle_whatsapp_webhook(
+                _build_request(payload, app_secret="test_app_secret")
+            )
+        failure.assert_awaited_once_with(
+            101, "Inbound call failed to start", organization_id=10
+        )
+        release.assert_awaited_once_with(101)
+
     async def test_connect_rejects_a_number_not_on_the_configuration(self):
         phone_number_id = "106540352242922"
         call_id = "call_unmatched"
@@ -245,7 +358,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -275,14 +388,17 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             _config_lookup(mock_config),
             patch.object(
                 db_client,
-                "get_workflow_run_by_call_id",
-                AsyncMock(return_value=MagicMock(id=101)),
-            ),
+                "telephony_call_exists",
+                AsyncMock(return_value=True),
+            ) as duplicate_check,
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock()) as mock_acquire,
         ):
             response = await handle_whatsapp_webhook(request)
 
         self.assertEqual(response, {"status": "success"})
+        duplicate_check.assert_awaited_once_with(
+            "whatsapp", call_id=call_id, organization_id=mock_config.organization_id
+        )
         mock_acquire.assert_not_called()
 
     async def test_connect_lost_to_another_worker_is_ignored(self):
@@ -299,9 +415,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(_build_mock_config(app_secret=app_secret)),
             patch(f"{ROUTES}._get_redis", AsyncMock(return_value=mock_redis)),
-            patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock()
-            ) as dup_check,
+            patch.object(db_client, "telephony_call_exists", AsyncMock()) as dup_check,
             patch.object(db_client, "create_workflow_run", AsyncMock()) as create_run,
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock()) as mock_acquire,
         ):
@@ -333,7 +447,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{ROUTES}._get_redis", AsyncMock(return_value=mock_redis)),
             patch.object(
                 db_client,
-                "get_workflow_run_by_call_id",
+                "telephony_call_exists",
                 AsyncMock(side_effect=RuntimeError("db down")),
             ),
         ):
@@ -376,7 +490,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -394,11 +508,11 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot1")),
             patch(f"{CONCURRENCY}.bind_workflow_run", AsyncMock()),
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(return_value=MagicMock(definition_id=1)),
             ),
             patch(
-                f"{ROUTES}.authorize_workflow_run_start",
+                "api.services.telephony.inbound_call.authorize_workflow_run_start",
                 AsyncMock(return_value=MagicMock(has_quota=True)),
             ),
             patch(f"{ROUTES}._get_or_create_whatsapp_client", return_value=mock_client),
@@ -432,7 +546,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
         with (
             _config_lookup(mock_config),
             patch.object(
-                db_client, "get_workflow_run_by_call_id", AsyncMock(return_value=None)
+                db_client, "telephony_call_exists", AsyncMock(return_value=None)
             ),
             patch.object(
                 db_client,
@@ -446,7 +560,7 @@ class TestWhatsAppInboundConnect(IsolatedAsyncioTestCase):
             ),
             patch(f"{CONCURRENCY}.acquire_org_slot", AsyncMock(return_value="slot1")),
             patch(
-                f"{ROUTES}.prepare_workflow_run_inputs",
+                "api.services.telephony.inbound_call.prepare_workflow_run_inputs",
                 AsyncMock(side_effect=RuntimeError("inputs failed")),
             ),
             patch(f"{CONCURRENCY}.release_slot", AsyncMock()) as mock_release_slot,
@@ -539,6 +653,11 @@ class TestWhatsAppClientCache(IsolatedAsyncioTestCase):
 
 class TestWhatsAppTerminate(IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(
+            patch.object(
+                db_client, "get_telephony_webhook_run", AsyncMock(return_value=None)
+            )
+        )
         _clients.clear()
         _owned_calls.clear()
         _terminated_by_meta.clear()

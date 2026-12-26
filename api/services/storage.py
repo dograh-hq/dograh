@@ -1,6 +1,7 @@
 from loguru import logger
 
 from api.constants import (
+    DEPLOYMENT_MODE,
     ENABLE_AWS_S3,
     ENVIRONMENT,
     MINIO_ACCESS_KEY,
@@ -29,6 +30,8 @@ def get_storage_for_backend(backend: str) -> BaseFileSystem:
     """
     # Code 2: MinIO implementation (local/OSS deployments)
     if backend == StorageBackend.MINIO.value:
+        if DEPLOYMENT_MODE == "saas":
+            raise ValueError("Hosted storage requires expiring S3 download URLs")
         if not MINIO_PUBLIC_ENDPOINT:
             raise ValueError(
                 "MINIO_PUBLIC_ENDPOINT is required for MinIO storage. "

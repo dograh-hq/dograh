@@ -619,7 +619,7 @@ async def test_tool_without_followup_completes_spoken_response(
             ):
                 await asyncio.sleep(0)
     if settlement == "cancel":
-        await response.llm._cancel_function_calls_by_tool_call_id("lookup-1")
+        await response.llm.cancel_function_call("lookup-1")
     else:
         finish_tool.set()
 
@@ -735,9 +735,12 @@ async def test_pause_inside_response_never_prompts_the_user(response, recover):
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 async def test_two_idle_windows_remind_then_disconnect(response):
     response.handle_idle = True
+    events = []
+    response.monitor.on_idle_diagnostic = lambda **event: events.append(event)
     await response.request()
     await asyncio.wait_for(asyncio.shield(response.task), 4)
     assert response.monitor._retry_count == 2
+    assert events == [{"retry": 1, "total": 1}, {"retry": 2, "total": 2}]
     assert response.engine._gathered_context["call_status"] == (
         EndTaskReason.USER_IDLE_MAX_DURATION_EXCEEDED.value
     )
@@ -813,6 +816,18 @@ async def test_greeting_caps_idle_until_the_first_user_reply(response, greeting_
         audio=b"\x01\x00" * 1600, greeting=True
     )
     assert await asyncio.wait_for(next_greeting.wait(), 1)
+    await assert_idle_window(response, 10)
+
+
+async def test_skipped_reminder_keeps_full_idle_window_after_bot_speech(response):
+    response.monitor.user_idle_timeout = 10
+    response.llm.supports_idle_reminder = False
+    speech = await response.engine.queue_speech(audio=b"\x01\x00" * 1600, greeting=True)
+    assert await asyncio.wait_for(speech.wait(), 1)
+    await assert_idle_window(response, 3)
+    response.monitor._idle_expired(response.monitor._revision)
+    await assert_idle_window(response, 10)
+    await response.request()
     await assert_idle_window(response, 10)
 
 
@@ -1031,3 +1046,24 @@ async def test_skipped_speech_does_not_leave_a_response_watch(response):
     assert not response.monitor.pending_response
     await asyncio.wait_for(response.idle.wait(), 1)
     assert not response.engine.is_call_disposed()
+
+
+@pytest.mark.parametrize("response", [False], indirect=True)
+async def test_audio_only_idle_does_not_inject_text_or_expect_a_spoken_reminder(
+    response,
+):
+    response.handle_idle = True
+    response.llm.supports_idle_reminder = False
+    events = []
+    response.monitor.on_idle_diagnostic = lambda **event: events.append(event)
+    await response.request()
+    await asyncio.wait_for(asyncio.shield(response.task), 4)
+    assert response.monitor._retry_count == 2
+    assert events == [{"retry": 2, "total": 1}]
+    assert response.engine._gathered_context["call_status"] == (
+        EndTaskReason.USER_IDLE_MAX_DURATION_EXCEEDED.value
+    )
+    assert not any(
+        "user has been quiet" in str(m.get("content"))
+        for m in response.context.messages
+    )

@@ -308,35 +308,49 @@ async def test_only_user_to_bot_latency_is_exported_from_existing_observer(runti
     ) == pytest.approx(1)
 
 
-def test_scrape_exports_only_the_three_requested_metric_families(runtime):
+def test_scrape_exports_only_expected_metric_families(runtime):
     runtime.ai_latency.record(0.2, {"service": "CartesiaTTSService", "kind": "ttfb"})
     runtime.response_latency.record(1.0, {"kind": "user_to_bot"})
     families = text_string_to_metric_families(runtime.render().decode())
     assert {family.name for family in families} == {
         "dograh_active_calls",
+        "dograh_pipelines_started",
+        "dograh_pipelines_exited",
+        "dograh_mps_presence_failures",
         "dograh_ai_latency_seconds",
         "dograh_response_latency_seconds",
     }
 
 
 @pytest.mark.parametrize(
-    "secret,header,status",
+    "token,headers,status",
     [
-        (None, "secret", 503),
-        ("secret", None, 403),
-        ("secret", "wrong", 403),
-        ("secret", "secret", 200),
+        (None, {"X-Dograh-Devops-Secret": "ops"}, 503),
+        ("", {"Authorization": "Bearer ops"}, 503),
+        ("   ", {}, 503),
+        (" reader\n", {"Authorization": "Bearer reader"}, 200),
+        ("reader", {}, 403),
+        ("reader", {"X-Dograh-Devops-Secret": "ops"}, 403),
+        ("reader", {"Authorization": "Bearer ops"}, 403),
+        ("reader", {"Authorization": "Basic reader"}, 403),
+        ("reader", {"Authorization": "Bearer"}, 403),
+        ("reader", {"Authorization": "Bearer reader extra"}, 403),
+        (
+            "reader",
+            {"Authorization": "Bearer reader", "X-Forwarded-For": "192.0.2.1"},
+            404,
+        ),
+        ("reader", {"Authorization": "Bearer reader"}, 200),
+        ("reader", {"Authorization": "bearer   reader"}, 200),
     ],
 )
-def test_scrape_requires_ops_secret(runtime, monkeypatch, secret, header, status):
-    monkeypatch.setattr("api.constants.DOGRAH_DEVOPS_SECRET", secret)
+def test_scrape_requires_metrics_token(runtime, monkeypatch, token, headers, status):
+    monkeypatch.setattr("api.constants.METRICS_SCRAPE_TOKEN", token)
+    monkeypatch.setattr("api.constants.DOGRAH_DEVOPS_SECRET", "ops")
     app = FastAPI()
     app.add_api_route("/api/v1/metrics", main_routes.prometheus_metrics)
     with TestClient(app) as client:
-        response = client.get(
-            "/api/v1/metrics",
-            headers={"X-Dograh-Devops-Secret": header} if header else {},
-        )
+        response = client.get("/api/v1/metrics", headers=headers)
     assert response.status_code == status
     if status == 200:
         assert response.headers["content-type"].startswith("text/plain")
@@ -351,3 +365,31 @@ def test_disabled_scrape_returns_404_and_is_not_in_public_schema(monkeypatch):
     with TestClient(app) as client:
         assert client.get("/api/v1/metrics").status_code == 404
     assert "/api/v1/metrics" not in app.openapi()["paths"]
+
+
+def test_worker_snapshot(runtime, monkeypatch):
+    monkeypatch.setattr(metrics.loop_lag, "_samples", [25.0] * 100)
+    for _ in range(2):
+        active_calls.register_active_call(1)
+    for _ in range(2):
+        active_calls.unregister_active_call(1)
+    for event in ("started", "exited"):
+        assert samples(runtime, f"dograh_pipelines_{event}_total")[0].value == 1
+    assert (
+        samples(runtime, "dograh_event_loop_lag_seconds", stat="p95")[0].value == 0.025
+    )
+
+
+def test_pipeline_counters_reset_on_worker_restart(runtime):
+    active_calls.register_active_call(123)
+    active_calls.unregister_active_call(123)
+    assert samples(runtime, "dograh_pipelines_started_total")[0].value == 1
+    metrics.stop()
+    active_calls.register_active_call(456)
+    active_calls.unregister_active_call(456)
+    metrics.start()
+    for event in ("started", "exited"):
+        assert (
+            samples(metrics.get_runtime(), f"dograh_pipelines_{event}_total")[0].value
+            == 0
+        )

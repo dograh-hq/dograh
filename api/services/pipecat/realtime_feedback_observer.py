@@ -95,7 +95,7 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     def __init__(
         self,
-        ws_sender: Callable[[dict], Awaitable[None]],
+        ws_sender: Callable[[dict], Awaitable[None]] | None,
         logs_buffer: Optional["InMemoryLogsBuffer"] = None,
         selected_visit: Callable[[], str | None] | None = None,
         call_event_recorder: "CallEventRecorder | None" = None,
@@ -109,6 +109,7 @@ class RealtimeFeedbackObserver(BaseObserver):
         """
         super().__init__()
         self._ws_sender = ws_sender
+        self.on_live_feedback: Callable[[dict], None] | None = None
         self._logs_buffer = logs_buffer
         self._selected_visit = selected_visit
         self._call_event_recorder = call_event_recorder
@@ -259,27 +260,17 @@ class RealtimeFeedbackObserver(BaseObserver):
             await self._send_ws(
                 {"type": RealtimeFeedbackType.USER_MUTE_STOPPED.value, "payload": {}}
             )
-        # Handle user transcriptions (interim) - WebSocket only
-        elif isinstance(frame, InterimTranscriptionFrame):
-            await self._send_ws(
-                build_user_transcription_event(
-                    text=frame.text,
-                    final=False,
-                    user_id=frame.user_id,
-                    timestamp=frame.timestamp,
-                )
+        # Duplex user and model transcripts may be open at the same time.
+        elif isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame)):
+            message = build_user_transcription_event(
+                text=frame.text,
+                final=not isinstance(frame, InterimTranscriptionFrame),
+                user_id=frame.user_id,
+                timestamp=frame.timestamp,
             )
-        # Handle user transcriptions (final) - WebSocket only
-        # Complete turn text is persisted via register_turn_handlers
-        elif isinstance(frame, TranscriptionFrame):
-            await self._send_ws(
-                build_user_transcription_event(
-                    text=frame.text,
-                    final=True,
-                    user_id=frame.user_id,
-                    timestamp=frame.timestamp,
-                )
-            )
+            if transcript_id := frame.metadata.get("duplex_transcript_id"):
+                message["payload"]["duplex_transcript_id"] = transcript_id
+            await self._send_ws(message)
         # Handle engine-queued speech (transition/tool messages) marked for
         # log persistence. The downstream TTSTextFrame(s) from the TTS service
         # still stream to WS as normal; we persist the full utterance once here
@@ -293,6 +284,8 @@ class RealtimeFeedbackObserver(BaseObserver):
         # transcripts from play_audio) which bypass the aggregator path.
         elif isinstance(frame, TTSTextFrame):
             message = build_bot_text_event(text=frame.text)
+            if transcript_id := frame.metadata.get("duplex_transcript_id"):
+                message["payload"]["duplex_transcript_id"] = transcript_id
 
             if getattr(frame, "persist_to_logs", False):
                 await self._send_message(message)
@@ -308,6 +301,7 @@ class RealtimeFeedbackObserver(BaseObserver):
                     function_name=frame.function_name,
                     tool_call_id=frame.tool_call_id,
                     arguments=dict(frame.arguments or {}),
+                    group_id=frame.group_id,
                 )
             )
         # Handle function call result
@@ -385,6 +379,11 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     async def _send_ws(self, message: dict):
         """Send message via WebSocket only, handling errors gracefully."""
+        if self.on_live_feedback:
+            try:
+                self.on_live_feedback(message)
+            except Exception:  # noqa: BLE001 - never interrupt a call for monitoring
+                logger.exception("Could not update live call feedback")
         if not self._ws_sender:
             return
         try:

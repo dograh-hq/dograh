@@ -1,10 +1,11 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import String, and_, func, select
+from sqlalchemy import String, and_, case, func, select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import WorkflowModel, WorkflowRunModel
+from api.enums import CallType
 
 
 class ReportsClient(BaseDBClient):
@@ -36,26 +37,26 @@ class ReportsClient(BaseDBClient):
                     WorkflowRunModel.id,
                     WorkflowRunModel.workflow_id,
                     WorkflowRunModel.created_at,
-                    # Extract only specific fields from JSON columns
-                    # Use TRIM and REPLACE to remove any quotes from JSON values
                     func.coalesce(
-                        func.replace(
-                            func.replace(
-                                func.cast(
-                                    WorkflowRunModel.gathered_context[
-                                        "mapped_call_disposition"
-                                    ],
-                                    String,
-                                ),
-                                '"',
-                                "",
-                            ),
-                            "'",
-                            "",
-                        ),
+                        WorkflowRunModel.gathered_context[
+                            "mapped_call_disposition"
+                        ].as_string(),
                         "UNKNOWN",
                     ).label("disposition"),
                     func.coalesce(
+                        # Prefer the inbound caller over a collected callback
+                        # number. Keep the legacy fallback order for other calls.
+                        case(
+                            (
+                                WorkflowRunModel.call_type == CallType.INBOUND.value,
+                                func.nullif(
+                                    WorkflowRunModel.initial_context[
+                                        "caller_number"
+                                    ].as_string(),
+                                    "",
+                                ),
+                            )
+                        ),
                         func.replace(
                             func.replace(
                                 func.cast(
@@ -84,23 +85,9 @@ class ReportsClient(BaseDBClient):
                         ),
                         "",
                     ).label("phone_number"),
-                    func.coalesce(
-                        func.replace(
-                            func.replace(
-                                func.cast(
-                                    WorkflowRunModel.usage_info[
-                                        "call_duration_seconds"
-                                    ],
-                                    String,
-                                ),
-                                '"',
-                                "",
-                            ),
-                            "'",
-                            "",
-                        ),
-                        "0",
-                    ).label("call_duration_seconds"),
+                    WorkflowRunModel.usage_info["call_duration_seconds"]
+                    .as_string()
+                    .label("call_duration_seconds"),
                     WorkflowModel.name.label("workflow_name"),
                 )
                 .select_from(WorkflowRunModel)

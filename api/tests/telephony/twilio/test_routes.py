@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
@@ -12,6 +11,7 @@ from api.services.telephony.providers.twilio.routes import (
     handle_twilio_status_callback,
     handle_twiml_webhook,
 )
+from api.tests.telephony.webhook_helpers import mock_webhook_run
 
 
 def _provider() -> TwilioProvider:
@@ -101,11 +101,10 @@ async def test_twiml_route_accepts_valid_signature_with_extra_query_param():
     )
 
     with (
-        patch("api.services.telephony.providers.twilio.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.twilio.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider,
+            required_scope=("run_id", "workflow_id", "organization_id"),
+            call_id="CA123",
         ),
         patch.object(
             provider,
@@ -114,10 +113,6 @@ async def test_twiml_route_accepts_valid_signature_with_extra_query_param():
             return_value="<Response/>",
         ) as get_webhook_response,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(id=123)
-        )
-
         response = await handle_twiml_webhook(
             workflow_id=7,
             workflow_run_id=123,
@@ -143,17 +138,12 @@ async def test_twiml_route_rejects_missing_signature():
     )
 
     with (
-        patch("api.services.telephony.providers.twilio.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.twilio.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
+        mock_webhook_run(
+            provider,
+            required_scope=("run_id", "workflow_id", "organization_id"),
+            call_id="CA123",
         ),
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(id=123)
-        )
-
         with pytest.raises(HTTPException) as exc_info:
             await handle_twiml_webhook(
                 workflow_id=7,
@@ -178,24 +168,12 @@ async def test_twilio_status_callback_rejects_legacy_header_name():
     )
 
     with (
-        patch("api.services.telephony.providers.twilio.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.twilio.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="CA123"),
         patch(
             "api.services.telephony.providers.twilio.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         with pytest.raises(HTTPException) as exc_info:
             await handle_twilio_status_callback(workflow_run_id=123, request=request)
 
@@ -223,24 +201,12 @@ async def test_twilio_status_callback_accepts_valid_signature():
     )
 
     with (
-        patch("api.services.telephony.providers.twilio.routes.db_client") as db_client,
-        patch(
-            "api.services.telephony.providers.twilio.routes.get_telephony_provider_for_run",
-            new_callable=AsyncMock,
-            return_value=provider,
-        ),
+        mock_webhook_run(provider, call_id="CA123"),
         patch(
             "api.services.telephony.providers.twilio.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
     ):
-        db_client.get_workflow_run_by_id = AsyncMock(
-            return_value=SimpleNamespace(workflow_id=7)
-        )
-        db_client.get_workflow_by_id = AsyncMock(
-            return_value=SimpleNamespace(organization_id=11)
-        )
-
         result = await handle_twilio_status_callback(
             workflow_run_id=123, request=request
         )

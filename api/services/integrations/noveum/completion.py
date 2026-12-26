@@ -10,16 +10,23 @@ from loguru import logger
 
 from api.constants import BACKEND_API_ENDPOINT
 from api.services.integrations.base import IntegrationCompletionContext
+from api.services.integrations.blocking_calls import run_integration_call
 from api.services.storage import storage_fs
+from api.utils.run_artifact_keys import parse_run_artifact_key
 
 from .client import build_noveum_client
 from .collector import NOVEUM_PAYLOAD_LOG_KEY, NOVEUM_SNAPSHOT_SCHEMA_VERSION
 from .node import NoveumNodeData
 
 # Concurrent in-flight audio uploads per node. Each upload runs the SDK's
-# synchronous send inside a worker thread; this bounds both thread count and
-# pressure on the Noveum API.
+# synchronous send on an integration thread; this bounds pressure on the
+# Noveum API (the integration thread cap bounds threads across all nodes).
 _AUDIO_UPLOAD_CONCURRENCY = 6
+
+# Cleanup runs in ``finally``, including after the job's own deadline cancelled
+# it. Nothing re-cancels that await, so without a deadline of its own it could
+# hold the job open while every integration slot is taken.
+_CLIENT_SHUTDOWN_TIMEOUT_SECONDS = 5
 
 
 def _build_recording_url(
@@ -73,13 +80,15 @@ async def _read_stored_audio(storage_key: str) -> bytes | None:
                 pass
 
 
-async def _upload_manifest_audio(client: Any, manifest: Any) -> tuple[int, int]:
+async def _upload_manifest_audio(
+    client: Any, manifest: Any, context: IntegrationCompletionContext
+) -> tuple[int, int]:
     """
     Upload every parked audio segment to Noveum under the audio_uuid the
     observer already stamped on the span, with bounded parallelism.
 
     Sends are direct and delivery-observed: ``send_audio_sync`` performs the
-    POST inline (in a worker thread, off the event loop) and raises on
+    POST inline (on an integration thread, off the event loop) and raises on
     failure, so the returned ``(uploaded, failed)`` counts are REAL outcomes,
     not enqueue counts. Runs after the trace send, so audio failures never
     affect trace delivery.
@@ -94,14 +103,25 @@ async def _upload_manifest_audio(client: Any, manifest: Any) -> tuple[int, int]:
             return False
         audio_uuid = entry.get("audio_uuid")
         storage_key = entry.get("storage_key")
-        if not audio_uuid or not storage_key:
+        kind = entry.get("kind")
+        artifact = parse_run_artifact_key(storage_key)
+        if (
+            not isinstance(audio_uuid, str)
+            or not isinstance(kind, str)
+            or not artifact
+            or not artifact.matches(
+                context.workflow_run_id,
+                context.organization_id,
+                f"noveum/{kind}/{audio_uuid}.wav",
+            )
+        ):
             return False
         async with semaphore:
             audio_bytes = await _read_stored_audio(storage_key)
             if not audio_bytes:
                 return False
             try:
-                await asyncio.to_thread(
+                await run_integration_call(
                     client.send_audio_sync,
                     audio_data=audio_bytes,
                     trace_id=entry.get("trace_id"),
@@ -223,12 +243,13 @@ async def run_completion(
             # arq job_timeout can no longer starve the trace send. It also
             # means a failed trace send skips audio entirely, leaving no
             # orphaned audio on the Noveum side.
-            # Direct, delivery-observed send (raises on failure) — run in a
-            # worker thread so the network wait never blocks the arq loop.
-            await asyncio.to_thread(client.send_trace_dict, trace_data)
+            # Direct, delivery-observed send (raises on failure) — run on an
+            # integration thread so the network wait never blocks the arq loop
+            # or the executor that resolves hostnames.
+            await run_integration_call(client.send_trace_dict, trace_data)
 
             manifest = envelope.get("audio_manifest") or []
-            uploaded, failed = await _upload_manifest_audio(client, manifest)
+            uploaded, failed = await _upload_manifest_audio(client, manifest, context)
 
             # Recorded only AFTER the trace POST succeeded: these annotations
             # are the operator-facing audit record, so "delivered" must mean
@@ -250,7 +271,10 @@ async def run_completion(
                     # Nothing is ever enqueued (sends are direct), so this only
                     # stops the idle transport thread + closes the session;
                     # off-loop because the SDK's shutdown is synchronous.
-                    await asyncio.to_thread(client.shutdown)
+                    await asyncio.wait_for(
+                        run_integration_call(client.shutdown),
+                        timeout=_CLIENT_SHUTDOWN_TIMEOUT_SECONDS,
+                    )
                 except Exception as exc:
                     logger.warning(f"Noveum client shutdown failed: {exc}")
 

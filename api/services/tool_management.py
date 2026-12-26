@@ -8,10 +8,13 @@ consistent.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 from loguru import logger
+from redis.exceptions import RedisError
 
+from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import PostHogEvent, ToolCategory, ToolStatus
@@ -22,11 +25,19 @@ from api.schemas.tool import (
     ToolResponse,
     UpdateToolRequest,
 )
+from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
 from api.services.workflow.tools.mcp_tool import (
     McpDefinitionError,
     validate_mcp_definition,
+)
+from api.utils.request_actor import actor_fields
+from api.utils.url_security import (
+    Destination,
+    DestinationResolutionError,
+    resolve_destination,
+    validate_outbound_headers,
 )
 
 
@@ -38,6 +49,50 @@ class ToolManagementError(ValueError):
         self.error_code = error_code
         self.message = message
         self.status_code = status_code
+
+
+async def enforce_tool_authoring_limit(organization_id: int) -> None:
+    """Share the hosted budget across creation, interactive tests and MCP discovery."""
+    if DEPLOYMENT_MODE == "oss":
+        return
+    org = await db_client.get_organization_by_id(organization_id)
+    if org is None:
+        raise ToolManagementError(
+            "organization_not_found", "Organization not found", status_code=404
+        )
+    is_new = not org.created_at or org.created_at > datetime.now(UTC) - timedelta(
+        days=1
+    )
+    try:
+        allowed = await rate_limiter.acquire_token(
+            organization_id,
+            5 if is_new else 60,
+            scope_key=f"tool_authoring:{organization_id}",
+            window_seconds=60,
+            raise_on_error=True,
+        )
+    except (RedisError, OSError) as exc:
+        logger.bind(organization_id=organization_id).error(
+            "Tool rate limiter unavailable"
+        )
+        raise ToolManagementError(
+            "tool_limiter_unavailable",
+            "Tool requests are temporarily unavailable. Try again shortly.",
+            status_code=503,
+        ) from exc
+    if not allowed:
+        logger.bind(
+            **{
+                **actor_fields(),
+                "security_event": "tool_authoring_limited",
+                "organization_id": organization_id,
+            }
+        ).warning("Tool creation and testing limit reached")
+        raise ToolManagementError(
+            "tool_rate_limit",
+            "Tool request limit reached. Try again in a minute.",
+            status_code=429,
+        )
 
 
 def build_tool_response(tool: Any, include_created_by: bool = False) -> ToolResponse:
@@ -202,6 +257,37 @@ async def validate_tool_references(
             )
 
 
+async def validate_tool_destination(definition: dict[str, Any]) -> None:
+    """Check the effective definition, including a nested transfer resolver."""
+    config = definition.get("config") or {}
+    category = definition.get("type")
+    if category == ToolCategory.MCP.value:
+        purpose, label = Destination.MCP, "MCP server"
+    elif category == ToolCategory.HTTP_API.value:
+        purpose, label = Destination.HTTP_TEMPLATE, "HTTP tool"
+    elif category == ToolCategory.TRANSFER_CALL.value and config.get("resolver"):
+        config = config["resolver"]
+        purpose, label = Destination.HTTP, "Transfer resolver"
+    else:
+        return
+    try:
+        validate_outbound_headers(config.get("headers"))
+    except ValueError as exc:
+        raise ToolManagementError("invalid_tool_headers", str(exc)) from exc
+    try:
+        await resolve_destination(config.get("url"), purpose)
+    except DestinationResolutionError as exc:
+        raise ToolManagementError(
+            f"invalid_{category}_url",
+            f"Could not resolve the {label} hostname. Check the hostname or retry.",
+        ) from exc
+    except ValueError as exc:
+        raise ToolManagementError(
+            f"invalid_{category}_url",
+            f"{label} URL must resolve to a public HTTP(S) destination.",
+        ) from exc
+
+
 async def populate_discovered_tools(
     definition: dict[str, Any], *, organization_id: int
 ) -> dict[str, Any]:
@@ -230,12 +316,74 @@ async def populate_discovered_tools(
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning(f"MCP discovery failed; caching empty list: {e}")
+            logger.warning("MCP discovery failed ({})", type(e).__name__)
             return []
 
     discovered = await asyncio.ensure_future(_run())
     definition["config"]["discovered_tools"] = discovered
     return definition
+
+
+async def _ensure_single_active_whatsapp_tool(
+    organization_id: int, *, exclude_tool_uuid: str | None = None
+) -> None:
+    existing_wa = await db_client.get_tools_for_organization(
+        organization_id=organization_id,
+        status=ToolStatus.ACTIVE.value,
+        category=ToolCategory.WHATSAPP.value,
+    )
+    if any(t.tool_uuid != exclude_tool_uuid for t in existing_wa):
+        raise ToolManagementError(
+            "whatsapp_tool_already_exists",
+            (
+                "A WhatsApp Messaging tool already exists for this organization. "
+                "You can configure multiple templates within that tool."
+                if exclude_tool_uuid is None
+                else "An active WhatsApp Messaging tool already exists for this organization. "
+                "You can configure multiple templates within that tool."
+            ),
+            status_code=400,
+        )
+
+
+async def _validate_whatsapp_telephony_for_unarchive(
+    tool: Any, organization_id: int
+) -> None:
+    raw_def = tool.definition if isinstance(tool.definition, dict) else {}
+    config = (
+        raw_def.get("config", {}) if isinstance(raw_def.get("config"), dict) else {}
+    )
+    pinned_cfg_id = config.get("telephony_configuration_id")
+    if pinned_cfg_id is not None:
+        pinned_cfg = await db_client.get_telephony_configuration_for_org(
+            pinned_cfg_id, organization_id, active_only=False
+        )
+        if not pinned_cfg or pinned_cfg.provider != "whatsapp" or pinned_cfg.inactive:
+            raise ToolManagementError(
+                "whatsapp_telephony_not_configured",
+                (
+                    f"Cannot unarchive WhatsApp tool because its configured WhatsApp telephony "
+                    f"account (ID {pinned_cfg_id}) does not exist or is inactive."
+                ),
+                status_code=400,
+            )
+        return
+
+    wa_configs = await db_client.list_telephony_configurations_by_provider(
+        organization_id=organization_id,
+        provider="whatsapp",
+        active_only=True,
+    )
+    if not wa_configs:
+        raise ToolManagementError(
+            "whatsapp_telephony_not_configured",
+            (
+                "Cannot unarchive WhatsApp tool because WhatsApp is not configured in "
+                "Telephony settings. Please configure your WhatsApp Business Account in "
+                "Telephony first."
+            ),
+            status_code=400,
+        )
 
 
 async def create_tool_for_user(
@@ -260,23 +408,14 @@ async def create_tool_for_user(
         if previous is not None:
             return build_tool_response(previous)
 
+    await enforce_tool_authoring_limit(user.selected_organization_id)
     if request.category == ToolCategory.WHATSAPP.value:
-        existing_wa = await db_client.get_tools_for_organization(
-            organization_id=user.selected_organization_id,
-            status=ToolStatus.ACTIVE.value,
-            category=ToolCategory.WHATSAPP.value,
-        )
-        if existing_wa:
-            raise ToolManagementError(
-                "whatsapp_tool_already_exists",
-                "A WhatsApp Messaging tool already exists for this organization. You can configure multiple templates within that tool.",
-                status_code=400,
-            )
-
+        await _ensure_single_active_whatsapp_tool(user.selected_organization_id)
     definition = request.definition.model_dump()
     await validate_tool_references(
         definition, organization_id=user.selected_organization_id
     )
+    await validate_tool_destination(definition)
     definition = await populate_discovered_tools(
         definition,
         organization_id=user.selected_organization_id,
@@ -376,6 +515,14 @@ async def update_tool_for_user(
                 f"{', '.join(valid_statuses)}.",
             )
 
+    if (
+        request.status == ToolStatus.ACTIVE.value
+        and existing.category == ToolCategory.WHATSAPP.value
+    ):
+        await _ensure_single_active_whatsapp_tool(
+            user.selected_organization_id, exclude_tool_uuid=tool_uuid
+        )
+
     definition = None
     if request.definition is not None:
         definition = request.definition.model_dump()
@@ -391,10 +538,26 @@ async def update_tool_for_user(
         await validate_tool_references(
             definition, organization_id=user.selected_organization_id
         )
+        if existing.category in {
+            ToolCategory.MCP.value,
+            ToolCategory.HTTP_API.value,
+        } or definition.get("config", {}).get("resolver"):
+            await enforce_tool_authoring_limit(user.selected_organization_id)
+        await validate_tool_destination(definition)
         definition = await populate_discovered_tools(
             definition,
             organization_id=user.selected_organization_id,
         )
+
+    elif (
+        request.status == ToolStatus.ACTIVE.value
+        and existing.status == ToolStatus.ARCHIVED.value
+    ):
+        if existing.category == ToolCategory.WHATSAPP.value:
+            await _validate_whatsapp_telephony_for_unarchive(
+                existing, user.selected_organization_id
+            )
+        await validate_tool_destination(existing.definition)
 
     tool = await db_client.update_tool(
         tool_uuid=tool_uuid,
@@ -421,6 +584,29 @@ async def update_tool_for_user(
         },
     )
 
+    return build_tool_response(tool, include_created_by=source == "api")
+
+
+async def unarchive_tool_for_user(tool_uuid: str, user: UserModel) -> ToolResponse:
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise ToolManagementError(
+            "organization_required", "No organization selected for the user"
+        )
+    existing = await db_client.get_tool_by_uuid(
+        tool_uuid, organization_id, include_archived=True
+    )
+    if not existing:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+    if existing.category == ToolCategory.WHATSAPP.value:
+        await _ensure_single_active_whatsapp_tool(
+            organization_id, exclude_tool_uuid=tool_uuid
+        )
+        await _validate_whatsapp_telephony_for_unarchive(existing, organization_id)
+    await validate_tool_destination(existing.definition)
+    tool = await db_client.unarchive_tool(tool_uuid, organization_id)
+    if not tool:
+        raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
     return build_tool_response(tool)
 
 
@@ -455,6 +641,8 @@ async def refresh_mcp_tool_for_user(
             status_code=400,
         ) from e
 
+    await enforce_tool_authoring_limit(user.selected_organization_id)
+    await validate_tool_destination(tool.definition)
     credential = await fetch_credential(
         cfg.get("credential_uuid"), user.selected_organization_id
     )
@@ -467,7 +655,7 @@ async def refresh_mcp_tool_for_user(
             sse_read_timeout_secs=cfg["sse_read_timeout_secs"],
         )
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"MCP refresh discovery failed: {e}")
+        logger.warning("MCP refresh discovery failed ({})", type(e).__name__)
         discovered = []
 
     if not discovered:

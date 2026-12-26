@@ -6,7 +6,7 @@ description: "Deploy Dograh AI using Docker for local development and remote ser
 Dograh AI can be deployed using Docker in two main configurations. Choose the option that best fits your needs:
 
 - **Option 1**: For local development and testing on your own machine
-- **Option 2**: For remote server deployment with HTTPS (using IP address). If you also have a custom domain, you can first deploy Dograh stack on your server using steps in this document and then proceed to the [Custom Domain](deployment/custom-domain) section.
+- **Option 2**: For remote server deployment with HTTPS (using IP address). If you also have a custom domain, you can first deploy Dograh stack on your server using steps in this document and then proceed to the [Custom Domain](/deployment/custom-domain) section.
 
 <Tip>
 **Using Claude Code or Codex?** Install the official Dograh setup skill and let your agent drive either deployment below — it orients to your OS, picks local vs remote, runs Dograh's own setup scripts, and verifies the result with a built-in health check.
@@ -122,7 +122,7 @@ Watch the video tutorial below for a step-by-step walkthrough of deploying Dogra
 
 Deploy Dograh AI on a remote server to make it accessible from anywhere. If your server has a **public IP**, setup obtains a free, trusted HTTPS certificate automatically via [sslip.io](https://sslip.io) and Let's Encrypt — no domain name or DNS configuration required, and no browser warning. On a private/reserved IP it falls back to a self-signed certificate. **We need to serve the application over HTTPS, since modern browsers only allow microphone permissions for websites being served over HTTPS**.
 
-<Warning>We highly recommend you set up the platform on a fresh server, so that there are less chances of confliciting dependencies, and ports from other applications.</Warning>
+<Warning>We highly recommend you set up the platform on a fresh server, so that there are less chances of conflicting dependencies, and ports from other applications.</Warning>
 
 ### Prerequisites
 
@@ -131,7 +131,7 @@ Deploy Dograh AI on a remote server to make it accessible from anywhere. If your
 - Public IP address for your server. You can also access the server using a local IP address in your VPC as long as its reachable from your browser.
 - TCP Ports 80, 443, 3478, 5349 and UDP Ports 3478, 5349 and 49152:49200 reachable from Internet (Port 80 and 443 to access the UI and rest of the ports for WebRTC Signaling)
 
-<Note>IMPORTANT: Please double check the ports on your firewall. Please refer to your server hosting provider's documentaion on how you can open these ports in the firewall of the server.</Note>
+<Note>IMPORTANT: Please double check the ports on your firewall. Please refer to your server hosting provider's documentation on how you can open these ports in the firewall of the server.</Note>
 
 ### Quick Setup
 
@@ -201,7 +201,7 @@ You should be able to create and test a voice agent now.
 - WebSocket connections for real-time features are properly proxied
 - Public-IP installs get a trusted Let's Encrypt certificate (via sslip.io) that renews automatically; private-IP installs use a self-signed certificate (browser warning)
 - The TURN server (coturn) is configured for WebRTC NAT traversal
-- For production deployments with proper SSL and domain names, see the [Custom Domain](custom-domain) documentation
+- For production deployments with proper SSL and domain names, see the [Custom Domain](/deployment/custom-domain) documentation
 
 ### Files Created
 
@@ -288,4 +288,4 @@ Build mode is for **fork maintainers and self-hosters who want to deploy customi
 </Note>
 
 ### Next Steps
-Now that you are able to create and test a voice agent, you can setup a custom domain and setup SSL using letsencrypt. Checkout [Custom Domain](custom-domain) for instructions on how to do that.
+Now that you are able to create and test a voice agent, you can setup a custom domain and setup SSL using letsencrypt. Checkout [Custom Domain](/deployment/custom-domain) for instructions on how to do that.

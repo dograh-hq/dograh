@@ -4,6 +4,8 @@ This module tests the behavior when the LLM generates tool calls (single or para
 using PipecatEngine's actual function registration and execution logic.
 """
 
+import json
+from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, patch
 
@@ -42,6 +44,11 @@ async def run_pipeline_with_tool_calls(
     Returns:
         The MockLLMService instance for making assertions.
     """
+    calculator = SimpleNamespace(category="calculator", tool_uuid="test-calculator")
+    wants_calculator = any(f["name"] == "safe_calculator" for f in functions)
+    if wants_calculator:
+        workflow.nodes[workflow.start_node_id].tool_uuids = [calculator.tool_uuid]
+
     # Create first step chunks
     if text:
         # Create text chunks (without final chunk) followed by function call chunks
@@ -112,13 +119,25 @@ async def run_pipeline_with_tool_calls(
     engine.call_worker = task
 
     # Patch DB calls to avoid actual database access
-    with patch(
-        "api.db:db_client.get_organization_id_by_workflow_run_id",
-        new_callable=AsyncMock,
-        return_value=1,
+    with (
+        patch(
+            "api.db:db_client.get_organization_id_by_workflow_run_id",
+            new_callable=AsyncMock,
+            return_value=1,
+        ),
+        patch(
+            "api.db:db_client.get_tools_by_uuids",
+            new_callable=AsyncMock,
+            return_value=[calculator],
+        ),
     ):
         await run_engine_test_pipeline(task, engine, mock_transport)
 
+    if wants_calculator:
+        result = next(
+            m for m in context.messages if m.get("tool_call_id") == "call_calc"
+        )
+        assert json.loads(result["content"])["result"] == 100
     return llm, context
 
 

@@ -1,5 +1,6 @@
 """Execute integrations (QA analysis, webhooks) after workflow run completion."""
 
+import asyncio
 import random
 from datetime import UTC, datetime
 from typing import Any, Dict, Optional
@@ -12,7 +13,6 @@ from pydantic import ValidationError
 from api.constants import BACKEND_API_ENDPOINT, DEFAULT_WEBHOOK_DELIVERY_CONFIG
 from api.db import db_client
 from api.db.models import WorkflowRunModel
-from api.enums import OrganizationConfigurationKey
 from api.errors.failure import (
     DograhFailure,
     ErrorSource,
@@ -25,13 +25,18 @@ from api.services.integrations import (
     has_completion_handlers,
     run_completion_handlers,
 )
-from api.services.pipecat.tracing_config import register_org_langfuse_credentials
+from api.services.pipecat.tracing_config import (
+    filter_trace_url,
+    get_org_trace_prefix,
+    refresh_org_langfuse_credentials,
+)
 from api.services.workflow.dto import (
     QANodeData,
     QARFNode,
     WebhookNodeData,
     WebhookRFNode,
 )
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.qa import run_per_node_qa_analysis
 from api.tasks.function_names import FunctionNames
 from api.utils.recording_artifacts import get_recording_storage_key
@@ -198,23 +203,9 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
             logger.warning("No organization found, skipping integrations")
             return
 
-        # Set org context for tracing and register org-specific Langfuse credentials
-        # FIXME: If an org removes langfuse credentials during an exisitng deployment
-        # we should unregister an existing langfuse credentials for that org.
+        # Refresh the destination in case this worker missed a credentials change.
         set_current_org_id(organization_id)
-        langfuse_config = await db_client.get_configuration_value(
-            organization_id,
-            OrganizationConfigurationKey.LANGFUSE_CREDENTIALS.value,
-        )
-        if langfuse_config:
-            register_org_langfuse_credentials(
-                org_id=organization_id,
-                host=langfuse_config.get("host"),
-                public_key=langfuse_config.get("public_key"),
-                secret_key=langfuse_config.get("secret_key"),
-                project_id=langfuse_config.get("project_id"),
-                traces_public=langfuse_config.get("traces_public", False),
-            )
+        await refresh_org_langfuse_credentials(organization_id)
 
         # Step 2: Get workflow definition from the run's pinned version
         workflow_definition = workflow_run.definition.workflow_json
@@ -309,7 +300,14 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
         logger.info(f"Found {len(webhook_nodes)} webhook nodes to execute")
 
         # Step 8: Build render context (includes annotations from QA and integrations)
-        render_context = _build_render_context(workflow_run, public_token)
+        # The connection may have changed while QA was running. Check it once
+        # for all webhook templates, including those rendering the full context.
+        trace_prefix = None
+        if "trace_url" in (workflow_run.gathered_context or {}):
+            trace_prefix = await get_org_trace_prefix(organization_id)
+        render_context = _build_render_context(
+            workflow_run, public_token, trace_prefix=trace_prefix
+        )
 
         # Step 9: Execute each webhook node
         for node in webhook_nodes:
@@ -365,13 +363,17 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
 
 
 def _build_render_context(
-    workflow_run: WorkflowRunModel, public_token: Optional[str] = None
+    workflow_run: WorkflowRunModel,
+    public_token: Optional[str] = None,
+    *,
+    trace_prefix: str | None = None,
 ) -> Dict[str, Any]:
     """Build the context dict for template rendering.
 
     Args:
         workflow_run: The workflow run model
         public_token: Optional public access token for download URLs
+        trace_prefix: Link prefix for the organization's connected project
 
     Returns:
         Dict containing all fields available for template rendering
@@ -389,8 +391,11 @@ def _build_render_context(
         "campaign_id": workflow_run.campaign_id,
         "call_time": (workflow_run.created_at or datetime.now(UTC)).isoformat(),
         # Nested contexts
-        "initial_context": workflow_run.initial_context or {},
-        "gathered_context": workflow_run.gathered_context or {},
+        "initial_context": run_template_context(workflow_run),
+        "gathered_context": filter_trace_url(
+            workflow_run.gathered_context, trace_prefix
+        )
+        or {},
         "cost_info": workflow_run.usage_info or {},
         # Annotations (includes QA results)
         "annotations": workflow_run.annotations or {},
@@ -487,7 +492,9 @@ async def _enqueue_webhook_delivery(
         logger.warning(f"Webhook '{webhook_name}' has no endpoint URL")
         return
 
-    payload = _build_webhook_payload(webhook_data, render_context)
+    payload = await asyncio.to_thread(
+        _build_webhook_payload, webhook_data, render_context
+    )
 
     # Persist the request definition. Custom headers are stored verbatim; a
     # credential is stored by reference (uuid) and re-resolved at send time.

@@ -11,6 +11,13 @@ class BaseEmbeddingService(ABC):
     and implement the required methods.
     """
 
+    async def aclose(self) -> None:
+        """Support deterministic cleanup via contextlib.aclosing."""
+        await self.close()
+
+    async def close(self) -> None:
+        """Release any provider resources owned by this service."""
+
     @abstractmethod
     def get_model_id(self) -> str:
         """Return the model identifier.

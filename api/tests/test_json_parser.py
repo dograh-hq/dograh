@@ -106,6 +106,50 @@ I hope this helps!"""
         result = parse_llm_json(input_str)
         assert result == [{"id": 1}, {"id": 2}]
 
+    def test_json_array_of_objects_with_surrounding_text(self):
+        input_str = 'Results: [{"id": 1}, {"id": 2}]. Extraction complete.'
+        assert parse_llm_json(input_str, raise_on_error=True) == [{"id": 1}, {"id": 2}]
+
+    def test_json_object_with_nested_array_and_surrounding_text(self):
+        input_str = 'Results: {"items": [{"id": 1}, {"id": 2}]}. Extraction complete.'
+        assert parse_llm_json(input_str) == {"items": [{"id": 1}, {"id": 2}]}
+
+    def test_non_json_brackets_before_an_object(self):
+        assert parse_llm_json('[Results] {"answer": 42}') == {"answer": 42}
+
+    def test_bracketed_reference_before_an_object(self):
+        assert parse_llm_json('From reference [1]: {"answer": 42}') == {"answer": 42}
+
+    def test_bracketed_prose_before_an_array_of_objects(self):
+        input_str = '[Results] From reference [1]: [{"id": 1}, {"id": 2}].'
+        assert parse_llm_json(input_str) == [{"id": 1}, {"id": 2}]
+
+    def test_bracketed_prose_before_an_empty_array(self):
+        assert parse_llm_json("[Results] output: []", raise_on_error=True) == []
+
+    def test_bracketed_prose_before_an_array_of_strings(self):
+        assert parse_llm_json('[Results] [confirmed] output: ["tag1", "tag2"]') == [
+            "tag1",
+            "tag2",
+        ]
+
+    def test_template_placeholder_before_an_object(self):
+        input_str = (
+            "The {{customer_name}} placeholder was filled from the call: "
+            '{"customer_name": "Priya"}'
+        )
+        assert parse_llm_json(input_str, raise_on_error=True) == {
+            "customer_name": "Priya"
+        }
+
+    def test_braced_prose_before_an_object(self):
+        input_str = 'Placeholder {name} resolved. Result: {"name": "Priya"}'
+        assert parse_llm_json(input_str) == {"name": "Priya"}
+
+    def test_braced_prose_before_an_array_of_objects(self):
+        input_str = 'Placeholder {name} resolved: [{"id": 1}, {"id": 2}]'
+        assert parse_llm_json(input_str) == [{"id": 1}, {"id": 2}]
+
     def test_json_array_in_markdown(self):
         """JSON array in markdown code block is extracted."""
         input_str = """```json
@@ -202,6 +246,31 @@ class TestExtractJsonObject:
 
     def test_no_object_returns_none(self):
         assert _extract_json_object("no json here") is None
+
+    def test_skips_invalid_brace_span(self):
+        result = _extract_json_object('See {x} then {"key": "value"}')
+        assert result == {"key": "value"}
+
+    def test_skips_many_invalid_brace_spans(self):
+        prose = " ".join(f"{{placeholder_{i}}}" for i in range(500))
+        result = _extract_json_object(f'{prose} {{"key": "value"}}')
+        assert result == {"key": "value"}
+
+    def test_skips_unclosed_brace_in_prose(self):
+        result = _extract_json_object('Type { to open a block: {"key": "value"}')
+        assert result == {"key": "value"}
+
+    def test_finds_object_inside_invalid_brace_span(self):
+        result = _extract_json_object('prefix {example: {"answer": 42}}')
+        assert result == {"answer": 42}
+
+    def test_skips_malformed_object_before_valid_one(self):
+        result = _extract_json_object('{"a": 1,} then {"key": "value"}')
+        assert result == {"key": "value"}
+
+    def test_truncated_object_does_not_return_a_fragment(self):
+        result = _extract_json_object('{"name": "A", "address": {"city": "X"}')
+        assert result is None
 
     def test_nested_braces(self):
         result = _extract_json_object('{"outer": {"inner": 1}}')

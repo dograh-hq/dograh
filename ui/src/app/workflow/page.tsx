@@ -1,7 +1,7 @@
 import { Suspense } from 'react';
 
-import { getWorkflowsApiV1WorkflowFetchGet, listFoldersApiV1FolderGet } from '@/client/sdk.gen';
-import type { FolderResponse, WorkflowListResponse } from '@/client/types.gen';
+import { getWorkflowCountApiV1WorkflowCountGet, listFoldersApiV1FolderGet } from '@/client/sdk.gen';
+import type { FolderListItem } from '@/client/types.gen';
 import { PageShell } from '@/components/layout/PageShell';
 import { Card, CardContent } from '@/components/ui/card';
 import { CreateWorkflowButton } from "@/components/workflow/CreateWorkflowButton";
@@ -36,48 +36,24 @@ async function WorkflowList() {
     }
 
     try {
-        // Fetch both active and archived workflows in a single request
-        const response = await getWorkflowsApiV1WorkflowFetchGet({
-            headers: {
-                'Authorization': `Bearer ${accessToken}`,
-            },
-            query: {
-                status: 'active,archived'
-            }
-        });
-
-        const allWorkflowData = response.data ? (Array.isArray(response.data) ? response.data : [response.data]) : [];
-
-        // Separate active and archived workflows
-        const activeWorkflows = allWorkflowData
-            .filter((w: WorkflowListResponse) => w.status === 'active')
-            .sort((a: WorkflowListResponse, b: WorkflowListResponse) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-        const archivedWorkflows = allWorkflowData
-            .filter((w: WorkflowListResponse) => w.status === 'archived')
-            .sort((a: WorkflowListResponse, b: WorkflowListResponse) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-        // Fetch folders for grouping active agents. A failure here shouldn't
-        // break the page — fall back to an empty list (flat, ungrouped view).
-        let folders: FolderResponse[] = [];
-        try {
-            const foldersResponse = await listFoldersApiV1FolderGet({
-                headers: {
-                    'Authorization': `Bearer ${accessToken}`,
-                },
-            });
-            folders = foldersResponse.data ?? [];
-        } catch (folderErr) {
-            logger.error(`Error fetching folders: ${folderErr}`);
-        }
+        const headers = { Authorization: `Bearer ${accessToken}` };
+        const [counts, folderResponse] = await Promise.all([
+            getWorkflowCountApiV1WorkflowCountGet({ headers }),
+            listFoldersApiV1FolderGet({ headers }).catch((error) => ({ error, data: undefined })),
+        ]);
+        if (counts.error || !counts.data) throw new Error('Failed to load agent counts');
+        // If folders are unavailable, show all active agents in a single table.
+        if (folderResponse.error) logger.error('Failed to load agent folders');
+        const folders: FolderListItem[] = folderResponse.data ?? [];
+        const { active, archived } = counts.data;
 
         return (
             <>
                 {/* Active Workflows Section */}
                 <div className="mb-8">
                     <h2 className="text-xl font-semibold mb-4">Active Agents</h2>
-                    {activeWorkflows.length > 0 || folders.length > 0 ? (
-                        <AgentFolderView workflows={activeWorkflows} folders={folders} />
+                    {active > 0 || folders.length > 0 ? (
+                        <AgentFolderView activeCount={active} uncategorized={counts.data.uncategorized} folders={folders} />
                     ) : (
                         <Card>
                             <CardContent className="p-8 text-center text-muted-foreground">
@@ -88,9 +64,9 @@ async function WorkflowList() {
                 </div>
 
                 {/* Archived Section — collapsible, same design as the folder/Uncategorized sections */}
-                {archivedWorkflows.length > 0 && (
+                {archived > 0 && (
                     <div className="mb-8">
-                        <FolderSection kind="archived" workflows={archivedWorkflows} />
+                        <FolderSection kind="archived" count={archived} />
                     </div>
                 )}
             </>

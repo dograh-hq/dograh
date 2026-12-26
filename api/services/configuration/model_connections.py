@@ -24,13 +24,22 @@ from api.schemas.model_connections import (
     ModelConfigurationSpec,
 )
 from api.services.configuration.check_validity import UserConfigurationValidator
+from api.services.configuration.model_destinations import (
+    validate_provider_origin,
+    validate_service_destinations,
+)
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
     get_provider_definition,
     get_service_configuration,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import (
+    Destination,
+    hosted,
+    parse_destination,
+    validate_user_configured_service_url,
+)
 
 ROLES = ("llm", "stt", "tts", "realtime", "embeddings")
 DEFAULT_KEY = OrganizationConfigurationKey.MODEL_CONFIGURATION_DEFAULT_UUID.value
@@ -141,12 +150,15 @@ def _validate_connection_urls(connection_settings):
         url = connection_settings.get(field)
         if url:
             try:
+                if not isinstance(url, str):
+                    raise ValueError("Invalid model endpoint")
+                # OSS also keeps secrets out of public connection settings.
+                parsed = urlparse(url)
                 if (
-                    not isinstance(url, str)
-                    or urlparse(url).username
-                    or urlparse(url).password
-                    or urlparse(url).query
-                    or urlparse(url).fragment
+                    parsed.username
+                    or parsed.password
+                    or parsed.query
+                    or parsed.fragment
                 ):
                     raise ValueError(
                         "Connection URLs cannot contain credentials, queries or fragments"
@@ -192,9 +204,10 @@ def validate_provider_connection(provider, credentials, connection_settings):
                 {**payload, "provider": schema.model_fields["provider"].default}
             )
             _check_required_credentials(service)
-            return service
         except (ValidationError, HTTPException):
             continue
+        _check_model_destinations(service, role="connection")
+        return service
     raise _invalid(
         "Connection credentials or connection settings are incomplete or invalid"
     )
@@ -209,7 +222,9 @@ async def validate_provider_connection_credentials(
     created_by,
 ):
     """Check credentials only on connection writes, never during resolution."""
-    service = validate_provider_connection(provider, credentials, connection_settings)
+    service = await run_in_threadpool(
+        validate_provider_connection, provider, credentials, connection_settings
+    )
     try:
         await run_in_threadpool(
             UserConfigurationValidator().validate_connection,
@@ -260,6 +275,23 @@ def dograh_model_configuration_spec(connection_uuid) -> dict:
         "mode": "pipeline",
         **{role: dict(selection) for role in ("llm", "stt", "tts", "embeddings")},
     }
+
+
+def dograh_key_connection_uuids(configuration: dict) -> list[str]:
+    """The connections a configuration's Dograh key is read from, in order.
+
+    Mirrors ``get_dograh_service_api_key``: the first active role served by a
+    Dograh connection supplies the key Dograh's features run on.
+    """
+    active = _active_roles(configuration.get("mode"))
+    uuids = []
+    for role in ("llm", "tts", "stt", "embeddings"):
+        selection = configuration.get(role)
+        if role in active and isinstance(selection, dict):
+            uuid = selection.get("provider_connection_uuid")
+            if uuid:
+                uuids.append(str(uuid))
+    return uuids
 
 
 async def get_default_model_configuration(organization_id):
@@ -624,6 +656,23 @@ async def _resolve_spec(
     )
 
 
+def _check_model_destinations(service, role):
+    """Check effective settings without doing DNS during catalog reads."""
+    if not hosted():
+        return
+    try:
+        validate_service_destinations(service)
+        provider = _provider(service.provider)
+        for field in ("base_url", "endpoint"):
+            url = getattr(service, field, None)
+            if not url:
+                continue
+            parse_destination(url, Destination.MODEL, field)
+            validate_provider_origin(url, provider, role=role)
+    except ValueError:
+        raise _invalid("Invalid model service destination") from None
+
+
 def _build_service(role, provider, credentials, connection_settings, settings):
     schema = _schema(role, provider)
     payload = {
@@ -636,6 +685,7 @@ def _build_service(role, provider, credentials, connection_settings, settings):
             {**payload, **settings, "provider": schema.model_fields["provider"].default}
         )
         _check_required_credentials(service)
+        _check_model_destinations(service, role)
         return service
     except ValidationError as exc:
         raise _validation_failure(role, exc) from None
@@ -659,9 +709,24 @@ async def hydrate_model_configuration_snapshot(organization_id, snapshot):
                 organization_id, uuid, active_only=False
             )
         row = connections[uuid]
-        runtime_provider = _schema(role, row.provider).model_fields["provider"].default
+        fields = _schema(role, row.provider).model_fields
+        runtime_provider = fields["provider"].default
         if runtime_provider != selection["provider"]:
             raise _invalid("Prepared provider does not match connection")
+        if hosted():
+            # Snapshots pin model settings, but use the connection's current
+            # secrets. Never pair rotated keys with a retired endpoint.
+            if selection["settings"].keys() & (CONNECTION_FIELDS | CREDENTIAL_FIELDS):
+                raise _invalid("Invalid prepared service settings")
+            for name in ("base_url", "endpoint"):
+                if name in fields:
+                    default = fields[name].get_default()
+                    if selection["connection_settings"].get(
+                        name, default
+                    ) != row.connection_settings.get(name, default):
+                        raise _invalid(
+                            "Prepared model endpoint changed. Prepare the run again."
+                        )
         credentials = deepcopy(row.credentials)
         index = selection.get("api_key_index")
         if index is not None:

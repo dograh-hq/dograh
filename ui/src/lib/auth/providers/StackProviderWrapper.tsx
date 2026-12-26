@@ -21,6 +21,7 @@ function getStackClientApp(
       projectId,
       publishableClientKey,
       urls: {
+        accountSettings: "/account-settings",
         afterSignIn: "/after-sign-in"
       }
     });
@@ -60,10 +61,30 @@ function StackAuthContextProvider({
     return authJson.accessToken;
   }, []);
 
-  const redirectToLogin = React.useCallback(() => {
+  const redirectToLogin = React.useCallback(({ returnToCurrentPage = false } = {}) => {
     if (typeof window !== 'undefined') {
+      if (returnToCurrentPage) {
+        const { pathname, search, hash } = window.location;
+        const path = encodeURIComponent(pathname + search + hash);
+        window.location.replace(`/handler/sign-in?after_auth_return_to=${path}`);
+        return;
+      }
       window.location.href = '/handler/sign-in';
     }
+  }, []);
+
+  const changePassword = React.useCallback(async (currentPassword: string, newPassword: string) => {
+    const user = userRef.current;
+    if (!user) return { error: 'Please sign in again.' };
+
+    // Stack returns known password errors as values and refreshes the user on success.
+    const error = user.hasPassword
+      ? await user.updatePassword({ oldPassword: currentPassword, newPassword })
+      : await user.setPassword({ password: newPassword });
+    if (error?.errorCode === 'PASSWORD_CONFIRMATION_MISMATCH') {
+      return { error: 'The current password is incorrect.' };
+    }
+    return { error: error?.humanReadableMessage };
   }, []);
 
   const logout = React.useCallback(async () => {
@@ -79,34 +100,17 @@ function StackAuthContextProvider({
     return userRef.current?.selectedTeam ?? null;
   }, []);
 
-  const listPermissions = React.useCallback(async (team?: unknown) => {
-    const user = userRef.current;
-    if (!user?.listPermissions) {
-      return [];
-    }
-    const targetTeam = team || user.selectedTeam;
-    if (!targetTeam) {
-      return [];
-    }
-    try {
-      const perms = await user.listPermissions(targetTeam);
-      return Array.isArray(perms) ? perms : [];
-    } catch {
-      return [];
-    }
-  }, []);
-
   const contextValue = useMemo(() => ({
     user: stackUser,
     isAuthenticated: !!stackUser,
     loading: false,
     getAccessToken,
+    changePassword,
     redirectToLogin,
     logout,
     provider: 'stack' as const,
     getSelectedTeam,
-    listPermissions,
-  }), [stackUser, getAccessToken, redirectToLogin, logout, getSelectedTeam, listPermissions]);
+  }), [stackUser, getAccessToken, changePassword, redirectToLogin, logout, getSelectedTeam]);
 
   return (
     <AuthContext.Provider value={contextValue}>

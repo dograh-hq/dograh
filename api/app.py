@@ -25,9 +25,10 @@ if SENTRY_DSN and (
     print(f"Sentry initialized in environment: {ENVIRONMENT}")
 
 
+import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -36,6 +37,9 @@ from api.constants import REDIS_URL
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE, MPSUnavailableError
 from api.mcp_server import mcp
 from api.routes.main import router as main_router
+from api.services.content_access import audit_context
+from api.services.entitlements import ERROR_CODE_HEADER
+from api.services.pipecat.prompt_cache import close_prompt_cache
 from api.services.pipecat.recording_audio_cache import handle_recording_cache_sync
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
@@ -54,17 +58,25 @@ API_PREFIX = "/api/v1"
 mcp_app = mcp.http_app(path="/", stateless_http=True)
 
 
+async def _finish_pending_work() -> None:
+    from api.services.workflow.text_chat_stream import finish_streaming_text_chat_turns
+    from api.tasks.managed_calls import drain_managed_call_enqueues
+
+    # Both use the existing 20s Helm shutdown window before event delivery.
+    await asyncio.gather(
+        finish_streaming_text_chat_turns(), drain_managed_call_enqueues()
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from api.services import account_policy
+
     async with mcp_app.lifespan(app):
         # warmup arq pool
         await get_arq_redis()
 
-        # Pre-register all org-specific Langfuse exporters so they're ready
-        # before any pipeline runs, without per-call DB lookups.
-        await load_all_org_langfuse_credentials()
-
-        # Start cross-worker sync manager so config changes propagate to all workers
+        # Subscribe before the initial snapshot so changes during startup are heard.
         sync_manager = WorkerSyncManager(REDIS_URL)
         sync_manager.register(
             WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
@@ -73,9 +85,19 @@ async def lifespan(app: FastAPI):
             WorkerSyncEventType.RECORDINGS, handle_recording_cache_sync
         )
         await sync_manager.start()
+        try:
+            await load_all_org_langfuse_credentials()
+        except BaseException:
+            await sync_manager.stop()
+            raise
         set_worker_sync_manager(sync_manager)
 
-        from api.services.observability import loop_exceptions, loop_lag, metrics
+        from api.services.observability import (
+            loop_exceptions,
+            loop_lag,
+            metrics,
+            mps_voice,
+        )
         from api.services.observability.call_events import (
             delivery as call_event_delivery,
         )
@@ -84,29 +106,41 @@ async def lifespan(app: FastAPI):
 
         # Event-loop lag gauge — per-pod saturation signal read off
         # /health/active-calls during autoscaling load tests.
+        mps_voice.start()
         metrics.start()
+        runtime = metrics.get_runtime()
+        if runtime is not None:
+            from api.db import db_client
+
+            database_metrics = db_client.instrument_database(
+                runtime.provider.get_meter("dograh.database")
+            )
         loop_lag.start()
         # Routes exceptions that escape tasks and timer callbacks; demotes one
         # known aioice teardown race and leaves everything else at ERROR.
         loop_exceptions.install()
 
         try:
+            await account_policy.start()
             yield  # Run app
         finally:
             logger.info("Starting graceful shutdown...")
-            from api.services.workflow.text_chat_stream import (
-                finish_streaming_text_chat_turns,
-            )
-
-            await finish_streaming_text_chat_turns()
+            await account_policy.stop()
+            await _finish_pending_work()
             await call_event_delivery.shutdown()
+            await mps_voice.shutdown()
             try:
                 await sync_manager.stop()
             finally:
                 try:
-                    await close_speech_cache()
+                    try:
+                        await close_speech_cache()
+                    finally:
+                        await close_prompt_cache()
                 finally:
                     await loop_lag.stop()
+                    if runtime is not None:
+                        database_metrics.close()
                     metrics.stop()
 
 
@@ -117,7 +151,7 @@ app = FastAPI(
     openapi_url=f"{API_PREFIX}/openapi.json",
     lifespan=lifespan,
     servers=[
-        {"url": "https://app.dograh.com", "description": "Production"},
+        {"url": "https://api.dograh.com", "description": "Production"},
         {"url": "http://localhost:8000", "description": "Local development"},
     ],
 )
@@ -163,7 +197,9 @@ app.add_middleware(
     allow_credentials=cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Workflow-Run-Id"],
+    # The error code lets the UI tell a role or licence refusal from other 403s
+    # when it is served from a different origin than the API.
+    expose_headers=["X-Workflow-Run-Id", ERROR_CODE_HEADER],
 )
 
 
@@ -175,7 +211,7 @@ def _add_public_embed_cors_middleware() -> None:
 
 _add_public_embed_cors_middleware()
 
-api_router = APIRouter()
+api_router = APIRouter(dependencies=[Depends(audit_context)])
 
 # include subrouters here
 api_router.include_router(main_router)

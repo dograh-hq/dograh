@@ -5,13 +5,17 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from api.services.telephony.registry import MANAGED_BY as MANAGED_BY
+
 from .regions import CLOUDONIX_REGION_NAMES, get_cloudonix_region
+
+CLOUDONIX_API_BASE_URL = "https://api.cloudonix.io"
 
 # Identity of the configuration Dograh provisions for every organization at
 # signup. Lives here rather than in ``provisioning`` so the leaf modules that
 # only need to recognize a managed row don't pull in the provisioning path.
+# ``MANAGED_BY`` is shared by every managed provider and lives in the registry.
 MANAGED_CONFIGURATION_NAME = "Dograh Cloudonix SIP"
-MANAGED_BY = "dograh-mps"
 
 
 def normalize_cloudonix_domain(value: str | None) -> str | None:
@@ -85,8 +89,18 @@ class CloudonixConfigurationRequest(BaseModel):
     """Request schema for Cloudonix configuration."""
 
     provider: Literal["cloudonix"] = Field(default="cloudonix")
+    api_key: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Application webhook key when different from the bearer token",
+    )
     bearer_token: str = Field(..., description="Cloudonix API Bearer Token")
     domain_id: str = Field(..., description="Cloudonix domain name")
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _strip_api_key(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("domain_id")
     @classmethod

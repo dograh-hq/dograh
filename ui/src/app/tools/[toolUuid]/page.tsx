@@ -1322,7 +1322,7 @@ const data = await response.json();`;
 
                 <div className="flex justify-end gap-2 mt-6">
                     {isHttpApiTool && (
-                        hasUnsavedHttpChanges ? (
+                        tool.status === "archived" || hasUnsavedHttpChanges ? (
                             <Tooltip>
                                 <TooltipTrigger asChild>
                                     <span className="inline-flex" tabIndex={0}>
@@ -1333,7 +1333,9 @@ const data = await response.json();`;
                                     </span>
                                 </TooltipTrigger>
                                 <TooltipContent side="top">
-                                    Save the tool before testing.
+                                    {tool.status === "archived"
+                                        ? "Restore this tool from the tools list before testing."
+                                        : "Save the tool before testing."}
                                 </TooltipContent>
                             </Tooltip>
                         ) : (

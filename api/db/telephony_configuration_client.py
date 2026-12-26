@@ -14,12 +14,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
-from api.db.models import CampaignModel, TelephonyConfigurationModel, ToolModel
+from api.db.models import (
+    CampaignModel,
+    OrganizationModel,
+    TelephonyConfigurationModel,
+    ToolModel,
+)
+from api.db.telephony_phone_number_client import has_open_rentals
 from api.enums import ToolCategory, ToolStatus
 
 
 class TelephonyConfigurationInUseError(Exception):
-    """Raised when deleting a config that is still referenced by a campaign or tool."""
+    """Raised when deleting a config that is still in use by a campaign, rental, or tool."""
 
 
 class TelephonyConfigurationConflictError(Exception):
@@ -169,7 +175,10 @@ class TelephonyConfigurationClient(BaseDBClient):
             return int(result.scalar() or 0)
 
     async def list_active_telephony_configurations_by_provider(
-        self, provider: str
+        self,
+        provider: str,
+        *,
+        account_id: str | None = None,
     ) -> List[TelephonyConfigurationModel]:
         """List the non-deactivated configs of a given provider, across all orgs.
 
@@ -177,14 +186,20 @@ class TelephonyConfigurationClient(BaseDBClient):
         long-lived connections per config row, independent of any one org.
         Deactivated rows stay excluded until someone reactivates them.
         """
-        async with self.async_session() as session:
-            result = await session.execute(
-                select(TelephonyConfigurationModel).where(
-                    TelephonyConfigurationModel.provider == provider,
-                    TelephonyConfigurationModel.inactive.is_(False),
-                )
+        query = select(TelephonyConfigurationModel).where(
+            TelephonyConfigurationModel.provider == provider,
+            TelephonyConfigurationModel.inactive.is_(False),
+            TelephonyConfigurationModel.organization_id.in_(
+                OrganizationModel.active_ids()
+            ),
+        )
+        if account_id is not None:
+            query = query.where(
+                TelephonyConfigurationModel.credentials["account_id"].as_string()
+                == account_id
             )
-            return list(result.scalars().all())
+        async with self.async_session() as session:
+            return list((await session.scalars(query)).all())
 
     async def list_active_whatsapp_configurations_by_waba_id(
         self, waba_id: str
@@ -197,6 +212,9 @@ class TelephonyConfigurationClient(BaseDBClient):
                     TelephonyConfigurationModel.credentials.op("->>")("waba_id")
                     == waba_id,
                     TelephonyConfigurationModel.inactive.is_(False),
+                    TelephonyConfigurationModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                 )
             )
             return list(result.scalars().all())
@@ -233,6 +251,9 @@ class TelephonyConfigurationClient(BaseDBClient):
                 )
                 == verify_token,
                 TelephonyConfigurationModel.inactive.is_(False),
+                TelephonyConfigurationModel.organization_id.in_(
+                    OrganizationModel.active_ids()
+                ),
             )
             result = await session.execute(stmt)
             return result.scalars().first()
@@ -342,6 +363,34 @@ class TelephonyConfigurationClient(BaseDBClient):
             await session.refresh(row)
             return row
 
+    async def set_server_managed_credential(
+        self,
+        config_id: int,
+        organization_id: int,
+        field: str,
+        value: Any,
+        *,
+        unless_changed: Dict[str, Any],
+    ) -> bool:
+        """Replace one credential field without disturbing a concurrent edit.
+
+        ``unless_changed`` holds the credentials ``value`` was derived from; the
+        write is skipped when any of them no longer match the stored row.
+        """
+        async with self.async_session() as session:
+            row = await session.get(
+                TelephonyConfigurationModel, config_id, with_for_update=True
+            )
+            if not row or row.organization_id != organization_id:
+                return False
+            credentials = dict(row.credentials or {})
+            if any(credentials.get(k) != v for k, v in unless_changed.items()):
+                return False
+            if credentials.get(field) != value:
+                row.credentials = {**credentials, field: value}
+                await session.commit()
+            return True
+
     async def set_default_telephony_configuration(
         self, config_id: int, organization_id: int
     ) -> Optional[TelephonyConfigurationModel]:
@@ -360,9 +409,18 @@ class TelephonyConfigurationClient(BaseDBClient):
         self, config_id: int, organization_id: int
     ) -> bool:
         async with self.async_session() as session:
-            row = await session.get(TelephonyConfigurationModel, config_id)
+            row = await session.get(
+                TelephonyConfigurationModel, config_id, with_for_update=True
+            )
             if not row or row.organization_id != organization_id:
                 return False
+
+            if await session.scalar(
+                select(has_open_rentals(organization_id, config_id))
+            ):
+                raise TelephonyConfigurationInUseError(
+                    "Finish pending purchases and release rented numbers before deleting this configuration."
+                )
 
             campaign_ref = await session.execute(
                 select(CampaignModel.id)

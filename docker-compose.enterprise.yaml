@@ -1,0 +1,20 @@
+# Dograh Enterprise overlay for docker-compose.yaml.
+#
+# Do not apply this by hand: scripts/upgrade_enterprise.sh downloads what it
+# refers to and adds it to COMPOSE_FILE in .env, so every `docker compose`
+# command in this directory picks it up. https://docs.dograh.com/deployment/enterprise
+#
+# An Enterprise release is built for exactly one Dograh version, so both
+# services are pinned to DOGRAH_EE_VERSION and move together.
+services:
+  api:
+    image: ${REGISTRY:-dograhai}/dograh-api:${DOGRAH_EE_VERSION:?Run scripts/upgrade_enterprise.sh to install Dograh Enterprise}
+    environment:
+      DOGRAH_LICENSE_KEY: "${DOGRAH_LICENSE_KEY:-}"
+    volumes:
+      # The Enterprise package, added to the open-source API image.
+      - ./enterprise/${DOGRAH_EE_VERSION}/ee:/app/api/ee:ro
+  ui:
+    # Loaded from the release with `docker load`; it is not in any registry.
+    image: dograh-ui-ee:${DOGRAH_EE_VERSION}
+    pull_policy: never

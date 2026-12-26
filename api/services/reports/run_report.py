@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from typing import Any, List, Optional
 
 from api.db import db_client
+from api.enums import CallType
+from api.services.pipecat.usage_metrics import gross_prompt_tokens, llm_usage_entries
 from api.utils.artifacts import artifact_url
 
 
@@ -47,6 +49,7 @@ def build_run_report_csv(runs: List[Any]) -> io.StringIO:
         "Call Tags",
         "Transcript URL",
         "Recording URL",
+        "LLM Cached Input (%)",
     ]
     writer.writerow(pre_headers + extracted_var_keys + post_headers)
 
@@ -59,13 +62,19 @@ def build_run_report_csv(runs: List[Any]) -> io.StringIO:
         if isinstance(call_tags, list):
             call_tags = ", ".join(str(t) for t in call_tags)
 
+        # On inbound runs the caller is the customer; on outbound runs
+        # caller_number is our own number.
+        phone_number = initial.get("phone_number", "")
+        if run.call_type == CallType.INBOUND.value:
+            phone_number = initial.get("caller_number") or phone_number
+
         pre_values = [
             run.id,
             run.campaign_id if run.campaign_id is not None else "",
             run.workflow_id,
             run.definition_id if run.definition_id is not None else "",
             run.created_at.isoformat() if run.created_at else "",
-            initial.get("phone_number", ""),
+            phone_number,
             gathered.get("mapped_call_disposition", ""),
             usage.get("call_duration_seconds", ""),
         ]
@@ -80,6 +89,14 @@ def build_run_report_csv(runs: List[Any]) -> io.StringIO:
             artifact_url(run.public_access_token, "transcript") or "",
             artifact_url(run.public_access_token, "recording") or "",
         ]
+        llm_usage = llm_usage_entries(usage.get("llm"))
+        prompt_tokens = sum(gross_prompt_tokens(item) for item in llm_usage)
+        cached_tokens = sum(
+            item.get("cache_read_input_tokens") or 0 for item in llm_usage
+        )
+        post_values.append(
+            round(100 * cached_tokens / prompt_tokens, 2) if prompt_tokens else ""
+        )
 
         writer.writerow(pre_values + extracted_values + post_values)
 

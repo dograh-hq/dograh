@@ -41,8 +41,11 @@ class Call:
             return_value=SimpleNamespace(queue_frame=AsyncMock())
         )
         self.ring_started = asyncio.Event()
+        self.on_agent_configured = Mock()
         self.engine = PipecatEngine(
-            workflow=None, call_context_vars={"customer": "before"}
+            on_agent_configured=self.on_agent_configured,
+            workflow=None,
+            call_context_vars={"customer": "before"},
         )
         self.engine.active_agent.workflow = SimpleNamespace(
             start_node_id="start", nodes={}
@@ -52,9 +55,14 @@ class Call:
         self.engine.queue_node_opening = AsyncMock()
         self.engine.call_monitor = Mock()
         self.engine.start_initial_agent = AsyncMock(return_value=True)
-        self.engine.finalize_initial_agent = Mock(
-            side_effect=lambda config: self.events.append(f"finalize:{config}")
-        )
+        self.engine.set_agent_factory(Mock())
+        finalize = self.engine.finalize_initial_agent
+
+        def finalize_and_record(config):
+            finalize(config)
+            self.events.append(f"finalize:{config}")
+
+        self.engine.finalize_initial_agent = Mock(side_effect=finalize_and_record)
         self.engine.record_context = Mock()
         self.engine.is_call_disposed = Mock(return_value=False)
         self.engine.end_call_with_reason = AsyncMock()
@@ -143,6 +151,7 @@ async def test_rings_until_the_fetch_settles_then_builds_the_agent_from_it(
         "ring:stop",
         "finalize:patched-configuration",
     ]
+    call.on_agent_configured.assert_called_once_with("patched-configuration")
     assert call.engine._call_context_vars["customer"] == "after"
     call.apply_overrides.assert_awaited_once_with(
         organization_id=7,

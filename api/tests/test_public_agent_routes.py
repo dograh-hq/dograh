@@ -133,7 +133,7 @@ async def test_public_agent_rejects_incomplete_outbound_setup_before_run_creatio
         },
     ],
 )
-def test_trigger_route_executes_as_workflow_owner(model_overrides):
+def test_trigger_route_uses_api_key_creator_for_attribution(model_overrides):
     app = _make_test_app()
     client = TestClient(app)
 
@@ -193,6 +193,7 @@ def test_trigger_route_executes_as_workflow_owner(model_overrides):
         workflow_id=workflow.id,
         organization_id=workflow.organization_id,
         workflow_run_id=501,
+        actor_user=None,
     )
     mock_concurrency.acquire_org_slot.assert_awaited_once_with(
         workflow.organization_id,
@@ -206,7 +207,7 @@ def test_trigger_route_executes_as_workflow_owner(model_overrides):
     assert create_kwargs["model_configuration_overrides"] == model_overrides
     assert "model_overrides" not in create_kwargs["initial_context"]
     assert create_kwargs["workflow_id"] == workflow.id
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 22
     assert create_kwargs["organization_id"] == workflow.organization_id
     assert create_kwargs["initial_context"]["agent_uuid"] == "trigger-uuid-123"
     assert create_kwargs["initial_context"]["agent_identifier"] == "trigger-uuid-123"
@@ -226,6 +227,7 @@ def test_trigger_route_executes_as_workflow_owner(model_overrides):
     # The media websocket URL is keyed on the org, not the workflow owner.
     assert initiate_kwargs["organization_id"] == workflow.organization_id
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=501,
         gathered_context={
             "provider": "twilio",
@@ -410,7 +412,7 @@ def test_workflow_uuid_route_uses_scoped_lookup_and_shared_execution():
     mock_concurrency.bind_workflow_run.assert_awaited_once_with(slot, 601)
 
     create_kwargs = mock_db.create_workflow_run.await_args.kwargs
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 22
     assert (
         create_kwargs["initial_context"]["agent_identifier"] == workflow.workflow_uuid
     )
@@ -421,6 +423,7 @@ def test_workflow_uuid_route_uses_scoped_lookup_and_shared_execution():
     assert "name" not in create_kwargs["initial_context"]
     assert not mock_db.get_draft_version.called
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=601,
         gathered_context={
             "provider": "twilio",
@@ -518,6 +521,7 @@ def test_trigger_test_route_uses_draft_and_template_context_with_api_override():
     assert "runtime_configuration" not in create_kwargs["initial_context"]
     assert "mps_correlation_id" not in create_kwargs["initial_context"]
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=501,
         gathered_context={
             "provider": "twilio",
@@ -599,6 +603,7 @@ def test_workflow_uuid_test_route_uses_draft_and_template_context():
     assert create_kwargs["initial_context"]["trigger_mode"] == "test"
     assert create_kwargs["initial_context"]["called_number"] == "+15551234567"
     mock_db.update_workflow_run.assert_awaited_once_with(
+        organization_id=workflow.organization_id,
         run_id=501,
         gathered_context={
             "provider": "twilio",
@@ -669,7 +674,10 @@ def test_trigger_route_still_returns_success_when_metadata_persistence_fails():
 
     assert response.status_code == 200
     provider.initiate_call.assert_awaited_once()
-    mock_db.update_workflow_run.assert_awaited_once()
+    assert mock_db.update_workflow_run.await_count == 2
+    assert mock_db.update_workflow_run.await_args.kwargs["gathered_context"] == {
+        "call_id": "CA123"
+    }
     mock_concurrency.release_workflow_run_slot.assert_not_awaited()
 
 
@@ -723,7 +731,7 @@ def test_trigger_route_rejects_when_concurrency_limit_reached():
     mock_db.create_workflow_run.assert_not_called()
 
 
-@pytest.mark.parametrize("status_code", [402, 422])
+@pytest.mark.parametrize("status_code", [402, 422, 503])
 def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
     app = _make_test_app()
     client = TestClient(app)
@@ -735,6 +743,10 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
             has_quota=False, error_message="Quota exceeded", status_code=status_code
         )
     )
+    if status_code == 503:
+        from fastapi import HTTPException
+
+        quota_mock.side_effect = HTTPException(status_code=503)
     mark_failed_mock = AsyncMock()
 
     with (
@@ -781,7 +793,10 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
         )
 
     assert response.status_code == status_code
-    mark_failed_mock.assert_awaited_once_with(501, "Quota exceeded")
+    mark_failed_mock.assert_awaited_once_with(
+        501,
+        "Could not authorize call startup" if status_code == 503 else "Quota exceeded",
+    )
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()
 
@@ -824,3 +839,46 @@ def test_workflow_uuid_route_rejects_archived_workflows():
     assert response.status_code == 404
     assert response.json()["detail"] == "Workflow is not active"
     assert not mock_db.create_workflow_run.called
+
+
+async def test_callback_url_failure_closes_run_and_releases_slot(monkeypatch):
+    from api.routes import public_agent as route
+
+    target = ResolvedAgentTarget(
+        workflow=_active_workflow(),
+        organization_id=11,
+        identifier_type="workflow_uuid",
+        identifier_value="workflow-uuid-123",
+    )
+    provider = _provider()
+    db = AsyncMock()
+    db.create_workflow_run.return_value = SimpleNamespace(id=31)
+    slots = AsyncMock()
+    failed = AsyncMock()
+    monkeypatch.setattr(route, "db_client", db)
+    monkeypatch.setattr(route, "call_concurrency", slots)
+    monkeypatch.setattr(route, "mark_workflow_run_failed", failed)
+    monkeypatch.setattr(
+        route, "get_telephony_provider_by_id", AsyncMock(return_value=provider)
+    )
+    monkeypatch.setattr(
+        route,
+        "authorize_workflow_run_start",
+        AsyncMock(return_value=SimpleNamespace(has_quota=True)),
+    )
+    monkeypatch.setattr(
+        route, "get_backend_endpoints", AsyncMock(side_effect=ValueError("unavailable"))
+    )
+    with pytest.raises(ValueError, match="unavailable"):
+        await _execute_resolved_target(
+            target,
+            TriggerCallRequest(phone_number="+15555555555"),
+            use_draft=False,
+            api_key_id=1,
+            api_key_created_by=99,
+        )
+    failed.assert_awaited_once_with(
+        31, "Could not resolve the call callback URL", only_if_unfinished=True
+    )
+    slots.release_workflow_run_slot.assert_awaited_once_with(31)
+    provider.initiate_call.assert_not_awaited()

@@ -15,7 +15,7 @@
 #   - `python` in the `dograh` conda env, `api/.env` sourced; the `api`
 #     package must be importable. `datamodel-code-generator` installed
 #     (`pip install datamodel-code-generator`).
-#   - `node` (>= 22.6 for native .mts support) and npm. openapi-typescript
+#   - `node` (>= 22.18 for native .mts support) and npm. openapi-typescript
 #     is a devDependency of sdk/typescript; `npm install` in that dir is
 #     done for you if node_modules is missing.
 #

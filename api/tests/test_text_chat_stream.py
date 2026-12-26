@@ -9,8 +9,9 @@ import pytest
 from api.db.workflow_run_text_session_client import (
     WorkflowRunTextSessionRevisionConflictError,
 )
-from api.routes.workflow_text_chat import _stream_pending_turn_response
+from api.routes.workflow_text_chat import _build_response, _stream_pending_turn_response
 from api.services.workflow import text_chat_session_service, text_chat_stream
+from api.services.workflow.qa.tracing import extract_trace_id
 from api.services.workflow.text_chat_stream import TextChatTurnStream
 from api.tasks import text_chat_completion
 from api.tasks.function_names import FunctionNames
@@ -36,6 +37,17 @@ def session():
             annotations={},
         ),
     )
+
+
+def test_live_session_omits_trace_link_but_preserves_run_for_qa():
+    chat = session()
+    trace_id = "ab" * 16
+    chat.workflow_run.gathered_context = {
+        "trace_url": f"https://example.org/project/default/traces/{trace_id}",
+        "nodes_visited": ["Start"],
+    }
+    assert _build_response(chat).gathered_context == {"nodes_visited": ["Start"]}
+    assert extract_trace_id(chat.workflow_run.gathered_context) == trace_id
 
 
 @pytest.mark.asyncio
@@ -208,6 +220,8 @@ async def test_shutdown_hands_off_committed_turn_before_cancelling(
         gathered_context={},
         state="completed",
         is_completed=True,
+        final_extraction_logs={},
+        final_extraction={},
     )
     execute = AsyncMock(return_value=execution)
 

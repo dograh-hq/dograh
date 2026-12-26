@@ -422,4 +422,6 @@ async def test_inactive_session_query_filters_mode_completion_and_cutoff(
         inactive_before=now - timedelta(minutes=1),
     )
 
-    assert [session.workflow_run.name for session in inactive] == ["recent-stale-text"]
+    assert [session.workflow_run_id for session in inactive] == [
+        sessions[0].workflow_run_id
+    ]

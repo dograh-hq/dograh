@@ -21,6 +21,7 @@ from loguru import logger
 
 from api.services.worker_sync.manager import get_worker_sync_manager
 from api.services.worker_sync.protocol import WorkerSyncEvent, WorkerSyncEventType
+from api.utils.storage_keys import is_organization_recording_key
 from pipecat.audio.utils import SPEAKING_THRESHOLD
 
 from .audio_file_cache import (
@@ -204,6 +205,16 @@ def _read_cached_recording(
 async def _get_recording_audio(
     recording: _Recording, sample_rate: int, get_storage_fn, *, read_audio: bool = True
 ):
+    # A disk hit can predate the ownership checks, including legacy cache files.
+    if not is_organization_recording_key(
+        recording.storage_key, recording.organization_id
+    ):
+        logger.warning(
+            f"Recording {recording.id} points outside organization "
+            f"{recording.organization_id}'s storage; not loading it"
+        )
+        return None
+
     # Warmers and foreground fetches share the same fill. The caller owns the
     # download; cancellation releases the lock, allowing the next caller to retry.
     path = _cache_path(recording.organization_id, recording.id, sample_rate)

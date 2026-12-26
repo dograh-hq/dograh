@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -22,7 +23,10 @@ class OrganizationClient(BaseDBClient):
         """Get an organization by its ID."""
         async with self.async_session() as session:
             result = await session.execute(
-                select(OrganizationModel).where(OrganizationModel.id == organization_id)
+                select(OrganizationModel).where(
+                    OrganizationModel.id == organization_id,
+                    OrganizationModel.deleted_at.is_(None),
+                )
             )
             return result.scalars().first()
 
@@ -43,7 +47,11 @@ class OrganizationClient(BaseDBClient):
             return list(result.scalars().all())
 
     async def get_or_create_organization_by_provider_id(
-        self, org_provider_id: str, user_id: int
+        self,
+        org_provider_id: str,
+        user_id: int,
+        *,
+        authorize_registration: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[OrganizationModel, bool]:
         """Get an existing organization by provider_id or create a new one.
 
@@ -71,9 +79,6 @@ class OrganizationClient(BaseDBClient):
                 stmt = stmt.on_conflict_do_nothing(index_elements=["provider_id"])
 
                 result = await session.execute(stmt)
-                await session.commit()
-
-                # Check if we actually inserted (rowcount > 0) or if there was a conflict (rowcount == 0)
                 was_created = result.rowcount > 0
 
                 # Now fetch the organization (either the one we just created or the one that existed)
@@ -103,6 +108,13 @@ class OrganizationClient(BaseDBClient):
                         created_by=user_id,
                     )
                     session.add(api_key)
+                    # Flush constraints before reserving capacity. Only the insert
+                    # winner reserves, and a denial still rolls back both rows.
+                    # Retries for the same user and team reuse the reservation.
+                    # Grants follow a durable commit.
+                    if authorize_registration is not None:
+                        await session.flush()
+                        await authorize_registration()
                     await session.commit()
 
                 await session.refresh(organization)
@@ -118,6 +130,9 @@ class OrganizationClient(BaseDBClient):
                 select(
                     exists().where(
                         (organization_users_association.c.user_id == user_id)
+                        & organization_users_association.c.organization_id.in_(
+                            OrganizationModel.active_ids()
+                        )
                         & (
                             organization_users_association.c.organization_id
                             == organization_id
@@ -128,22 +143,20 @@ class OrganizationClient(BaseDBClient):
             return bool(result.scalar())
 
     async def add_user_to_organization(
-        self, user_id: int, organization_id: int
+        self, user_id: int, organization_id: int, *, role: str
     ) -> None:
-        """Ensure that a user is linked to an organization (many-to-many).
+        """Ensure that a user is linked to an organization with ``role``.
 
-        The association is created only if it does not already exist.
+        The association is created only if it does not already exist; an
+        existing membership keeps the role it has.
         Uses INSERT ... ON CONFLICT DO NOTHING to handle race conditions.
         """
         async with self.async_session() as session:
-            # Use PostgreSQL's INSERT ... ON CONFLICT DO NOTHING
-            # This handles race conditions at the database level
-
             stmt = insert(organization_users_association).values(
-                user_id=user_id, organization_id=organization_id
+                user_id=user_id, organization_id=organization_id, role=role
             )
-            # ON CONFLICT DO NOTHING - if another request already inserted, this becomes a no-op
-            # The primary key constraint on (user_id, organization_id) will trigger the conflict
+            # The primary key on (user_id, organization_id) triggers the
+            # conflict when another request already inserted the row.
             stmt = stmt.on_conflict_do_nothing()
 
             await session.execute(stmt)

@@ -19,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -149,16 +150,100 @@ class ToolMutationReceiptModel(Base):
     )
 
 
+class BuilderConversationModel(Base):
+    """One builder conversation: a task, not the whole history of an agent.
+
+    The id is the session id in the checkpoint thread. The display transcript
+    is stored here at the end of each turn, so an old conversation can be shown
+    after its checkpoints are gone.
+    """
+
+    __tablename__ = "workflow_builder_conversations"
+    id = Column(String(36), primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Empty until the agent built in this conversation is saved.
+    workflow_id = Column(
+        Integer, ForeignKey("workflows.id", ondelete="CASCADE"), nullable=True
+    )
+    title = Column(String(200), nullable=False, server_default="")
+    summary = Column(Text, nullable=True)
+    harness_version = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False, server_default="open")
+    continued_from = Column(String(36), nullable=True)
+    # Trace context of the message that started the current turn, so the
+    # answers and approvals that finish it join the same trace.
+    turn_trace = Column(String(64), nullable=True)
+    # The agent before this conversation changed it, for "restore".
+    start_revision = Column(String(64), nullable=True)
+    start_definition = Column(JSONB, nullable=True)
+    # The agent as this conversation last saved it.
+    end_revision = Column(String(64), nullable=True)
+    # The agent before this conversation's latest save, for "undo".
+    undo_definition = Column(JSONB, nullable=True)
+    changes = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    transcript = Column(JSONB, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_activity_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+    checkpoints_deleted_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        Index(
+            "builder_conversation_agent_idx",
+            "organization_id",
+            "user_id",
+            "workflow_id",
+            "last_activity_at",
+        ),
+        Index(
+            "builder_conversation_retention_idx",
+            "closed_at",
+            postgresql_where=text(
+                "status = 'closed' AND checkpoints_deleted_at IS NULL"
+            ),
+        ),
+    )
+
+
+class BuilderAgentMemoryModel(Base):
+    """What the builder keeps about an agent across conversations."""
+
+    __tablename__ = "workflow_builder_agent_memory"
+    workflow_id = Column(
+        Integer, ForeignKey("workflows.id", ondelete="CASCADE"), primary_key=True
+    )
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    notes = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    checklist = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 # TODO: remove workflow_defintion after migration, remove nullable workflow_defintion_id from Workflow and Workflowrun
 
 
 # Association table for many-to-many relationship between users and organizations
+# The membership row is also where a member's workspace role lives. Roles are
+# always stored here (never in the auth provider) so permissions behave the
+# same under Stack Auth and local auth. See ``api/services/authz``.
 organization_users_association = Table(
     "organization_users",
     Base.metadata,
     Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
     Column(
         "organization_id", Integer, ForeignKey("organizations.id"), primary_key=True
+    ),
+    Column("role", String, nullable=False, server_default=text("'owner'")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=True,
+        server_default=text("now()"),
     ),
 )
 
@@ -181,6 +266,7 @@ class UserModel(Base):
     is_superuser = Column(Boolean, default=False)
     email = Column(String, nullable=True)
     password_hash = Column(String, nullable=True)
+    password_version = Column(Integer, nullable=False, server_default="0")
 
     __table_args__ = (
         Index(
@@ -219,6 +305,16 @@ class OrganizationModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     provider_id = Column(String, unique=True, index=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Display name of the workspace. Null for organizations created before
+    # names existed; callers fall back to a generated label.
+    name = Column(String, nullable=True)
+    # Role given to a member who joins without an explicit one (e.g. through a
+    # Stack team invitation sent outside Dograh).
+    default_member_role = Column(
+        String, nullable=False, default="admin", server_default=text("'admin'")
+    )
 
     # Deprecated: MPS owns quota and credit ledger state.
     quota_type = Column(
@@ -276,6 +372,76 @@ class OrganizationModel(Base):
         "OrganizationConfigurationModel", back_populates="organization"
     )
     api_keys = relationship("APIKeyModel", back_populates="organization")
+
+    @classmethod
+    def active_ids(cls):
+        """Workspace IDs accessible to users and public entry points."""
+        return select(cls.id).where(cls.deleted_at.is_(None))
+
+
+class OrganizationInvitationModel(Base):
+    """A pending invitation to join a workspace with a given role.
+
+    Only the SHA-256 of the invite token is stored. Stack emails the link to
+    the recipient. With local auth the inviter shares it manually.
+    """
+
+    __tablename__ = "organization_invitations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    email = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    token_hash = Column(String, nullable=False, unique=True, index=True)
+    # Null for Local Auth and for links created before Stack email delivery.
+    stack_invitation_id = Column(String, nullable=True)
+    invited_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    accepted_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    organization = relationship("OrganizationModel")
+
+    __table_args__ = (
+        Index("ix_organization_invitations_organization_id", "organization_id"),
+        # One open invitation per (workspace, email).
+        Index(
+            "uq_organization_invitations_pending",
+            "organization_id",
+            text("lower(email)"),
+            unique=True,
+            postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+        ),
+    )
+
+
+class InstanceSettingModel(Base):
+    """Installation-wide settings (not scoped to an organization).
+
+    Used for values that belong to the deployment itself, such as the
+    self-hosted enterprise licence key.
+    """
+
+    __tablename__ = "instance_settings"
+
+    key = Column(String, primary_key=True)
+    value = Column(JSONB, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
 
 
 class APIKeyModel(Base):
@@ -488,6 +654,17 @@ class TelephonyTrunkModel(Base):
     )
 
 
+# Keep this predicate identical in the sweep and partial index, even on
+# generic plans. Older JSON documents can contain escaped NULs anywhere,
+# which PostgreSQL cannot extract. Substitute only in the lookup expression.
+_PHONE_JSON = r"replace(extra_metadata::text, '\u0000', '\ufffd')::json"
+OPEN_NUMBER_RENTALS = f"""
+    COALESCE({_PHONE_JSON} #>> '{{provider,rental,rental_id}}',
+             {_PHONE_JSON} #>> '{{provider,rental,idempotency_key}}') IS NOT NULL
+    AND COALESCE({_PHONE_JSON} #>> '{{provider,rental,status}}', '') NOT IN ('released', 'failed')
+"""
+
+
 class TelephonyPhoneNumberModel(Base):
     __tablename__ = "telephony_phone_numbers"
 
@@ -552,6 +729,12 @@ class TelephonyPhoneNumberModel(Base):
             name="uq_phone_numbers_org_address",
         ),
         Index("ix_phone_numbers_config", "telephony_configuration_id"),
+        Index(
+            "idx_phone_numbers_open_rentals",
+            "telephony_configuration_id",
+            "organization_id",
+            postgresql_where=text(OPEN_NUMBER_RENTALS),
+        ),
         Index(
             "ix_phone_numbers_workflow",
             "inbound_workflow_id",
@@ -700,6 +883,10 @@ class WorkflowModel(Base):
         default=WorkflowStatus.ACTIVE.value,
         server_default=text("'active'::workflow_status"),
     )
+    # How the agent was first created, for analytics attribution. Immutable
+    # once set: "builder" | "template" | "blank". NULL on pre-existing rows
+    # (read back as "unknown"/best-effort). See api/utils/workflow_origin.py.
+    created_via = Column(String(16), nullable=True)
     workflow_definition = Column(JSON, nullable=False, default=dict)
     template_context_variables = Column(JSON, nullable=False, default=dict)
     call_disposition_codes = Column(JSON, nullable=False, default=dict)
@@ -763,6 +950,15 @@ class WorkflowTemplates(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
+# Campaign runs whose call has not started. The stale-call scan and its partial
+# index share this predicate. Migration 5b1e7c2a9d44 holds its own copy, so a
+# change here needs a new migration that rebuilds the index.
+INITIALIZED_CAMPAIGN_RUNS = "campaign_id IS NOT NULL AND state = 'initialized'"
+
+
+INCOMPLETE_TEXT_RUNS = "is_completed IS FALSE AND mode = 'textchat'"
+
+
 class WorkflowRunModel(Base):
     __tablename__ = "workflow_runs"
     id = Column(Integer, primary_key=True, index=True)
@@ -815,6 +1011,7 @@ class WorkflowRunModel(Base):
     campaign = relationship("CampaignModel")
     queued_run_id = Column(Integer, ForeignKey("queued_runs.id"), nullable=True)
     queued_run = relationship("QueuedRunModel", foreign_keys=[queued_run_id])
+    voice_recovery_at = Column(DateTime(timezone=True), nullable=True)
     public_access_token = Column(String(36), nullable=True)
     text_session = relationship(
         "WorkflowRunTextSessionModel",
@@ -825,6 +1022,19 @@ class WorkflowRunModel(Base):
 
     # Indexes
     __table_args__ = (
+        Index(
+            "idx_workflow_runs_incomplete_text",
+            "id",
+            postgresql_where=text(INCOMPLETE_TEXT_RUNS),
+        ),
+        Index(
+            "idx_voice_recovery",
+            "voice_recovery_at",
+            "id",
+            postgresql_where=text(
+                "is_completed IS FALSE AND voice_recovery_at IS NOT NULL"
+            ),
+        ),
         Index(
             "idx_workflow_runs_public_access_token",
             "public_access_token",
@@ -838,12 +1048,27 @@ class WorkflowRunModel(Base):
         ),
         Index("idx_workflow_runs_workflow_id", "workflow_id"),
         Index("idx_workflow_runs_campaign_id", "campaign_id"),
+        # Campaign claim returns look runs up by queue row (see migration
+        # eac3f1de7658, which builds it concurrently).
+        Index(
+            "idx_workflow_runs_queued_run_id",
+            "queued_run_id",
+            postgresql_where=text("queued_run_id IS NOT NULL"),
+        ),
         Index(
             "idx_workflow_runs_pending_completion",
             "id",
             postgresql_where=text(
                 "is_completed IS TRUE AND (extra -> 'workflow_completion' ->> 'status') IN ('pending', 'running')"
             ),
+        ),
+        # The campaign monitor's stale-call scan reads only these few live
+        # rows (see recover_stale_campaign_dispatches). Migration 5b1e7c2a9d44
+        # builds it concurrently.
+        Index(
+            "idx_workflow_runs_campaign_initialized",
+            "id",
+            postgresql_where=text(INITIALIZED_CAMPAIGN_RUNS),
         ),
     )
 
@@ -1104,6 +1329,14 @@ class EmbedTokenModel(Base):
     """Model for storing workflow embed tokens"""
 
     __tablename__ = "embed_tokens"
+    __table_args__ = (
+        Index(
+            "uq_embed_tokens_active_workflow",
+            "workflow_id",
+            unique=True,
+            postgresql_where=text("is_active"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     token = Column(String(255), unique=True, nullable=False, index=True)
@@ -1363,8 +1596,9 @@ class WebhookDeliveryModel(Base):
     __table_args__ = (
         # Sweeper lookup: due pending deliveries.
         Index(
-            "idx_webhook_deliveries_pending_scheduled",
+            "idx_webhook_deliveries_pending_due",
             "scheduled_for",
+            "id",
             postgresql_where=text("status = 'pending'"),
         ),
         Index("idx_webhook_deliveries_run", "workflow_run_id"),

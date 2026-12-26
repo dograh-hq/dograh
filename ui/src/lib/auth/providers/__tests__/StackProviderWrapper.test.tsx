@@ -78,4 +78,33 @@ describe("StackProviderWrapper", () => {
 
     expect(screen.getByTestId("auth-state").textContent).toBe("signed-out");
   });
+
+  it("returns to the page, query and fragment the visitor was on after sign-in", () => {
+    const replace = vi.fn();
+    vi.stubGlobal("location", {
+      pathname: "/live-calls/7",
+      search: "?view=grid",
+      hash: "#latest",
+      replace,
+    });
+    function Redirect() {
+      const { redirectToLogin } = useAuth();
+      React.useEffect(() => redirectToLogin({ returnToCurrentPage: true }), [redirectToLogin]);
+      return null;
+    }
+
+    try {
+      render(
+        <StackProviderWrapper projectId="00000000-0000-4000-8000-000000000000" publishableClientKey="key">
+          <Redirect />
+        </StackProviderWrapper>
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(replace).toHaveBeenCalledWith(
+      "/handler/sign-in?after_auth_return_to=%2Flive-calls%2F7%3Fview%3Dgrid%23latest"
+    );
+  });
 });

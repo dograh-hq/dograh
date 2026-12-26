@@ -1,14 +1,14 @@
 """Add whatsapp tool category.
 
 Revision ID: e1f2a3b4c5d6
-Revises: 93d7a618f2c4
+Revises: c143b2e4a81f
 """
 
 from alembic import op
 from alembic_postgresql_enum import TableReference
 
 revision = "e1f2a3b4c5d6"
-down_revision = "93d7a618f2c4"
+down_revision = "c143b2e4a81f"
 branch_labels = None
 depends_on = None
 

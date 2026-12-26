@@ -231,3 +231,37 @@ def test_sanitize_noop_on_empty_and_unknown_types():
     }
     out = sanitize_workflow_definition(definition)
     assert out["nodes"][0]["data"] == {"anything": "goes"}
+
+
+def _start_node_definition(data: dict) -> dict:
+    return {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "startCall",
+                "position": {"x": 0, "y": 0},
+                "data": {"name": "Start", "prompt": "hi", **data},
+            }
+        ],
+        "edges": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("data", "expected_mode"),
+    [
+        ({"pre_call_fetch_enabled": True}, "always"),
+        ({"pre_call_fetch_enabled": False}, "disabled"),
+        ({"pre_call_fetch_enabled": True, "pre_call_fetch_mode": "inbound"}, "inbound"),
+    ],
+)
+def test_sanitize_translates_legacy_pre_call_fetch_toggle(data, expected_mode):
+    """Saving a workflow sanitizes before storing it. The deprecated toggle is
+    not a model field, so it must be translated rather than dropped, or an old
+    client's enabled fetch is saved as disabled."""
+    out = sanitize_workflow_definition(_start_node_definition(data))
+
+    stored = out["nodes"][0]["data"]
+    assert "pre_call_fetch_enabled" not in stored
+    parsed = StartCallNodeData.model_validate(stored)
+    assert parsed.pre_call_fetch_mode.value == expected_mode

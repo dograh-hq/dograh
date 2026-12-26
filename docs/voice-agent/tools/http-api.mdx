@@ -70,6 +70,7 @@ An HTTP API Tool is a REST API definition that the LLM can invoke at runtime.
 
 - Full URL (**must include `http://` or `https://`**)
 - Supports **REST** methods
+- On Dograh Cloud, the hostname must be fixed and resolve to a public IP address. `{{variable}}` placeholders work in the path and query string only. Self-hosted deployments can also template the hostname and call private addresses.
 
 <Note>Common mistake: forgetting https:// in the URL.</Note>
 

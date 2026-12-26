@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 from typing import Optional
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from loguru import logger
 from sqlalchemy import func, update
@@ -11,13 +10,15 @@ from sqlalchemy.orm import load_only, selectinload
 from api.db.base_client import BaseDBClient
 from api.db.model_connection_client import ModelCatalogNotFound, ModelConnectionClient
 from api.db.models import (
-    CheckpointModel,
+    BuilderConversationModel,
     NamedModelConfigurationModel,
+    OrganizationModel,
     ProviderConnectionModel,
     WorkflowDefinitionModel,
     WorkflowModel,
     WorkflowRunModel,
 )
+from api.db.tenant_session import tenant_read
 from api.utils.workflow_revision import workflow_revision
 
 
@@ -62,6 +63,7 @@ class WorkflowClient(BaseDBClient):
                 user_id=user_id,
                 organization_id=organization_id,
                 workflow_definition=workflow_definition,
+                created_via="builder",
             )
             try:
                 session.add(workflow)
@@ -97,29 +99,27 @@ class WorkflowClient(BaseDBClient):
                     return workflow
                 raise
 
-    async def get_workflow_builder_session_id(
-        self,
-        workflow_id: int,
-        *,
-        organization_id: int,
-        user_id: int,
-        create: bool = False,
-    ) -> str | None:
-        """Keep each user's conversation in the first version's existing metadata.
+    async def get_workflow_origin(
+        self, workflow_id: int, *, organization_id: int
+    ) -> tuple[str, bool]:
+        """Return ``(created_via, builder_edited)`` for a workflow.
 
-        The original version remains the anchor across publish, new drafts and
-        reverts. Copying workflows does not copy private builder conversations.
+        Reads the stamped ``workflows.created_via`` column and whether the
+        builder has worked on the agent: the anchor (first) definition carries a
+        ``builder_sessions`` link, or a builder conversation about it was used.
+        Missing workflow resolves to ``("unknown", False)``.
         """
+        from api.utils.workflow_origin import resolve_workflow_origin
+
         async with self.async_session() as session:
             row = (
                 await session.execute(
                     select(
-                        WorkflowDefinitionModel,
-                        WorkflowModel.workflow_uuid,
-                        WorkflowModel.user_id,
+                        WorkflowModel.created_via,
+                        WorkflowDefinitionModel.extra_metadata,
                     )
                     .join(
-                        WorkflowModel,
+                        WorkflowDefinitionModel,
                         WorkflowModel.id == WorkflowDefinitionModel.workflow_id,
                     )
                     .where(
@@ -131,56 +131,25 @@ class WorkflowClient(BaseDBClient):
                 )
             ).first()
             if row is None:
-                return None
-            definition, workflow_uuid, creator_id = row
-            sessions = (definition.extra_metadata or {}).get("builder_sessions", {})
-            if session_id := sessions.get(str(user_id)):
-                return session_id
-
-            # Recover pre-existing builder workflows on first open, with no
-            # schema/data migration. Ordinary workflows use random v4 UUIDs.
-            session_id = None
-            if creator_id == user_id and UUID(workflow_uuid).version == 5:
-                prefix = f"workflow-builder:{organization_id}:{user_id}:"
-                threads = (
-                    await session.scalars(
-                        select(CheckpointModel.thread_id)
-                        .where(
-                            CheckpointModel.thread_id.startswith(prefix),
-                            CheckpointModel.checkpoint_ns == "",
-                        )
-                        .distinct()
+                return resolve_workflow_origin(None, False)
+            created_via, extra_metadata = row
+            # The builder touched this agent if it created it (the link
+            # written at creation) or any conversation about it was used.
+            has_builder_session = bool(
+                (extra_metadata or {}).get("builder_sessions")
+            ) or bool(
+                await session.scalar(
+                    select(BuilderConversationModel.id)
+                    .where(
+                        BuilderConversationModel.workflow_id == workflow_id,
+                        BuilderConversationModel.organization_id == organization_id,
+                        (BuilderConversationModel.title != "")
+                        | (BuilderConversationModel.harness_version == 1),
                     )
-                ).all()
-                for thread in threads:
-                    try:
-                        candidate = str(UUID(thread.removeprefix(prefix)))
-                    except ValueError:
-                        continue
-                    if (
-                        str(
-                            uuid5(
-                                NAMESPACE_URL,
-                                f"dograh-builder:{organization_id}:{user_id}:{candidate}",
-                            )
-                        )
-                        == workflow_uuid
-                    ):
-                        session_id = candidate
-                        break
-            if session_id is None and not create:
-                return None
-
-            # Serialize concurrent opens and preserve release notes and other
-            # users' sessions when adding a link to the JSON metadata.
-            await self._lock_workflow_model_catalog(session, workflow_id)
-            await session.refresh(definition, with_for_update=True)
-            metadata = dict(definition.extra_metadata or {})
-            sessions = dict(metadata.get("builder_sessions", {}))
-            session_id = sessions.setdefault(str(user_id), session_id or str(uuid4()))
-            definition.extra_metadata = {**metadata, "builder_sessions": sessions}
-            await session.commit()
-            return session_id
+                    .limit(1)
+                )
+            )
+            return resolve_workflow_origin(created_via, has_builder_session)
 
     async def _lock_workflow_model_catalog(self, session, workflow_id):
         """Serialize catalog references with archive and normalization writes."""
@@ -298,6 +267,8 @@ class WorkflowClient(BaseDBClient):
         workflow_definition: dict,
         user_id: int,
         organization_id: int = None,
+        *,
+        created_via: str = "blank",
     ) -> WorkflowModel:
         async with self.async_session() as session:
             try:
@@ -306,6 +277,7 @@ class WorkflowClient(BaseDBClient):
                     workflow_definition=workflow_definition,  # Keep for backwards compatibility
                     user_id=user_id,
                     organization_id=organization_id,
+                    created_via=created_via,
                 )
                 session.add(new_workflow)
                 await session.flush()  # Flush to get the workflow ID
@@ -386,11 +358,18 @@ class WorkflowClient(BaseDBClient):
         template_context_variables: dict | None = None,
         expected_workflow_revision: str | None = None,
         workflow_name: str | None = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowDefinitionModel:
         """Create or update a draft version for this workflow.
 
         If a draft already exists, it is updated in place.
         If no draft exists, a new one is created with the next version number.
+
+        ``expected_workflow_configurations`` is the settings document the
+        caller built its change from: the draft's, or the published version's
+        when there is no draft. When those settings are no longer that
+        document, the save is refused instead of overwriting whatever was
+        saved, published or discarded in between.
         """
         async with self.async_session() as session:
             organization_id = await self._lock_workflow_model_catalog(
@@ -419,6 +398,30 @@ class WorkflowClient(BaseDBClient):
                 )
             )
             draft = result.scalars().first()
+            published = None
+            if draft is None:
+                # Get current published to use as base for unspecified fields
+                pub_result = await session.execute(
+                    select(WorkflowDefinitionModel).where(
+                        WorkflowDefinitionModel.workflow_id == workflow_id,
+                        WorkflowDefinitionModel.status == "published",
+                    )
+                )
+                published = pub_result.scalars().first()
+
+            if expected_workflow_configurations is not None:
+                # The settings a reader is given: the draft's, else the
+                # published version's, else the workflow's own.
+                current = (
+                    draft or published or await session.get(WorkflowModel, workflow_id)
+                )
+                if (
+                    current.workflow_configurations or {}
+                ) != expected_workflow_configurations:
+                    raise ValueError(
+                        "The agent's settings changed since they were read. "
+                        "Read them again and retry."
+                    )
 
             if draft:
                 # Update existing draft in place
@@ -429,15 +432,6 @@ class WorkflowClient(BaseDBClient):
                 if template_context_variables is not None:
                     draft.template_context_variables = template_context_variables
             else:
-                # Get current published to use as base for unspecified fields
-                pub_result = await session.execute(
-                    select(WorkflowDefinitionModel).where(
-                        WorkflowDefinitionModel.workflow_id == workflow_id,
-                        WorkflowDefinitionModel.status == "published",
-                    )
-                )
-                published = pub_result.scalars().first()
-
                 next_version = await self._next_version_number(session, workflow_id)
 
                 draft = WorkflowDefinitionModel(
@@ -755,19 +749,20 @@ class WorkflowClient(BaseDBClient):
             return result.scalars().all()
 
     async def get_all_workflows_for_listing(
-        self, organization_id: int = None, status: str = None
+        self,
+        organization_id: int,
+        status: str | None = None,
+        *,
+        folder_id: int | None = None,
+        uncategorized: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
     ) -> list[WorkflowModel]:
-        """Get workflows with only the columns needed for listing.
+        """Load lightweight agent rows, sorting before slicing paged requests.
 
-        This is an optimized version that excludes large JSON columns like
-        workflow_definition, template_context_variables, etc.
-
-        Args:
-            organization_id: Filter by organization ID
-            status: Filter by status (active/archived)
-
-        Returns:
-            List of WorkflowModel with only id, name, status, created_at loaded
+        The legacy list and MCP callers omit limit to retrieve the whole scope.
         """
         async with self.async_session() as session:
             query = select(WorkflowModel).options(
@@ -781,44 +776,41 @@ class WorkflowClient(BaseDBClient):
                 )
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
-
+            query = query.where(WorkflowModel.organization_id == organization_id)
             if status:
                 query = query.where(WorkflowModel.status == status)
+            if folder_id is not None:
+                query = query.where(WorkflowModel.folder_id == folder_id)
+            elif uncategorized:
+                query = query.where(WorkflowModel.folder_id.is_(None))
+
+            if limit is not None:
+                column = {
+                    "id": WorkflowModel.id,
+                    "name": func.lower(WorkflowModel.name),
+                    "created_at": WorkflowModel.created_at,
+                }[sort_by]
+                order = [column] if sort_by == "id" else [column, WorkflowModel.id]
+                if sort_order == "desc":
+                    order = [field.desc() for field in order]
+                query = query.order_by(*order).offset(offset).limit(limit)
 
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_workflow_counts(self, organization_id: int = None) -> dict[str, int]:
-        """Get workflow counts by status.
-
-        Args:
-            organization_id: Filter by organization ID
-
-        Returns:
-            Dict with 'total', 'active', 'archived' counts
-        """
+    async def get_workflow_counts(self, organization_id: int) -> dict[str, int]:
+        """Count all agent sections from the same organization snapshot."""
+        active = WorkflowModel.status == "active"
+        query = select(
+            func.count().label("total"),
+            func.count().filter(active).label("active"),
+            func.count().filter(WorkflowModel.status == "archived").label("archived"),
+            func.count()
+            .filter(active, WorkflowModel.folder_id.is_(None))
+            .label("uncategorized"),
+        ).where(WorkflowModel.organization_id == organization_id)
         async with self.async_session() as session:
-            query = select(
-                WorkflowModel.status,
-                func.count(WorkflowModel.id).label("count"),
-            )
-
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
-
-            query = query.group_by(WorkflowModel.status)
-
-            result = await session.execute(query)
-            rows = result.all()
-
-            counts = {"total": 0, "active": 0, "archived": 0}
-            for status, count in rows:
-                counts[status] = count
-                counts["total"] += count
-
-            return counts
+            return dict((await session.execute(query)).mappings().one())
 
     async def get_workflow_organization_id(self, workflow_id: int) -> int | None:
         """Fetch only the organization_id for a workflow. Lightweight query."""
@@ -851,7 +843,7 @@ class WorkflowClient(BaseDBClient):
                 "for tenant scoping; use get_workflow_by_id for unscoped "
                 "system lookups."
             )
-        async with self.async_session() as session:
+        async with tenant_read(self.async_session, organization_id) as session:
             query = (
                 select(WorkflowModel)
                 .options(
@@ -886,7 +878,10 @@ class WorkflowClient(BaseDBClient):
                     selectinload(WorkflowModel.current_definition),
                     selectinload(WorkflowModel.released_definition),
                 )
-                .where(WorkflowModel.id == workflow_id)
+                .where(
+                    WorkflowModel.id == workflow_id,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalars().first()
 
@@ -917,7 +912,10 @@ class WorkflowClient(BaseDBClient):
                     selectinload(WorkflowModel.current_definition),
                     selectinload(WorkflowModel.released_definition),
                 )
-                .where(WorkflowModel.workflow_uuid == workflow_uuid)
+                .where(
+                    WorkflowModel.workflow_uuid == workflow_uuid,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalars().first()
 
@@ -930,6 +928,7 @@ class WorkflowClient(BaseDBClient):
         workflow_configurations: dict | None,
         user_id: int = None,
         organization_id: int = None,
+        expected_workflow_configurations: dict | None = None,
     ) -> WorkflowModel:
         """
         Update an existing workflow in the database.
@@ -996,6 +995,7 @@ class WorkflowClient(BaseDBClient):
                 workflow_definition=workflow_definition,
                 workflow_configurations=workflow_configurations,
                 template_context_variables=template_context_variables,
+                expected_workflow_configurations=expected_workflow_configurations,
             )
             # Re-fetch with updated state
             workflow = await self.get_workflow(

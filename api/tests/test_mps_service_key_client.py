@@ -1,14 +1,14 @@
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from fastapi import HTTPException
 
 from api.errors.failure import ErrorType
-from api.errors.mps import MPSUnavailableError
+from api.errors.mps import MPSRequestRejectedError, MPSUnavailableError
 from api.services import mps_service_key_client as mps_client_module
 from api.services.mps_service_key_client import MPSServiceKeyClient
 
@@ -222,7 +222,7 @@ async def test_credit_ledger_forwards_filters_with_organization_auth(
     assert requests[0].headers["X-Stack-Team-Id"] == TEAM_ID
     assert "X-Organization-Id" not in requests[0].headers
     assert requests[0].headers["X-Secret-Key"] == "mps-secret"
-    expected = {"page": "2", "limit": "25"}
+    expected = {"page": "2", "limit": "25", "group_llm": "true"}
     if entry_type:
         expected.update(
             entry_type=entry_type,
@@ -313,6 +313,71 @@ async def test_ensure_cloudonix_domain_uses_owner_scope_headers(
         (
             f"{client.base_url}/api/v1/cloudonix/domains/self",
             expected_headers,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "status_code"),
+    [
+        (
+            {
+                "provisioning_id": "p-1",
+                "auth_id": "SA123",
+                "auth_token": "sub-token",
+                "status": "ready",
+            },
+            200,
+        ),
+        # A 200 without the subaccount's credentials is as unusable as an error.
+        ({"provisioning_id": "p-1", "auth_id": "SA123"}, 200),
+        ({"detail": "Plivo is not configured for this deployment"}, 503),
+    ],
+)
+async def test_ensure_plivo_subaccount_shares_the_managed_provisioning_contract(
+    monkeypatch, payload, status_code
+):
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def put(self, url, headers):
+            calls.append((url, headers))
+            return _Response(status_code, payload)
+
+    monkeypatch.setattr(mps_client_module.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(mps_client_module, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(mps_client_module, "DOGRAH_MPS_SECRET_KEY", "dograh-mps-secret")
+    client = MPSServiceKeyClient()
+    client._stack_team_ids[42] = TEAM_ID
+
+    if status_code == 200 and "auth_token" in payload:
+        result = await client.ensure_plivo_subaccount(
+            organization_id=42, created_by="u"
+        )
+        assert result == payload
+    else:
+        with pytest.raises(MPSUnavailableError):
+            await client.ensure_plivo_subaccount(organization_id=42, created_by="u")
+
+    assert calls == [
+        (
+            f"{client.base_url}/api/v1/plivo/subaccounts/self",
+            {
+                "Content-Type": "application/json",
+                "X-Secret-Key": "dograh-mps-secret",
+                "X-Stack-Team-Id": TEAM_ID,
+                "X-Created-By": "u",
+            },
         )
     ]
 
@@ -990,7 +1055,7 @@ async def test_get_credit_ledger_sends_page_and_limit(monkeypatch):
         (
             "GET",
             f"{client.base_url}/api/v1/billing/teams/{TEAM_ID}/ledger",
-            {"page": 3, "limit": 25},
+            {"page": 3, "limit": 25, "group_llm": "true"},
             {
                 "Content-Type": "application/json",
                 "X-Secret-Key": "mps-secret",
@@ -1104,3 +1169,249 @@ async def test_report_platform_usage_sends_duration_without_correlation(monkeypa
             },
         )
     ]
+
+
+def _managed_numbers_client(monkeypatch, response):
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def request(self, method, url, headers, params=None, json=None):
+            calls.append(
+                {
+                    "method": method,
+                    "url": url,
+                    "headers": headers,
+                    "params": params,
+                    "json": json,
+                    "timeout": self.timeout,
+                }
+            )
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+    monkeypatch.setattr(mps_client_module.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(mps_client_module, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(mps_client_module, "DOGRAH_MPS_SECRET_KEY", "dograh-mps-secret")
+    client = MPSServiceKeyClient()
+    client._stack_team_ids[42] = TEAM_ID
+    return client, calls
+
+
+@pytest.mark.asyncio
+async def test_buy_managed_number_sends_the_tenant_number_key_and_provider_params(
+    monkeypatch,
+):
+    rental = {"rental_id": "r-1", "number": "+14155550100", "status": "active"}
+    client, calls = _managed_numbers_client(monkeypatch, _Response(201, rental))
+
+    result = await client.buy_managed_number(
+        "plivo",
+        organization_id=42,
+        created_by="u",
+        number="+14155550100",
+        idempotency_key="key-123456",
+        params={"app_id": "app-1"},
+    )
+
+    assert result == rental
+    [call] = calls
+    assert call["method"] == "POST"
+    assert call["url"] == f"{client.base_url}/api/v1/telephony/plivo/numbers"
+    assert call["headers"]["X-Stack-Team-Id"] == TEAM_ID
+    assert call["json"] == {
+        "number": "+14155550100",
+        "idempotency_key": "key-123456",
+        "params": {"app_id": "app-1"},
+    }
+    # A buy that times out early leaves the customer looking at an error for
+    # a number that was bought.
+    assert call["timeout"].read >= 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [400, 402, 404, 409])
+async def test_customer_refusals_carry_mps_message(monkeypatch, status_code):
+    detail = {"error": "insufficient_credits", "message": "Add credits to buy."}
+    client, _ = _managed_numbers_client(
+        monkeypatch, _Response(status_code, {"detail": detail})
+    )
+
+    with pytest.raises(MPSRequestRejectedError) as raised:
+        await client.search_managed_numbers(
+            "plivo",
+            organization_id=42,
+            created_by="u",
+            country_iso="US",
+            number_type="local",
+        )
+
+    assert raised.value.status_code == status_code
+    assert raised.value.code == "insufficient_credits"
+    assert raised.value.message == "Add credits to buy."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "should_log"),
+    [
+        pytest.param(_Response(401, {"detail": "bad secret"}), True, id="auth"),
+        pytest.param(
+            _Response(503, {"detail": {"error": "x", "message": "y"}}),
+            True,
+            id="outage",
+        ),
+        pytest.param(httpx.ReadTimeout("timeout"), True, id="timeout"),
+        pytest.param(httpx.ConnectError("down"), True, id="unreachable"),
+        pytest.param(
+            httpx.Response(409, json=["unexpected"]), True, id="non-object-refusal"
+        ),
+        pytest.param(httpx.Response(402, json=None), True, id="empty-refusal"),
+        pytest.param(httpx.Response(200, text="not json"), True, id="invalid-json"),
+        pytest.param(
+            _Response(409, {"detail": "no message"}), True, id="missing-message"
+        ),
+        pytest.param(
+            _Response(201, {"rental_id": "r-1"}), False, id="incomplete-rental"
+        ),
+    ],
+)
+async def test_everything_else_is_an_mps_outage(monkeypatch, response, should_log):
+    client, _ = _managed_numbers_client(monkeypatch, response)
+
+    log = Mock()
+    monkeypatch.setattr(mps_client_module, "_log_mps_dependency_failure", log)
+    with pytest.raises(MPSUnavailableError):
+        await client.buy_managed_number(
+            "plivo",
+            organization_id=42,
+            created_by="u",
+            number="+14155550100",
+            idempotency_key="key-123456",
+            params={},
+        )
+    if should_log:
+        log.assert_called_once()
+        assert log.call_args.kwargs == {
+            "operation": "buy_managed_number",
+            "organization_id": 42,
+        }
+    else:
+        log.assert_not_called()
+
+
+def _fake_pricing_client(monkeypatch, response):
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def get(self, url, headers):
+            calls.append((url, headers))
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+    monkeypatch.setattr(
+        "api.services.mps_service_key_client.httpx.AsyncClient", FakeAsyncClient
+    )
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_service_key_pricing_authenticates_with_the_key_alone(monkeypatch):
+    pricing = {"dograh_model": {"price_per_minute": "0.04"}}
+    calls = _fake_pricing_client(monkeypatch, _Response(200, pricing))
+    monkeypatch.setattr("api.services.mps_service_key_client.DEPLOYMENT_MODE", "oss")
+
+    result = await MPSServiceKeyClient().get_service_key_pricing("mps_sk_connected")
+
+    assert result == pricing
+    [(url, headers)] = calls
+    assert url.endswith("/api/v1/billing/pricing/self")
+    assert headers == {"Authorization": "Bearer mps_sk_connected"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [401, 403, 404])
+async def test_service_key_pricing_is_none_when_mps_will_not_price_the_key(
+    monkeypatch, status_code
+):
+    _fake_pricing_client(monkeypatch, _Response(status_code))
+
+    assert await MPSServiceKeyClient().get_service_key_pricing("mps_sk_old") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [_Response(500), httpx.ConnectError("down")])
+async def test_service_key_pricing_reports_mps_outages(monkeypatch, response):
+    _fake_pricing_client(monkeypatch, response)
+
+    with pytest.raises(MPSUnavailableError):
+        await MPSServiceKeyClient().get_service_key_pricing("mps_sk_connected")
+
+
+@pytest.mark.asyncio
+async def test_managed_call_reports_only_identity(monkeypatch):
+    client, calls = _managed_numbers_client(
+        monkeypatch, _Response(200, {"status": "settled"})
+    )
+    await client.settle_managed_call("plivo", 42, "call-id", 123)
+    [call] = calls
+    assert call["method"] == "POST"
+    assert (
+        call["url"] == f"{client.base_url}/api/v1/telephony/plivo/calls/call-id/settle"
+    )
+    assert call["headers"]["X-Stack-Team-Id"] == TEAM_ID
+    assert call["json"] is None
+    assert call["params"] == {"workflow_run_id": 123}
+
+
+@pytest.mark.asyncio
+async def test_managed_call_retries_are_bounded(monkeypatch):
+    from arq import Retry
+
+    from api.tasks import managed_calls
+
+    async def unavailable(*args):
+        raise RuntimeError("unrated")
+
+    monkeypatch.setattr(
+        managed_calls.mps_service_key_client, "settle_managed_call", unavailable
+    )
+    for attempt, delay in enumerate((5, 15, 30, 60), 1):
+        with pytest.raises(Retry) as retry:
+            await managed_calls.settle_managed_call(
+                {"job_try": attempt}, "plivo", 42, "call-id"
+            )
+        assert retry.value.defer_score == delay * 1000
+    with pytest.raises(RuntimeError):
+        await managed_calls.settle_managed_call({"job_try": 5}, "plivo", 42, "call-id")
+
+
+@pytest.mark.asyncio
+async def test_managed_call_job_forwards_run_id(monkeypatch):
+    from api.tasks import managed_calls
+
+    settle = AsyncMock()
+    monkeypatch.setattr(
+        managed_calls.mps_service_key_client, "settle_managed_call", settle
+    )
+    await managed_calls.settle_managed_call({"job_try": 1}, "plivo", 42, "call-id", 123)
+    settle.assert_awaited_once_with("plivo", 42, "call-id", 123)

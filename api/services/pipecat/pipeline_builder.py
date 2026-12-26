@@ -45,6 +45,7 @@ def build_pipeline(
     termination_funnel,
     answer_supervisor=None,
     opening_input=None,
+    input_gate=None,
 ):
     """Build the call pipeline: everything that lives for the whole call.
 
@@ -60,6 +61,7 @@ def build_pipeline(
             ahead of generation so a stalled agent queue cannot hide a request.
         generation_stage: Processors occupying the slot between the user
             aggregator and the output transport.
+        input_gate: Optional audio router before recognition.
         answer_supervisor: Optional answer sensor before the user aggregator,
             with its context gate immediately after the aggregator.
     """
@@ -72,6 +74,7 @@ def build_pipeline(
     processors = [
         transport.input(),  # Transport user input
         termination_funnel,
+        input_gate,
         stt,
     ]
 

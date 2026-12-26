@@ -16,10 +16,13 @@ from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
@@ -34,6 +37,7 @@ class VonageProvider(TelephonyProvider):
     Uses JWT authentication and NCCO for call control.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.VONAGE.value
     WEBHOOK_ENDPOINT = "ncco"
 
@@ -86,6 +90,8 @@ class VonageProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """
@@ -117,7 +123,12 @@ class VonageProvider(TelephonyProvider):
             event_url = (
                 f"{backend_endpoint}/api/v1/telephony/vonage/events/{workflow_run_id}"
             )
-            data.update({"event_url": [event_url], "event_method": "POST"})
+            data.update(
+                {
+                    "event_url": [attempt_callback_url(event_url, attempt_id)],
+                    "event_method": "POST",
+                }
+            )
 
         data.update(kwargs)
 
@@ -139,6 +150,8 @@ class VonageProvider(TelephonyProvider):
                         detail=f"Failed to initiate Vonage call: {response_data}",
                     )
 
+                if not isinstance(response_data, dict) or not response_data.get("uuid"):
+                    raise CallInitiationUncertainError("No call ID returned by Vonage")
                 return CallInitiationResult(
                     call_id=response_data["uuid"],
                     status=response_data.get("status", "started"),
@@ -149,6 +162,13 @@ class VonageProvider(TelephonyProvider):
                     },  # Vonage needs UUID persisted for WebSocket
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        to = data.get("to")
+        destination = to.get("number") if isinstance(to, dict) else to
+        return CarrierCallRecord.from_status(
+            data.get("uuid"), destination, self.parse_status_callback(data)["status"]
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """

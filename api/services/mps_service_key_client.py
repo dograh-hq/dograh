@@ -8,6 +8,7 @@ Service keys are stored and managed entirely in MPS, not in the local database.
 import uuid
 from datetime import datetime
 from typing import List, Optional
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
@@ -21,8 +22,9 @@ from api.constants import (
     MPS_API_URL,
 )
 from api.db import db_client
+from api.enums import OrganizationConfigurationKey
 from api.errors.failure import ErrorSource, classify_exception, log_failure
-from api.errors.mps import MPSUnavailableError
+from api.errors.mps import MPSRequestRejectedError, MPSUnavailableError
 
 _INVALID_SERVICE_KEY_STATUSES = frozenset({401, 403})
 
@@ -159,14 +161,51 @@ class MPSServiceKeyClient:
             return response.json()
 
     async def _runtime_service_key(self, organization_id: Optional[int]) -> str:
+        if organization_id is None:
+            raise HTTPException(status_code=400, detail="No organization selected")
+        service_key = await self.find_runtime_service_key(organization_id)
+        if service_key:
+            return service_key
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Connect your Dograh account on the Models page, or add a Dograh "
+                "provider with a service key, to use this feature"
+            ),
+        )
+
+    async def find_connected_account(self, organization_id: int) -> dict | None:
+        """The Dograh account a self-hosted workspace connected, with its key.
+
+        Recorded by the connect flow and independent of the provider
+        connections, whose keys decide what a call is charged to.
+        """
+        key = OrganizationConfigurationKey.DOGRAH_CONNECTED_ACCOUNT.value
+        state = await db_client.get_configuration_values(organization_id, [key])
+        account = state.get(key)
+        if isinstance(account, dict) and account.get("service_key"):
+            return account
+        return None
+
+    async def find_billing_service_key(self, organization_id: int) -> str | None:
+        """The key whose account the billing page shows and tops up.
+
+        The connected account when there is one; workspaces that only ever
+        pasted a key fall back to the key their Dograh features run on.
+        """
+        account = await self.find_connected_account(organization_id)
+        if account:
+            return account["service_key"]
+        return await self.find_runtime_service_key(organization_id)
+
+    async def find_runtime_service_key(self, organization_id: int) -> str | None:
+        """The Dograh key the organization's Dograh features run on, if any."""
         # Imported here because configuration resolution itself uses this client.
         from api.services.configuration.ai_model_configuration import (
             get_resolved_ai_model_configuration,
         )
         from api.services.managed_model_services import get_dograh_service_api_key
 
-        if organization_id is None:
-            raise HTTPException(status_code=400, detail="No organization selected")
         resolved = await get_resolved_ai_model_configuration(
             organization_id=organization_id
         )
@@ -191,10 +230,7 @@ class MPSServiceKeyClient:
                 for key in keys:
                     if isinstance(key, str) and key.strip():
                         return key
-        raise HTTPException(
-            status_code=400,
-            detail="Add a Dograh provider with a service key to use this feature",
-        )
+        return None
 
     async def create_service_key(
         self,
@@ -256,6 +292,36 @@ class MPSServiceKeyClient:
                     response=response,
                 )
 
+    async def _ensure_managed_provisioning(
+        self,
+        path: str,
+        *,
+        operation: str,
+        required: set[str],
+        organization_id: Optional[int],
+        created_by: str,
+    ) -> dict:
+        """PUT one of MPS's idempotent ``.../self`` provisioning endpoints.
+
+        Every managed telephony provider follows the same contract: the caller
+        names the owner (Stack team when hosted, ``created_by`` on OSS), MPS
+        creates or returns that owner's tenant credentials, and a 200 without
+        them is as unusable as an error.
+        """
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.put(
+                f"{self.base_url}{path}",
+                headers=await self._tenant_headers(organization_id, created_by),
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                if not isinstance(data, dict) or not required.issubset(data):
+                    raise MPSUnavailableError(operation)
+                return data
+
+            raise MPSUnavailableError(operation, status_code=response.status_code)
+
     async def ensure_cloudonix_domain(
         self,
         *,
@@ -268,28 +334,199 @@ class MPSServiceKeyClient:
         scoped by ``organization_id`` and authenticated with the Dograh/MPS
         control-plane secret. No model-service key participates in ownership.
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.put(
-                f"{self.base_url}/api/v1/cloudonix/domains/self",
-                headers=await self._tenant_headers(organization_id, created_by),
-            )
+        return await self._ensure_managed_provisioning(
+            "/api/v1/cloudonix/domains/self",
+            operation="ensure_cloudonix_domain",
+            required={"provisioning_id", "domain_name", "domain_uuid", "bearer_token"},
+            organization_id=organization_id,
+            created_by=created_by,
+        )
 
-            if response.status_code == 200:
-                data = response.json()
-                required = {
-                    "provisioning_id",
-                    "domain_name",
-                    "domain_uuid",
-                    "bearer_token",
-                }
-                if not isinstance(data, dict) or not required.issubset(data):
-                    raise MPSUnavailableError("ensure_cloudonix_domain")
-                return data
+    async def ensure_plivo_subaccount(
+        self,
+        *,
+        organization_id: Optional[int],
+        created_by: str,
+    ) -> dict:
+        """Create or return the organization's Plivo subaccount.
 
-            raise MPSUnavailableError(
-                "ensure_cloudonix_domain",
-                status_code=response.status_code,
+        Hosted only: MPS holds the main Plivo account for this deployment and
+        returns the subaccount's own credentials, which are all Dograh sees.
+        """
+        return await self._ensure_managed_provisioning(
+            "/api/v1/plivo/subaccounts/self",
+            operation="ensure_plivo_subaccount",
+            required={"provisioning_id", "auth_id", "auth_token"},
+            organization_id=organization_id,
+            created_by=created_by,
+        )
+
+    # Statuses on which MPS's managed telephony routes refuse for a reason the
+    # customer can act on, with a customer-facing message. Anything else (auth,
+    # outages) is Dograh's problem and surfaces as ``MPSUnavailableError``.
+    _CUSTOMER_REFUSAL_STATUSES = frozenset({400, 402, 404, 409})
+
+    async def _managed_telephony_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        operation: str,
+        organization_id: int,
+        created_by: str,
+        params: dict | None = None,
+        json: dict | None = None,
+        timeout: httpx.Timeout | None = None,
+    ) -> dict:
+        """Call one of MPS's managed telephony routes for an organization."""
+        try:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+                response = await client.request(
+                    method,
+                    f"{self.base_url}{path}",
+                    headers=await self._tenant_headers(organization_id, created_by),
+                    params=params,
+                    json=json,
+                )
+        except httpx.RequestError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
             )
+            raise MPSUnavailableError(operation) from exc
+
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if response.status_code in (200, 201) and isinstance(data, dict):
+            return data
+
+        if response.status_code in self._CUSTOMER_REFUSAL_STATUSES:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+                raise MPSRequestRejectedError(
+                    operation,
+                    status_code=response.status_code,
+                    code=str(detail.get("error") or "rejected"),
+                    message=detail["message"],
+                )
+        failure = MPSUnavailableError(operation, status_code=response.status_code)
+        _log_mps_dependency_failure(
+            failure, operation=operation, organization_id=organization_id
+        )
+        raise failure
+
+    async def search_managed_numbers(
+        self,
+        provider: str,
+        *,
+        organization_id: int,
+        created_by: str,
+        country_iso: str,
+        number_type: str,
+        pattern: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        """Numbers the organization could rent from MPS, each with its price."""
+        params = {
+            "country_iso": country_iso,
+            "number_type": number_type,
+            "limit": limit,
+        }
+        if pattern:
+            params["pattern"] = pattern
+        data = await self._managed_telephony_request(
+            "GET",
+            f"/api/v1/telephony/{provider}/numbers/available",
+            operation="search_managed_numbers",
+            organization_id=organization_id,
+            created_by=created_by,
+            params=params,
+        )
+        numbers = data.get("numbers")
+        if not isinstance(numbers, list):
+            raise MPSUnavailableError("search_managed_numbers")
+        return numbers
+
+    async def buy_managed_number(
+        self,
+        provider: str,
+        *,
+        organization_id: int,
+        created_by: str,
+        number: str,
+        idempotency_key: str,
+        params: dict,
+    ) -> dict:
+        """Rent a number; replaying ``idempotency_key`` returns the same rental."""
+        rental = await self._managed_telephony_request(
+            "POST",
+            f"/api/v1/telephony/{provider}/numbers",
+            operation="buy_managed_number",
+            organization_id=organization_id,
+            created_by=created_by,
+            json={
+                "number": number,
+                "idempotency_key": idempotency_key,
+                "params": params,
+            },
+            # MPS calls the provider to buy and then to read the number back.
+            # Timing out early is the costly mistake: the customer sees an
+            # error for a number that was bought (a retry with the same key
+            # recovers it, but only if they retry).
+            timeout=httpx.Timeout(30.0),
+        )
+        if not all(rental.get(key) for key in ("rental_id", "number", "status")):
+            raise MPSUnavailableError("buy_managed_number")
+        return rental
+
+    async def settle_managed_call(
+        self,
+        provider: str,
+        organization_id: int,
+        call_id: str,
+        workflow_run_id: int | None = None,
+    ):
+        result = await self._managed_telephony_request(
+            "POST",
+            f"/api/v1/telephony/{provider}/calls/{call_id}/settle",
+            operation="settle_managed_call",
+            params={"workflow_run_id": workflow_run_id}
+            if workflow_run_id is not None
+            else None,
+            organization_id=organization_id,
+            created_by=None,
+            timeout=httpx.Timeout(25.0),
+        )
+        if result.get("status") != "settled":
+            raise MPSUnavailableError("settle_managed_call")
+
+    async def managed_rental_page(self, provider, organization_id, after_id=0):
+        return await self._managed_telephony_request(
+            "GET",
+            f"/api/v1/telephony/{provider}/numbers",
+            operation="sync_managed_numbers",
+            organization_id=organization_id,
+            created_by=None,
+            params={"after_id": after_id},
+        )
+
+    async def release_managed_number(
+        self,
+        provider: str,
+        *,
+        organization_id: int,
+        created_by: str,
+        rental_id: str,
+    ) -> dict:
+        """Give a rented number back. Irreversible; MPS makes it idempotent."""
+        return await self._managed_telephony_request(
+            "DELETE",
+            f"/api/v1/telephony/{provider}/numbers/{rental_id}",
+            operation="release_managed_number",
+            organization_id=organization_id,
+            created_by=created_by,
+        )
 
     async def get_service_keys(
         self,
@@ -502,6 +739,19 @@ class MPSServiceKeyClient:
                     response=response,
                 )
 
+    async def create_service_key_purchase_url(self, organization_id: int) -> dict:
+        """Create deposit-only checkout for the workspace's billing account."""
+        key = await self.find_billing_service_key(organization_id)
+        if not key:
+            key = await self._runtime_service_key(organization_id)
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(
+                f"{self.base_url}/api/v1/billing/checkout-sessions/self",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+            response.raise_for_status()
+            return response.json()
+
     async def create_credit_purchase_url(
         self,
         organization_id: int,
@@ -584,7 +834,11 @@ class MPSServiceKeyClient:
         end_date: Optional[datetime] = None,
     ) -> dict:
         """Get the MPS balance and ledger, optionally filtered before pagination."""
-        params: dict[str, str | int] = {"page": page, "limit": limit}
+        params: dict[str, str | int] = {
+            "page": page,
+            "limit": limit,
+            "group_llm": "true",
+        }
         if entry_type is not None:
             params["entry_type"] = entry_type
         if start_date is not None:
@@ -646,6 +900,42 @@ class MPSServiceKeyClient:
                 exc,
                 operation=operation,
                 organization_id=organization_id,
+            )
+            raise MPSUnavailableError(operation) from exc
+
+    async def get_service_key_pricing(
+        self, service_key: str, *, organization_id: int | None = None
+    ) -> dict | None:
+        """MPS prices for the account behind a Dograh service key.
+
+        For self-hosted installs, where the key is the only credential. None
+        when MPS will not price the key: one with no account, or an MPS that
+        predates the route.
+        """
+        operation = "get_service_key_pricing"
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(
+                    f"{self.base_url}/api/v1/billing/pricing/self",
+                    headers={"Authorization": f"Bearer {service_key}"},
+                )
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code in (401, 403, 404):
+                logger.info(
+                    "MPS did not price the connected service key for org "
+                    f"{organization_id}: {response.status_code}"
+                )
+                return None
+            raise MPSUnavailableError(operation, status_code=response.status_code)
+        except MPSUnavailableError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
+            )
+            raise
+        except httpx.RequestError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
             )
             raise MPSUnavailableError(operation) from exc
 
@@ -1197,6 +1487,134 @@ class MPSServiceKeyClient:
                     request=response.request,
                     response=response,
                 )
+
+    # Connect Dograh account: a self-hosted install starts a request and polls
+    # for its key; the hosted app looks the request up and approves it for the
+    # signed-in person's team.
+
+    _CONNECT_PATH = "/api/v1/service-keys/connect"
+    # MPS writes these details for people (expired code, already approved,
+    # too many requests), so they pass through to the UI unchanged.
+    _CONNECT_PASSTHROUGH_STATUSES = frozenset({400, 403, 404, 409, 410, 429})
+
+    async def _connect_call(
+        self,
+        operation: str,
+        method: str,
+        path: str,
+        *,
+        headers: dict,
+        json: dict | None = None,
+        organization_id: int | None = None,
+    ) -> dict:
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.request(
+                    method,
+                    f"{self.base_url}{self._CONNECT_PATH}{path}",
+                    headers=headers,
+                    json=json,
+                )
+        except httpx.RequestError as exc:
+            _log_mps_dependency_failure(
+                exc, operation=operation, organization_id=organization_id
+            )
+            raise MPSUnavailableError(operation) from exc
+        if response.status_code == 200:
+            return response.json()
+        if response.status_code in self._CONNECT_PASSTHROUGH_STATUSES:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            detail = body.get("detail") if isinstance(body, dict) else None
+            raise HTTPException(
+                status_code=response.status_code,
+                detail=detail if isinstance(detail, str) else "Request failed",
+            )
+        error = MPSUnavailableError(operation, status_code=response.status_code)
+        _log_mps_dependency_failure(
+            error, operation=operation, organization_id=organization_id
+        )
+        raise error
+
+    async def start_account_connect(
+        self, *, install_name: str, created_by: str
+    ) -> dict:
+        """Start connecting this self-hosted install to a Dograh account."""
+        return await self._connect_call(
+            "start_account_connect",
+            "POST",
+            "/start",
+            headers={"Content-Type": "application/json"},
+            json={
+                "install_name": install_name,
+                "created_by": created_by,
+            },
+        )
+
+    async def poll_account_connect(self, device_code: str) -> dict:
+        """Collect the approved key; delivery is retryable until acknowledged."""
+        return await self._connect_call(
+            "poll_account_connect",
+            "POST",
+            "/poll",
+            headers={"Content-Type": "application/json"},
+            json={"device_code": device_code},
+        )
+
+    async def email_account_connect(self, step: str, payload: dict) -> dict:
+        if step not in {"start", "verify", "confirm"}:
+            raise ValueError("Unknown email connection step")
+        return await self._connect_call(
+            f"email_connect_{step}",
+            "POST",
+            f"/email/{step}",
+            headers={"Content-Type": "application/json"},
+            json=payload,
+        )
+
+    async def acknowledge_account_connect(self, device_code: str) -> dict:
+        """Confirm durable local storage so MPS can forget the delivery copy."""
+        return await self._connect_call(
+            "acknowledge_account_connect",
+            "POST",
+            "/acknowledge",
+            headers={"Content-Type": "application/json"},
+            json={"device_code": device_code},
+        )
+
+    async def get_account_connect_request(
+        self, user_code: str, *, organization_id: int, created_by: str
+    ) -> dict:
+        """Describe a pending request so the person can recognise the install."""
+        return await self._connect_call(
+            "get_account_connect_request",
+            "GET",
+            f"/requests/{quote(user_code, safe='')}",
+            headers=await self._tenant_headers(organization_id, created_by),
+            organization_id=organization_id,
+        )
+
+    async def decide_account_connect_request(
+        self,
+        user_code: str,
+        *,
+        approve: bool,
+        organization_id: int,
+        created_by: str,
+        team_name: str | None = None,
+    ) -> dict:
+        """Approve the request for the organization's team, or deny it."""
+        decision = "approve" if approve else "deny"
+        return await self._connect_call(
+            f"{decision}_account_connect_request",
+            "POST",
+            f"/requests/{quote(user_code, safe='')}/{decision}",
+            headers=await self._tenant_headers(organization_id, created_by),
+            json=({"team_name": team_name} if approve else None),
+            organization_id=organization_id,
+        )
 
 
 # Create a singleton instance

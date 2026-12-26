@@ -109,7 +109,7 @@ You can add extraction to more than one node. Each node's extracted variables ar
 
 #### How to reference it downstream
 
-`gathered_context` is **not available in Agent prompts** — a prompt can only reference `initial_context` fields, because extraction typically happens after the conversation that would use it. To act on extracted data, send it out via a node instead:
+With prompt variables set to `call_context`, an Agent or End Call Jinja prompt can branch on earlier extraction results, for example `{% if gathered_context.vip %}Priority support{% endif %}`. Extracted data is also available in webhook payloads and run records.
 
 | Where | Syntax | Notes |
 |---|---|---|

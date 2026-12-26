@@ -10,14 +10,16 @@ import {
     RotateCcw,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
 import {
+    listAgentsApiV1WorkflowListingGet,
     moveWorkflowToFolderApiV1WorkflowWorkflowIdFolderPut,
     updateWorkflowStatusApiV1WorkflowWorkflowIdStatusPut,
 } from '@/client/sdk.gen';
-import type { FolderResponse } from '@/client/types.gen';
+import type { FolderResponse, WorkflowListResponse } from '@/client/types.gen';
+import { TABLE_PAGE_SIZE, TablePagination, useTableControls } from '@/components/TableControls';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -37,19 +39,13 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
+import { detailFromError } from '@/lib/apiError';
+import { useAuth } from '@/lib/auth';
 import { formatDate } from '@/lib/dateTime';
 
-interface Workflow {
-    id: number;
-    name: string;
-    status: string;
-    created_at: string;
-    total_runs?: number | null;
-    folder_id?: number | null;
-}
-
 interface WorkflowTableProps {
-    workflows: Workflow[];
+    count: number;
+    prefix?: string;
     showArchived: boolean;
     /**
      * When provided, each row gets a "Move to folder" action listing these
@@ -61,7 +57,8 @@ interface WorkflowTableProps {
 }
 
 export function WorkflowTable({
-    workflows,
+    count,
+    prefix = '',
     showArchived,
     folders,
     currentFolderId = null,
@@ -71,6 +68,43 @@ export function WorkflowTable({
     const [isPending, startTransition] = useTransition();
     const [loadingWorkflowId, setLoadingWorkflowId] = useState<number | null>(null);
     const [movingWorkflowId, setMovingWorkflowId] = useState<number | null>(null);
+
+    const { user, loading } = useAuth();
+    const [workflows, setWorkflows] = useState<WorkflowListResponse[] | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const totalPages = Math.ceil(count / TABLE_PAGE_SIZE);
+    const { page, sortBy, sortOrder, changePage, sortableHeader } = useTableControls(
+        '/workflow', ['created_at', 'id', 'name'] as const, prefix, totalPages,
+    );
+    const uncategorized = !!folders && currentFolderId === null;
+
+    useEffect(() => {
+        if (loading || !user) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        setWorkflows(null);
+        setError(null);
+        void listAgentsApiV1WorkflowListingGet({
+            query: {
+                status: showArchived ? 'archived' : 'active',
+                folder_id: currentFolderId ?? undefined,
+                uncategorized,
+                page,
+                limit: TABLE_PAGE_SIZE,
+                sort_by: sortBy,
+                sort_order: sortOrder,
+            },
+            signal,
+        }).then(({ data, error }) => {
+            if (signal.aborted) return;
+            if (error || !data) setError(detailFromError(error, 'Failed to load agents'));
+            else setWorkflows(data);
+        }).catch(() => {
+            if (!signal.aborted) setError('Failed to load agents');
+        });
+        return () => controller.abort();
+        // A move, archive or restore refreshes the section counts.
+    }, [loading, user, count, showArchived, currentFolderId, uncategorized, page, sortBy, sortOrder]);
 
     const handleEdit = (id: number) => {
         router.push(`/workflow/${id}`);
@@ -136,15 +170,22 @@ export function WorkflowTable({
                 <Table>
                     <TableHeader>
                         <TableRow>
-                            <TableHead className="font-semibold">ID</TableHead>
-                            <TableHead className="font-semibold">Agent Name</TableHead>
-                            <TableHead className="font-semibold">Created At</TableHead>
+                            {sortableHeader('id', 'ID')}
+                            {sortableHeader('name', 'Agent Name')}
+                            {sortableHeader('created_at', 'Created At')}
                             <TableHead className="font-semibold text-center">Total Runs</TableHead>
                             <TableHead className="font-semibold text-right">Actions</TableHead>
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {workflows.map((workflow) => (
+                        {!workflows?.length && (
+                            <TableRow>
+                                <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                                    {error ? <span role="alert">{error}</span> : workflows ? 'No agents found' : 'Loading agents…'}
+                                </TableCell>
+                            </TableRow>
+                        )}
+                        {workflows?.map((workflow) => (
                             <TableRow
                                 key={workflow.id}
                                 role="link"
@@ -269,6 +310,11 @@ export function WorkflowTable({
                     </TableBody>
                 </Table>
             </CardContent>
+            {totalPages > 1 && (
+                <div className="px-4 pb-4">
+                    <TablePagination currentPage={page} totalPages={totalPages} onPageChange={changePage} />
+                </div>
+            )}
         </Card>
     );
 }

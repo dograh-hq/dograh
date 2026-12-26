@@ -10,7 +10,7 @@ import {
     Pencil,
     Trash2,
 } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
@@ -18,7 +18,7 @@ import {
     deleteFolderApiV1FolderFolderIdDelete,
     renameFolderApiV1FolderFolderIdPut,
 } from '@/client/sdk.gen';
-import type { FolderResponse, WorkflowListResponse } from '@/client/types.gen';
+import type { FolderResponse } from '@/client/types.gen';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -59,7 +59,7 @@ interface FolderSectionProps {
     kind: SectionKind;
     /** Required when kind === 'folder'; ignored otherwise. */
     folder?: FolderResponse | null;
-    workflows: WorkflowListResponse[];
+    count: number;
     /** All folders, passed through so each row's "Move to folder" menu has targets. */
     allFolders?: FolderResponse[];
     /** Defaults to open only for Uncategorized; folders and Archived start collapsed. */
@@ -69,19 +69,20 @@ interface FolderSectionProps {
 export function FolderSection({
     kind,
     folder = null,
-    workflows,
+    count,
     allFolders = [],
     defaultOpen,
 }: FolderSectionProps) {
     const router = useRouter();
-    const [open, setOpen] = useState(defaultOpen ?? kind === 'uncategorized');
+    const params = useSearchParams();
+    const prefix = folder ? `folder_${folder.id}_` : kind === 'archived' ? 'archived_' : '';
+    const [open, setOpen] = useState((defaultOpen ?? kind === 'uncategorized') || params.has(prefix + 'page'));
     const [isRenaming, setIsRenaming] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
 
     const isFolder = kind === 'folder';
     const isArchived = kind === 'archived';
-    const count = workflows.length;
     const title = isFolder ? (folder?.name ?? '') : isArchived ? 'Archived' : 'Uncategorized';
 
     const handleRename = async (name: string) => {
@@ -193,7 +194,8 @@ export function FolderSection({
                     <div className="pl-7 pt-2">
                         {count > 0 ? (
                             <WorkflowTable
-                                workflows={workflows}
+                                count={count}
+                                prefix={prefix}
                                 showArchived={isArchived}
                                 // Archived agents are restore-only — not a move target.
                                 folders={isArchived ? undefined : allFolders}

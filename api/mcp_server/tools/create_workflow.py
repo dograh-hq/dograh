@@ -31,7 +31,10 @@ from api.enums import PostHogEvent
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
+from api.services import account_policy
+from api.services.authz.permissions import Perm
 from api.services.posthog_tenant import capture_tenant_event
+from api.services.workflow.destinations import validate_workflow_destinations
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.tool_name_validation import (
     validate_workflow_tool_name_collisions,
@@ -88,14 +91,16 @@ async def create_workflow(code: str) -> dict[str, Any]:
       field, missing required, wrong type, option out of range).
     - `schema_validation` — wire-format (DTO) rejection; rare.
     - `graph_validation` — structural rule broken (e.g. no start node,
-      unreachable node, edge to/from the wrong node type).
+      unreachable node, edge to/from the wrong node type), or an active
+      endpoint or header violates the deployment policy. Correct the
+      node and field identified in `errors` before retrying.
     - `missing_name` — `new Workflow({ name })` is absent or empty; the
       name is required and there is no prior workflow to fall back to.
     - `trigger_path_conflict` — a trigger node's path is already used by
       another workflow in this organization; rename it and resubmit.
     - `bridge_error` — internal/transient; retry once, then surface it.
     """
-    user = await authenticate_mcp_request()
+    user = await authenticate_mcp_request(Perm.WORKFLOWS_WRITE)
 
     # 1. Parse + spec-validate via the Node TS validator.
     try:
@@ -137,15 +142,16 @@ async def create_workflow(code: str) -> dict[str, Any]:
     except (ValueError, Exception) as e:  # WorkflowGraph raises ValueError
         return _error_result("graph_validation", str(e))
 
-    tool_name_errors = await validate_workflow_tool_name_collisions(
+    validation_errors = await validate_workflow_tool_name_collisions(
         payload,
         user.selected_organization_id,
     )
-    if tool_name_errors:
+    validation_errors.extend(await validate_workflow_destinations(payload))
+    if validation_errors:
         return _error_result(
             "graph_validation",
-            "\n".join(error["message"] for error in tool_name_errors),
-            errors=tool_name_errors,
+            "\n".join(error["message"] for error in validation_errors),
+            errors=validation_errors,
         )
 
     # 4. Reject upfront if any trigger path collides with another workflow's
@@ -162,6 +168,9 @@ async def create_workflow(code: str) -> dict[str, Any]:
             )
 
     # 5. Persist as a new workflow with v1 published.
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     workflow = await db_client.create_workflow(
         name,
         payload,

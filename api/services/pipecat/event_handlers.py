@@ -55,6 +55,18 @@ async def _capture_call_event(
     try:
         workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
         workflow = workflow_run.workflow if workflow_run else None
+        # How the agent was created, so call volume can be attributed to the
+        # builder (e.g. telephony tests/usage of a builder-born agent, which the
+        # web-only web_call_initiated event cannot see).
+        created_via = builder_edited = None
+        if workflow is not None:
+            try:
+                created_via, builder_edited = await db_client.get_workflow_origin(
+                    workflow.id, organization_id=workflow.organization_id
+                )
+            except Exception:
+                # Enrichment is best-effort; never drop the call event over it.
+                logger.exception("get_workflow_origin failed for call event enrichment")
         # The run id is only unique within this deployment and the run has no
         # UUID, so the event names the workflow by its UUID and not the run.
         properties = {
@@ -65,6 +77,8 @@ async def _capture_call_event(
                 if workflow_run
                 else None
             ),
+            "workflow_origin": created_via,
+            "builder_edited": builder_edited,
         }
         if extra_properties:
             properties.update(extra_properties)
@@ -270,7 +284,7 @@ def register_event_handlers(
                 engine.call_monitor.activate()
                 engine.opening.prepare(engine.release_opening_input())
                 return
-            greeting = engine.get_start_greeting()
+            greeting = await asyncio.to_thread(engine.get_start_greeting)
             recorded = greeting and greeting[0] in {"audio", "audio_recording_id"}
             if not recorded and not await engine.wait_for_generation_ready():
                 return

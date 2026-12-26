@@ -56,7 +56,7 @@ def realtime_service(request, monkeypatch):
             service = DograhGeminiLiveVertexLLMService(
                 project_id="test", location="us-central1"
             )
-            assert service._get_history_config() is None
+            assert not service._supports_non_blocking_tools
             assert service._project_id == "test"
         else:
             service = DograhGeminiLiveLLMService(api_key="test")
@@ -83,6 +83,26 @@ def realtime_service(request, monkeypatch):
     service.push_frame = AsyncMock()
     service.send_client_event = AsyncMock()
     return service
+
+
+@pytest.mark.asyncio
+async def test_vertex_connection_omits_history_config(monkeypatch):
+    monkeypatch.setattr(
+        DograhGeminiLiveVertexLLMService, "_get_credentials", lambda *args: None
+    )
+    monkeypatch.setattr(
+        DograhGeminiLiveVertexLLMService, "create_client", lambda self: None
+    )
+    service = DograhGeminiLiveVertexLLMService(
+        project_id="test", location="us-central1"
+    )
+    connect = AsyncMock()
+    monkeypatch.setattr(service, "_connection_task_handler", connect)
+    monkeypatch.setattr(service, "create_task", asyncio.create_task)
+    await service._connect()
+    await service._connection_task
+    connect.assert_awaited_once()
+    assert connect.await_args.kwargs["config"].history_config is None
 
 
 def audio_sender(service):
@@ -328,7 +348,9 @@ async def test_edge_speech_policy_preserves_node_transition(
     # Keep the engine's transition orchestration real without opening sockets.
     engine.set_node = AsyncMock()
     transition = await engine._create_transition_func(
-        "collect_info", "agent", transition_speech="Let me ask a few questions."
+        "collect_info",
+        "agent",
+        transition_speech="{% if customer_name %}Hello {{ customer_name }}.{% else %}Welcome.{% endif %}",
     )
     result = AsyncMock()
     await transition(SimpleNamespace(arguments={}, result_callback=result))
@@ -341,7 +363,7 @@ async def test_edge_speech_policy_preserves_node_transition(
             for call in engine.call_worker.queue_frame.await_args_list
             if isinstance(call.args[0], TTSSpeakFrame)
         )
-        assert frame.text == "Let me ask a few questions."
+        assert frame.text == "Hello Test."
         assert not frame.append_to_context
     assert await engine.should_mute_user(InputAudioRawFrame(bytes(640), 16000, 1)) == (
         not is_realtime

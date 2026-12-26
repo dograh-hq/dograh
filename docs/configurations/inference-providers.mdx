@@ -13,13 +13,25 @@ Use **Providers** in the sidebar to connect provider accounts, and **Models** to
 | **Named Model Configuration** | A reusable choice of connections and model settings, such as the LLM model, temperature, and TTS voice. |
 | **Organization Default** | The named setup agents inherit when they have no model override. |
 
-Connections and configurations belong to your organization. Dograh provisions an initial Dograh connection and default setup during signup. You can add more Dograh connections with different Service Keys, or connect external providers.
+Connections and configurations belong to your organization. Dograh provisions an initial Dograh connection and default setup during signup. You can add more Dograh connections with different Service Keys, or connect external providers. On a self-hosted installation, [connect a Dograh account](#connect-a-self-hosted-installation-to-dograh-models) to use Dograh-managed models.
 
 When you upgrade an existing deployment, the database migration converts your organization's saved model settings into connections and an **Organization default** configuration, and gives each agent that had its own model settings a named configuration of its own. Agents without their own settings keep inheriting the default.
 
+## Connect a self-hosted installation to Dograh models
+
+A self-hosted installation without a working Dograh key shows a **Set up AI models** dialog when you submit a prompt in the agent builder or start a call. The same connect form appears as **Dograh-managed models** at the top of the **Models** page.
+
+- **Dograh models** (recommended): enter your email address, click **Send verification code**, then enter the 6-digit code and click **Verify email**. Dograh saves the Service Key on a **Dograh** provider connection for your organization and creates an organization default if you have none. Dograh models then use that account's credits.
+- **Your own provider keys**: click **Add provider keys** to add external provider connections. You can build agents on the canvas this way, but the natural-language agent builder needs a connected Dograh account.
+- **Skip for now**: continue without connecting. The dialog stops appearing when you start calls in this organization, but the agent builder still asks for a Dograh account.
+
+If Dograh stops accepting your installation's key, the dialog and the **Models** page ask you to reconnect with the same email verification.
+
+You can still paste a Service Key manually instead. See [API Keys and Service Keys](/configurations/api-keys#service-keys).
+
 ## Add a provider connection
 
-You need the credentials and any connection settings required by your provider. To create a Dograh Service Key, see [API Keys and Service Keys](api-keys#service-keys).
+You need the credentials and any connection settings required by your provider. To create a Dograh Service Key, see [API Keys and Service Keys](/configurations/api-keys#service-keys).
 
 1. Open **Providers** in the sidebar and click **Add Provider** to open the connection editor page.
 2. Choose the provider and name the connection so you can distinguish its account or environment.

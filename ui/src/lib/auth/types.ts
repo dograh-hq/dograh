@@ -26,10 +26,6 @@ export interface AuthToken {
   expiresAt?: number;
 }
 
-export interface TeamPermission {
-  id: string;
-}
-
 export type AuthProvider = 'stack' | 'local';
 
 export interface AuthConfig {

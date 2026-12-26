@@ -29,13 +29,16 @@ from api.schemas.tool import (
     UpdateToolRequest,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.tool_management import (
     ToolManagementError,
     build_tool_response,
     create_tool_for_user,
+    enforce_tool_authoring_limit,
     refresh_mcp_tool_for_user,
-    validate_tool_references,
+    unarchive_tool_for_user,
+    update_tool_for_user,
 )
 from api.services.tool_management import (
     populate_discovered_tools as _populate_discovered_tools,
@@ -103,7 +106,7 @@ def validate_status(status: str) -> None:
 async def list_tools(
     status: str | None = None,
     category: str | None = None,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> list[ToolResponse]:
     """
     List all tools for the user's organization.
@@ -143,7 +146,7 @@ async def list_tools(
 )
 async def create_tool(
     request: CreateToolRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolResponse:
     """
     Create a new tool.
@@ -163,7 +166,7 @@ async def create_tool(
 @router.get("/{tool_uuid}")
 async def get_tool(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> ToolResponse:
     """
     Get a specific tool by UUID.
@@ -192,7 +195,7 @@ async def get_tool(
 @router.post("/{tool_uuid}/mcp/refresh")
 async def refresh_mcp_tools(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> McpRefreshResponse:
     """Re-discover an MCP tool's server catalog and overwrite the cached
     ``definition.config.discovered_tools``. Server down → 200 with error
@@ -207,7 +210,7 @@ async def refresh_mcp_tools(
 async def test_tool(
     tool_uuid: str,
     request: ToolTestRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolTestResponse:
     """Execute an HTTP API tool with sample LLM and preset parameters."""
     if not user.selected_organization_id:
@@ -215,9 +218,7 @@ async def test_tool(
             status_code=400, detail="No organization selected for the user"
         )
 
-    tool = await db_client.get_tool_by_uuid(
-        tool_uuid, user.selected_organization_id, include_archived=True
-    )
+    tool = await db_client.get_tool_by_uuid(tool_uuid, user.selected_organization_id)
 
     if not tool:
         raise HTTPException(status_code=404, detail="Tool not found")
@@ -230,6 +231,11 @@ async def test_tool(
     )
     configured_method = tool_config.get("method", "?").upper()
     configured_url = tool_config.get("url", "?")
+
+    try:
+        await enforce_tool_authoring_limit(user.selected_organization_id)
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     started_at = time.perf_counter()
     result = await execute_http_tool(
@@ -355,77 +361,19 @@ def _hint_for_status_code(
 async def update_tool(
     tool_uuid: str,
     request: UpdateToolRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolResponse:
-    """
-    Update a tool.
-
-    Args:
-        tool_uuid: The UUID of the tool to update
-        request: The update request
-
-    Returns:
-        The updated tool
-    """
-    if not user.selected_organization_id:
-        raise HTTPException(
-            status_code=400, detail="No organization selected for the user"
-        )
-
-    if request.status:
-        validate_status(request.status)
-        if request.status == ToolStatus.ACTIVE.value:
-            existing = await db_client.get_tool_by_uuid(
-                tool_uuid, user.selected_organization_id, include_archived=True
-            )
-            if existing and existing.category == ToolCategory.WHATSAPP.value:
-                active_wa_tools = await db_client.get_tools_for_organization(
-                    organization_id=user.selected_organization_id,
-                    status=ToolStatus.ACTIVE.value,
-                    category=ToolCategory.WHATSAPP.value,
-                )
-                if any(t.tool_uuid != tool_uuid for t in active_wa_tools):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="An active WhatsApp Messaging tool already exists for this organization. You can configure multiple templates within that tool.",
-                    )
-
-    definition = None
-    if request.definition:
-        definition = request.definition.model_dump()
-        try:
-            await validate_tool_references(
-                definition,
-                organization_id=user.selected_organization_id,
-            )
-            definition = await _populate_discovered_tools(
-                definition,
-                organization_id=user.selected_organization_id,
-            )
-        except ToolManagementError as e:
-            raise HTTPException(status_code=e.status_code, detail=e.message) from e
-
-    tool = await db_client.update_tool(
-        tool_uuid=tool_uuid,
-        organization_id=user.selected_organization_id,
-        name=request.name,
-        description=request.description,
-        definition=definition,
-        icon=request.icon,
-        icon_color=request.icon_color,
-        status=request.status,
-    )
-
-    if not tool:
-        raise HTTPException(status_code=404, detail="Tool not found")
-
-    return build_tool_response(tool, include_created_by=True)
+    """Update a reusable tool in the authenticated organization."""
+    try:
+        return await update_tool_for_user(tool_uuid, request, user, source="api")
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @router.delete("/{tool_uuid}")
 async def delete_tool(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> dict:
     """
     Archive (soft delete) a tool.
@@ -452,7 +400,7 @@ async def delete_tool(
 @router.post("/{tool_uuid}/unarchive")
 async def unarchive_tool(
     tool_uuid: str,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_WRITE)),
 ) -> ToolResponse:
     """
     Unarchive a tool (restore from archived state).
@@ -463,66 +411,7 @@ async def unarchive_tool(
     Returns:
         The unarchived tool
     """
-    if not user.selected_organization_id:
-        raise HTTPException(
-            status_code=400, detail="No organization selected for the user"
-        )
-
-    tool_to_restore = await db_client.get_tool_by_uuid(
-        tool_uuid, user.selected_organization_id, include_archived=True
-    )
-    if not tool_to_restore:
-        raise HTTPException(status_code=404, detail="Tool not found")
-
-    if tool_to_restore.category == ToolCategory.WHATSAPP.value:
-        existing_wa = await db_client.get_tools_for_organization(
-            organization_id=user.selected_organization_id,
-            status=ToolStatus.ACTIVE.value,
-            category=ToolCategory.WHATSAPP.value,
-        )
-        if existing_wa:
-            raise HTTPException(
-                status_code=400,
-                detail="An active WhatsApp Messaging tool already exists for this organization. You can configure multiple templates within that tool.",
-            )
-
-        raw_def = (
-            tool_to_restore.definition
-            if isinstance(tool_to_restore.definition, dict)
-            else {}
-        )
-        config = (
-            raw_def.get("config", {}) if isinstance(raw_def.get("config"), dict) else {}
-        )
-        pinned_cfg_id = config.get("telephony_configuration_id")
-        if pinned_cfg_id is not None:
-            pinned_cfg = await db_client.get_telephony_configuration_for_org(
-                pinned_cfg_id, user.selected_organization_id, active_only=False
-            )
-            if (
-                not pinned_cfg
-                or pinned_cfg.provider != "whatsapp"
-                or pinned_cfg.inactive
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Cannot unarchive WhatsApp tool because its configured WhatsApp telephony account (ID {pinned_cfg_id}) does not exist or is inactive.",
-                )
-        else:
-            wa_configs = await db_client.list_telephony_configurations_by_provider(
-                organization_id=user.selected_organization_id,
-                provider="whatsapp",
-                active_only=True,
-            )
-            if not wa_configs:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Cannot unarchive WhatsApp tool because WhatsApp is not configured in Telephony settings. Please configure your WhatsApp Business Account in Telephony first.",
-                )
-
-    tool = await db_client.unarchive_tool(tool_uuid, user.selected_organization_id)
-
-    if not tool:
-        raise HTTPException(status_code=404, detail="Tool not found")
-
-    return build_tool_response(tool)
+    try:
+        return await unarchive_tool_for_user(tool_uuid, user)
+    except ToolManagementError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

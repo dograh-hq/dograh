@@ -7,14 +7,19 @@ pattern -- the row is the source of truth, ``scheduled_for`` gates due work.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from loguru import logger
-from sqlalchemy import or_, select, update
+from sqlalchemy import Row, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from api.db.base_client import BaseDBClient
-from api.db.models import WebhookDeliveryModel, WorkflowModel, WorkflowRunModel
+from api.db.models import (
+    OrganizationModel,
+    WebhookDeliveryModel,
+    WorkflowModel,
+    WorkflowRunModel,
+)
 
 
 class WebhookDeliveryClient(BaseDBClient):
@@ -129,6 +134,9 @@ class WebhookDeliveryClient(BaseDBClient):
                 update(WebhookDeliveryModel)
                 .where(
                     WebhookDeliveryModel.id == delivery_id,
+                    WebhookDeliveryModel.organization_id.in_(
+                        OrganizationModel.active_ids()
+                    ),
                     WebhookDeliveryModel.status == "pending",
                     or_(
                         WebhookDeliveryModel.scheduled_for.is_(None),
@@ -217,28 +225,61 @@ class WebhookDeliveryClient(BaseDBClient):
             )
 
     async def get_due_webhook_deliveries(
-        self, now: Optional[datetime] = None, limit: int = 100, after_id: int = 0
-    ) -> List[WebhookDeliveryModel]:
-        """One page of pending deliveries whose next attempt is due.
+        self,
+        now: Optional[datetime] = None,
+        limit: int = 100,
+        after: tuple[datetime, int] | None = None,
+    ) -> Sequence[Row[tuple[int, int, datetime]]]:
+        """Page in deadline order. Return only the values used to reclaim a job."""
+        delivery = WebhookDeliveryModel
+        query = select(
+            delivery.id, delivery.attempt_count, delivery.scheduled_for
+        ).where(
+            # Keep the partial predicate visible when PostgreSQL caches a generic plan.
+            text("status = 'pending'"),
+            delivery.organization_id.in_(OrganizationModel.active_ids()),
+            delivery.scheduled_for <= (now or datetime.now(UTC)),
+        )
+        if after is not None:
+            query = query.where(tuple_(delivery.scheduled_for, delivery.id) > after)
+        async with self.async_session() as session:
+            rows = await session.execute(
+                query.order_by(delivery.scheduled_for, delivery.id).limit(limit)
+            )
+            return rows.all()
 
-        Used by the periodic sweeper to re-enqueue deliveries whose ARQ job was
-        lost (worker restart, Redis flush). The delivery task is idempotent, so a
-        spurious re-enqueue is harmless. Ordered by ``id`` and gated on
-        ``after_id`` for keyset pagination -- re-enqueuing does not change a row's
-        due state, so the sweeper pages by id to drain the whole backlog instead
-        of re-reading the same first page forever.
+    async def list_webhook_deliveries_for_run(
+        self, workflow_run_id: int, organization_id: int
+    ) -> List[dict]:
+        """Delivery status of every webhook queued for one run, oldest first.
+
+        Scoped by ``organization_id`` so a run id from another tenant returns
+        nothing. Reads only the status columns: the rendered payload, custom
+        headers and credential reference never leave the database, so a caller
+        that only wants to know whether a webhook landed cannot leak them.
         """
-        cutoff = now or datetime.now(UTC)
+        columns = (
+            WebhookDeliveryModel.id,
+            WebhookDeliveryModel.webhook_name,
+            WebhookDeliveryModel.webhook_node_id,
+            WebhookDeliveryModel.endpoint_url,
+            WebhookDeliveryModel.http_method,
+            WebhookDeliveryModel.status,
+            WebhookDeliveryModel.attempt_count,
+            WebhookDeliveryModel.max_attempts,
+            WebhookDeliveryModel.last_status_code,
+            WebhookDeliveryModel.last_error,
+            WebhookDeliveryModel.scheduled_for,
+            WebhookDeliveryModel.created_at,
+            WebhookDeliveryModel.updated_at,
+        )
         async with self.async_session() as session:
             result = await session.execute(
-                select(WebhookDeliveryModel)
+                select(*columns)
                 .where(
-                    WebhookDeliveryModel.status == "pending",
-                    WebhookDeliveryModel.scheduled_for.isnot(None),
-                    WebhookDeliveryModel.scheduled_for <= cutoff,
-                    WebhookDeliveryModel.id > after_id,
+                    WebhookDeliveryModel.workflow_run_id == workflow_run_id,
+                    WebhookDeliveryModel.organization_id == organization_id,
                 )
-                .order_by(WebhookDeliveryModel.id)
-                .limit(limit)
+                .order_by(WebhookDeliveryModel.created_at, WebhookDeliveryModel.id)
             )
-            return list(result.scalars().all())
+            return [dict(row._mapping) for row in result.all()]

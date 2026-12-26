@@ -27,6 +27,25 @@ dograh/
 
 Contributor setup and service startup are documented in `docs/contribution/setup.mdx`.
 
+### Dev environment (agents and worktrees)
+
+Prerequisites: git, uv, Node 24, and Docker or Podman. Run from the checkout root:
+
+```bash
+uv run scripts/dev.py setup        # idempotent, never prompts; safe on every new worktree
+uv run scripts/dev.py up -d        # start everything, return once healthy
+uv run scripts/dev.py status --json  # URLs, ports, dev login, DB/Redis URLs, process state
+uv run scripts/dev.py logs api -n 100  # or: logs --run <workflow_run_id>
+uv run scripts/dev.py down
+```
+
+- Every git worktree gets its own database, Redis index, bucket and ports; they share one
+  Postgres/Redis/MinIO stack. Never point a worktree at another checkout's database.
+- Code under `api/` and `pipecat/src` reloads on save (api, arq, campaigns, ari); `ui/` hot-reloads.
+  Changed requirements or migrations: run `setup` again.
+- The dev login is in `status --json` (`login`). A test call needs a model configuration
+  (Models page, or a Dograh account).
+
 ## Environment Configuration
 
 - `api/.env` - Backend environment variables. Source this when running repo-owned backend scripts against the dev DB (e.g. `python -m scripts.dump_docs_openapi`).

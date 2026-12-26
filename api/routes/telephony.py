@@ -3,7 +3,7 @@ Telephony routes - handles all telephony-related endpoints.
 Consolidated from split modules for easier maintenance.
 """
 
-import json
+import asyncio
 import uuid
 from typing import Optional
 
@@ -21,11 +21,13 @@ from starlette.websockets import WebSocketDisconnect
 
 from api.db import db_client
 from api.db.models import UserModel
+from api.db.workflow_run_client import DuplicateInboundCall
 from api.enums import CallType, WorkflowRunMode, WorkflowRunState
 from api.errors.failure import failure_already_reported
 from api.errors.telephony_errors import TelephonyError
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     WorkflowRunSlotAlreadyBoundError,
@@ -33,12 +35,23 @@ from api.services.call_concurrency import (
 )
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony import ws_auth
+from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_all_telephony_providers,
     get_telephony_provider_by_id,
     get_telephony_provider_for_run,
 )
+from api.services.telephony.inbound_call import (
+    InboundCall,
+    InboundQuotaExceeded,
+    admit_inbound_call,
+)
+from api.services.telephony.inbound_routing import (
+    NoInboundRouteError,
+    find_signed_inbound_route,
+)
+from api.services.telephony.outbound_call import OutboundAttempt, save_outbound_call
 from api.services.telephony.outbound_readiness import (
     OutboundConfigurationNotFoundError,
     OutboundSetupIncompleteError,
@@ -48,6 +61,7 @@ from api.services.telephony.transfer_event_protocol import (
     TransferEvent,
     TransferEventType,
 )
+from api.services.telephony.webhooks import resolve_webhook_run
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from api.utils.common import get_backend_endpoints
@@ -73,15 +87,6 @@ class InitiateCallRequest(BaseModel):
     from_phone_number_id: int | None = None
 
 
-def _get_execution_user_id(workflow) -> int:
-    if workflow.user_id is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Workflow has no execution owner",
-        )
-    return workflow.user_id
-
-
 @router.post(
     "/initiate-call",
     **sdk_expose(
@@ -90,7 +95,7 @@ def _get_execution_user_id(workflow) -> int:
     ),
 )
 async def initiate_call(
-    request: InitiateCallRequest, user: UserModel = Depends(get_user)
+    request: InitiateCallRequest, user: UserModel = Depends(require(Perm.CALLS_CREATE))
 ):
     """Initiate a call using the configured telephony provider from web browser. This is
     supposed to be a test call method for the draft version of the agent."""
@@ -154,7 +159,6 @@ async def initiate_call(
     )
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
-    execution_user_id = _get_execution_user_id(workflow)
 
     # Determine the workflow run mode based on provider type
     workflow_run_mode = provider.PROVIDER_NAME
@@ -186,6 +190,8 @@ async def initiate_call(
     except CallConcurrencyLimitError:
         raise HTTPException(status_code=429, detail="Concurrent call limit reached")
 
+    attempt = OutboundAttempt()
+    created_run_id = None
     try:
         if not workflow_run_id:
             numeric_suffix = int(str(uuid.uuid4()).replace("-", "")[:8], 16) % 100000000
@@ -207,14 +213,17 @@ async def initiate_call(
                 workflow_run_name,
                 workflow.id,
                 workflow_run_mode,
-                user_id=execution_user_id,
+                user_id=user.id,
                 call_type=CallType.OUTBOUND,
                 initial_context=run_inputs.initial_context,
                 organization_id=user.selected_organization_id,
+                recoverable_voice=True,
+                outbound_attempt_digest=attempt.digest,
                 definition_id=run_inputs.definition_id,
                 use_draft=run_inputs.use_draft,
             )
             workflow_run_id = workflow_run.id
+            created_run_id = workflow_run_id
         else:
             workflow_run = await db_client.get_workflow_run(
                 workflow_run_id, organization_id=user.selected_organization_id
@@ -226,6 +235,17 @@ async def initiate_call(
                     status_code=400,
                     detail="workflow_run_workflow_mismatch",
                 )
+            if not await db_client.reserve_outbound_attempt(
+                workflow_run_id,
+                organization_id=user.selected_organization_id,
+                provider=workflow_run_mode,
+                config_id=telephony_configuration_id,
+                attempt_digest=attempt.digest,
+                called_number=phone_number,
+            ):
+                raise HTTPException(
+                    409, "Run does not match the outbound configuration"
+                )
             workflow_run_name = workflow_run.name
 
         await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run_id)
@@ -235,17 +255,28 @@ async def initiate_call(
             detail="Workflow run already has an active call",
         )
     except Exception:
+        if created_run_id is not None:
+            await mark_workflow_run_failed(
+                created_run_id, "Could not reserve call capacity"
+            )
         await call_concurrency.release_slot(concurrency_slot)
         raise
 
     # Check Dograh quota after the run exists so hosted v2 can mint and store
     # the MPS correlation id before initiating the call.
-    quota_result = await authorize_workflow_run_start(
-        workflow_id=workflow.id,
-        organization_id=user.selected_organization_id,
-        workflow_run_id=workflow_run_id,
-        actor_user=user,
-    )
+    try:
+        quota_result = await authorize_workflow_run_start(
+            workflow_id=workflow.id,
+            organization_id=user.selected_organization_id,
+            workflow_run_id=workflow_run_id,
+            actor_user=user,
+        )
+    except (Exception, asyncio.CancelledError):
+        await mark_workflow_run_failed(
+            workflow_run_id, "Could not authorize call startup"
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run_id)
+        raise
     if not quota_result.has_quota:
         await mark_workflow_run_failed(
             workflow_run_id, quota_result.error_message or "Quota exceeded"
@@ -272,13 +303,18 @@ async def initiate_call(
         }
 
         # Initiate call via provider
-        result = await provider.initiate_call(
+        result = await attempt.place_interactive(
+            db_client,
+            provider,
+            config_id=telephony_configuration_id,
             to_number=phone_number,
             webhook_url=webhook_url,
             workflow_run_id=workflow_run_id,
             from_number=from_number,
             **keywords,
         )
+    except CallInitiationUncertainError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         await mark_workflow_run_failed(workflow_run_id, f"Failed to initiate call: {e}")
         await call_concurrency.release_workflow_run_slot(workflow_run_id)
@@ -291,17 +327,20 @@ async def initiate_call(
     }
     # Merge caller_number into initial_context now that we know which number was used
     updated_initial_context = {
-        **(workflow_run.initial_context or {}),
         "called_number": phone_number,
         "direction": "outbound",
         "telephony_configuration_id": telephony_configuration_id,
     }
     if result.caller_number:
         updated_initial_context["caller_number"] = result.caller_number
-    await db_client.update_workflow_run(
-        run_id=workflow_run_id,
-        gathered_context=gathered_context,
-        initial_context=updated_initial_context,
+    await save_outbound_call(
+        db_client,
+        workflow_run_id,
+        result,
+        gathered_context,
+        updated_initial_context,
+        organization_id=user.selected_organization_id,
+        config_id=telephony_configuration_id,
     )
 
     return {"message": f"Call initiated successfully with run name {workflow_run_name}"}
@@ -409,7 +448,26 @@ async def _validate_inbound_request(
     telephony_configuration_id: Optional[int] = None
     phone_number_id: Optional[int] = None
 
-    if account_field and normalized_data.account_id:
+    if spec and spec.inbound_account_verifier:
+        try:
+            match = await find_signed_inbound_route(
+                spec,
+                normalized_data,
+                webhook_url,
+                webhook_data,
+                headers,
+                raw_body,
+                organization_id=organization_id,
+                db=db_client,
+            )
+        except NoInboundRouteError:
+            return False, TelephonyError.PHONE_NUMBER_NOT_CONFIGURED, {}, None
+        if not match:
+            return False, TelephonyError.SIGNATURE_VALIDATION_FAILED, {}, None
+        cfg_row, phone_row = match
+        telephony_configuration_id = cfg_row.id
+        phone_number_id = phone_row.id
+    elif account_field and normalized_data.account_id:
         match = await db_client.find_inbound_route_by_account(
             provider=provider_class.PROVIDER_NAME,
             account_id_field=account_field,
@@ -474,70 +532,43 @@ async def _validate_inbound_request(
     return (True, "", workflow_context, provider_instance)
 
 
-async def _create_inbound_workflow_run(
-    workflow_id: int,
-    user_id: int,
-    organization_id: int,
-    provider: str,
+async def _start_verified_inbound_stream(
+    workflow,
+    organization_id,
+    provider_class,
+    provider_instance,
     normalized_data,
-    telephony_configuration_id: int,
-    from_phone_number_id: Optional[int] = None,
-) -> int:
-    """Create workflow run for inbound call and return run ID"""
-    call_id = normalized_data.call_id
-    numeric_suffix = int(str(uuid.uuid4()).replace("-", "")[:8], 16) % 100000000
-    workflow_run_name = f"WR-TEL-IN-{numeric_suffix:08d}"
-    workflow = await db_client.get_workflow(
-        workflow_id, organization_id=organization_id
-    )
-    if not workflow:
-        raise HTTPException(status_code=404, detail="Workflow not found")
-    run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
-
-    workflow_run = await db_client.create_workflow_run(
-        workflow_run_name,
-        workflow_id,
-        provider,  # Use detected provider as mode
-        user_id=user_id,
-        call_type=CallType.INBOUND,
-        initial_context={
-            "caller_number": normalized_data.from_number,
-            "called_number": normalized_data.to_number,
-            "direction": "inbound",
-            "provider": provider,
-            "telephony_configuration_id": telephony_configuration_id,
-        },
-        gathered_context={
-            "call_id": call_id,
-            **(
-                {"sip_call_id": normalized_data.sip_call_id}
-                if normalized_data.sip_call_id
-                else {}
-            ),
-        },
-        logs={
-            "inbound_webhook": {
-                "account_id": normalized_data.account_id,
-                "from_country": normalized_data.from_country,
-                "to_country": normalized_data.to_country,
-                "from_phone_number_id": from_phone_number_id,
-                "raw_webhook_data": normalized_data.raw_data,
-                **(
-                    {"sip_headers": normalized_data.sip_headers}
-                    if normalized_data.sip_headers
-                    else {}
-                ),
-            },
-        },
-        organization_id=organization_id,
-        definition_id=run_inputs.definition_id,
-        use_draft=run_inputs.use_draft,
-    )
-
-    logger.info(
-        f"Created inbound workflow run {workflow_run.id} for {provider} call {call_id}"
-    )
-    return workflow_run.id
+    config_id,
+    phone_number_id,
+):
+    """Translate shared admission outcomes to the carrier's HTTP protocol."""
+    call = InboundCall.from_webhook(normalized_data, config_id, phone_number_id)
+    if call.provider != provider_class.PROVIDER_NAME:
+        return generic_hangup_response()
+    try:
+        async with admit_inbound_call(
+            db_client, workflow, organization_id, call
+        ) as run:
+            backend_endpoint, wss_backend_endpoint = await get_backend_endpoints()
+            websocket_url = ws_auth.build_media_ws_url(
+                wss_backend_endpoint, workflow.id, organization_id, run.id
+            )
+            return await provider_instance.start_inbound_stream(
+                websocket_url=websocket_url,
+                workflow_run_id=run.id,
+                normalized_data=normalized_data,
+                backend_endpoint=backend_endpoint,
+            )
+    except (CallConcurrencyLimitError, WorkflowRunSlotAlreadyBoundError):
+        return provider_class.generate_validation_error_response(
+            TelephonyError.CONCURRENT_CALL_LIMIT
+        )
+    except InboundQuotaExceeded:
+        return provider_class.generate_validation_error_response(
+            TelephonyError.QUOTA_EXCEEDED
+        )
+    except DuplicateInboundCall:
+        return generic_hangup_response()
 
 
 async def _resolve_inbound_telephony_config(
@@ -603,7 +634,11 @@ async def websocket_ari_endpoint(websocket: WebSocket):
     await websocket.accept(subprotocol="media")
 
     await _handle_telephony_websocket(
-        websocket, int(workflow_id), int(organization_id), int(workflow_run_id)
+        websocket,
+        int(workflow_id),
+        int(organization_id),
+        int(workflow_run_id),
+        expected_provider=WorkflowRunMode.ARI.value,
     )
 
 
@@ -637,6 +672,8 @@ async def _handle_telephony_websocket(
     organization_id: int,
     workflow_run_id: int,
     token: str | None = None,
+    *,
+    expected_provider: str | None = None,
 ):
     """Shared WebSocket handler logic (connection already accepted).
 
@@ -760,6 +797,12 @@ async def _handle_telephony_websocket(
             )
             return
 
+        if workflow_run.mode != provider_type or (
+            expected_provider is not None and provider_type != expected_provider
+        ):
+            await websocket.close(code=4400, reason="Provider mismatch")
+            return
+
         logger.info(
             f"WebSocket connected for {provider_type} provider, workflow_run {workflow_run_id}"
         )
@@ -806,8 +849,8 @@ async def handle_inbound_run(request: Request):
     """Workflow-agnostic inbound dispatcher.
 
     All providers can point a single webhook at this endpoint instead of one
-    URL per workflow. The dispatcher resolves the org from the webhook's
-    account_id and the workflow from the called number's
+    URL per workflow. The dispatcher resolves the org from the provider's
+    account identifier or signature and the workflow from the called number's
     ``inbound_workflow_id``. This is what ``configure_inbound`` writes into
     each provider's resource so per-workflow webhook bookkeeping disappears.
 
@@ -844,16 +887,31 @@ async def handle_inbound_run(request: Request):
             )
             return generic_hangup_response()
 
-        # 1. Resolve (config, phone_number) in a single SQL roundtrip that
-        # joins telephony_configurations and telephony_phone_numbers and
-        # filters on (provider, credentials[account_id_field], called number
-        # canonical address, is_active). The phone-number row's existence in
-        # the matched config simultaneously identifies the org — we never
-        # match a config from one org against a phone owned by another.
+        # Resolve the account and called number together. Providers with an
+        # account-specific signature must never fall back to a number alone.
         spec = telephony_registry.get_optional(provider_class.PROVIDER_NAME)
         account_field = spec.account_id_credential_field if spec else ""
 
-        if normalized_data.account_id:
+        if spec and spec.inbound_account_verifier:
+            try:
+                match = await find_signed_inbound_route(
+                    spec,
+                    normalized_data,
+                    str(request.url),
+                    webhook_data,
+                    headers,
+                    raw_body,
+                    db=db_client,
+                )
+            except NoInboundRouteError:
+                return provider_class.generate_validation_error_response(
+                    TelephonyError.PHONE_NUMBER_NOT_CONFIGURED
+                )
+            if not match:
+                return provider_class.generate_validation_error_response(
+                    TelephonyError.SIGNATURE_VALIDATION_FAILED
+                )
+        elif normalized_data.account_id:
             match = await db_client.find_inbound_route_by_account(
                 provider=provider_class.PROVIDER_NAME,
                 account_id_field=account_field,
@@ -890,8 +948,6 @@ async def handle_inbound_run(request: Request):
         logger.info(
             f"/inbound/run matched route — org={config.organization_id} "
             f"config={config.id} name={config.name!r} "
-            f"config_{account_field}={(config.credentials or {}).get(account_field)!r} "
-            f"webhook_account_id={normalized_data.account_id!r} "
             f"phone={phone_row.id} address={phone_row.address!r} "
             f"inbound_workflow_id={phone_row.inbound_workflow_id}"
         )
@@ -916,9 +972,8 @@ async def handle_inbound_run(request: Request):
             return provider_class.generate_validation_error_response(
                 TelephonyError.WORKFLOW_NOT_FOUND
             )
-        user_id = workflow.user_id
-
-        # 3. Verify webhook signature against the matched config's credentials.
+        # Verify against the credentials actually loaded for the stream, even
+        # if the account was selected by signature before this configuration read.
         provider_instance = await get_telephony_provider_by_id(
             telephony_configuration_id, config.organization_id
         )
@@ -934,76 +989,15 @@ async def handle_inbound_run(request: Request):
                 TelephonyError.SIGNATURE_VALIDATION_FAILED
             )
 
-        try:
-            concurrency_slot = await call_concurrency.acquire_org_slot(
-                config.organization_id,
-                source=f"inbound:{provider_class.PROVIDER_NAME}",
-                timeout=0,
-            )
-        except CallConcurrencyLimitError:
-            return provider_class.generate_validation_error_response(
-                TelephonyError.CONCURRENT_CALL_LIMIT
-            )
-
-        workflow_run_id = None
-        try:
-            # 5. Create workflow run + authorize quota before returning provider
-            # stream instructions.
-            workflow_run_id = await _create_inbound_workflow_run(
-                workflow_id,
-                user_id,
-                config.organization_id,
-                provider_class.PROVIDER_NAME,
-                normalized_data,
-                telephony_configuration_id=telephony_configuration_id,
-                from_phone_number_id=phone_row.id,
-            )
-            await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run_id)
-
-            quota_result = await authorize_workflow_run_start(
-                workflow_id=workflow_id,
-                organization_id=config.organization_id,
-                workflow_run_id=workflow_run_id,
-            )
-            if not quota_result.has_quota:
-                logger.warning(
-                    f"User {user_id} has exceeded quota: {quota_result.error_message}"
-                )
-                await mark_workflow_run_failed(
-                    workflow_run_id, quota_result.error_message or "Quota exceeded"
-                )
-                await call_concurrency.release_workflow_run_slot(workflow_run_id)
-                return provider_class.generate_validation_error_response(
-                    TelephonyError.QUOTA_EXCEEDED
-                )
-
-            backend_endpoint, wss_backend_endpoint = await get_backend_endpoints()
-            websocket_url = ws_auth.build_media_ws_url(
-                wss_backend_endpoint,
-                workflow_id,
-                config.organization_id,
-                workflow_run_id,
-            )
-
-            return await provider_instance.start_inbound_stream(
-                websocket_url=websocket_url,
-                workflow_run_id=workflow_run_id,
-                normalized_data=normalized_data,
-                backend_endpoint=backend_endpoint,
-            )
-        except WorkflowRunSlotAlreadyBoundError:
-            return provider_class.generate_validation_error_response(
-                TelephonyError.CONCURRENT_CALL_LIMIT
-            )
-        except Exception as e:
-            if workflow_run_id:
-                await mark_workflow_run_failed(
-                    workflow_run_id, f"Inbound call failed to start: {e}"
-                )
-                await call_concurrency.release_workflow_run_slot(workflow_run_id)
-            else:
-                await call_concurrency.release_slot(concurrency_slot)
-            raise
+        return await _start_verified_inbound_stream(
+            workflow,
+            config.organization_id,
+            provider_class,
+            provider_instance,
+            normalized_data,
+            telephony_configuration_id,
+            phone_row.id,
+        )
 
     except ValueError as e:
         logger.error(f"/inbound/run request parsing error: {e}")
@@ -1024,15 +1018,7 @@ async def handle_inbound_fallback(request: Request):
     provider_class = await _detect_provider(webhook_data, headers)
 
     if provider_class:
-        # Use provider-specific error response
-        call_id = (
-            webhook_data.get("CallSid")
-            or webhook_data.get("CallUUID")
-            or webhook_data.get("call_uuid")
-        )
-        logger.info(
-            f"[fallback] Received {provider_class.PROVIDER_NAME} callback for call {call_id}: {json.dumps(webhook_data)}"
-        )
+        logger.info("[fallback] Received {} callback", provider_class.PROVIDER_NAME)
 
         return provider_class.generate_error_response(
             "SYSTEM_UNAVAILABLE",
@@ -1040,9 +1026,7 @@ async def handle_inbound_fallback(request: Request):
         )
     else:
         # Unknown provider - return generic XML
-        logger.info(
-            f"[fallback] Received unknown provider callback: {json.dumps(webhook_data)} and request headers: {json.dumps(headers)}"
-        )
+        logger.info("[fallback] Received unknown provider callback")
 
         return generic_hangup_response()
 
@@ -1105,78 +1089,15 @@ async def handle_inbound_telephony(
             logger.error(f"Request validation failed: {error_type}")
             return provider_class.generate_validation_error_response(error_type)
 
-        user_id = workflow_context["user_id"]
-        organization_id = workflow_context["organization_id"]
-        try:
-            concurrency_slot = await call_concurrency.acquire_org_slot(
-                organization_id,
-                source=f"inbound_legacy:{workflow_context['provider']}",
-                timeout=0,
-            )
-        except CallConcurrencyLimitError:
-            return provider_class.generate_validation_error_response(
-                TelephonyError.CONCURRENT_CALL_LIMIT
-            )
-
-        workflow_run_id = None
-        try:
-            # Create workflow run.
-            workflow_run_id = await _create_inbound_workflow_run(
-                workflow_id,
-                workflow_context["user_id"],
-                organization_id,
-                workflow_context["provider"],
-                normalized_data,
-                telephony_configuration_id=workflow_context[
-                    "telephony_configuration_id"
-                ],
-                from_phone_number_id=workflow_context.get("from_phone_number_id"),
-            )
-            await call_concurrency.bind_workflow_run(concurrency_slot, workflow_run_id)
-
-            quota_result = await authorize_workflow_run_start(
-                workflow_id=workflow_id,
-                organization_id=organization_id,
-                workflow_run_id=workflow_run_id,
-            )
-            if not quota_result.has_quota:
-                logger.warning(
-                    f"User {user_id} has exceeded quota for inbound calls: "
-                    f"{quota_result.error_message}"
-                )
-                await mark_workflow_run_failed(
-                    workflow_run_id, quota_result.error_message or "Quota exceeded"
-                )
-                await call_concurrency.release_workflow_run_slot(workflow_run_id)
-                return provider_class.generate_validation_error_response(
-                    TelephonyError.QUOTA_EXCEEDED
-                )
-
-            # Generate response URLs
-            backend_endpoint, wss_backend_endpoint = await get_backend_endpoints()
-            websocket_url = ws_auth.build_media_ws_url(
-                wss_backend_endpoint, workflow_id, organization_id, workflow_run_id
-            )
-
-            response = await provider_instance.start_inbound_stream(
-                websocket_url=websocket_url,
-                workflow_run_id=workflow_run_id,
-                normalized_data=normalized_data,
-                backend_endpoint=backend_endpoint,
-            )
-        except WorkflowRunSlotAlreadyBoundError:
-            return provider_class.generate_validation_error_response(
-                TelephonyError.CONCURRENT_CALL_LIMIT
-            )
-        except Exception as e:
-            if workflow_run_id:
-                await mark_workflow_run_failed(
-                    workflow_run_id, f"Inbound call failed to start: {e}"
-                )
-                await call_concurrency.release_workflow_run_slot(workflow_run_id)
-            else:
-                await call_concurrency.release_slot(concurrency_slot)
-            raise
+        response = await _start_verified_inbound_stream(
+            workflow_context["workflow"],
+            workflow_context["organization_id"],
+            provider_class,
+            provider_instance,
+            normalized_data,
+            workflow_context["telephony_configuration_id"],
+            workflow_context.get("from_phone_number_id"),
+        )
 
         logger.info(
             f"Generated {normalized_data.provider} response for call {normalized_data.call_id}"
@@ -1202,6 +1123,10 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
 
     call_status = data.get("CallStatus", "")
     call_sid = data.get("CallSid", "")
+    # Twilio puts the failure detail on the terminal callback; keep it so the
+    # transfer_result can distinguish an invalid number from a busy/rejected one.
+    telephony_error_code = data.get("ErrorCode")
+    telephony_sip_code = data.get("SipResponseCode")
 
     logger.info(
         f"Transfer result(call status) webhook: {transfer_id} status={call_status}"
@@ -1211,8 +1136,22 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
     call_transfer_manager = await get_call_transfer_manager()
     transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
 
-    original_call_sid = transfer_context.original_call_sid if transfer_context else None
-    conference_name = transfer_context.conference_name if transfer_context else None
+    if not transfer_context:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    webhook = await resolve_webhook_run(
+        "twilio", run_id=transfer_context.workflow_run_id
+    )
+    if not webhook:
+        return {"status": "ignored", "reason": "unknown_transfer"}
+    if not await webhook.provider.verify_inbound_signature(
+        str(request.url), data, dict(request.headers)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    if transfer_context.call_sid and call_sid != transfer_context.call_sid:
+        raise HTTPException(status_code=403, detail="Call does not belong to transfer")
+
+    original_call_sid = transfer_context.original_call_sid
+    conference_name = transfer_context.conference_name
 
     # Determine the result based on call status with user-friendly messaging
     if call_status in ("in-progress", "answered"):
@@ -1277,6 +1216,12 @@ async def complete_transfer_function_call(transfer_id: str, request: Request):
             status=result["status"],
             action=result.get("action", ""),
             reason=result.get("reason"),
+            telephony_error_code=(
+                str(telephony_error_code) if telephony_error_code else None
+            ),
+            telephony_sip_code=(
+                str(telephony_sip_code) if telephony_sip_code else None
+            ),
         )
 
         # Publish the event via Redis

@@ -6,14 +6,18 @@ import { usePathname } from "next/navigation";
 import posthog from "posthog-js";
 import React, { ReactNode } from "react";
 
+import { NewUserOnboarding } from "@/components/onboarding/NewUserOnboarding";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { AssistantLauncher } from "@/components/workflow-builder/AssistantLauncher";
 import { PostHogEvent } from "@/constants/posthog-events";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { LeadFormsProvider } from "@/context/LeadFormsContext";
 
 import { AppSidebar } from "./AppSidebar";
 import { GitHubStarBadge } from "./GitHubStarBadge";
+import { NoWorkspace } from "./NoWorkspace";
 
 function AppHeader() {
   const { toggleSidebar } = useSidebar();
@@ -27,9 +31,10 @@ function AppHeader() {
         <Link href="/" className="text-lg font-bold md:hidden">Dograh</Link>
       </div>
       <div className="flex items-center gap-3">
+        <AssistantLauncher />
         <Button variant="ghost" size="sm" asChild>
           <a
-            href="https://join.slack.com/t/dograh-community/shared_invite/zt-4anp45mlu-ukR3jTqwdDFMEpqeBhKn6g"
+            href="https://join.slack.com/t/dograh-community/shared_invite/zt-4kpwqgeie-Awq53UQ7FM9Le33YDgOihQ"
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => posthog.capture(PostHogEvent.SLACK_COMMUNITY_CLICKED, { source: "app_header" })}
@@ -96,17 +101,26 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   // Check if current route should have sidebar
   // Hide sidebar for root (/), /handler routes (Stack Auth routes), and /auth routes
-  const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth") && !pathname.startsWith("/get-service-key");
+  const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth") && !pathname.startsWith("/invite/") && !pathname.startsWith("/get-service-key") && pathname !== "/connect";
+
+  // Someone removed from their last workspace can sign in but has nothing to
+  // open: every page would only show errors.
+  const { access, ready } = useAccess();
+  const needsWorkspace = pathname !== "/workspace" && pathname !== "/account-settings";
+  const hasNoWorkspace = ready && access !== null && access.workspace === null;
 
   // Only match the exact editor page /workflow/<id>, not sub-routes like /workflow/<id>/runs
   const isWorkflowEditor = /^\/workflow\/\d+$/.test(pathname);
 
   // Always render SidebarProvider to keep the component tree shape consistent
   // across route changes (avoids React hooks ordering violations during navigation).
+  // Start collapsed (icon rail) on each fresh load; expanding persists within the
+  // session (the provider lives in the root layout) but resets on a hard reload.
   return (
-    <SidebarProvider defaultOpen>
+    <SidebarProvider defaultOpen={false}>
       {shouldShowSidebar ? (
         <LeadFormsProvider>
+          <NewUserOnboarding />
           <div className="flex min-h-screen w-full">
             <AppSidebar />
             <SidebarInset className="flex-1">
@@ -115,7 +129,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
               {/* Main content area */}
               <main className="app-surface flex-1">
-                {children}
+                {hasNoWorkspace && needsWorkspace ? <NoWorkspace /> : children}
               </main>
             </SidebarInset>
           </div>

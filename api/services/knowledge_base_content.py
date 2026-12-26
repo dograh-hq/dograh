@@ -13,10 +13,12 @@ import aiofiles
 
 from api.db import db_client
 from api.db.models import KnowledgeBaseDocumentModel
+from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.storage import storage_fs
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
-from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
+from api.utils import storage_keys
+from api.utils.document_keys import is_document_key
 
 EDITABLE_EXTENSIONS = (".txt", ".md")
 
@@ -38,6 +40,13 @@ class DocumentContentTooLargeError(Exception):
     """The new content exceeds the document size limit."""
 
 
+def is_organization_storage_key(s3_key: str, organization_id: int) -> bool:
+    """Whether a storage key lies inside the organization's knowledge base prefix."""
+    return storage_keys.is_organization_storage_key(
+        s3_key, organization_id, storage_keys.KNOWLEDGE_BASE_PREFIX
+    )
+
+
 def is_editable_document(filename: str) -> bool:
     return filename.lower().endswith(EDITABLE_EXTENSIONS)
 
@@ -49,6 +58,12 @@ def _editable_storage_key(document: KnowledgeBaseDocumentModel) -> str:
     if not s3_key:
         raise DocumentNotEditableError(
             "The original file for this document is missing."
+        )
+    if not is_document_key(
+        s3_key, document.organization_id, document.document_uuid, document.filename
+    ):
+        raise DocumentNotEditableError(
+            "The original file for this document is unavailable."
         )
     return s3_key
 
@@ -78,7 +93,7 @@ async def read_document_content(document: KnowledgeBaseDocumentModel) -> str:
     with tempfile.TemporaryDirectory() as temp_dir:
         local_path = os.path.join(temp_dir, "content")
         if not await storage_fs.adownload_file(s3_key, local_path):
-            raise RuntimeError(f"Failed to download {s3_key}")
+            raise RuntimeError("Failed to download document")
         if os.path.getsize(local_path) > MAX_FILE_SIZE_BYTES:
             raise DocumentNotEditableError("This file is too large to edit.")
         async with aiofiles.open(local_path, "rb") as f:
@@ -149,7 +164,7 @@ async def update_document_content(
     # otherwise the document stays "pending" and every later save is rejected.
     try:
         if not await storage_fs.acreate_file_from_bytes(s3_key, data):
-            raise RuntimeError(f"Failed to write {s3_key}")
+            raise RuntimeError("Failed to write document")
     except Exception:
         await db_client.restore_document_after_failed_content_update(
             document_id=claimed.id,
@@ -172,6 +187,7 @@ async def update_document_content(
         await db_client.update_document_status(
             claimed.id,
             "failed",
+            organization_id=claimed.organization_id,
             error_message="Saved, but re-indexing couldn't start. Save again to retry.",
         )
         raise

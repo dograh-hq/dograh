@@ -46,8 +46,14 @@ class QuestionBatch(BaseModel):
         return self
 
 
-def validate_answers(questions: list[dict], answers: Any) -> dict[str, list[str]]:
+SKIPPED = {"skipped": True}
+
+
+def validate_answers(questions: list[dict], answers: Any) -> dict:
+    """Answers to every question, or an explicit skip of the whole card."""
     batch = QuestionBatch(questions=questions)
+    if answers == SKIPPED:
+        return dict(SKIPPED)
     if not isinstance(answers, dict) or set(answers) != {q.id for q in batch.questions}:
         raise ValueError("Answer every pending question")
     for question in batch.questions:
@@ -72,11 +78,21 @@ def validate_answers(questions: list[dict], answers: Any) -> dict[str, list[str]
 class BuilderStep(BaseModel):
     request_id: UUID
     # Server-supplied working copy; never accepted from the browser as context.
+    # Keys: id, code, revision, and unchanged (true when the saved agent is
+    # still what this conversation last saved).
     current_workflow: dict[str, Any] | None = None
+    # Server-supplied notes and checklist for the agent: {"notes", "checklist"}.
+    memory: dict[str, Any] | None = None
+    # Summary of the conversation this one continues, built by the harness.
+    previous_summary: str | None = None
+    # The draft carried over when an unsaved conversation is continued.
+    carried_code: str | None = None
+    # A starting choice the user tapped: the specialist to start with, by name.
+    capability: str | None = None
     message: str | None = Field(default=None, min_length=1, max_length=12000)
     resume: dict[str, Any] | None = None
     checkpoint: str | None = None
-    tools: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    tools: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def exclusive_input(self):

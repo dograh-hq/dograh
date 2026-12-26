@@ -76,6 +76,9 @@ def failure_from_telephony_error(
     external_message = TELEPHONY_ERROR_MESSAGES.get(
         error, TELEPHONY_ERROR_MESSAGES[TelephonyError.GENERAL_AUTH_FAILED]
     )
+    # Both inbound routes check quota only after verifying the webhook.
+    # A workflow or account lookup alone cannot establish tenant identity.
+    trusted = error in _QUOTA_ERRORS
     return DograhFailure(
         source=ErrorSource.TELEPHONY,
         type=error_type,
@@ -86,12 +89,8 @@ def failure_from_telephony_error(
         error_owner="user",
         retryable=False,
         context={
-            # A failed signature can be sent by an attacker and must not become a
-            # tenant notification until attribution has been established.
-            "notification_eligible": error
-            != TelephonyError.SIGNATURE_VALIDATION_FAILED,
-            "tenant_attribution_trusted": error
-            != TelephonyError.SIGNATURE_VALIDATION_FAILED,
+            "notification_eligible": trusted,
+            "tenant_attribution_trusted": trusted,
         },
     )
 

@@ -15,7 +15,9 @@ import { SentryErrorBoundary } from "@/components/SentryErrorBoundary";
 import SpinLoader from "@/components/SpinLoader";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { Toaster } from "@/components/ui/sonner";
+import { AccessProvider } from "@/context/AccessContext";
 import { AppConfigProvider } from "@/context/AppConfigContext";
+import { DograhAccountProvider } from "@/context/DograhAccountContext";
 import { OnboardingProvider } from "@/context/OnboardingContext";
 import { OrgConfigProvider } from "@/context/OrgConfigContext";
 import { TelephonyConfigWarningsProvider } from "@/context/TelephonyConfigWarningsContext";
@@ -88,17 +90,21 @@ export default function RootLayout({
               <AppConfigProvider>
                 <Suspense fallback={<SpinLoader />}>
                   <OrgConfigProvider>
+                    <AccessProvider>
                     <TelephonyConfigWarningsProvider>
                       <OnboardingProvider>
-                        <PostHogIdentify />
-                        {reoClientId ? <ReoProvider clientId={reoClientId} /> : null}
-                        <AppLayout>
-                          {children}
-                        </AppLayout>
-                        <Toaster />
-                        <ChatwootWidget />
+                        <DograhAccountProvider>
+                          <PostHogIdentify />
+                          {reoClientId ? <ReoProvider clientId={reoClientId} /> : null}
+                          <AppLayout>
+                            {children}
+                          </AppLayout>
+                          <Toaster />
+                          <ChatwootWidget />
+                        </DograhAccountProvider>
                       </OnboardingProvider>
                     </TelephonyConfigWarningsProvider>
+                    </AccessProvider>
                   </OrgConfigProvider>
                 </Suspense>
               </AppConfigProvider>

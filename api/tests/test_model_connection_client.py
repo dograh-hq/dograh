@@ -9,7 +9,175 @@ from fastapi import FastAPI
 
 from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.routes import model_connections as routes
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.depends import get_user
+from api.services.configuration.model_connections import (
+    dograh_key_connection_uuids,
+    dograh_model_configuration_spec,
+)
+
+
+async def connect_key(client, org, key="connected", receipt="connect:test", **kwargs):
+    return await client.store_connected_service_key(
+        org,
+        receipt_key=receipt,
+        service_key=key,
+        team_name="Acme",
+        key_prefix="mps_sk_con",
+        configuration_for=dograh_model_configuration_spec,
+        key_connections_for=dograh_key_connection_uuids,
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_connected_credentials_and_receipt_are_idempotent(db_session):
+    org = await create_org(db_session)
+    first = await connect_key(db_session, org)
+    assert first["made_default"]
+    assert await connect_key(db_session, org, key="must-not-overwrite") == first
+    [connection] = await db_session.list_provider_connections(org)
+    assert connection.credentials == {"api_key": "connected"}
+    assert len(await db_session.list_named_model_configurations(org)) == 1
+    assert (await db_session.get_configuration_values(org, ["connect:test"]))[
+        "connect:test"
+    ] == first
+    other = await create_org(db_session)
+    assert await db_session.get_configuration_values(other, ["connect:test"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_connect_records_the_account_apart_from_provider_keys(db_session):
+    org = await create_org(db_session)
+    await connect_key(db_session, org)
+    key = "DOGRAH_CONNECTED_ACCOUNT"
+    assert (await db_session.get_configuration_values(org, [key]))[key] == {
+        "service_key": "connected",
+        "team_name": "Acme",
+        "key_prefix": "mps_sk_con",
+    }
+    # Replacing the provider key leaves the connected account alone; connecting
+    # again moves it.
+    [connection] = await db_session.list_provider_connections(org)
+    await db_session.update_provider_connection(
+        org, connection.uuid, changes={"credentials": {"api_key": "pasted"}}
+    )
+    assert (await db_session.get_configuration_values(org, [key]))[key][
+        "service_key"
+    ] == "connected"
+    await connect_key(db_session, org, key="second", receipt="connect:second")
+    assert (await db_session.get_configuration_values(org, [key]))[key][
+        "service_key"
+    ] == "second"
+
+
+@pytest.mark.asyncio
+async def test_connect_replaces_trial_and_preserves_existing_default(db_session):
+    org = await create_org(db_session)
+    trial = await create_connection(db_session, org, "trial")
+    named = await db_session.create_named_model_configuration(
+        org, name="Existing", configuration=pipeline(trial)
+    )
+    await db_session.set_default_named_model_configuration(org, named.uuid)
+    result = await connect_key(db_session, org)
+    assert not result["made_default"]
+    assert (await db_session.get_provider_connection(org, trial.uuid)).credentials == {
+        "api_key": "connected"
+    }
+    assert len(await db_session.list_named_model_configurations(org)) == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnect_replaces_the_key_the_default_runs_on(db_session):
+    org = await create_org(db_session)
+    oldest = await create_connection(db_session, org, "oldest")
+    current = await create_connection(db_session, org, "expired")
+    named = await db_session.create_named_model_configuration(
+        org, name="Current", configuration=pipeline(current)
+    )
+    await db_session.set_default_named_model_configuration(org, named.uuid)
+    assert not (await connect_key(db_session, org))["made_default"]
+    assert (
+        await db_session.get_provider_connection(org, current.uuid)
+    ).credentials == {"api_key": "connected"}
+    assert (await db_session.get_provider_connection(org, oldest.uuid)).credentials == {
+        "api_key": "oldest"
+    }
+
+
+def test_dograh_key_is_read_from_active_roles_in_order():
+    realtime = {
+        "version": 3,
+        "mode": "realtime",
+        "tts": {"provider_connection_uuid": "voice"},
+        "realtime": {"provider_connection_uuid": "live"},
+        "embeddings": {"provider_connection_uuid": "vectors"},
+        "llm": {"provider_connection_uuid": "text"},
+    }
+    assert dograh_key_connection_uuids(realtime) == ["text", "vectors"]
+    pipeline_spec = {
+        **realtime,
+        "mode": "pipeline",
+        "stt": {"provider_connection_uuid": "ears"},
+    }
+    assert dograh_key_connection_uuids(pipeline_spec) == [
+        "text",
+        "voice",
+        "ears",
+        "vectors",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_connect_keeps_byok_default(db_session):
+    org = await create_org(db_session)
+    byok = await db_session.create_provider_connection(
+        org,
+        name="OpenAI",
+        provider="openai",
+        credentials={"api_key": "byok"},
+        connection_settings={},
+    )
+    named = await db_session.create_named_model_configuration(
+        org, name="BYOK", configuration=pipeline(byok)
+    )
+    await db_session.set_default_named_model_configuration(org, named.uuid)
+    assert not (await connect_key(db_session, org))["made_default"]
+    assert len(await db_session.list_provider_connections(org)) == 2
+    assert (await db_session.get_provider_connection(org, byok.uuid)).credentials == {
+        "api_key": "byok"
+    }
+
+
+@pytest.mark.asyncio
+async def test_connect_existing_connection_gets_default(db_session):
+    org = await create_org(db_session)
+    trial = await create_connection(db_session, org, "trial")
+    assert (await connect_key(db_session, org))["made_default"]
+    [named] = await db_session.list_named_model_configurations(org)
+    assert named.configuration["llm"]["provider_connection_uuid"] == trial.uuid
+
+
+@pytest.mark.asyncio
+async def test_failed_connect_rolls_back_credentials_and_receipt(
+    db_session, async_session, monkeypatch
+):
+    org = await create_org(db_session)
+    trial = await create_connection(db_session, org, "trial")
+    trial_uuid = trial.uuid
+
+    async def fail(*args):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(db_session, "_write_default_pointer", fail)
+    with pytest.raises(RuntimeError):
+        # db_session intentionally shares one open session. A savepoint models
+        # the rollback normally performed when the production session closes.
+        async with async_session.begin_nested():
+            await connect_key(db_session, org)
+    assert (await db_session.get_provider_connection(org, trial_uuid)).credentials == {
+        "api_key": "trial"
+    }
+    assert await db_session.get_configuration_values(org, ["connect:test"]) == {}
 
 
 async def create_org(client):
@@ -160,8 +328,8 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
     monkeypatch.setattr(resolver, "db_client", db_session)
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=org)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=org
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -366,3 +534,39 @@ async def test_fallback_reference_guard_checks_tenant_and_prevents_archive(db_se
     )
     with pytest.raises(ModelCatalogConflict):
         await db_session.archive_provider_connection(org, backup.uuid)
+
+
+async def test_hosted_archived_endpoint_can_be_repaired_without_reactivation(
+    db_session, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from api.schemas.model_connections import ProviderConnectionUpdate
+
+    org = await create_org(db_session)
+    row = await db_session.create_provider_connection(
+        org,
+        name="Repair",
+        provider="openai",
+        credentials={"api_key": "previous", "credentials": ""},
+        connection_settings={"base_url": "http://localhost"},
+    )
+    await db_session.archive_provider_connection(org, row.uuid)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(routes, "db_client", db_session)
+    monkeypatch.setattr(routes, "validate_provider_connection_credentials", AsyncMock())
+    user = SimpleNamespace(selected_organization_id=org, provider_id="user")
+    new = ProviderConnectionUpdate(
+        connection_settings={"base_url": "https://8.8.8.8/v1"},
+        credentials={"api_key": "new"},
+    )
+    repaired = await routes.update_connection(row.uuid, new, user)
+    assert not repaired.is_active
+    assert repaired.connection_settings == new.connection_settings
+    assert await db_session.get_provider_connection(org, row.uuid) is None
+    archived = await db_session.get_provider_connection(
+        org, row.uuid, active_only=False
+    )
+    assert archived is not None
+    assert archived.is_active is False
+    assert archived.connection_settings == new.connection_settings

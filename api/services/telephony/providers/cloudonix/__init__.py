@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from loguru import logger
 
 from api.services.telephony.registry import (
+    ManagedProvisioning,
     ProviderSpec,
     ProviderUIField,
     ProviderUIMetadata,
@@ -17,11 +18,15 @@ from api.services.telephony.registry import (
 )
 from api.utils.common import get_backend_endpoints
 
+from .application_keys import fetch_application_keys
 from .config import (
+    CLOUDONIX_API_BASE_URL,
+    MANAGED_CONFIGURATION_NAME,
     CloudonixConfigurationRequest,
     CloudonixTrunkSettings,
 )
-from .provider import CLOUDONIX_API_BASE_URL, CloudonixProvider
+from .provider import CloudonixProvider
+from .provisioning import fetch_managed_cloudonix_credentials
 from .regions import CLOUDONIX_REGION_NAMES, get_cloudonix_region
 from .setup import resolve_setup_checklist
 from .transport import create_transport
@@ -32,6 +37,7 @@ def _config_loader(value: dict[str, Any]) -> dict[str, Any]:
         "provider": "cloudonix",
         "bearer_token": value.get("bearer_token"),
         "api_key": value.get("api_key"),  # For x-cx-apikey validation
+        "application_keys": value.get("application_keys"),
         "domain_id": value.get("domain_id"),
         "domain_uuid": value.get("domain_uuid"),
         "application_name": value.get("application_name"),
@@ -710,8 +716,19 @@ async def _preprocess_credentials_on_save(
     credentials: dict[str, Any],
     existing_credentials: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if "api_key" not in credentials and (existing_credentials or {}).get("api_key"):
+        credentials = {**credentials, "api_key": existing_credentials["api_key"]}
+    elif credentials.get("api_key") is None:
+        credentials = {k: v for k, v in credentials.items() if k != "api_key"}
     credentials = await _fetch_domain_uuid(credentials)
-    return await _ensure_application_name(credentials)
+    if not credentials.get("application_name"):
+        # A new application has no key until Cloudonix first calls it.
+        return await _ensure_application_name(credentials)
+    keys = await fetch_application_keys(
+        credentials.get("bearer_token"), credentials.get("domain_id")
+    )
+    # A failed read keeps the stored keys; the next unknown key retries it.
+    return credentials if keys is None else {**credentials, "application_keys": keys}
 
 
 _UI_METADATA = ProviderUIMetadata(
@@ -724,6 +741,18 @@ _UI_METADATA = ProviderUIMetadata(
             type="password",
             sensitive=True,
             description="Cloudonix API Bearer Token",
+        ),
+        ProviderUIField(
+            name="api_key",
+            label="Webhook API Key",
+            type="password",
+            required=False,
+            sensitive=True,
+            description=(
+                "Usually left blank: Dograh reads your Voice Application keys "
+                "from Cloudonix. Enter the x-cx-apikey value only if your "
+                "bearer token cannot list the domain's API keys."
+            ),
         ),
         ProviderUIField(
             name="domain_id",
@@ -757,23 +786,29 @@ _UI_METADATA = ProviderUIMetadata(
 SPEC = ProviderSpec(
     name="cloudonix",
     provider_cls=CloudonixProvider,
+    prepare_agent_stream=CloudonixProvider.prepare_agent_stream,
     config_loader=_config_loader,
     transport_factory=create_transport,
     transport_sample_rate=8000,
     config_request_cls=CloudonixConfigurationRequest,
     ui_metadata=_UI_METADATA,
     account_id_credential_field="domain_id",
+    # Application keys read from Cloudonix are stored back on the row.
+    needs_configuration_identity=True,
     server_managed_credential_fields=(
         "domain_uuid",
         "application_id",
         "application_uuid",
+        "application_keys",
         "managed_by",
+        "managed_owner_id",
         "provisioning_id",
     ),
     account_scoped_server_managed_credential_fields=(
         "domain_uuid",
         "application_id",
         "application_uuid",
+        "application_keys",
     ),
     preprocess_credentials_on_save=_preprocess_credentials_on_save,
     setup_checklist_resolver=resolve_setup_checklist,
@@ -781,6 +816,11 @@ SPEC = ProviderSpec(
     trunk_settings_cls=CloudonixTrunkSettings,
     apply_trunk_on_save=_apply_trunk_on_save,
     remove_trunk_on_delete=_remove_trunk_on_delete,
+    # Every organization gets a Cloudonix domain of its own, on OSS and hosted.
+    managed_provisioning=ManagedProvisioning(
+        configuration_name=MANAGED_CONFIGURATION_NAME,
+        fetch_credentials=fetch_managed_cloudonix_credentials,
+    ),
 )
 
 

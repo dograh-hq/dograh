@@ -31,7 +31,9 @@ from pydantic import BaseModel
 from api.errors.telephony_errors import log_telephony_error
 
 if TYPE_CHECKING:
-    from api.services.telephony.base import TelephonyProvider
+    from fastapi import WebSocket
+
+    from api.services.telephony.base import TelephonyProvider, VerifiedAgentStream
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,12 @@ TransportFactory = Callable[..., Awaitable[Any]]
 # config dict that the provider class accepts in its constructor.
 ConfigLoader = Callable[[Dict[str, Any]], Dict[str, Any]]
 
+# Loaded credentials, request URL, unmodified parameters, headers and raw body.
+# Must verify locally with a key specific to the candidate account.
+InboundAccountVerifier = Callable[
+    [dict[str, Any], str, dict[str, Any], dict[str, str], str], Awaitable[bool]
+]
+
 # Optional async hook invoked at create/update time. Receives the credentials
 # dict the route is about to persist plus the stored credentials being replaced
 # (``None`` on create), and returns a (possibly modified) dict. Use for
@@ -241,6 +249,46 @@ TrunkApplier = Callable[[Dict[str, Any], TrunkDesiredState], Awaitable[Optional[
 # Tear down (or deactivate) the provider-side trunk. Best-effort: a trunk the
 # provider has already lost is not an error.
 TrunkRemover = Callable[[Dict[str, Any], TrunkDesiredState], Awaitable[None]]
+
+
+# ``credentials["managed_by"]`` on every configuration Dograh provisions itself.
+# It is what separates our row from a customer's own account on the same
+# provider, so the bootstrap never reprovisions or replaces theirs.
+MANAGED_BY = "dograh-mps"
+
+# Ask MPS for the tenant-scoped credentials of an organization's managed
+# configuration: ``(mps_organization_id, created_by) -> credentials``. The
+# organization id is None on OSS, where MPS scopes ownership by ``created_by``.
+ManagedCredentialsFetcher = Callable[[int | None, str], Awaitable[Dict[str, Any]]]
+
+
+def _always_enabled() -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class ManagedProvisioning:
+    """A configuration of this provider Dograh provisions for every organization.
+
+    MPS owns the provider account and hands back tenant-scoped credentials;
+    ``services/telephony/managed_configurations`` turns them into exactly one
+    configuration per organization, named ``configuration_name`` and stamped
+    ``managed_by``, after running the provider's save hook over them. Signup
+    bootstrap provisions every enabled provider through that one path.
+    """
+
+    configuration_name: str
+    fetch_credentials: ManagedCredentialsFetcher
+    # Read on every bootstrap pass, so a provider can be switched on per
+    # deployment once MPS serves it. Organizations that predate the switch
+    # pick it up on their next authenticated request.
+    is_enabled: Callable[[], bool] = _always_enabled
+    # Set when customers can rent this provider's numbers on the managed
+    # configuration. MPS buys and bills them; this turns the configuration's
+    # stored credentials into the provider-specific fields of the purchase
+    # request (Plivo: the Application the number is bound to).
+    # ``services/telephony/managed_numbers`` owns the rest of the flow.
+    number_purchase_params: Callable[[Dict[str, Any]], Dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -301,6 +349,13 @@ class ProviderSpec:
             carrier paths, which phone numbers are then assigned to. Paired
             with ``apply_trunk_on_save``/``remove_trunk_on_delete`` when those
             trunks also exist on the provider's side.
+        needs_configuration_identity: Whether the provider instance must know
+            which stored row it was built from. The factory then adds the
+            row's ``telephony_configuration_id`` and ``organization_id`` to
+            the constructor dict.
+        managed_provisioning: How Dograh provisions one configuration of this
+            provider for every organization at signup, from credentials MPS
+            holds. Bootstrap iterates the providers that set it.
 
     Note: provider routes (webhooks, status callbacks, answer URLs) are
     NOT carried on the spec. They live in
@@ -317,11 +372,21 @@ class ProviderSpec:
     transport_sample_rate: int
     config_request_cls: Type[BaseModel]
     ui_metadata: Optional[ProviderUIMetadata] = None
+    # Only providers able to verify a live session before creating a run opt in.
+    prepare_agent_stream: (
+        Callable[
+            [WebSocket, int, dict[str, str]], Awaitable[VerifiedAgentStream | None]
+        ]
+        | None
+    ) = None
     # Credential field that uniquely identifies the provider account. Used to
     # (a) match an inbound webhook to the right org config when multiple configs
     # exist for the same provider, and (b) reject duplicate-account saves.
     # Empty string means the provider has no account-id concept (e.g. ARI).
     account_id_credential_field: str = ""
+    # Opt in when the webhook signature can identify the receiving account
+    # even if the payload omits its ID. Never use a shared parent key here.
+    inbound_account_verifier: InboundAccountVerifier | None = None
     # Fields generated by preprocess_credentials_on_save. They are never
     # trusted from request payloads and are preserved from the stored config
     # when an update re-submits the provider's editable credentials.
@@ -329,10 +394,13 @@ class ProviderSpec:
     # Subset of server_managed_credential_fields whose values identify remote
     # resources within the account named by account_id_credential_field.
     account_scoped_server_managed_credential_fields: tuple[str, ...] = ()
+    needs_configuration_identity: bool = False
     # Optional async hook to mutate credentials before they're persisted on
     # create/update. Called with the post-mask, post-merge credentials dict
     # and must return the dict to write. Raise HTTPException to abort save.
     preprocess_credentials_on_save: Optional[CredentialsPreprocessor] = None
+    # Dotted URL fields and the credentials that may only be reused at that URL.
+    endpoint_credentials: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Optional hook reporting outstanding setup for a stored configuration.
     # Unset means the provider is ready as soon as its credentials are saved.
     setup_checklist_resolver: Optional[SetupChecklistResolver] = None
@@ -366,6 +434,10 @@ class ProviderSpec:
     # our table. Called on save and delete respectively.
     apply_trunk_on_save: Optional[TrunkApplier] = None
     remove_trunk_on_delete: Optional[TrunkRemover] = None
+    # Set when Dograh provisions a configuration of this provider for every
+    # organization at signup. Pair it with ``server_managed_credential_fields``
+    # covering ``managed_by`` so a customer's edit cannot unmark the row.
+    managed_provisioning: Optional[ManagedProvisioning] = None
 
     @property
     def supports_trunks(self) -> bool:

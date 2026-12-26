@@ -108,17 +108,35 @@ async function startCall({ connect = true } = {}) {
         Response.json({ session_token: "session", workflow_run_id: 2, config: { workflow_id: 1 } }),
     );
     vi.stubGlobal("fetch", fetch);
-    const send = vi.fn();
-    const socket = { onopen: vi.fn(), onclose: vi.fn(), send, close: vi.fn() };
-    vi.stubGlobal(
-        "WebSocket",
-        class {
-            constructor() {
-                queueMicrotask(() => socket.onopen());
-                return socket;
-            }
-        },
-    );
+    const sockets: MockWebSocket[] = [];
+    class MockWebSocket {
+        static readonly CONNECTING = 0;
+        static readonly OPEN = 1;
+        static readonly CLOSING = 2;
+        static readonly CLOSED = 3;
+        readyState = MockWebSocket.CONNECTING;
+        onopen = vi.fn();
+        onclose = vi.fn();
+        send = vi.fn();
+        close = vi.fn(() => {
+            this.readyState = MockWebSocket.CLOSING;
+            queueMicrotask(() => this.receiveClose(1000));
+        });
+
+        constructor() {
+            sockets.push(this);
+            queueMicrotask(() => {
+                this.readyState = MockWebSocket.OPEN;
+                this.onopen();
+            });
+        }
+
+        receiveClose(code: number, reason = "") {
+            this.readyState = MockWebSocket.CLOSED;
+            this.onclose(new CloseEvent("close", { code, reason }));
+        }
+    }
+    vi.stubGlobal("WebSocket", MockWebSocket);
     const pc = {
         connectionState: "new",
         iceConnectionState: "new",
@@ -143,7 +161,8 @@ async function startCall({ connect = true } = {}) {
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     button.click();
-    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(sockets[0]?.send).toHaveBeenCalledOnce());
+    expect(sockets).toHaveLength(1);
     expect(getUserMedia).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
     vi.useFakeTimers();
@@ -152,24 +171,28 @@ async function startCall({ connect = true } = {}) {
         pc.onconnectionstatechange();
         expect(button.textContent).toBe("End call");
     }
-    return { button, pc, track, fetch, socket };
+    return { button, pc, track, fetch, socket: sockets[0] };
 }
 
-it("uses the headless voice widget only after a click and releases the microphone on hangup", async () => {
-    const { button, pc, track } = await startCall();
+it("starts on click and closes signaling, peer and microphone on hangup", async () => {
+    const { button, pc, track, socket } = await startCall();
     const mute = document.querySelector<HTMLButtonElement>("#mute")!;
     mute.click();
     expect(track.enabled).toBe(false);
     mute.click();
     expect(track.enabled).toBe(true);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+    expect(socket.close).not.toHaveBeenCalled();
     button.click();
-    expect(pc.close).toHaveBeenCalled();
-    expect(track.stop).toHaveBeenCalled();
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(pc.close).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
 });
 
 it("releases the microphone when signaling is lost before the call connects", async () => {
     const { button, pc, track, socket } = await startCall({ connect: false });
-    socket.onclose(new CloseEvent("close", { code: 1006 }));
+    socket.receiveClose(1006);
+    expect(socket.close).not.toHaveBeenCalled();
     expect(button.textContent).toBe("Try again");
     expect(track.stop).toHaveBeenCalledOnce();
     expect(pc.close).toHaveBeenCalledOnce();
@@ -177,11 +200,10 @@ it("releases the microphone when signaling is lost before the call connects", as
 
 it.each(["before", "after"])("keeps audio when signaling drops %s a peer interruption", async (order) => {
     const { button, pc, track, fetch, socket } = await startCall();
-    const drop = () => socket.onclose(new CloseEvent("close", { code: 1006 }));
-    if (order === "before") drop();
+    if (order === "before") socket.receiveClose(1006);
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
-    if (order === "after") drop();
+    if (order === "after") socket.receiveClose(1006);
     vi.advanceTimersByTime(7000);
     pc.connectionState = "connected";
     pc.onconnectionstatechange();
@@ -191,6 +213,7 @@ it.each(["before", "after"])("keeps audio when signaling drops %s a peer interru
     expect(track.stop).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
     button.click();
+    expect(socket.close).not.toHaveBeenCalled();
     expect(pc.close).toHaveBeenCalledOnce();
     expect(track.stop).toHaveBeenCalledOnce();
 });
@@ -199,7 +222,8 @@ it("still honors server hangup during recovery", async () => {
     const { button, pc, track, socket } = await startCall();
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
-    socket.onclose(new CloseEvent("close", { code: 1000, reason: "call ended" }));
+    socket.receiveClose(1000, "call ended");
+    expect(socket.close).not.toHaveBeenCalled();
     expect(track.stop).toHaveBeenCalledOnce();
     expect(pc.close).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(9000);
@@ -211,7 +235,7 @@ it("ends a disconnected call after eight seconds even with repeated state events
     pc.iceConnectionState = "disconnected";
     pc.oniceconnectionstatechange();
     vi.advanceTimersByTime(5000);
-    socket.onclose(new CloseEvent("close", { code: 1006 }));
+    socket.receiveClose(1006);
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
     vi.advanceTimersByTime(2999);
@@ -223,7 +247,7 @@ it("ends a disconnected call after eight seconds even with repeated state events
 });
 
 it.each(["hangup", "failed"])("stops immediately on %s during recovery", async (reason) => {
-    const { button, pc, track } = await startCall();
+    const { button, pc, track, socket } = await startCall();
     pc.connectionState = "disconnected";
     pc.onconnectionstatechange();
     if (reason === "hangup") {
@@ -232,6 +256,7 @@ it.each(["hangup", "failed"])("stops immediately on %s during recovery", async (
         pc.connectionState = "failed";
         pc.onconnectionstatechange();
     }
+    expect(socket.close).toHaveBeenCalledOnce();
     expect(pc.close).toHaveBeenCalledOnce();
     expect(track.stop).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(9000);

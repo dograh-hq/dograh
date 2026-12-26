@@ -64,7 +64,8 @@ function StackAuthContextProvider({
   const redirectToLogin = React.useCallback(({ returnToCurrentPage = false } = {}) => {
     if (typeof window !== 'undefined') {
       if (returnToCurrentPage) {
-        const path = encodeURIComponent(window.location.pathname);
+        const { pathname, search, hash } = window.location;
+        const path = encodeURIComponent(pathname + search + hash);
         window.location.replace(`/handler/sign-in?after_auth_return_to=${path}`);
         return;
       }

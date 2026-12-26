@@ -69,6 +69,7 @@ async def test_independent_links_and_widget(test_client_factory, db_session):
     widget_url = url.replace("share-links", "embed-token")
     async with test_client_factory(user) as client:
         assert (await client.get(url)).json() == {
+            "agent_name": "Front desk",
             "links": [],
             "variables": ["city", "company", "visitor"],
         }

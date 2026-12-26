@@ -67,6 +67,7 @@ class ShareLink(ShareLinkSettings):
 
 
 class ShareLinks(BaseModel):
+    agent_name: str
     links: list[ShareLink]
     variables: list[str]
 
@@ -127,7 +128,9 @@ async def list_share_links(
                 unavailable=unavailable,
             )
         )
-    return ShareLinks(links=links, variables=suggested_variables(workflow))
+    return ShareLinks(
+        agent_name=workflow.name, links=links, variables=suggested_variables(workflow)
+    )
 
 
 @router.post("", status_code=201)

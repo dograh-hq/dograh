@@ -1,6 +1,7 @@
 "use client";
 
 import {
+    ArrowLeft,
     Check,
     ChevronDown,
     Copy,
@@ -13,6 +14,8 @@ import {
     Trash2,
     X,
 } from "lucide-react";
+import Link from "next/link";
+import { notFound, useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -23,8 +26,9 @@ import {
     updateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatch as updateLink,
 } from "@/client/sdk.gen";
 import type { ShareLink, ShareLinks, ShareLinkSettings } from "@/client/types.gen";
+import { PageShell } from "@/components/layout/PageShell";
+import SpinLoader from "@/components/SpinLoader";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -35,12 +39,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useAccess } from "@/context/AccessContext";
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
 type Screen = { kind: "list" } | { kind: "new" } | { kind: "edit" | "duplicate" | "delete"; link: ShareLink };
-type Props = { workflowId: number; hasDraft: boolean; onClose: () => void };
 
 function sharePath(link: ShareLink) {
     return `/share/${encodeURIComponent(link.token)}`;
@@ -76,7 +81,7 @@ function LinkRow({
     }
 
     return (
-        <li className="flex items-center gap-2 py-3">
+        <div className="flex items-center gap-2 py-4">
             <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium" title={link.name}>
                     {link.name}
@@ -140,7 +145,7 @@ function LinkRow({
                     </DropdownMenuItem>
                 </DropdownMenuContent>
             </DropdownMenu>
-        </li>
+        </div>
     );
 }
 
@@ -154,7 +159,7 @@ function LinkForm({
     screen: Exclude<Screen, { kind: "list" }>;
     data: ShareLinks;
     busy: boolean;
-    cancel: () => void;
+    cancel?: () => void;
     save: (settings: ShareLinkSettings) => void;
 }) {
     const source = "link" in screen ? screen.link : undefined;
@@ -260,9 +265,11 @@ function LinkForm({
                 </p>
             )}
             <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" disabled={busy} onClick={cancel}>
-                    Cancel
-                </Button>
+                {cancel && (
+                    <Button type="button" variant="outline" disabled={busy} onClick={cancel}>
+                        Cancel
+                    </Button>
+                )}
                 <Button type="submit" disabled={busy}>
                     {busy && <LoaderCircle className="animate-spin" />}
                     {screen.kind === "edit" ? "Save changes" : "Create link"}
@@ -272,9 +279,47 @@ function LinkForm({
     );
 }
 
-export function ShareAgentDialog({ workflowId, hasDraft, onClose }: Props) {
-    const { user, loading } = useAuth();
-    const userId = user?.id;
+export default function ShareAgentPage() {
+    const { workflowId } = useParams<{ workflowId: string }>();
+    const { user, loading, redirectToLogin } = useAuth();
+    const { can } = useAccess();
+
+    useEffect(() => {
+        if (!loading && !user) redirectToLogin();
+    }, [loading, user, redirectToLogin]);
+
+    if (!/^[1-9]\d*$/.test(workflowId) || !Number.isSafeInteger(Number(workflowId))) notFound();
+    if (loading || !user) return <SpinLoader label="Opening Share Agent…" />;
+
+    return (
+        <PageShell width="narrow">
+            {can(Perm.WORKFLOWS_PUBLISH) ? (
+                <AgentLinks key={`${user.id}:${workflowId}`} workflowId={Number(workflowId)} />
+            ) : (
+                <>
+                    <BackToAgent workflowId={Number(workflowId)} />
+                    <p role="alert" className="mt-6">
+                        You need permission to publish this agent to manage its share links.
+                    </p>
+                </>
+            )}
+        </PageShell>
+    );
+}
+
+function BackToAgent({ workflowId, name }: { workflowId: number; name?: string }) {
+    return (
+        <Link
+            href={`/workflow/${workflowId}`}
+            className="inline-flex max-w-full items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+        >
+            <ArrowLeft className="size-4 shrink-0" />
+            <span className="truncate">Back to {name || "agent"}</span>
+        </Link>
+    );
+}
+
+function AgentLinks({ workflowId }: { workflowId: number }) {
     const [screen, setScreen] = useState<Screen>({ kind: "list" });
     const [data, setData] = useState<ShareLinks>();
     const [error, setError] = useState("");
@@ -287,22 +332,18 @@ export function ShareAgentDialog({ workflowId, hasDraft, onClose }: Props) {
     };
     const back = () => navigate({ kind: "list" });
     useEffect(() => {
-        if (loading || !userId) return;
         const controller = new AbortController();
         listLinks({ path: { workflow_id: workflowId }, signal: controller.signal })
             .then((result) => {
                 if (controller.signal.aborted) return;
                 if (result.error || !result.data) setError(detailFromError(result.error, "Couldn’t load share links."));
-                else {
-                    setData(result.data);
-                    if (!result.data.links.length) setScreen({ kind: "new" });
-                }
+                else setData(result.data);
             })
             .catch(() => {
                 if (!controller.signal.aborted) setError("Couldn’t load share links.");
             });
         return () => controller.abort();
-    }, [loading, userId, workflowId, retry]);
+    }, [workflowId, retry]);
 
     async function change(link?: ShareLink, settings?: ShareLinkSettings | { active: boolean }) {
         if (!data || busy) return;
@@ -332,42 +373,83 @@ export function ShareAgentDialog({ workflowId, hasDraft, onClose }: Props) {
         }
     }
 
-    const firstLink = screen.kind === "new" && !data?.links.length;
-    const title = {
-        list: "Share Agent",
-        new: firstLink ? "Share Agent" : "New share link",
-        edit: "Edit link",
-        duplicate: "Duplicate link",
-        delete: "Delete link?",
-    }[screen.kind];
+    const firstLink = data?.links.length === 0;
+    const action: Screen = firstLink ? { kind: "new" } : screen;
+    const editor = data && action.kind !== "list" && (
+        <section className="space-y-4 py-5">
+            {!firstLink && (
+                <h2 className="break-words text-lg font-semibold">
+                    {action.kind === "delete"
+                        ? `Delete “${action.link.name}”?`
+                        : action.kind === "edit"
+                          ? "Edit link"
+                          : action.kind === "duplicate"
+                            ? "Duplicate link"
+                            : "New share link"}
+                </h2>
+            )}
+            {error && (
+                <p role="alert" className="text-sm text-destructive">
+                    {error}
+                </p>
+            )}
+            {action.kind === "delete" ? (
+                <>
+                    <p className="text-sm text-muted-foreground">
+                        This link will stop working permanently. Past calls will stay in your history.
+                    </p>
+                    <div className="flex justify-end gap-2">
+                        <Button variant="outline" disabled={busy} onClick={back}>
+                            Cancel
+                        </Button>
+                        <Button variant="destructive" disabled={busy} onClick={() => change(action.link)}>
+                            Delete link
+                        </Button>
+                    </div>
+                </>
+            ) : (
+                <>
+                    {action.kind === "edit" && (
+                        <p className="text-sm text-muted-foreground">
+                            Changes apply to future calls. The URL stays the same.
+                        </p>
+                    )}
+                    <LinkForm
+                        screen={action}
+                        data={data}
+                        busy={busy}
+                        cancel={firstLink ? undefined : back}
+                        save={(settings) => change(action.kind === "edit" ? action.link : undefined, settings)}
+                    />
+                </>
+            )}
+        </section>
+    );
+
     return (
-        <Dialog
-            open
-            onOpenChange={(open) => {
-                if (!open && !busy) onClose();
-            }}
-        >
-            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-                <DialogHeader>
-                    <DialogTitle>{title}</DialogTitle>
-                    <DialogDescription className="break-words">
-                        {screen.kind === "delete"
-                            ? `“${screen.link.name}” will stop working permanently. Past calls will stay in your history.`
-                            : screen.kind === "edit"
-                              ? "Changes apply to future calls. The URL stays the same."
-                              : "Anyone with an active link can call your latest published agent. Calls use workspace credits."}
-                    </DialogDescription>
-                </DialogHeader>
-                {hasDraft && (screen.kind === "list" || firstLink) && (
-                    <p className="text-xs text-muted-foreground">Unpublished changes won’t be shared.</p>
-                )}
-                {error && (
+        <>
+            <BackToAgent workflowId={workflowId} name={data?.agent_name} />
+            <header className="mt-6 space-y-2 border-b pb-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h1 className="text-2xl font-semibold tracking-tight">Share Agent</h1>
+                    {data && action.kind === "list" && (
+                        <Button size="sm" disabled={busy} onClick={() => navigate({ kind: "new" })}>
+                            <Plus /> New share link
+                        </Button>
+                    )}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                    Anyone with an active link can call the latest published version of this agent. Calls use workspace
+                    credits.
+                </p>
+            </header>
+
+            {error && action.kind === "list" && (
+                <div className="space-y-3 pt-5">
                     <p role="alert" className="text-sm text-destructive">
                         {error}
                     </p>
-                )}
-                {!data ? (
-                    error ? (
+                    {!data && (
                         <Button
                             variant="outline"
                             onClick={() => {
@@ -377,48 +459,29 @@ export function ShareAgentDialog({ workflowId, hasDraft, onClose }: Props) {
                         >
                             Try again
                         </Button>
-                    ) : (
-                        <LoaderCircle aria-label="Loading links" className="mx-auto animate-spin" />
-                    )
-                ) : screen.kind === "list" ? (
-                    <>
-                        {data.links.length > 0 && (
-                            <ul className="divide-y border-y">
-                                {data.links.map((link) => (
-                                    <LinkRow
-                                        key={link.id}
-                                        link={link}
-                                        busy={busy}
-                                        navigate={navigate}
-                                        toggle={(active) => change(link, { active })}
-                                    />
-                                ))}
-                            </ul>
-                        )}
-                        <Button disabled={busy} onClick={() => navigate({ kind: "new" })}>
-                            <Plus />
-                            New share link
-                        </Button>
-                    </>
-                ) : screen.kind === "delete" ? (
-                    <div className="flex justify-end gap-2">
-                        <Button variant="outline" disabled={busy} onClick={back}>
-                            Cancel
-                        </Button>
-                        <Button variant="destructive" disabled={busy} onClick={() => change(screen.link)}>
-                            Delete link
-                        </Button>
-                    </div>
-                ) : (
-                    <LinkForm
-                        screen={screen}
-                        data={data}
-                        busy={busy}
-                        cancel={firstLink ? onClose : back}
-                        save={(settings) => change(screen.kind === "edit" ? screen.link : undefined, settings)}
-                    />
-                )}
-            </DialogContent>
-        </Dialog>
+                    )}
+                </div>
+            )}
+            {!data && !error && <SpinLoader label="Loading links" inline />}
+            {action.kind === "new" && editor}
+            {data && !firstLink && (
+                <ul aria-label="Share links" className="divide-y border-b">
+                    {data.links.map((link) => (
+                        <li key={link.id}>
+                            {"link" in action && action.link.id === link.id ? (
+                                editor
+                            ) : (
+                                <LinkRow
+                                    link={link}
+                                    busy={busy || action.kind !== "list"}
+                                    navigate={navigate}
+                                    toggle={(active) => change(link, { active })}
+                                />
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </>
     );
 }

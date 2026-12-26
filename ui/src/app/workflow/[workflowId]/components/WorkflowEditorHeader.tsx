@@ -32,7 +32,6 @@ import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
 import { PublishWorkflowPopover } from "./PublishWorkflowPopover";
-import { ShareAgentDialog } from "./ShareAgentDialog";
 
 interface WorkflowEditorHeaderProps {
     workflowName: string;
@@ -83,7 +82,6 @@ export const WorkflowEditorHeader = ({
     const { toggleSidebar } = useSidebar();
     const [savingWorkflow, setSavingWorkflow] = useState(false);
     const [duplicating, setDuplicating] = useState(false);
-    const [sharing, setSharing] = useState(false);
     // One discriminated-union state instead of (isEditingName, nameDraft,
     // nameError, isRenaming): they're not independent — error and saving are
     // mutually exclusive, and both are meaningless in the display state. The
@@ -467,7 +465,7 @@ export const WorkflowEditorHeader = ({
                         </DropdownMenuItem>
                         {!isViewingHistoricalVersion && canPublish && (
                             <DropdownMenuItem
-                                onSelect={() => setSharing(true)}
+                                onSelect={() => confirmNavigate(() => router.push(`/workflow/${workflowId}/share`))}
                                 className="text-white hover:bg-[#2a2a2a] cursor-pointer"
                             >
                                 <Link2 className="w-4 h-4 mr-2" />
@@ -503,14 +501,6 @@ export const WorkflowEditorHeader = ({
                         </DropdownMenuItem>
                     </DropdownMenuContent>
                 </DropdownMenu>
-                {sharing && canPublish && !isViewingHistoricalVersion && (
-                    <ShareAgentDialog
-                        key={workflowId}
-                        workflowId={workflowId}
-                        hasDraft={hasDraft || isDirty}
-                        onClose={() => setSharing(false)}
-                    />
-                )}
 
                 {/* GitHub star badge - desktop only */}
                 <div className="hidden md:block">

@@ -5979,6 +5979,10 @@ export type ShareLinkToggle = {
  */
 export type ShareLinks = {
     /**
+     * Agent Name
+     */
+    agent_name: string;
+    /**
      * Links
      */
     links: Array<ShareLink>;

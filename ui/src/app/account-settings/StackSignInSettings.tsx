@@ -14,11 +14,14 @@ export function StackSignInSettings({ user }: { user: CurrentUser }) {
     const project = useStackApp().useProject();
     const emails = user.useContactChannels().filter(channel => channel.type === "email" && channel.usedForAuth);
     const verified = emails.some(channel => channel.isVerified);
+    const passwordEmail = project.config.credentialEnabled ? emails[0] : undefined;
+    const canSignInWithEmail = (!!passwordEmail && user.hasPassword) ||
+        (verified && user.otpAuthEnabled && project.config.magicLinkEnabled);
 
     return <>
         <PageSection title="Password">
-            {project.config.credentialEnabled && emails.length > 0 ? (
-                <PasswordForm email={emails[0].value} hasPassword={user.hasPassword} />
+            {passwordEmail ? (
+                <PasswordForm email={passwordEmail.value} hasPassword={user.hasPassword} />
             ) : (
                 <p className="text-sm text-muted-foreground">
                     Password sign-in is unavailable for this account. Continue using your usual sign-in method.
@@ -31,7 +34,7 @@ export function StackSignInSettings({ user }: { user: CurrentUser }) {
                 {user.passkeyAuthEnabled ? (
                     <>
                         <p role="status" className="text-sm">A passkey is registered for your account.</p>
-                        <RemovePasskey user={user} config={project.config} verified={verified} />
+                        <RemovePasskey user={user} config={project.config} canSignInWithEmail={canSignInWithEmail} />
                     </>
                 ) : verified ? (
                     <AddPasskey user={user} />
@@ -91,10 +94,11 @@ function AddPasskey({ user }: { user: CurrentUser }) {
     </>;
 }
 
-function RemovePasskey({ user, config, verified }: { user: CurrentUser; config: ProjectConfig; verified: boolean }) {
-    const canSignInWithEmail = verified && (
-        (user.hasPassword && config.credentialEnabled) || (user.otpAuthEnabled && config.magicLinkEnabled)
-    );
+function RemovePasskey({ user, config, canSignInWithEmail }: {
+    user: CurrentUser;
+    config: ProjectConfig;
+    canSignInWithEmail: boolean;
+}) {
     const checkOAuth = !canSignInWithEmail && config.oauthProviders.length > 0;
     const [oauth, setOAuth] = useState<"checking" | "available" | "unavailable" | "error">("checking");
 

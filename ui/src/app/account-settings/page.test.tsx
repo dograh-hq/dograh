@@ -20,6 +20,7 @@ const { localChange, stack, project, sendVerification, qrCode } = vi.hoisted(() 
         hasPassword: true,
         primaryEmailVerified: true,
         usedForAuth: true,
+        otpAuthEnabled: false,
         passkeyAuthEnabled: false,
         isMultiFactorRequired: false,
         listOAuthProviders: vi.fn(),
@@ -86,8 +87,10 @@ beforeEach(() => {
     stack.hasPassword = true;
     project.config.credentialEnabled = true;
     project.config.passkeyEnabled = true;
+    project.config.magicLinkEnabled = false;
     stack.primaryEmailVerified = true;
     stack.usedForAuth = true;
+    stack.otpAuthEnabled = false;
     stack.passkeyAuthEnabled = false;
     stack.isMultiFactorRequired = false;
     stack.listOAuthProviders.mockResolvedValue([]);
@@ -218,9 +221,9 @@ it("only offers passkey registration for enabled projects and verified sign-in e
     expect(screen.queryByText("Add passkey")).toBeNull();
 });
 
-it("handles unsupported browsers and Stack registration failures, then displays the refreshed passkey", async () => {
+it("handles unsupported browsers and keeps registration disabled until Stack finishes a retry", async () => {
     vi.stubGlobal("isSecureContext", false);
-    const view = renderStack();
+    renderStack();
     click("Add passkey");
     expect(screen.getByRole("alert").textContent).toMatch(/HTTPS/);
     expect(stack.registerPasskey).not.toHaveBeenCalled();
@@ -228,24 +231,55 @@ it("handles unsupported browsers and Stack registration failures, then displays 
     vi.stubGlobal("isSecureContext", true);
     vi.stubGlobal("PublicKeyCredential", class {});
     vi.stubGlobal("navigator", { credentials: { create: vi.fn() } });
+    const registration = Promise.withResolvers<{ status: "ok" }>();
     stack.registerPasskey
         .mockResolvedValueOnce({ status: "error", error: { humanReadableMessage: "Registration cancelled" } })
         .mockRejectedValueOnce(new Error("Offline"))
-        .mockResolvedValueOnce({ status: "ok" });
+        .mockReturnValueOnce(registration.promise);
     click("Add passkey");
     expect(await screen.findByText("Registration cancelled")).toBeTruthy();
     click("Add passkey");
     expect(await screen.findByText(/Could not add a passkey/)).toBeTruthy();
     click("Add passkey");
+    expect(screen.getByRole("button", { name: "Waiting for your device…" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    registration.resolve({ status: "ok" });
     await waitFor(() => expect(screen.queryByText("Waiting for your device…")).toBeNull());
     expect(stack.registerPasskey).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(stack.update).not.toHaveBeenCalled();
+});
+
+it("allows removal with an existing password and a sign-in email even before verification", () => {
     stack.passkeyAuthEnabled = true;
-    view.rerender(stackPage());
+    stack.primaryEmailVerified = false;
+    renderStack();
     expect(screen.getByText(/A passkey is registered/)).toBeTruthy();
     expect(screen.queryByText("Add passkey")).toBeNull();
     expect(screen.getByText("Remove passkey")).toBeTruthy();
     expect(stack.listOAuthProviders).not.toHaveBeenCalled();
     expect(stack.update).not.toHaveBeenCalled();
+});
+
+it("does not count a password without a sign-in email as a fallback", async () => {
+    stack.passkeyAuthEnabled = true;
+    stack.usedForAuth = false;
+    renderStack();
+    expect(await screen.findByText(/Set up another sign-in method/)).toBeTruthy();
+    expect(screen.queryByText("Remove passkey")).toBeNull();
+});
+
+it("only counts email codes as a fallback with a verified sign-in email", async () => {
+    stack.passkeyAuthEnabled = true;
+    stack.primaryEmailVerified = false;
+    stack.hasPassword = false;
+    stack.otpAuthEnabled = true;
+    project.config.magicLinkEnabled = true;
+    const view = renderStack();
+    expect(await screen.findByText(/Set up another sign-in method/)).toBeTruthy();
+    stack.primaryEmailVerified = true;
+    view.rerender(stackPage());
+    expect(screen.getByText("Remove passkey")).toBeTruthy();
 });
 
 it("keeps other settings available when Stack cannot confirm a backup sign-in method", async () => {
@@ -291,7 +325,7 @@ it("discards cancelled authenticator setup without saving a secret", async () =>
 it("verifies the authenticator code before saving the same secret to Stack and allows retries", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000000);
     const secret = new Uint8Array(20).fill(7);
-    const view = renderStack();
+    renderStack();
     vi.spyOn(crypto, "getRandomValues").mockReturnValueOnce(secret);
     click("Set up two-factor authentication");
     const input = await screen.findByLabelText("Six-digit code");
@@ -312,15 +346,13 @@ it("verifies the authenticator code before saving the same secret to Stack and a
     click("Verify and enable");
     await waitFor(() => expect(screen.queryByLabelText("Six-digit code")).toBeNull());
     expect(stack.update).toHaveBeenLastCalledWith({ totpMultiFactorSecret: secret });
-    stack.isMultiFactorRequired = true;
-    view.rerender(stackPage());
-    expect(screen.getByText("Two-factor authentication is on.")).toBeTruthy();
     expect(screen.queryByAltText("Authenticator setup QR code")).toBeNull();
 });
 
 it("asks for confirmation before turning off two-factor authentication", async () => {
     stack.isMultiFactorRequired = true;
     renderStack();
+    expect(screen.getByText("Two-factor authentication is on.")).toBeTruthy();
     click("Turn off two-factor authentication");
     expect(stack.update).not.toHaveBeenCalled();
     click("Confirm");

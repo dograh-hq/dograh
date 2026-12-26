@@ -294,6 +294,24 @@ FORCE_TURN_RELAY = os.getenv("FORCE_TURN_RELAY", "false").lower() == "true"
 OSS_JWT_SECRET = os.getenv("OSS_JWT_SECRET", "change-me-in-production")
 OSS_JWT_EXPIRY_HOURS = int(os.getenv("OSS_JWT_EXPIRY_HOURS", "720"))  # 30 days
 
+# Shared fixed-window throttles for local email/password auth.
+AUTH_LOGIN_EMAIL_MAX_ATTEMPTS = max(
+    1, int(os.getenv("AUTH_LOGIN_EMAIL_MAX_ATTEMPTS", "10"))
+)
+AUTH_LOGIN_EMAIL_WINDOW_SECONDS = max(
+    1, int(os.getenv("AUTH_LOGIN_EMAIL_WINDOW_SECONDS", "900"))
+)
+AUTH_LOGIN_IP_MAX_ATTEMPTS = max(1, int(os.getenv("AUTH_LOGIN_IP_MAX_ATTEMPTS", "30")))
+AUTH_LOGIN_IP_WINDOW_SECONDS = max(
+    1, int(os.getenv("AUTH_LOGIN_IP_WINDOW_SECONDS", "300"))
+)
+AUTH_SIGNUP_IP_MAX_ATTEMPTS = max(
+    1, int(os.getenv("AUTH_SIGNUP_IP_MAX_ATTEMPTS", "10"))
+)
+AUTH_SIGNUP_IP_WINDOW_SECONDS = max(
+    1, int(os.getenv("AUTH_SIGNUP_IP_WINDOW_SECONDS", "3600"))
+)
+
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
 
 # Agent builder (services/workflow/builder_runtime).

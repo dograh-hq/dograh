@@ -197,6 +197,49 @@ async def validate_tool_references(
                 status_code=404,
             )
 
+    if definition.get("type") == ToolCategory.WHATSAPP.value:
+        config = definition.get("config", {}) or {}
+        cfg_id = config.get("telephony_configuration_id")
+        if cfg_id is not None:
+            telephony_cfg = await db_client.get_telephony_configuration_for_org(
+                cfg_id, organization_id, active_only=False
+            )
+            if (
+                not telephony_cfg
+                or telephony_cfg.provider != "whatsapp"
+                or telephony_cfg.inactive
+            ):
+                raise ToolManagementError(
+                    "whatsapp_telephony_not_configured",
+                    (
+                        f"Selected WhatsApp telephony configuration (ID {cfg_id}) does not exist, "
+                        "is inactive, or is not a WhatsApp provider."
+                    ),
+                    status_code=400,
+                )
+        else:
+            wa_configs = await db_client.list_telephony_configurations_by_provider(
+                organization_id=organization_id,
+                provider="whatsapp",
+                active_only=True,
+            )
+            if not wa_configs:
+                raise ToolManagementError(
+                    "whatsapp_telephony_not_configured",
+                    "WhatsApp is not configured in Telephony settings. Please configure your WhatsApp Business Account in Telephony first.",
+                    status_code=400,
+                )
+            deterministic_config = sorted(
+                wa_configs,
+                key=lambda c: (
+                    not bool(getattr(c, "is_default_outbound", False)),
+                    getattr(c, "id", 0),
+                ),
+            )[0]
+            if not isinstance(definition.get("config"), dict):
+                definition["config"] = {}
+            definition["config"]["telephony_configuration_id"] = deterministic_config.id
+
     recording_ids = {
         message["recording_id"]
         for message in definition.get("messages", [])
@@ -281,6 +324,68 @@ async def populate_discovered_tools(
     return definition
 
 
+async def _ensure_single_active_whatsapp_tool(
+    organization_id: int, *, exclude_tool_uuid: str | None = None
+) -> None:
+    existing_wa = await db_client.get_tools_for_organization(
+        organization_id=organization_id,
+        status=ToolStatus.ACTIVE.value,
+        category=ToolCategory.WHATSAPP.value,
+    )
+    if any(t.tool_uuid != exclude_tool_uuid for t in existing_wa):
+        raise ToolManagementError(
+            "whatsapp_tool_already_exists",
+            (
+                "A WhatsApp Messaging tool already exists for this organization. "
+                "You can configure multiple templates within that tool."
+                if exclude_tool_uuid is None
+                else "An active WhatsApp Messaging tool already exists for this organization. "
+                "You can configure multiple templates within that tool."
+            ),
+            status_code=400,
+        )
+
+
+async def _validate_whatsapp_telephony_for_unarchive(
+    tool: Any, organization_id: int
+) -> None:
+    raw_def = tool.definition if isinstance(tool.definition, dict) else {}
+    config = (
+        raw_def.get("config", {}) if isinstance(raw_def.get("config"), dict) else {}
+    )
+    pinned_cfg_id = config.get("telephony_configuration_id")
+    if pinned_cfg_id is not None:
+        pinned_cfg = await db_client.get_telephony_configuration_for_org(
+            pinned_cfg_id, organization_id, active_only=False
+        )
+        if not pinned_cfg or pinned_cfg.provider != "whatsapp" or pinned_cfg.inactive:
+            raise ToolManagementError(
+                "whatsapp_telephony_not_configured",
+                (
+                    f"Cannot unarchive WhatsApp tool because its configured WhatsApp telephony "
+                    f"account (ID {pinned_cfg_id}) does not exist or is inactive."
+                ),
+                status_code=400,
+            )
+        return
+
+    wa_configs = await db_client.list_telephony_configurations_by_provider(
+        organization_id=organization_id,
+        provider="whatsapp",
+        active_only=True,
+    )
+    if not wa_configs:
+        raise ToolManagementError(
+            "whatsapp_telephony_not_configured",
+            (
+                "Cannot unarchive WhatsApp tool because WhatsApp is not configured in "
+                "Telephony settings. Please configure your WhatsApp Business Account in "
+                "Telephony first."
+            ),
+            status_code=400,
+        )
+
+
 async def create_tool_for_user(
     request: CreateToolRequest,
     user: UserModel,
@@ -304,6 +409,8 @@ async def create_tool_for_user(
             return build_tool_response(previous)
 
     await enforce_tool_authoring_limit(user.selected_organization_id)
+    if request.category == ToolCategory.WHATSAPP.value:
+        await _ensure_single_active_whatsapp_tool(user.selected_organization_id)
     definition = request.definition.model_dump()
     await validate_tool_references(
         definition, organization_id=user.selected_organization_id
@@ -408,6 +515,14 @@ async def update_tool_for_user(
                 f"{', '.join(valid_statuses)}.",
             )
 
+    if (
+        request.status == ToolStatus.ACTIVE.value
+        and existing.category == ToolCategory.WHATSAPP.value
+    ):
+        await _ensure_single_active_whatsapp_tool(
+            user.selected_organization_id, exclude_tool_uuid=tool_uuid
+        )
+
     definition = None
     if request.definition is not None:
         definition = request.definition.model_dump()
@@ -438,6 +553,10 @@ async def update_tool_for_user(
         request.status == ToolStatus.ACTIVE.value
         and existing.status == ToolStatus.ARCHIVED.value
     ):
+        if existing.category == ToolCategory.WHATSAPP.value:
+            await _validate_whatsapp_telephony_for_unarchive(
+                existing, user.selected_organization_id
+            )
         await validate_tool_destination(existing.definition)
 
     tool = await db_client.update_tool(
@@ -479,6 +598,11 @@ async def unarchive_tool_for_user(tool_uuid: str, user: UserModel) -> ToolRespon
     )
     if not existing:
         raise ToolManagementError("tool_not_found", "Tool not found", status_code=404)
+    if existing.category == ToolCategory.WHATSAPP.value:
+        await _ensure_single_active_whatsapp_tool(
+            organization_id, exclude_tool_uuid=tool_uuid
+        )
+        await _validate_whatsapp_telephony_for_unarchive(existing, organization_id)
     await validate_tool_destination(existing.definition)
     tool = await db_client.unarchive_tool(tool_uuid, organization_id)
     if not tool:

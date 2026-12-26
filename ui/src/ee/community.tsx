@@ -71,3 +71,9 @@ export function LicenseSection() {
         </div>
     );
 }
+
+export const LiveCallsLayout: FC<{ children: ReactNode }> = ({ children }) => <>{children}</>;
+
+export const LiveCalls: FC<{ runId?: number }> = () => (
+    <EnterpriseNotice>Live call monitoring is included in Dograh Enterprise.</EnterpriseNotice>
+);

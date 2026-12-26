@@ -10,6 +10,7 @@ import {
   CircleDollarSign,
   Database,
   FileText,
+  Headphones,
   Home,
   Key,
   LogOut,
@@ -62,7 +63,7 @@ import { useAppConfig } from "@/context/AppConfigContext";
 import { useLeadForms } from "@/context/LeadFormsContext";
 import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsContext";
 import { useLatestReleaseVersion } from "@/hooks/useLatestReleaseVersion";
-import { Perm, type Permission } from "@/lib/access/permissions";
+import { Feature, type FeatureName, Perm, type Permission } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
 import { accountProfile } from "@/lib/auth/profile";
 import { cn } from "@/lib/utils";
@@ -78,6 +79,7 @@ type SidebarNavItem = {
    * member who may only look gets nothing useful from a page of edit forms.
    */
   permission?: Permission;
+  feature?: FeatureName;
 };
 
 type SidebarNavSection = {
@@ -167,6 +169,13 @@ const NAV_SECTIONS: SidebarNavSection[] = [
     label: "MANAGE",
     items: [
       {
+        title: "Live Calls",
+        url: "/live-calls",
+        permission: Perm.CALLS_LISTEN,
+        feature: Feature.LIVE_CALLS,
+        icon: Headphones,
+      },
+      {
         title: "Agent Runs",
         url: "/usage",
         permission: Perm.CALLS_READ,
@@ -197,7 +206,7 @@ export function AppSidebar() {
   const pathname = usePathname();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { provider, logout, user } = useAuth();
-  const { access, can } = useAccess();
+  const { access, can, hasFeature } = useAccess();
   const { config } = useAppConfig();
   const { openHireExpert } = useLeadForms();
   const {
@@ -222,7 +231,9 @@ export function AppSidebar() {
 
   const navSections = NAV_SECTIONS.map((section) => ({
     ...section,
-    items: section.items.filter((item) => !item.permission || can(item.permission)),
+    items: section.items.filter((item) =>
+      (!item.permission || can(item.permission)) && (!item.feature || hasFeature(item.feature))
+    ),
   })).filter((section) => section.items.length > 0);
 
   const handleMobileNavClick = () => {

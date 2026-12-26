@@ -9,6 +9,8 @@ export const Perm = {
     WORKFLOWS_READ: "workflows.read",
     WORKFLOWS_WRITE: "workflows.write",
     WORKFLOWS_PUBLISH: "workflows.publish",
+    CALLS_LISTEN: "calls.listen",
+    CALLS_TAKEOVER: "calls.takeover",
     CALLS_READ: "calls.read",
     CALLS_CONTENT_READ: "calls.content.read",
     CALLS_CREATE: "calls.create",
@@ -30,6 +32,7 @@ export const Perm = {
 export type Permission = (typeof Perm)[keyof typeof Perm];
 
 export const Feature = {
+    LIVE_CALLS: "live_calls",
     MULTI_WORKSPACE: "multi_workspace",
     MEMBER_INVITES: "member_invites",
     ROLE_ASSIGNMENT: "role_assignment",

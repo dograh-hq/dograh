@@ -10,6 +10,7 @@ every enterprise feature is simply off.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
@@ -17,7 +18,12 @@ from fastapi import APIRouter
 from loguru import logger
 
 if TYPE_CHECKING:
+    from pipecat.processors.frame_processor import FrameProcessor
+
     from api.services.entitlements import LicenseStatus
+    from api.services.pipecat.audio_bridge import CallAudioBridge
+    from api.services.pipecat.call_audio_buffer import CallAudioBufferProcessor
+    from api.services.workflow.pipecat_engine import PipecatEngine
 
 ENTERPRISE_PACKAGE = "api.ee"
 
@@ -26,11 +32,26 @@ class LicenseProvider(Protocol):
     async def status(self) -> LicenseStatus: ...
 
 
+class CallObserver(Protocol):
+    @property
+    def input_gate(self) -> FrameProcessor: ...
+
+    def start(
+        self, workflow, workflow_run, feedback_observer
+    ) -> Callable[[], None] | None: ...
+
+
 @dataclass
 class EnterpriseRegistry:
     license_provider: LicenseProvider | None = None
     routers: list[APIRouter] = field(default_factory=list)
     cloud_build: bool = False
+    create_call_observer: (
+        Callable[
+            [CallAudioBridge, PipecatEngine, CallAudioBufferProcessor], CallObserver
+        ]
+        | None
+    ) = None
 
     @property
     def installed(self) -> bool:

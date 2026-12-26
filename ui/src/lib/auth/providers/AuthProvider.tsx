@@ -17,7 +17,7 @@ export interface AuthContextType {
     error?: string;
     signInRequired?: boolean;
   }>;
-  redirectToLogin: () => void;
+  redirectToLogin: (options?: { returnToCurrentPage?: boolean }) => void;
   logout: () => Promise<void>;
   provider: string;
   // Stack-specific (optional)

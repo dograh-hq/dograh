@@ -28,6 +28,14 @@ OWNER_ROLE = "owner"
 _members = organization_users_association
 
 
+def _membership_role_query(user_id: int, organization_id: int):
+    return select(_members.c.role).where(
+        _members.c.user_id == user_id,
+        _members.c.organization_id == organization_id,
+        _members.c.organization_id.in_(OrganizationModel.active_ids()),
+    )
+
+
 def _role_after_stack_join(user_id, organization_id, default_role):
     # A Stack write may succeed even if its HTTP response is lost. Until the
     # invitation finishes locally, a login or directory refresh must not grant
@@ -163,13 +171,40 @@ class MembershipClient(BaseDBClient):
         """Return the user's role in the organization, or None if not a member."""
         async with self.async_session() as session:
             result = await session.execute(
-                select(_members.c.role).where(
-                    _members.c.user_id == user_id,
-                    _members.c.organization_id == organization_id,
-                    _members.c.organization_id.in_(OrganizationModel.active_ids()),
-                )
+                _membership_role_query(user_id, organization_id)
             )
             return result.scalar_one_or_none()
+
+    async def get_session_role(
+        self,
+        user_id: int,
+        organization_id: int,
+        *,
+        api_key_id: int | None,
+        password_version: int,
+    ) -> str | None:
+        """Recheck an open session against its original workspace in one read.
+
+        A browser follows the user's selected workspace. An API key stays
+        bound to its own workspace regardless of its creator's selection.
+        """
+        query = _membership_role_query(user_id, organization_id)
+        if api_key_id is not None:
+            credential = select(APIKeyModel.id).where(
+                APIKeyModel.id == api_key_id,
+                APIKeyModel.created_by == user_id,
+                APIKeyModel.organization_id == organization_id,
+                APIKeyModel.is_active.is_(True),
+                APIKeyModel.archived_at.is_(None),
+            )
+        else:
+            credential = select(UserModel.id).where(
+                UserModel.id == user_id,
+                UserModel.selected_organization_id == organization_id,
+                UserModel.password_version == password_version,
+            )
+        async with self.async_session() as session:
+            return await session.scalar(query.where(credential.exists()))
 
     async def list_user_memberships(
         self, user_id: int, *, include_deleted: bool = False

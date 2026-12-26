@@ -25,6 +25,7 @@ from api.schemas.workflow_configurations import (
 from api.services.call_concurrency import call_concurrency
 from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
 from api.services.configuration.registry import ServiceProviders
+from api.services.enterprise import enterprise
 from api.services.integrations import (
     IntegrationRuntimeContext,
     create_runtime_sessions,
@@ -42,6 +43,7 @@ from api.services.pipecat.agent_runtime_factory import (
     AgentGenerationCallbacks,
     AgentRuntimeFactory,
 )
+from api.services.pipecat.audio_bridge import CallAudioBridge
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.audio_mixer import organization_ambient_noise_config
 from api.services.pipecat.call_opening import OpeningInputGate
@@ -1210,6 +1212,20 @@ async def _run_pipeline_impl(
             )
         )
 
+    # Share one media bridge per call so all consumers use the same peer slot.
+    # Only standard voice calls with an audio consumer need a bridge.
+    audio_bridge = None
+    call_observer = None
+    create_observer = enterprise().create_call_observer
+    if create_observer and not is_realtime:
+        try:
+            audio_bridge = CallAudioBridge(transport)
+            call_observer = create_observer(audio_bridge, engine, audio_buffer)
+        except Exception:  # noqa: BLE001 - Optional monitoring must not block call setup.
+            logger.exception(
+                "Could not create call observer for run {}", workflow_run_id
+            )
+
     # Build the pipeline
     if is_realtime:
         pipeline = build_realtime_pipeline(
@@ -1254,6 +1270,7 @@ async def _run_pipeline_impl(
             termination_funnel,
             answer_supervisor=answer_supervisor,
             opening_input=engine.opening.input_gate,
+            input_gate=call_observer.input_gate if call_observer else None,
         )
 
     # Create pipeline task with audio configuration
@@ -1430,6 +1447,18 @@ async def _run_pipeline_impl(
 
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
+    stop_observer = None
+    if call_observer and audio_bridge:
+        try:
+            task.add_observer(audio_bridge)
+            stop_observer = call_observer.start(
+                workflow, workflow_run, feedback_observer
+            )
+        except Exception:  # noqa: BLE001 - Keep the call live if monitoring is unavailable.
+            logger.exception(
+                "Could not attach call observer for run {}", workflow_run_id
+            )
+
     try:
         with voice_tracker:
             await run_worker_runner(worker_runner, task)
@@ -1437,6 +1466,13 @@ async def _run_pipeline_impl(
     except asyncio.CancelledError:
         logger.warning("Received CancelledError in _run_pipeline")
     finally:
+        if stop_observer:
+            try:
+                stop_observer()
+            except Exception:  # noqa: BLE001 - Call cleanup must still run.
+                logger.exception(
+                    "Could not stop call observer for run {}", workflow_run_id
+                )
         # Close MCP sessions here, not in engine.cleanup(). The anyio cancel
         # scopes opened by MCPClient.start() in engine.initialize() are
         # task-affine; this finally runs in the same task as initialize(),

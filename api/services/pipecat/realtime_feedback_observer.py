@@ -95,7 +95,7 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     def __init__(
         self,
-        ws_sender: Callable[[dict], Awaitable[None]],
+        ws_sender: Callable[[dict], Awaitable[None]] | None,
         logs_buffer: Optional["InMemoryLogsBuffer"] = None,
         selected_visit: Callable[[], str | None] | None = None,
         call_event_recorder: "CallEventRecorder | None" = None,
@@ -109,6 +109,7 @@ class RealtimeFeedbackObserver(BaseObserver):
         """
         super().__init__()
         self._ws_sender = ws_sender
+        self.on_live_feedback: Callable[[dict], None] | None = None
         self._logs_buffer = logs_buffer
         self._selected_visit = selected_visit
         self._call_event_recorder = call_event_recorder
@@ -378,6 +379,11 @@ class RealtimeFeedbackObserver(BaseObserver):
 
     async def _send_ws(self, message: dict):
         """Send message via WebSocket only, handling errors gracefully."""
+        if self.on_live_feedback:
+            try:
+                self.on_live_feedback(message)
+            except Exception:  # noqa: BLE001 - never interrupt a call for monitoring
+                logger.exception("Could not update live call feedback")
         if not self._ws_sender:
             return
         try:

@@ -84,6 +84,14 @@ spec:
               value: {{ .Values.web.preStopSleepSeconds | quote }}
             - name: DRAIN_MAX_WAIT
               value: {{ .Values.web.drainMaxWaitSeconds | quote }}
+            # Enterprise live calls: the web pod that receives a supervisor's
+            # stream dials the pod that owns the call, on a private listener
+            # that binds to and advertises this address. It has to be the pod's
+            # own IP, because the default (loopback) only reaches the same pod.
+            - name: LIVE_CALLS_BIND_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             {{- include "dograh.dbEnv" . | nindent 12 }}
           # Distinct probes: readiness flips fast (drain), liveness is
           # slower (process aliveness).

@@ -19,6 +19,8 @@ class Perm(str, Enum):
     # ``calls.content.read`` (transcripts, recordings, extracted variables,
     # logs). ``calls.create`` covers test calls, text chats and API-initiated
     # calls.
+    CALLS_LISTEN = "calls.listen"
+    CALLS_TAKEOVER = "calls.takeover"
     CALLS_READ = "calls.read"
     CALLS_CONTENT_READ = "calls.content.read"
     CALLS_CREATE = "calls.create"

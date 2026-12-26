@@ -28,6 +28,7 @@ ERROR_CODE_HEADER = "X-Dograh-Error-Code"
 
 
 class Feature(str, Enum):
+    LIVE_CALLS = "live_calls"
     MULTI_WORKSPACE = "multi_workspace"
     MEMBER_INVITES = "member_invites"
     ROLE_ASSIGNMENT = "role_assignment"
@@ -37,6 +38,7 @@ class Feature(str, Enum):
 
 
 FEATURE_LABELS: dict[Feature, str] = {
+    Feature.LIVE_CALLS: "Live call monitoring",
     Feature.MULTI_WORKSPACE: "Multiple workspaces",
     Feature.MEMBER_INVITES: "Inviting members",
     Feature.ROLE_ASSIGNMENT: "Member roles",

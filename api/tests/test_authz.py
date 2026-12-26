@@ -321,3 +321,30 @@ async def test_redaction_works_on_response_models():
 async def test_redaction_tolerates_runs_without_content():
     bare = {"id": 1, "gathered_context": None, "initial_context": None}
     assert await redact_run(bare, _context("viewer")) == bare
+
+
+@pytest.mark.parametrize(
+    ("headers", "protocols", "expected"),
+    [
+        ([], ["dograh.bearer", "browser-token"], ("Bearer browser-token", None)),
+        ([(b"x-api-key", b"server-key")], [], (None, "server-key")),
+    ],
+)
+async def test_websocket_credentials_outside_url(
+    monkeypatch, headers, protocols, expected
+):
+    from unittest.mock import AsyncMock
+
+    from fastapi import WebSocket
+
+    from api.services.auth import depends
+
+    authenticate = AsyncMock()
+    monkeypatch.setattr(depends, "get_user", authenticate)
+    ws = WebSocket(
+        {"type": "websocket", "headers": headers, "subprotocols": protocols},
+        AsyncMock(),
+        AsyncMock(),
+    )
+    await depends.get_user_ws(ws, token=None, api_key=None)
+    authenticate.assert_awaited_once_with(*expected)

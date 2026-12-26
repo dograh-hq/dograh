@@ -86,6 +86,12 @@ silent. Each is exposed in `values.yaml` for operator override.
   the policy. Allow UDP and TCP port 53 to the DNS resolver your pods use,
   along with the private dependencies your installation uses. An empty
   list omits the policy.
+- **Enterprise live calls: web pods reach each other directly.** Each web
+  pod sets `LIVE_CALLS_BIND_IP` to its own pod IP and serves its live calls
+  to the other web pods on an OS-assigned TCP port. Allow that traffic
+  between web pods if you set `workloadEgress` or any ingress policy, and
+  keep those ports off Services and the ingress. Community installs open
+  no such listener.
 - **ServiceMonitor / Prometheus: not in v1.** TODO below.
 - **TURN TLS (turns://): not in v1.** Original docker-compose exposed
   port 5349 but never wired certs. Chart scopes v1 to plain TURN.

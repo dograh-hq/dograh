@@ -560,8 +560,18 @@ async def get_user_ws(
 ) -> UserModel:
     """
     WebSocket authentication dependency.
-    Uses token or api_key from query parameters for authentication.
+    Browser clients can offer ["dograh.bearer", token] as WebSocket
+    subprotocols to keep the bearer token out of request URLs and access logs.
     """
+    api_key = api_key or websocket.headers.get("x-api-key")
+    protocols = websocket.scope.get("subprotocols", [])
+    if (
+        not token
+        and not api_key
+        and len(protocols) == 2
+        and protocols[0] == "dograh.bearer"
+    ):
+        token = protocols[1]
     if not token and not api_key:
         await websocket.close(code=1008, reason="Missing authentication token")
         raise HTTPException(status_code=401, detail="Missing authentication token")

@@ -61,8 +61,14 @@ function StackAuthContextProvider({
     return authJson.accessToken;
   }, []);
 
-  const redirectToLogin = React.useCallback(() => {
+  const redirectToLogin = React.useCallback(({ returnToCurrentPage = false } = {}) => {
     if (typeof window !== 'undefined') {
+      if (returnToCurrentPage) {
+        const { pathname, search, hash } = window.location;
+        const path = encodeURIComponent(pathname + search + hash);
+        window.location.replace(`/handler/sign-in?after_auth_return_to=${path}`);
+        return;
+      }
       window.location.href = '/handler/sign-in';
     }
   }, []);

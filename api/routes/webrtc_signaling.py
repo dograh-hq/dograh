@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketState
 from api.constants import ENABLE_COTURN, ENVIRONMENT, FORCE_TURN_RELAY, SERVER_IP
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import Environment, WorkflowRunMode
+from api.enums import EmbedTokenKind, Environment, WorkflowRunMode
 from api.errors.failure import (
     ErrorSource,
     classify_exception,
@@ -436,6 +436,21 @@ class SignalingManager:
         try:
             while True:
                 message = await websocket.receive_json()
+                # A visitor can keep the socket open before sending an offer.
+                # Recheck revocation at call start, without interrupting live audio.
+                if (
+                    message.get("type") == "offer"
+                    and call_concurrency_source == "share_link"
+                    and not self._connection_peer_ids.get(connection_key)
+                ):
+                    try:
+                        await resolve_embed_session(
+                            websocket.path_params["session_token"],
+                            websocket.headers.get("origin", ""),
+                        )
+                    except (EmbedSessionValidationError, HTTPException):
+                        await websocket.close(code=1008, reason="Share unavailable")
+                        return
                 await self._handle_message(
                     websocket,
                     message,
@@ -563,7 +578,9 @@ class SignalingManager:
             await ws.send_json(
                 {
                     "type": "error",
-                    "payload": {
+                    "payload": {"message": "Agent unavailable"}
+                    if call_concurrency_source == "share_link"
+                    else {
                         "error_type": quota_result.error_code,
                         "message": quota_result.error_message,
                     },
@@ -687,7 +704,9 @@ class SignalingManager:
                     if ws.application_state == WebSocketState.CONNECTED:
                         await ws.send_json(message)
 
-                register_ws_sender(workflow_run_id, ws_sender)
+                # Public share visitors need audio, never editor diagnostics or tool payloads.
+                if call_concurrency_source != "share_link":
+                    register_ws_sender(workflow_run_id, ws_sender)
 
                 # Setup closed handler
                 @pc.event_handler("closed")
@@ -925,7 +944,9 @@ async def public_signaling_websocket(
         user,
         embed_token.organization_id,
         enforce_call_concurrency=True,
-        call_concurrency_source="public_embed",
+        call_concurrency_source="share_link"
+        if getattr(embed_token, "kind", None) == EmbedTokenKind.SHARE.value
+        else "public_embed",
         # Embed context was already sanitized and persisted during /init.
         # Never let the signaling payload overwrite server-owned run context.
         allow_client_context_vars=False,

@@ -279,7 +279,7 @@ class PostHogEvent(str, Enum):
     TOOL_CREATED = "tool_created"
     TOOL_UPDATED = "tool_updated"
     AGENT_EMBEDDED = "agent_embedded"
-    AGENT_CARD_SHARED = "agent_card_shared"
+    AGENT_LINK_CREATED = "agent_link_created"
     SIGNED_UP = "signed_up"
     SIGNED_IN = "signed_in"
     ORGANIZATION_CREATED = "organization_created"
@@ -289,7 +289,7 @@ class PostHogEvent(str, Enum):
 
 
 class EmbedTokenKind(Enum):
-    """What a public token is for. A workflow has at most one active of each."""
+    """What a public token is for. Only the website widget is unique per workflow."""
 
     WIDGET = "widget"
-    CARD = "card"
+    SHARE = "share"

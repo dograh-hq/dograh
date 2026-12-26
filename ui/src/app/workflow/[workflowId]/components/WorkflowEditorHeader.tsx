@@ -1,7 +1,7 @@
 "use client";
 
 import { ReactFlowInstance } from "@xyflow/react";
-import { AlertCircle, ArrowLeft, Bot, Clipboard, Copy, Download, Eye, History, LoaderCircle, Menu, MoreVertical, Pencil, Phone, QrCode } from "lucide-react";
+import { AlertCircle, ArrowLeft, Bot, Clipboard, Copy, Download, Eye, History, Link2, LoaderCircle, Menu, MoreVertical, Pencil, Phone } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -32,7 +32,7 @@ import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
 import { PublishWorkflowPopover } from "./PublishWorkflowPopover";
-import { ShareCardDialog } from "./share-card/ShareCardDialog";
+import { ShareAgentDialog } from "./ShareAgentDialog";
 
 interface WorkflowEditorHeaderProps {
     workflowName: string;
@@ -83,7 +83,7 @@ export const WorkflowEditorHeader = ({
     const { toggleSidebar } = useSidebar();
     const [savingWorkflow, setSavingWorkflow] = useState(false);
     const [duplicating, setDuplicating] = useState(false);
-    const [sharingCard, setSharingCard] = useState(false);
+    const [sharing, setSharing] = useState(false);
     // One discriminated-union state instead of (isEditingName, nameDraft,
     // nameError, isRenaming): they're not independent — error and saving are
     // mutually exclusive, and both are meaningless in the display state. The
@@ -427,27 +427,6 @@ export const WorkflowEditorHeader = ({
                     </Button>
                 )}
 
-                {!isViewingHistoricalVersion && canPublish && (
-                    <>
-                        <Button
-                            variant="outline"
-                            className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
-                            onClick={() => setSharingCard(true)}
-                            aria-label="Share as card"
-                            title="Share as card"
-                        >
-                            <QrCode className="w-4 h-4" />
-                            <span className="hidden xl:inline">Share as card</span>
-                        </Button>
-                        <ShareCardDialog
-                            open={sharingCard}
-                            onOpenChange={setSharingCard}
-                            workflowId={workflowId}
-                            hasDraft={hasDraft || isDirty}
-                        />
-                    </>
-                )}
-
                 {/* Save button (only shown when editing the draft) */}
                 {!isViewingHistoricalVersion && showSave && canEdit && (
                     <Button
@@ -472,6 +451,7 @@ export const WorkflowEditorHeader = ({
                         <Button
                             variant="ghost"
                             size="icon"
+                            aria-label="More options"
                             className="text-gray-400 hover:text-white hover:bg-[#2a2a2a]"
                         >
                             <MoreVertical className="w-5 h-5" />
@@ -485,6 +465,15 @@ export const WorkflowEditorHeader = ({
                             <History className="w-4 h-4 mr-2" />
                             View Runs
                         </DropdownMenuItem>
+                        {!isViewingHistoricalVersion && canPublish && (
+                            <DropdownMenuItem
+                                onSelect={() => setSharing(true)}
+                                className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                            >
+                                <Link2 className="w-4 h-4 mr-2" />
+                                Share Agent
+                            </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem
                             onClick={handleDuplicate}
                             disabled={duplicating || !canEdit}
@@ -514,6 +503,14 @@ export const WorkflowEditorHeader = ({
                         </DropdownMenuItem>
                     </DropdownMenuContent>
                 </DropdownMenu>
+                {sharing && canPublish && !isViewingHistoricalVersion && (
+                    <ShareAgentDialog
+                        key={workflowId}
+                        workflowId={workflowId}
+                        hasDraft={hasDraft || isDirty}
+                        onClose={() => setSharing(false)}
+                    />
+                )}
 
                 {/* GitHub star badge - desktop only */}
                 <div className="hidden md:block">

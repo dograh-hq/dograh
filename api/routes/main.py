@@ -34,7 +34,7 @@ from api.routes.workflow import router as workflow_router
 from api.routes.workflow_builder import router as workflow_builder_router
 from api.routes.workflow_embed import router as workflow_embed_router
 from api.routes.workflow_recording import router as workflow_recording_router
-from api.routes.workflow_share_card import router as workflow_share_card_router
+from api.routes.workflow_share_links import router as workflow_share_links_router
 from api.routes.workflow_text_chat import router as workflow_text_chat_router
 from api.routes.workspace import router as workspace_router
 from api.services.enterprise import enterprise
@@ -68,7 +68,7 @@ router.include_router(public_embed_chat_router)
 router.include_router(public_agent_router)
 router.include_router(public_download_router)
 router.include_router(workflow_embed_router)
-router.include_router(workflow_share_card_router)
+router.include_router(workflow_share_links_router)
 router.include_router(knowledge_base_router)
 router.include_router(workflow_recording_router)
 router.include_router(tts_cache_router)

@@ -3,7 +3,6 @@ import { NextResponse } from 'next/server';
 
 import { getServerBackendUrl } from '@/lib/apiClient';
 import { OSS_TOKEN_COOKIE } from '@/lib/auth/cookies';
-import { publicOrigin } from '@/lib/publicOrigin';
 
 // Paths that don't require authentication in OSS mode.
 // `/embed` serves the public website widget (e.g. /embed/dograh-widget.js),
@@ -11,8 +10,8 @@ import { publicOrigin } from '@/lib/publicOrigin';
 // embed it — otherwise the middleware 307-redirects the asset to /auth/login.
 // `/invite` is the page an invitation link opens; the invited person may not
 // have an account yet, and the invitation token is what protects it.
-// `/a` is the page a share card's QR code opens, for anyone who scans it.
-const PUBLIC_PATHS = ['/auth/login', '/auth/signup', '/embed', '/get-service-key', '/connect', '/invite', '/a'];
+// Public agent links, including links created by the original card preview.
+const PUBLIC_PATHS = ['/auth/login', '/auth/signup', '/embed', '/get-service-key', '/connect', '/invite', '/share', '/a'];
 
 let cachedAuthProvider: string | null = null;
 
@@ -43,6 +42,38 @@ async function fetchAuthProvider(): Promise<string> {
   // middleware does NOT guard/redirect: assuming 'local' here would bounce Stack
   // users to /auth/login. Deliberately not cached — the next request retries.
   return 'unknown';
+}
+
+const HOST_PATTERN = /^[a-z0-9.-]+(:\d{1,5})?$/i;
+
+/**
+ * The origin the browser used to reach this deployment.
+ *
+ * Behind a reverse proxy `request.url` carries the address Next listens on
+ * (e.g. localhost:3000), not the public host, so a redirect built from it
+ * sends the user somewhere that does not exist for them. Middleware redirects
+ * must be absolute, so rebuild the origin from the headers the proxy passes
+ * on, falling back to `request.url` when they are missing or malformed.
+ */
+export function publicOrigin(request: NextRequest): string {
+  const first = (name: string) =>
+    request.headers.get(name)?.split(',')[0]?.trim() || null;
+
+  const host = first('x-forwarded-host') ?? first('host');
+  if (!host || !HOST_PATTERN.test(host)) {
+    return request.nextUrl.origin;
+  }
+  const forwardedProto = first('x-forwarded-proto')?.toLowerCase();
+  const proto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : request.nextUrl.protocol.replace(':', '');
+  try {
+    // Rejects what the pattern lets through, such as an out-of-range port.
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return request.nextUrl.origin;
+  }
 }
 
 export async function middleware(request: NextRequest) {

@@ -2896,9 +2896,9 @@ export type EmbedConfigResponse = {
      */
     force_turn_relay: boolean;
     /**
-     * Talks Left
+     * Shared Agent Name
      */
-    talks_left?: number | null;
+    shared_agent_name?: string | null;
 };
 
 /**
@@ -5913,71 +5913,79 @@ export type SetupStep = {
 };
 
 /**
- * ShareCardResponse
+ * ShareLink
  */
-export type ShareCardResponse = {
+export type ShareLink = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Context
+     */
+    context?: {
+        [key: string]: string;
+    };
+    /**
+     * Id
+     */
+    id: number;
     /**
      * Token
      */
     token: string;
     /**
-     * Status
+     * Active
      */
-    status: 'live' | 'off' | 'expired' | 'used_up';
+    active: boolean;
     /**
-     * Title
+     * Unavailable
      */
-    title: string;
+    unavailable: boolean;
     /**
-     * Color
+     * Calls
      */
-    color: string;
-    /**
-     * Colors
-     */
-    colors: Array<string>;
-    /**
-     * Sharer
-     */
-    sharer: string;
-    /**
-     * Talks
-     */
-    talks: number;
-    /**
-     * Talks Used
-     */
-    talks_used: number;
-    /**
-     * Talks Limit
-     */
-    talks_limit: number;
-    /**
-     * Expires At
-     */
-    expires_at: string;
+    calls: number;
 };
 
 /**
- * ShareCardUpdate
+ * ShareLinkSettings
  */
-export type ShareCardUpdate = {
+export type ShareLinkSettings = {
     /**
-     * Title
+     * Name
      */
-    title?: string | null;
+    name: string;
     /**
-     * Color
+     * Context
      */
-    color?: '#c2410c' | '#be123c' | '#7e22ce' | '#1d4ed8' | '#0f766e' | '#15803d' | '#334155' | null;
+    context?: {
+        [key: string]: string;
+    };
+};
+
+/**
+ * ShareLinkToggle
+ */
+export type ShareLinkToggle = {
     /**
-     * Sharer
+     * Active
      */
-    sharer?: string | null;
+    active: boolean;
+};
+
+/**
+ * ShareLinks
+ */
+export type ShareLinks = {
     /**
-     * Talks
+     * Links
      */
-    talks?: number | null;
+    links: Array<ShareLink>;
+    /**
+     * Variables
+     */
+    variables: Array<string>;
 };
 
 /**
@@ -17982,7 +17990,7 @@ export type CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostRespons
 
 export type CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponse = CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponses[keyof CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponses];
 
-export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteData = {
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetData = {
     body?: never;
     headers?: {
         /**
@@ -18001,10 +18009,10 @@ export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteData = {
         workflow_id: number;
     };
     query?: never;
-    url: '/api/v1/workflow/{workflow_id}/share-card';
+    url: '/api/v1/workflow/{workflow_id}/share-links';
 };
 
-export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteErrors = {
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetErrors = {
     /**
      * Not found
      */
@@ -18015,18 +18023,62 @@ export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteErrors = {
     422: HttpValidationError;
 };
 
-export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteError = TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteErrors[keyof TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteErrors];
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetError = ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetErrors[keyof ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetErrors];
 
-export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteResponses = {
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponses = {
     /**
      * Successful Response
      */
-    200: ShareCardResponse;
+    200: ShareLinks;
 };
 
-export type TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteResponse = TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteResponses[keyof TurnOffShareCardApiV1WorkflowWorkflowIdShareCardDeleteResponses];
+export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponse = ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponses[keyof ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetResponses];
 
-export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetData = {
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostData = {
+    body: ShareLinkSettings;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links';
+};
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostError = CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostErrors[keyof CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostErrors];
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: ShareLink;
+};
+
+export type CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponse = CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponses[keyof CreateShareLinkApiV1WorkflowWorkflowIdShareLinksPostResponses];
+
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteData = {
     body?: never;
     headers?: {
         /**
@@ -18043,12 +18095,16 @@ export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetData = {
          * Workflow Id
          */
         workflow_id: number;
+        /**
+         * Link Id
+         */
+        link_id: number;
     };
     query?: never;
-    url: '/api/v1/workflow/{workflow_id}/share-card';
+    url: '/api/v1/workflow/{workflow_id}/share-links/{link_id}';
 };
 
-export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetErrors = {
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteErrors = {
     /**
      * Not found
      */
@@ -18059,21 +18115,22 @@ export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetErrors = {
     422: HttpValidationError;
 };
 
-export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetError = GetShareCardApiV1WorkflowWorkflowIdShareCardGetErrors[keyof GetShareCardApiV1WorkflowWorkflowIdShareCardGetErrors];
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteError = DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteErrors[keyof DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteErrors];
 
-export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetResponses = {
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponses = {
     /**
-     * Response Get Share Card Api V1 Workflow  Workflow Id  Share Card Get
-     *
      * Successful Response
      */
-    200: ShareCardResponse | null;
+    204: void;
 };
 
-export type GetShareCardApiV1WorkflowWorkflowIdShareCardGetResponse = GetShareCardApiV1WorkflowWorkflowIdShareCardGetResponses[keyof GetShareCardApiV1WorkflowWorkflowIdShareCardGetResponses];
+export type DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponse = DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponses[keyof DeleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDeleteResponses];
 
-export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchData = {
-    body: ShareCardUpdate;
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchData = {
+    /**
+     * Change
+     */
+    body: ShareLinkSettings | ShareLinkToggle;
     headers?: {
         /**
          * Authorization
@@ -18089,12 +18146,16 @@ export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchData = {
          * Workflow Id
          */
         workflow_id: number;
+        /**
+         * Link Id
+         */
+        link_id: number;
     };
     query?: never;
-    url: '/api/v1/workflow/{workflow_id}/share-card';
+    url: '/api/v1/workflow/{workflow_id}/share-links/{link_id}';
 };
 
-export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchErrors = {
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchErrors = {
     /**
      * Not found
      */
@@ -18105,60 +18166,16 @@ export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchErrors = {
     422: HttpValidationError;
 };
 
-export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchError = UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchErrors[keyof UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchErrors];
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchError = UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchErrors[keyof UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchErrors];
 
-export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchResponses = {
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponses = {
     /**
      * Successful Response
      */
-    200: ShareCardResponse;
+    204: void;
 };
 
-export type UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchResponse = UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchResponses[keyof UpdateShareCardApiV1WorkflowWorkflowIdShareCardPatchResponses];
-
-export type CreateShareCardApiV1WorkflowWorkflowIdShareCardPostData = {
-    body?: never;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Workflow Id
-         */
-        workflow_id: number;
-    };
-    query?: never;
-    url: '/api/v1/workflow/{workflow_id}/share-card';
-};
-
-export type CreateShareCardApiV1WorkflowWorkflowIdShareCardPostErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type CreateShareCardApiV1WorkflowWorkflowIdShareCardPostError = CreateShareCardApiV1WorkflowWorkflowIdShareCardPostErrors[keyof CreateShareCardApiV1WorkflowWorkflowIdShareCardPostErrors];
-
-export type CreateShareCardApiV1WorkflowWorkflowIdShareCardPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: ShareCardResponse;
-};
-
-export type CreateShareCardApiV1WorkflowWorkflowIdShareCardPostResponse = CreateShareCardApiV1WorkflowWorkflowIdShareCardPostResponses[keyof CreateShareCardApiV1WorkflowWorkflowIdShareCardPostResponses];
+export type UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponse = UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponses[keyof UpdateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatchResponses];
 
 export type GetUploadUrlApiV1KnowledgeBaseUploadUrlPostData = {
     body: DocumentUploadRequestSchema;

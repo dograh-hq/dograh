@@ -867,6 +867,10 @@ class WorkflowRunClient(BaseDBClient):
                         "initial_context": run.initial_context,
                         "gathered_context": run.gathered_context,
                         "call_type": run.call_type,
+                        "annotations": {"embed": run.annotations["embed"]}
+                        if isinstance((run.annotations or {}).get("embed"), dict)
+                        and run.annotations["embed"].get("source") == "share_link"
+                        else None,
                     }
                 )
                 for run in result.scalars().all()

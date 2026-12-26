@@ -1,0 +1,288 @@
+"""Share links use real workspace permissions, model configuration and sessions."""
+
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from api.db.models import EmbedTokenModel, WorkflowRunModel
+from api.routes.webrtc_signaling import SignalingManager
+from api.services.auth.depends import ORGANIZATION_ROLE_ATTR
+from api.services.configuration.model_connections import dograh_model_configuration_spec
+from api.services.workflow.embed_session_service import (
+    EmbedTokenInactiveError,
+    resolve_embed_session,
+)
+from api.services.workflow.share_links import cap_call_seconds
+
+
+@pytest.fixture(autouse=True)
+def quiet_side_effects(monkeypatch):
+    monkeypatch.setattr(
+        "api.routes.workflow_share_links.capture_tenant_event", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "api.routes.public_embed.allow_share_init", AsyncMock(return_value=True)
+    )
+
+
+async def agent(db, role="owner", models=True):
+    slug = uuid.uuid4().hex
+    user, _ = await db.get_or_create_user_by_provider_id(f"link-user-{slug}")
+    org, _ = await db.get_or_create_organization_by_provider_id(
+        f"link-org-{slug}", user.id
+    )
+    await db.update_user_selected_organization(user.id, org.id)
+    if models:
+        await db.bootstrap_default_model_configuration(
+            org.id,
+            connection_name="Example",
+            provider="dograh",
+            credentials={"api_key": "fake"},
+            configuration_name="Default",
+            configuration_for=dograh_model_configuration_spec,
+        )
+    workflow = await db.create_workflow(
+        name="Front desk",
+        workflow_definition={
+            "nodes": [
+                {
+                    "data": {
+                        "prompt": "Welcome to {{company}} in {{initial_context.city | town}}!",
+                        "greeting": "Hello {{visitor}}.",
+                    }
+                }
+            ]
+        },
+        user_id=user.id,
+        organization_id=org.id,
+    )
+    user = await db.get_user_by_id(user.id)
+    setattr(user, ORGANIZATION_ROLE_ATTR, role)
+    return user, f"/api/v1/workflow/{workflow.id}/share-links"
+
+
+async def test_independent_links_and_widget(test_client_factory, db_session):
+    user, url = await agent(db_session)
+    widget_url = url.replace("share-links", "embed-token")
+    async with test_client_factory(user) as client:
+        assert (await client.get(url)).json() == {
+            "links": [],
+            "variables": ["city", "company", "visitor"],
+        }
+        widget = (await client.post(widget_url, json={})).json()
+        first = (await client.post(url, json={"name": "First"})).json()
+        second = (await client.post(url, json={"name": "Second"})).json()
+        assert len({first["token"], second["token"], widget["token"]}) == 3
+        assert len(first["token"]) == 32
+        assert (await client.get(url)).json()["links"] == [second, first]
+        target = f"{url}/{first['id']}"
+        config = f"/api/v1/public/embed/config/{first['token']}"
+        session = (
+            await client.post(
+                "/api/v1/public/embed/init", json={"token": first["token"]}
+            )
+        ).json()
+        assert (await client.patch(target, json={"active": False})).status_code == 204
+        with pytest.raises(EmbedTokenInactiveError):
+            await resolve_embed_session(session["session_token"], "")
+        assert (await client.get(config)).status_code == 403
+        assert (
+            await client.get(f"/api/v1/public/embed/config/{second['token']}")
+        ).status_code == 200
+        assert (await client.get(widget_url)).json()["token"] == widget["token"]
+        await client.delete(widget_url)
+        assert (await client.patch(target, json={"active": True})).status_code == 204
+        assert (await client.get(config)).status_code == 200
+        assert (await client.delete(target)).status_code == 204
+        assert (await client.get(config)).status_code == 404
+        assert (await client.get(url)).json()["links"] == [second]
+
+
+async def test_private_context_attribution_and_call_counts(
+    test_client_factory, db_session, async_session
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+        link = (
+            await client.post(
+                url,
+                json={"name": "Internal demo", "context": {"company": "Example Corp"}},
+            )
+        ).json()
+        config = await client.get(f"/api/v1/public/embed/config/{link['token']}")
+        assert config.json()["shared_agent_name"] == "Front desk"
+        assert config.json()["settings"] == {"embedMode": "headless"}
+        payload = {
+            "token": link["token"],
+            "context_variables": {"company": "tampered", "injected": "bad"},
+        }
+        init = await client.post("/api/v1/public/embed/init", json=payload)
+        assert init.status_code == 200
+        for response in [config, init]:
+            assert "Internal demo" not in response.text
+            assert "Example Corp" not in response.text
+        run = await async_session.get(WorkflowRunModel, init.json()["workflow_run_id"])
+        assert (
+            run.initial_context["company"] == "Example Corp"
+            and "injected" not in run.initial_context
+        )
+        assert cap_call_seconds(120, run.annotations) == 120
+        assert cap_call_seconds(3600, run.annotations) == 300
+        assert cap_call_seconds(3600, {}) == 3600
+        assert (await client.get(url)).json()["links"][0]["calls"] == 0
+        assert await db_session.mark_workflow_run_running(
+            run.id, user.selected_organization_id
+        )
+        assert (await client.get(url)).json()["links"][0]["calls"] == 1
+        target = f"{url}/{link['id']}"
+        assert (
+            await client.patch(
+                target, json={"name": "New", "context": {"company": "Updated"}}
+            )
+        ).status_code == 204
+        later = (await client.post("/api/v1/public/embed/init", json=payload)).json()
+        assert (
+            await async_session.get(WorkflowRunModel, later["workflow_run_id"])
+        ).initial_context["company"] == "Updated"
+        assert (await client.delete(target)).status_code == 204
+        runs, _ = await db_session.get_workflow_runs_by_workflow_id(
+            run.workflow_id, organization_id=user.selected_organization_id
+        )
+        prior = next(r for r in runs if r.id == run.id)
+        assert prior.annotations["embed"]["link_name"] == "Internal demo"
+        assert prior.annotations["embed"]["link_id"] == link["id"]
+
+
+async def test_permissions_scope_and_widget_isolation(test_client_factory, db_session):
+    user, url = await agent(db_session)
+    other, theirs = await agent(db_session)
+    viewer, readonly = await agent(db_session, role="viewer")
+    async with test_client_factory(user) as c:
+        link = (await c.post(url, json={"name": "Private"})).json()
+        widget = (
+            await c.post(url.replace("share-links", "embed-token"), json={})
+        ).json()
+        assert (await c.delete(f"{url}/{widget['id']}")).status_code == 404
+        assert (
+            await c.patch(f"{url}/{widget['id']}", json={"active": False})
+        ).status_code == 404
+    async with test_client_factory(other) as c:
+        assert (await c.get(url)).status_code == 404
+        assert (await c.post(url, json={"name": "Other"})).status_code == 404
+        for base in (url, theirs):
+            target = f"{base}/{link['id']}"
+            assert (await c.delete(target)).status_code == 404
+            assert (await c.patch(target, json={"active": False})).status_code == 404
+    async with test_client_factory(viewer) as c:
+        assert (await c.get(readonly)).status_code == 403
+        assert (await c.post(readonly, json={"name": "No"})).status_code == 403
+
+
+async def test_rejects_invalid_context_and_missing_models(
+    test_client_factory, db_session
+):
+    user, url = await agent(db_session, models=False)
+    async with test_client_factory(user) as c:
+        for key in (
+            "direction",
+            "greeting_override",
+            "model_overrides",
+            "call_id",
+            "bad.key",
+            "__proto__",
+        ):
+            response = await c.post(url, json={"name": "Demo", "context": {key: "bad"}})
+            assert "reserved" in response.text
+        response = await c.post(url, json={"name": "Demo"})
+        assert response.status_code == 422 and "Models" in response.text
+        assert (await c.get(url)).json()["links"] == []
+
+
+async def test_revocation_and_outages(test_client_factory, db_session, monkeypatch):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as c:
+        link = (await c.post(url, json={"name": "Demo"})).json()
+        target = f"{url}/{link['id']}"
+        monkeypatch.setattr(
+            "api.routes.public_embed.allow_share_init", AsyncMock(return_value=False)
+        )
+        assert (
+            await c.post("/api/v1/public/embed/init", json={"token": link["token"]})
+        ).status_code == 429
+        monkeypatch.setattr(
+            "api.routes.workflow_share_links.require_embed_creator",
+            AsyncMock(side_effect=HTTPException(503)),
+        )
+        assert (await c.get(url)).status_code == 503
+        assert (await c.patch(target, json={"active": False})).status_code == 204
+        monkeypatch.setattr(
+            "api.routes.workflow_share_links.require_embed_creator",
+            AsyncMock(side_effect=HTTPException(401)),
+        )
+        assert (await c.patch(target, json={"active": True})).status_code == 409
+        assert (await c.get(url)).json()["links"][0]["unavailable"]
+        assert (await c.delete(target)).status_code == 204
+
+
+async def test_disabled_after_handshake_blocks_offer(test_client_factory, db_session):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as c:
+        link = (await c.post(url, json={"name": "Temporary"})).json()
+        session = (
+            await c.post("/api/v1/public/embed/init", json={"token": link["token"]})
+        ).json()
+
+        async def receive_offer():
+            assert (
+                await c.patch(f"{url}/{link['id']}", json={"active": False})
+            ).status_code == 204
+            return {"type": "offer"}
+
+        ws = SimpleNamespace(
+            accept=AsyncMock(),
+            close=AsyncMock(),
+            headers={},
+            path_params={"session_token": session["session_token"]},
+            receive_json=receive_offer,
+        )
+        manager = SignalingManager()
+        manager._handle_message = AsyncMock()
+        await manager.handle_websocket(
+            ws,
+            session["config"]["workflow_id"],
+            session["workflow_run_id"],
+            user,
+            user.selected_organization_id,
+            call_concurrency_source="share_link",
+        )
+        ws.close.assert_awaited_once_with(code=1008, reason="Share unavailable")
+        manager._handle_message.assert_not_awaited()
+
+
+async def test_legacy_limit_is_not_reset_by_editing(
+    test_client_factory, db_session, async_session
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as c:
+        link = (await c.post(url, json={"name": "Demo"})).json()
+        legacy = await async_session.get(EmbedTokenModel, link["id"])
+        legacy.settings = {"title": "Old demo", "sharer": "Owner"}
+        legacy.usage_limit = 1
+        await async_session.flush()
+        assert (await c.get(url)).json()["links"][0]["name"] == "Old demo"
+        assert (
+            await c.post("/api/v1/public/embed/init", json={"token": link["token"]})
+        ).status_code == 200
+        target = f"{url}/{link['id']}"
+        assert (await c.patch(target, json={"name": "Renamed"})).status_code == 204
+        assert (await c.patch(target, json={"active": True})).status_code == 409
+        assert (await c.get(url)).json()["links"][0]["unavailable"]
+        assert (
+            await c.get(f"/api/v1/public/embed/config/{link['token']}")
+        ).status_code == 403
+        assert (
+            await c.post("/api/v1/public/embed/init", json={"token": link["token"]})
+        ).status_code == 403

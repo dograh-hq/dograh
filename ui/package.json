@@ -57,7 +57,6 @@
     "tailwind-merge": "^3.2.0",
     "tailwindcss-animate": "^1.0.7",
     "tw-animate-css": "^1.2.5",
-    "uqr": "^0.1.3",
     "zundo": "^2.3.0",
     "zustand": "^5.0.8"
   },

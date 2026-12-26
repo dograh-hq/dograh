@@ -51,7 +51,11 @@ from api.services.workflow.embed_text_chat_service import (
     stream_embed_text_chat_turn,
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow.share_card import card_run_annotations, talks_left
+from api.services.workflow.share_links import (
+    allow_share_init,
+    legacy_limit_reached,
+    share_run_annotations,
+)
 from api.services.workflow.text_chat_session_service import (
     TextChatPendingTurnLostError,
     TextChatSessionExecutionError,
@@ -112,8 +116,8 @@ class EmbedConfigResponse(BaseModel):
     # restrict ICE to relay candidates for TURN diagnostics.
     turn_enabled: bool
     force_turn_relay: bool
-    # Share cards only: how many more calls the card allows.
-    talks_left: int | None = None
+    # Only public share links expose a display name.
+    shared_agent_name: str | None = None
 
 
 def generate_session_token() -> str:
@@ -344,11 +348,14 @@ async def _initialize_embed_session(
     if origin:
         _allow_embed_origin(response, origin)
 
+    is_share = embed_token.kind == EmbedTokenKind.SHARE.value
+    if is_share and not await allow_share_init(embed_token):
+        raise HTTPException(429, "Too many call attempts. Try again in a minute.")
+    # Share settings contain private context. Never spread them into public responses.
+    settings = {} if is_share else (embed_token.settings or {})
     # Widget type is derived from the embed token's settings — never from the
     # request — so a client can't turn a voice token into a chat session.
-    widget_type = (
-        "chat" if (embed_token.settings or {}).get("widgetType") == "chat" else "voice"
-    )
+    widget_type = "chat" if settings.get("widgetType") == "chat" else "voice"
     is_chat = widget_type == "chat"
     if stream_response and not is_chat:
         raise HTTPException(status_code=400, detail="Not a chat widget")
@@ -372,12 +379,16 @@ async def _initialize_embed_session(
         )
         if not workflow:
             raise ValueError("Workflow not found")
+        if is_share and workflow.released_definition is None:
+            raise HTTPException(403, "Agent unavailable")
         run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
         # Visitor context comes from the host page (script URL params or the
         # data-dograh-context attribute) and is addressable from prompts as
         # {{initial_context.<name>}}.
-        context_variables = sanitize_embed_context_variables(
-            init_request.context_variables
+        context_variables = (
+            (embed_token.settings or {}).get("context", {})
+            if is_share
+            else sanitize_embed_context_variables(init_request.context_variables)
         )
         if is_chat:
             mode = WorkflowRunMode.TEXTCHAT.value
@@ -410,11 +421,11 @@ async def _initialize_embed_session(
                 user_agent=request.headers.get("user-agent", "")[:500],
                 origin=origin[:255],
                 expires_at=datetime.now(UTC) + timedelta(hours=1),
-                annotations=card_run_annotations()
-                if embed_token.kind == EmbedTokenKind.CARD.value
-                else None,
+                annotations=share_run_annotations(embed_token) if is_share else None,
             ),
         )
+    except HTTPException:
+        raise
     except EmbedUsageUnavailable:
         raise HTTPException(status_code=403, detail="Embed token usage limit exceeded")
     except Exception as e:
@@ -473,7 +484,7 @@ async def _initialize_embed_session(
     config = {
         "workflow_id": embed_token.workflow_id,
         "workflow_run_id": workflow_run.id,
-        **(embed_token.settings or {}),
+        **settings,
     }
 
     return InitEmbedResponse(
@@ -528,7 +539,19 @@ async def get_embed_config(token: str, request: Request, response: Response):
         _allow_embed_origin(response, origin)
 
     # Extract settings with defaults
-    settings = embed_token.settings or {}
+    shared_agent_name = None
+    if embed_token.kind == EmbedTokenKind.SHARE.value:
+        if legacy_limit_reached(embed_token):
+            raise HTTPException(403, "Link unavailable")
+        name = await db_client.get_workflow_name(
+            embed_token.workflow_id, organization_id=embed_token.organization_id
+        )
+        if name is None:
+            raise HTTPException(404, "Agent unavailable")
+        shared_agent_name = name.strip() or "AI agent"
+        settings = {"embedMode": "headless"}
+    else:
+        settings = embed_token.settings or {}
 
     return EmbedConfigResponse(
         workflow_id=embed_token.workflow_id,
@@ -542,9 +565,7 @@ async def get_embed_config(token: str, request: Request, response: Response):
         auto_start=settings.get("autoStart", False),
         turn_enabled=_turn_credentials_available(),
         force_turn_relay=FORCE_TURN_RELAY,
-        talks_left=talks_left(embed_token)
-        if embed_token.kind == EmbedTokenKind.CARD.value
-        else None,
+        shared_agent_name=shared_agent_name,
     )
 
 

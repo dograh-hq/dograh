@@ -101,7 +101,7 @@ from api.services.workflow.initial_context import (
     run_template_context,
 )
 from api.services.workflow.pipecat_engine import PipecatEngine
-from api.services.workflow.share_card import cap_call_seconds
+from api.services.workflow.share_links import cap_call_seconds
 from api.services.workflow.workflow_graph import WorkflowGraph
 from api.services.workflow_run_failure import mark_workflow_run_failed
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams

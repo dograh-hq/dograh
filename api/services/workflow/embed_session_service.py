@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from loguru import logger
+from starlette.requests import HTTPConnection
 
 from api.db import db_client
 from api.db.models import EmbedSessionModel, EmbedTokenModel
@@ -34,6 +35,11 @@ class EmbedTokenInactiveError(EmbedSessionValidationError):
 
 class EmbedOriginNotAllowedError(EmbedSessionValidationError):
     """Raised when the request origin is outside the token allowlist."""
+
+
+def get_request_origin(request: HTTPConnection) -> str:
+    """Use the same origin for HTTP, WebSocket handshake and offer checks."""
+    return request.headers.get("origin") or request.headers.get("referer", "")
 
 
 def validate_embed_origin(origin: str, allowed_domains: list) -> bool:

@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
+from itertools import islice
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
@@ -278,3 +279,15 @@ class MinioFileSystem(BaseFileSystem):
             return True
         except S3Error:
             return False
+
+    async def aiter_files(self, prefix: str):
+        # The sync SDK fetches pages lazily as the iterator advances.
+        objects = iter(
+            self.client.list_objects(self.bucket_name, prefix=prefix, recursive=True)
+        )
+        while batch := await asyncio.to_thread(list, islice(objects, 500)):
+            for obj in batch:
+                yield obj.object_name, obj.last_modified
+
+    async def adelete_file(self, file_path: str) -> None:
+        await asyncio.to_thread(self.client.remove_object, self.bucket_name, file_path)

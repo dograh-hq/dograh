@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketState
 from api.constants import ENABLE_COTURN, ENVIRONMENT, FORCE_TURN_RELAY, SERVER_IP
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import Environment, WorkflowRunMode
+from api.enums import EmbedTokenKind, Environment, WorkflowRunMode
 from api.errors.failure import (
     ErrorSource,
     classify_exception,
@@ -59,6 +59,7 @@ from api.services.pipecat.ws_sender_registry import (
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.embed_session_service import (
     EmbedSessionValidationError,
+    get_request_origin,
     resolve_embed_session,
 )
 
@@ -432,10 +433,26 @@ class SignalingManager:
         connection_id = f"{workflow_id}:{workflow_run_id}:{user.id}"
         connection_key = f"{connection_id}:{id(websocket)}"
         self._connections[connection_key] = websocket
+        lost_share_signaling = False
 
         try:
             while True:
                 message = await websocket.receive_json()
+                # A visitor can keep the socket open before sending an offer.
+                # Recheck revocation at call start, without interrupting live audio.
+                if (
+                    message.get("type") == "offer"
+                    and call_concurrency_source == "share_link"
+                    and not self._connection_peer_ids.get(connection_key)
+                ):
+                    try:
+                        await resolve_embed_session(
+                            websocket.path_params["session_token"],
+                            get_request_origin(websocket),
+                        )
+                    except (EmbedSessionValidationError, HTTPException):
+                        await websocket.close(code=1008, reason="Share unavailable")
+                        return
                 await self._handle_message(
                     websocket,
                     message,
@@ -448,7 +465,10 @@ class SignalingManager:
                     call_concurrency_source,
                     allow_client_context_vars,
                 )
-        except WebSocketDisconnect:
+        except WebSocketDisconnect as exc:
+            lost_share_signaling = (
+                call_concurrency_source == "share_link" and exc.code == 1006
+            )
             logger.info(f"WebSocket disconnected for {connection_id}")
         except Exception as e:
             if websocket.application_state == WebSocketState.DISCONNECTED:
@@ -471,6 +491,11 @@ class SignalingManager:
             for pc_id in peer_ids:
                 self._peer_connection_owners.pop(pc_id, None)
                 pc = self._peer_connections.pop(pc_id, None)
+                # After negotiation, share audio uses WebRTC alone. On an
+                # abnormal socket loss let the existing transport handle peer
+                # hangup and ICE failure, without creating another billed run.
+                if lost_share_signaling and pc and pc.is_connected():
+                    continue
                 if pc:
                     try:
                         await pc.disconnect()
@@ -563,7 +588,9 @@ class SignalingManager:
             await ws.send_json(
                 {
                     "type": "error",
-                    "payload": {
+                    "payload": {"message": "Agent unavailable"}
+                    if call_concurrency_source == "share_link"
+                    else {
                         "error_type": quota_result.error_code,
                         "message": quota_result.error_message,
                     },
@@ -687,7 +714,9 @@ class SignalingManager:
                     if ws.application_state == WebSocketState.CONNECTED:
                         await ws.send_json(message)
 
-                register_ws_sender(workflow_run_id, ws_sender)
+                # Public share visitors need audio, never editor diagnostics or tool payloads.
+                if call_concurrency_source != "share_link":
+                    register_ws_sender(workflow_run_id, ws_sender)
 
                 # Setup closed handler
                 @pc.event_handler("closed")
@@ -695,6 +724,13 @@ class SignalingManager:
                     webrtc_connection: SmallWebRTCConnection,
                 ):
                     logger.info(f"PeerConnection closed: {webrtc_connection.pc_id}")
+                    # A detached share may close after another socket has
+                    # reused its client-supplied peer ID.
+                    if (
+                        self._peer_connections.get(webrtc_connection.pc_id)
+                        is not webrtc_connection
+                    ):
+                        return
                     owner_connection_id = self._forget_peer_connection(
                         webrtc_connection.pc_id
                     )
@@ -887,7 +923,7 @@ async def public_signaling_websocket(
     3. Handles WebRTC signaling without requiring authentication
     """
 
-    origin = websocket.headers.get("origin") or websocket.headers.get("referer", "")
+    origin = get_request_origin(websocket)
     try:
         embed_session, embed_token = await resolve_embed_session(session_token, origin)
     except (EmbedSessionValidationError, HTTPException):
@@ -925,7 +961,9 @@ async def public_signaling_websocket(
         user,
         embed_token.organization_id,
         enforce_call_concurrency=True,
-        call_concurrency_source="public_embed",
+        call_concurrency_source="share_link"
+        if getattr(embed_token, "kind", None) == EmbedTokenKind.SHARE.value
+        else "public_embed",
         # Embed context was already sanitized and persisted during /init.
         # Never let the signaling payload overwrite server-owned run context.
         allow_client_context_vars=False,

@@ -65,6 +65,9 @@
   // Initialization is single-flight so API calls made while configuration is
   // loading can await the same request instead of guessing the widget type.
   let initializationPromise = null;
+  // A cancelled microphone prompt can resolve after a different call starts.
+  let voiceAttempt = 0;
+  let shareDisconnectTimer = null;
 
   /**
    * Initialize the widget once and expose the in-flight work to public APIs.
@@ -91,8 +94,9 @@
 
     // Extract parameters from URL
     const scriptUrl = new URL(script.src);
-    const token = scriptUrl.searchParams.get('token');
-    const apiEndpoint = scriptUrl.searchParams.get('apiEndpoint');
+    const shareToken = script.getAttribute('data-share-token');
+    const token = shareToken || scriptUrl.searchParams.get('token');
+    const apiEndpoint = shareToken ? script.getAttribute('data-api') || window.location.origin : scriptUrl.searchParams.get('apiEndpoint');
     const environment = scriptUrl.searchParams.get('environment');
 
     if (!token) {
@@ -135,20 +139,20 @@
     };
 
     try {
-      // Fetch configuration from API
-      const configResponse = await fetch(`${state.config.apiBaseUrl}/api/v1/public/embed/config/${token}`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'Origin': window.location.origin
+      // The standalone share page has already fetched the public configuration.
+      let configData;
+      if (shareToken) {
+        configData = JSON.parse(script.getAttribute('data-config'));
+      } else {
+        const configResponse = await fetch(`${state.config.apiBaseUrl}/api/v1/public/embed/config/${token}`, {
+          method: 'GET',
+          headers: { 'Content-Type': 'application/json', 'Origin': window.location.origin }
+        });
+        if (!configResponse.ok) {
+          throw new Error(`Failed to fetch config: ${configResponse.status}`);
         }
-      });
-
-      if (!configResponse.ok) {
-        throw new Error(`Failed to fetch config: ${configResponse.status}`);
+        configData = await configResponse.json();
       }
-
-      const configData = await configResponse.json();
 
       const widgetType = configData.settings?.widgetType === 'chat' ? 'chat' : 'voice';
 
@@ -160,6 +164,7 @@
         // deliberately carries none so the two can never drift.
         texts: configData.texts || {},
         workflowId: configData.workflow_id,
+        isShare: Boolean(shareToken),
         widgetType: widgetType,
         embedMode: configData.settings?.embedMode || 'floating',
         containerId: configData.settings?.containerId || 'dograh-inline-container',
@@ -401,6 +406,7 @@
 
     const audio = document.createElement('audio');
     audio.id = 'dograh-widget-audio';
+    audio.playsInline = true;
     audio.autoplay = true;
     audio.style.display = 'none';
     container.appendChild(audio);
@@ -453,6 +459,7 @@
   function createHeadlessWidget() {
     const audio = document.createElement('audio');
     audio.id = 'dograh-widget-audio';
+    audio.playsInline = true;
     audio.autoplay = true;
     audio.style.display = 'none';
     document.body.appendChild(audio);
@@ -764,6 +771,8 @@
    * Start voice call
    */
   async function startCall() {
+    if (state.connectionStatus === 'connecting' || state.connectionStatus === 'connected') return;
+    const attempt = ++voiceAttempt;
     state.gracefulDisconnect = false;
     updateStatus('connecting', widgetText('voiceConnectingText'), widgetText('voiceConnectingSubtext'));
 
@@ -772,10 +781,11 @@
     }
 
     try {
-      // Initialize session if using embed token
-      if (state.config.token) {
-        await initializeEmbedSession();
-      } else {
+      // For shares, only reserve a run once the visitor grants mic permission.
+      if (state.config.token && !state.config.isShare) {
+        await initializeEmbedSession(attempt);
+        if (attempt !== voiceAttempt) return;
+      } else if (!state.config.token) {
         // Direct mode with workflow and run IDs
         state.sessionToken = 'direct-mode';
         state.workflowRunId = state.config.runId;
@@ -784,6 +794,10 @@
       // Request microphone permission
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (attempt !== voiceAttempt) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
         // Release any stream still held from a prior attempt before retaining
         // the new one, so a re-entrant start can't leak the microphone.
         if (state.stream) {
@@ -805,17 +819,23 @@
         throw new Error(errorMessage);
       }
 
-      // Create WebRTC connection
-      await createWebRTCConnection();
+      if (state.config.isShare) {
+        updateStatus('connecting', widgetText('voiceConnectingText'), '');
+        await initializeEmbedSession(attempt);
+        if (attempt !== voiceAttempt) return;
+      }
 
-      // Connect WebSocket
+      createWebRTCConnection();
       await connectWebSocket();
+      if (attempt !== voiceAttempt) return;
 
       // Start negotiation
       await negotiate();
 
     } catch (error) {
+      if (attempt !== voiceAttempt) return;
       console.error('Dograh Widget: Failed to start call', error);
+      clearShareDisconnectTimer();
 
       // Release anything acquired before the failure so a retry starts clean.
       // getUserMedia may have succeeded before a later step (WebSocket /
@@ -857,7 +877,7 @@
   /**
    * Initialize embed session
    */
-  async function initializeEmbedSession() {
+  async function initializeEmbedSession(attempt) {
     const response = await fetch(`${state.config.apiBaseUrl}/api/v1/public/embed/init`, {
       method: 'POST',
       headers: {
@@ -871,23 +891,29 @@
     });
 
     if (!response.ok) {
+      if (state.config.isShare) {
+        if (response.status === 429) throw new Error('Too many attempts. Try again in a minute.');
+        if ([401, 403, 404].includes(response.status)) throw new Error('This link is unavailable.');
+        throw new Error('Could not connect.');
+      }
       const error = await response.json();
       throw new Error(error.detail || 'Failed to initialize session');
     }
 
     const data = await response.json();
+    if (attempt !== voiceAttempt) return;
     state.sessionToken = data.session_token;
     state.workflowRunId = data.workflow_run_id;
     state.workflowId = data.config.workflow_id;
 
     // Fetch TURN credentials after session initialization
-    await fetchTurnCredentials();
+    await fetchTurnCredentials(attempt);
   }
 
   /**
    * Fetch TURN credentials for WebRTC connection
    */
-  async function fetchTurnCredentials() {
+  async function fetchTurnCredentials(attempt) {
     // Skip the request entirely when the server reports no TURN server is
     // configured — it would only 503. Deployments without coturn (OSS/local)
     // fall back to STUN.
@@ -911,7 +937,9 @@
       });
 
       if (response.ok) {
-        state.turnCredentials = await response.json();
+        const credentials = await response.json();
+        if (attempt !== voiceAttempt) return;
+        state.turnCredentials = credentials;
         console.log(`TURN credentials obtained, TTL: ${state.turnCredentials.ttl}s`);
       } else if (response.status === 503) {
         // TURN not configured on server - this is OK, we'll use STUN only
@@ -990,13 +1018,49 @@
     state.pc.onicecandidate = sendIceCandidate;
   }
 
+  function clearShareDisconnectTimer() {
+    clearTimeout(shareDisconnectTimer);
+    shareDisconnectTimer = null;
+  }
+
+  function connectionLost() {
+    stopCall({
+      graceful: false,
+      status: 'failed',
+      text: widgetText('voiceConnectionLostTitle'),
+      subtext: widgetText('voiceConnectionLostSubtext')
+    });
+  }
+
   function handlePeerConnectionStateChange() {
     const pc = state.pc;
     if (!pc) return;
 
     console.log('Peer connection state:', pc.connectionState, 'ICE:', pc.iceConnectionState);
 
+    if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+      connectionLost();
+      return;
+    }
+    if (pc.connectionState === 'closed' || pc.iceConnectionState === 'closed') {
+      stopCall({ graceful: true });
+      return;
+    }
+
+    // ICE and peer events can arrive in either order during a network change.
+    // Give a share call one recovery window without reserving a second run.
+    const disconnected = pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected';
+    if (state.config.isShare && disconnected) {
+      if (shareDisconnectTimer === null) {
+        shareDisconnectTimer = setTimeout(() => {
+          if (state.pc === pc) connectionLost();
+        }, 8000);
+      }
+      return;
+    }
+
     if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      clearShareDisconnectTimer();
       const wasAlreadyConnected = state.callStartedAt !== null;
       updateStatus('connected', widgetText('voiceConnectedTitle'), widgetText('voiceConnectedSubtext'));
       if (!wasAlreadyConnected) {
@@ -1012,24 +1076,7 @@
       return;
     }
 
-    if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
-      stopCall({
-        graceful: false,
-        status: 'failed',
-        text: widgetText('voiceConnectionLostTitle'),
-        subtext: widgetText('voiceConnectionLostSubtext')
-      });
-      return;
-    }
-
-    if (
-      pc.connectionState === 'closed' ||
-      pc.connectionState === 'disconnected' ||
-      pc.iceConnectionState === 'closed' ||
-      pc.iceConnectionState === 'disconnected'
-    ) {
-      stopCall({ graceful: true });
-    }
+    if (disconnected) stopCall({ graceful: true });
   }
 
   function sendIceCandidate(event) {
@@ -1058,7 +1105,7 @@
       // Use public signaling endpoint for embed tokens
       const wsUrl = `${state.config.apiBaseUrl.replace('http', 'ws')}/api/v1/ws/public/signaling/${state.sessionToken}`;
 
-      state.ws = new WebSocket(wsUrl);
+      const socket = state.ws = new WebSocket(wsUrl);
       state.pcId = generatePeerId();
 
       state.ws.onopen = () => {
@@ -1072,7 +1119,7 @@
       };
 
       state.ws.onclose = (event) => {
-        console.log('WebSocket closed');
+        if (state.ws !== socket) return;
         state.ws = null;
 
         if (event.reason === 'call ended') {
@@ -1080,12 +1127,19 @@
           return;
         }
 
-        if (state.connectionStatus === 'connected' && !state.gracefulDisconnect) {
-          updateStatus('failed', widgetText('voiceConnectionLostTitle'), widgetText('voiceConnectionLostSubtext'));
+        // The negotiated share peer carries audio independently. A lost
+        // signaling socket must not cut short its ICE recovery window.
+        if (state.config.isShare && event.code === 1006 && state.callStartedAt !== null && state.pc) {
+          return;
+        }
+
+        if (!state.gracefulDisconnect) {
+          stopCall({ graceful: false, status: 'failed', text: widgetText('voiceConnectionLostTitle'), subtext: widgetText('voiceConnectionLostSubtext'), closeWebSocket: false });
         }
       };
 
       state.ws.onmessage = async (event) => {
+        if (state.ws !== socket) return;
         try {
           const message = JSON.parse(event.data);
           await handleWebSocketMessage(message);
@@ -1129,7 +1183,7 @@
 
       case 'error':
         console.error('Server error:', message.payload);
-        updateStatus('failed', 'Server error', message.payload.message || 'An error occurred');
+        stopCall({ graceful: false, status: 'failed', text: 'Server error', subtext: message.payload.message || 'An error occurred' });
         break;
 
       case 'call-ended':
@@ -1146,8 +1200,11 @@
    * Negotiate WebRTC connection
    */
   async function negotiate() {
-    const offer = await state.pc.createOffer();
-    await state.pc.setLocalDescription(offer);
+    const pc = state.pc;
+    const offer = await pc.createOffer();
+    if (pc !== state.pc) return;
+    await pc.setLocalDescription(offer);
+    if (pc !== state.pc) return;
 
     const message = {
       type: 'offer',
@@ -1168,6 +1225,8 @@
    * Stop voice call
    */
   function stopCall(options = {}) {
+    voiceAttempt++;
+    clearShareDisconnectTimer();
     const graceful = options.graceful !== false;
     const closeWebSocket = options.closeWebSocket !== false;
     const status = options.status || 'idle';

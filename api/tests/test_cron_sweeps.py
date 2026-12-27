@@ -23,6 +23,12 @@ from api.db.models import (
 from api.tasks import arq, text_chat_inactivity, webhook_delivery
 
 
+def test_share_logo_cleanup_runs_daily():
+    jobs = {job.name: job for job in arq.WorkerSettings.cron_jobs}
+    sweep = jobs["cron:sweep_share_logos"]
+    assert (sweep.hour, sweep.minute) == (3, 40)
+
+
 def test_one_five_minute_cron_schedules_both_queues_on_startup():
     jobs = {job.name: job for job in arq.WorkerSettings.cron_jobs}
     sweep = jobs["cron:sweep_due_jobs"]

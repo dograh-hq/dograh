@@ -26,7 +26,7 @@ GREETING_OVERRIDE_CONTEXT_KEY = "greeting_override"
 
 
 # These are added by dispatch or the retry scheduler, not customer columns.
-_RUN_FIELDS = (
+RUN_OWNED_FIELDS = (
     RESERVED_INITIAL_CONTEXT_KEYS
     | CAMPAIGN_SUPPLIED_VARIABLES
     | {
@@ -47,7 +47,7 @@ def run_template_context(run) -> dict:
     initial = run.initial_context or {}
     if not getattr(run, "campaign_id", None):
         return dict(initial)
-    columns = CampaignColumns(key for key in initial if key not in _RUN_FIELDS)
+    columns = CampaignColumns(key for key in initial if key not in RUN_OWNED_FIELDS)
     return CampaignContext(initial, columns)
 
 

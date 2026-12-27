@@ -25,6 +25,9 @@ from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
 
+# orchestrator_metadata key: failed batches in a row
+BATCH_FAILURE_COUNT_KEY = "consecutive_batch_failures"
+
 
 @dataclass(frozen=True)
 class CampaignRetryPlan:
@@ -1161,6 +1164,59 @@ class CampaignClient(BaseDBClient):
             campaign_id = campaign.id
             await session.commit()
             return campaign_id
+
+    async def record_campaign_batch_failure(
+        self,
+        campaign_id: int,
+        organization_id: int,
+        *,
+        error: str,
+        max_consecutive: int,
+    ) -> Optional[int]:
+        """Count a failed batch and pause the campaign once too many failed in a row.
+
+        Returns the number of consecutive failures, or None if the campaign is not
+        running. Pausing clears the count, so a resumed campaign starts afresh.
+        """
+        async with self.async_session() as session:
+            campaign = await session.scalar(
+                select(CampaignModel)
+                .where(
+                    CampaignModel.id == campaign_id,
+                    CampaignModel.organization_id == organization_id,
+                )
+                .with_for_update()
+            )
+            if campaign is None or campaign.state != "running":
+                return None
+
+            now = datetime.now(UTC)
+            metadata = dict(campaign.orchestrator_metadata or {})
+            failures = metadata.pop(BATCH_FAILURE_COUNT_KEY, 0) + 1
+            if failures < max_consecutive:
+                metadata[BATCH_FAILURE_COUNT_KEY] = failures
+            else:
+                campaign.state = "paused"
+                campaign.logs = [
+                    *(campaign.logs or []),
+                    {
+                        "ts": now.isoformat(),
+                        "level": "error",
+                        "event": "batch_failures_paused",
+                        "message": (
+                            f"Campaign paused after {failures} failed batches in a "
+                            f"row. Resume it to continue. Last error: {error}"
+                        ),
+                        "details": {
+                            "error": error,
+                            "consecutive_failures": failures,
+                        },
+                    },
+                ]
+            campaign.orchestrator_metadata = metadata
+            campaign.updated_at = now
+            await session.commit()
+            return failures
 
     async def append_campaign_log(
         self,

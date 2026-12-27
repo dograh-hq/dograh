@@ -13,7 +13,7 @@ setup_logging()
 import asyncio
 import signal
 from datetime import UTC, datetime, timedelta
-from typing import Dict
+from typing import Dict, Optional
 from zoneinfo import ZoneInfo
 
 import redis.asyncio as aioredis
@@ -21,6 +21,7 @@ from loguru import logger
 
 from api.constants import CAMPAIGN_PROCESSING_CLAIM_TIMEOUT_SECONDS, REDIS_URL
 from api.db import db_client
+from api.db.campaign_client import BATCH_FAILURE_COUNT_KEY
 from api.db.models import CampaignModel
 from api.enums import RedisChannel
 from api.services.campaign.campaign_call_dispatcher import campaign_call_dispatcher
@@ -40,6 +41,11 @@ from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 
 
+def batch_retry_delay(base_seconds: float, consecutive_failures: int) -> float:
+    """Wait twice as long after each further failed batch."""
+    return base_seconds * 2 ** (consecutive_failures - 1)
+
+
 class CampaignOrchestrator:
     """Orchestrates campaign processing, retry handling, and completion detection."""
 
@@ -47,6 +53,9 @@ class CampaignOrchestrator:
     # started by that event may still see no capacity. Look once more shortly
     # after instead of waiting for the periodic check.
     CAPACITY_RECHECK_DELAY_SECONDS = 10
+    # With five attempts, retries cover an outage of about four minutes.
+    MAX_CONSECUTIVE_BATCH_FAILURES = 5
+    BATCH_RETRY_BASE_DELAY_SECONDS = 15
 
     def __init__(self, redis_client: aioredis.Redis):
         self.redis = redis_client
@@ -60,6 +69,10 @@ class CampaignOrchestrator:
         # waiting batch may have read capacity before that call's slot freed.
         self._calls_ended: set[int] = set()
         self._capacity_rechecks: Dict[int, asyncio.Task] = {}
+        # Campaigns waiting to retry a failed batch; nothing else may schedule one
+        self._batch_retries: Dict[int, Optional[asyncio.Task]] = {}
+        # ARQ job of the batch in progress, to recognise events of older batches
+        self._batch_job_ids: Dict[int, str] = {}
         self._running = False
         self._pubsub = None
 
@@ -148,6 +161,10 @@ class CampaignOrchestrator:
                 self._clear_campaign_state(campaign_id)
                 return
 
+            # A cancelled batch reports what it did as interrupted; it proves nothing.
+            if not (event.metadata or {}).get("interrupted"):
+                await self._reset_batch_failures(campaign)
+
             # No call slot was free, so the batch claimed nothing. Scheduling
             # again now would only spin; the next batch starts when one of this
             # campaign's calls ends (CallCompletedEvent) or, for capacity freed
@@ -180,18 +197,7 @@ class CampaignOrchestrator:
                 await self._complete_campaign(campaign)
 
         elif isinstance(event, BatchFailedEvent):
-            # Clear the batch in progress flag
-            if campaign_id in self._batch_in_progress:
-                del self._batch_in_progress[campaign_id]
-
-            logger.warning(
-                f"campaign_id: {campaign_id} - Batch failed: {event.error}, "
-                f"scheduling next batch to continue processing"
-            )
-
-            # Lets not schedule another batch, since we mark the campaign
-            # as failed just to be on the safe side from process_campaign_batch
-            # if a batch fails
+            await self._handle_batch_failed(event)
 
         elif isinstance(event, SyncCompletedEvent):
             # Start processing after sync
@@ -284,7 +290,7 @@ class CampaignOrchestrator:
     async def _schedule_next_batch(self, campaign_id: int):
         """Schedule next batch immediately if work available."""
 
-        if campaign_id in self._batch_in_progress:
+        if campaign_id in self._batch_in_progress or campaign_id in self._batch_retries:
             return
 
         # Prevent duplicate scheduling with in-memory lock
@@ -368,11 +374,14 @@ class CampaignOrchestrator:
             if has_work:
                 # Schedule batch immediately
                 self._batch_in_progress[campaign_id] = datetime.now(UTC)
-                await enqueue_job(
+                self._batch_job_ids.pop(campaign_id, None)
+                job = await enqueue_job(
                     FunctionNames.PROCESS_CAMPAIGN_BATCH,
                     campaign_id,
                     20,  # batch_size; setup parallelism is bounded by the dispatcher
                 )
+                if job is not None:
+                    self._batch_job_ids[campaign_id] = job.job_id
                 logger.info(f"campaign_id: {campaign_id} - Scheduled next batch")
 
                 # Set batch in progress flag
@@ -427,12 +436,91 @@ class CampaignOrchestrator:
         self._capacity_rechecks[campaign_id] = asyncio.create_task(recheck())
         return True
 
+    async def _reset_batch_failures(self, campaign: CampaignModel) -> None:
+        """Forget earlier failed batches once a batch has finished."""
+        if BATCH_FAILURE_COUNT_KEY not in (campaign.orchestrator_metadata or {}):
+            return
+        try:
+            await db_client.reset_campaign_metadata_counter(
+                campaign.id, BATCH_FAILURE_COUNT_KEY
+            )
+        except Exception as e:
+            logger.error(
+                f"campaign_id: {campaign.id} - Could not reset batch failures: {e}"
+            )
+
+    async def _handle_batch_failed(self, event: BatchFailedEvent) -> None:
+        """Retry a failed batch later, unless the event is a repeat or outdated."""
+        campaign_id = event.campaign_id
+        batch_id = (event.metadata or {}).get("batch_id")
+        current_id = self._batch_job_ids.get(campaign_id)
+        if campaign_id in self._batch_retries or (
+            batch_id and current_id and batch_id != current_id
+        ):
+            logger.info(
+                f"campaign_id: {campaign_id} - Ignoring repeated or outdated "
+                f"failure of batch {batch_id}"
+            )
+            return
+
+        # Reserve the retry before anything is awaited: from here on it alone may
+        # schedule the next batch.
+        self._batch_retries[campaign_id] = None
+        self._batch_in_progress.pop(campaign_id, None)
+
+        failures = await self._count_batch_failure(campaign_id, event.error)
+        if failures is None or failures >= self.MAX_CONSECUTIVE_BATCH_FAILURES:
+            logger.warning(
+                f"campaign_id: {campaign_id} - Batch failed: {event.error}, "
+                "campaign stopped"
+            )
+            self._clear_campaign_state(campaign_id)
+            return
+
+        delay = batch_retry_delay(self.BATCH_RETRY_BASE_DELAY_SECONDS, failures)
+        logger.warning(
+            f"campaign_id: {campaign_id} - Batch failed: {event.error}, "
+            f"{failures} in a row, next batch in {delay}s"
+        )
+        self._batch_retries[campaign_id] = asyncio.create_task(
+            self._retry_batch_later(campaign_id, delay)
+        )
+
+    async def _retry_batch_later(self, campaign_id: int, delay: float) -> None:
+        """Schedule the next batch once the wait after a failed one is over."""
+        await asyncio.sleep(delay)
+        del self._batch_retries[campaign_id]
+        await self._schedule_next_batch(campaign_id)
+
+    async def _count_batch_failure(self, campaign_id: int, error: str) -> Optional[int]:
+        """Return the failed batches in a row, or None if the campaign has stopped."""
+        try:
+            campaign = await db_client.get_campaign_by_id(campaign_id)
+            if campaign is None:
+                return None
+            return await db_client.record_campaign_batch_failure(
+                campaign_id,
+                campaign.organization_id,
+                error=error,
+                max_consecutive=self.MAX_CONSECUTIVE_BATCH_FAILURES,
+            )
+        except Exception as e:
+            # The outage that failed the batch may still last. Retry uncounted.
+            logger.error(
+                f"campaign_id: {campaign_id} - Could not count failed batch: {e}"
+            )
+            return 1
+
     def _clear_campaign_state(self, campaign_id: int):
         """Clear all in-memory state for a campaign."""
         self._calls_ended.discard(campaign_id)
         recheck = self._capacity_rechecks.pop(campaign_id, None)
         if recheck is not None:
             recheck.cancel()
+        retry = self._batch_retries.pop(campaign_id, None)
+        if retry is not None:
+            retry.cancel()
+        self._batch_job_ids.pop(campaign_id, None)
         if campaign_id in self._processing_locks:
             del self._processing_locks[campaign_id]
         if campaign_id in self._batch_in_progress:
@@ -576,6 +664,10 @@ class CampaignOrchestrator:
         for recheck in self._capacity_rechecks.values():
             recheck.cancel()
         self._capacity_rechecks.clear()
+        for retry in self._batch_retries.values():
+            if retry is not None:
+                retry.cancel()
+        self._batch_retries.clear()
 
         if self._pubsub:
             try:

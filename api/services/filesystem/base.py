@@ -1,4 +1,6 @@
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any, Dict, Optional, Protocol, TypedDict
 
 
@@ -130,3 +132,13 @@ class BaseFileSystem(ABC):
             bool: True if file was copied successfully, False otherwise
         """
         pass
+
+    @abstractmethod
+    def aiter_files(self, prefix: str) -> AsyncIterator[tuple[str, datetime]]:
+        """Stream object keys and UTC modification times under a prefix."""
+        ...
+
+    @abstractmethod
+    async def adelete_file(self, file_path: str) -> None:
+        """Delete one exact object key, raising on storage errors."""
+        ...

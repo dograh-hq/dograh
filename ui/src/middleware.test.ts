@@ -3,8 +3,9 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OSS_TOKEN_COOKIE } from '@/lib/auth/cookies';
+import { publicOrigin } from '@/lib/publicOrigin';
 
-import { middleware, publicOrigin } from './middleware';
+import { middleware } from './middleware';
 
 function request(path: string, headers: Record<string, string> = {}) {
   // What Next hands the middleware behind a proxy: its own listen address.
@@ -36,8 +37,13 @@ describe('publicOrigin', () => {
     );
   });
 
+  it.each(['[::1]', '[2001:db8::10]:8443'])('accepts the public IPv6 host %s', (host) => {
+    const req = request('/', { 'x-forwarded-host': host, 'x-forwarded-proto': 'https' });
+    expect(publicOrigin(req)).toBe(`https://${host}`);
+  });
+
   it('ignores a host that is not a plain hostname', () => {
-    for (const host of ['evil.example/path', 'a b', 'user@evil.example', '']) {
+    for (const host of ['evil.example/path', 'a b', 'user@evil.example', '[::1]@evil.test', '[1::2::3]', '[::1]:65536', '']) {
       expect(publicOrigin(request('/', { 'x-forwarded-host': host }))).toBe(
         'http://localhost:3000',
       );
@@ -64,6 +70,13 @@ describe('middleware (local auth)', () => {
   it('lets an invitation link through without a session', async () => {
     const response = await middleware(request('/invite/some-token'));
     expect(response.headers.get('location')).toBeNull();
+  });
+
+  it.each(['/share/sample', '/a/card_token'])('allows a public link %s without a session', async (path) => {
+    const response = await middleware(request(path));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect((await middleware(request('/share-admin'))).status).toBe(307);
   });
 
   it('does not treat a sibling of a public path as public', async () => {

@@ -242,9 +242,8 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
 
     const switchView = (next: EditorView) => {
         if (builderBusy && next !== "builder") return;
-        // The model editor stays mounted across views, so only the other
-        // sections' edits are at stake when switching.
-        const othersDirty = [...dirtySections].some(id => id !== MODEL_SECTION);
+        // The model editor and canvas keep their state across tabs.
+        const othersDirty = [...dirtySections].some(id => id !== MODEL_SECTION && id !== "canvas");
         if (othersDirty) confirmNavigate(() => onViewChange(next));
         else onViewChange(next);
     };

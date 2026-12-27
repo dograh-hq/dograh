@@ -1,7 +1,7 @@
 "use client";
 
 import { ReactFlowInstance } from "@xyflow/react";
-import { AlertCircle, ArrowLeft, Bot, Clipboard, Copy, Download, Eye, History, LoaderCircle, Menu, MoreVertical, Pencil, Phone } from "lucide-react";
+import { AlertCircle, ArrowLeft, Bot, Clipboard, Copy, Download, Eye, History, Link2, LoaderCircle, Menu, MoreVertical, Pencil, Phone } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/popover";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useAccess } from "@/context/AccessContext";
-import { useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
+import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
@@ -79,6 +79,7 @@ export const WorkflowEditorHeader = ({
     const router = useRouter();
     // Leaving the editor with unsaved settings asks first.
     const { confirmNavigate } = useUnsavedChangesContext();
+    useUnsavedChanges("canvas", isDirty);
     const { toggleSidebar } = useSidebar();
     const [savingWorkflow, setSavingWorkflow] = useState(false);
     const [duplicating, setDuplicating] = useState(false);
@@ -449,6 +450,7 @@ export const WorkflowEditorHeader = ({
                         <Button
                             variant="ghost"
                             size="icon"
+                            aria-label="More options"
                             className="text-gray-400 hover:text-white hover:bg-[#2a2a2a]"
                         >
                             <MoreVertical className="w-5 h-5" />
@@ -462,6 +464,15 @@ export const WorkflowEditorHeader = ({
                             <History className="w-4 h-4 mr-2" />
                             View Runs
                         </DropdownMenuItem>
+                        {!isViewingHistoricalVersion && canPublish && (
+                            <DropdownMenuItem
+                                onSelect={() => confirmNavigate(() => router.push(`/workflow/${workflowId}/share`))}
+                                className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                            >
+                                <Link2 className="w-4 h-4 mr-2" />
+                                Share Agent
+                            </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem
                             onClick={handleDuplicate}
                             disabled={duplicating || !canEdit}

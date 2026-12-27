@@ -103,7 +103,8 @@
                   "voice-agent/webhook"
                 ]
               },
-              "voice-agent/add-to-website"
+              "voice-agent/add-to-website",
+              "voice-agent/share-agent"
             ]
           },
           {

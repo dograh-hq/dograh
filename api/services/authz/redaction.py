@@ -85,6 +85,12 @@ def _redacted_fields(run) -> dict[str, Any]:
     for field in CONTENT_FIELDS:
         if _field(run, field) is not None:
             updates[field] = None
+    # Only the source is routing metadata. The publisher's free-text label
+    # and all other annotations remain private to call-content readers.
+    annotations = _field(run, "annotations")
+    embed = annotations.get("embed") if isinstance(annotations, dict) else None
+    if isinstance(embed, dict) and embed.get("source") == "share_link":
+        updates["annotations"] = {"embed": {"source": "share_link"}}
     for field, allowed in (
         ("gathered_context", GATHERED_CONTEXT_METADATA_KEYS),
         ("initial_context", INITIAL_CONTEXT_METADATA_KEYS),

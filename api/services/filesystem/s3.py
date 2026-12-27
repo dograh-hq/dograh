@@ -195,16 +195,3 @@ class S3FileSystem(BaseFileSystem):
             return True
         except ClientError:
             return False
-
-    async def aiter_files(self, prefix: str):
-        async with self.session.client("s3", **self._client_kwargs()) as client:
-            pages = client.get_paginator("list_objects_v2").paginate(
-                Bucket=self.bucket_name, Prefix=prefix
-            )
-            async for page in pages:
-                for obj in page.get("Contents", []):
-                    yield obj["Key"], obj["LastModified"]
-
-    async def adelete_file(self, file_path: str) -> None:
-        async with self.session.client("s3", **self._client_kwargs()) as client:
-            await client.delete_object(Bucket=self.bucket_name, Key=file_path)

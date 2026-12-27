@@ -44,9 +44,3 @@ class NullFileSystem(BaseFileSystem):
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:
         self._fail("acopy_file")
-
-    def aiter_files(self, prefix: str) -> NoReturn:
-        self._fail("aiter_files")
-
-    async def adelete_file(self, file_path: str) -> None:
-        self._fail("adelete_file")

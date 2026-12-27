@@ -174,7 +174,7 @@ class MinioFileSystem(BaseFileSystem):
                     URL(signed_url, encoded=True), data=data, allow_redirects=False
                 ) as response,
             ):
-                return response.status == 200
+                return 200 <= response.status < 300
         except (S3Error, aiohttp.ClientError) as exc:
             logger.error("MinIO upload failed ({})", storage_error_details(exc))
             return False

@@ -21,24 +21,7 @@ from api.services.filesystem import MinioFileSystem, S3FileSystem
 MIB = 1024 * 1024
 
 
-async def test_cancelling_minio_upload_closes_the_in_flight_put(aiohttp_server):
-    started = asyncio.Event()
-    disconnected = asyncio.Event()
-    release = asyncio.Event()
-    requests = []
-
-    async def put(request):
-        requests.append((request.path, await request.read()))
-        if request.path.endswith("mixed.wav"):
-            started.set()
-            try:
-                await release.wait()
-            except asyncio.CancelledError:
-                # The test server cancels a request handler on client disconnect.
-                disconnected.set()
-                raise
-        return web.Response(status=403 if request.path.endswith("denied") else 200)
-
+async def _minio_for_put(aiohttp_server, put):
     app = web.Application()
     app.router.add_put("/bucket/{key:.*}", put)
     server = await aiohttp_server(app)
@@ -51,6 +34,44 @@ async def test_cancelling_minio_upload_closes_the_in_flight_put(aiohttp_server):
         secure=False,
         region="us-east-1",
     )
+    return storage
+
+
+@pytest.mark.parametrize(
+    "status,stored",
+    [(200, True), (201, True), (204, True), (302, False), (403, False), (503, False)],
+)
+async def test_minio_upload_status(aiohttp_server, status, stored):
+    requests = []
+
+    async def put(request):
+        requests.append((request.path, await request.read()))
+        return web.Response(status=status)
+
+    storage = await _minio_for_put(aiohttp_server, put)
+    assert (
+        await storage.acreate_file_from_bytes("run/notes #1+%.txt", b"text") is stored
+    )
+    assert requests == [("/bucket/run/notes #1+%.txt", b"text")]
+
+
+async def test_cancelling_minio_upload_closes_the_in_flight_put(aiohttp_server):
+    started = asyncio.Event()
+    disconnected = asyncio.Event()
+    release = asyncio.Event()
+
+    async def put(request):
+        await request.read()
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            # The test server cancels a request handler on client disconnect.
+            disconnected.set()
+            raise
+        return web.Response()
+
+    storage = await _minio_for_put(aiohttp_server, put)
     upload = asyncio.create_task(
         storage.acreate_file_from_bytes("run/mixed.wav", b"audio")
     )
@@ -63,14 +84,6 @@ async def test_cancelling_minio_upload_closes_the_in_flight_put(aiohttp_server):
     finally:
         release.set()
         await asyncio.gather(upload, return_exceptions=True)
-
-    assert await storage.acreate_file_from_bytes("run/notes #1+%.txt", b"text")
-    assert not await storage.acreate_file_from_bytes("run/denied", b"denied")
-    assert requests == [
-        ("/bucket/run/mixed.wav", b"audio"),
-        ("/bucket/run/notes #1+%.txt", b"text"),
-        ("/bucket/run/denied", b"denied"),
-    ]
 
 
 async def test_s3_signs_browser_links_separately_from_worker_storage():

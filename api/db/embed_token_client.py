@@ -2,7 +2,6 @@
 
 import secrets
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import List, Optional
@@ -389,36 +388,6 @@ class EmbedTokenClient(BaseDBClient):
             EmbedTokenModel.organization_id == organization_id,
             EmbedTokenModel.kind == EmbedTokenKind.SHARE.value,
         )
-
-    @asynccontextmanager
-    async def share_logo_storage_guard(
-        self,
-        workflow_id: int,
-        organization_id: int,
-        *,
-        delete_if_unused: str | None = None,
-    ):
-        """Serialize storage changes with links attaching a logo.
-
-        Hold the parent lock through the object operation. Deleted workflows
-        allow cleanup only. Disabled links retain their logos for reactivation.
-        """
-        async with self.async_session() as session:
-            exists = await self._lock_embed_workflow(
-                session, workflow_id, organization_id
-            )
-            if delete_if_unused is None:
-                yield exists
-                return
-            linked = await session.scalar(
-                select(EmbedTokenModel.id)
-                .where(
-                    self._share_scope(workflow_id, organization_id),
-                    EmbedTokenModel.settings["logo_id"].as_string() == delete_if_unused,
-                )
-                .limit(1)
-            )
-            yield linked is None
 
     async def list_share_links(self, workflow_id: int, organization_id: int):
         # Opening a session isn't a call. Count only runs that started, excluding

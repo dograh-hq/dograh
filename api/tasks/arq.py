@@ -74,7 +74,6 @@ from api.services.pipecat.tracing_config import (
 )
 from api.services.worker_sync.manager import WorkerSyncManager
 from api.services.worker_sync.protocol import WorkerSyncEventType
-from api.services.workflow.share_logos import sweep_share_logos
 from api.tasks.campaign_tasks import (
     process_campaign_batch,
     sync_campaign_source,
@@ -215,7 +214,6 @@ class WorkerSettings:
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
         cron(sweep_builder_checkpoints, hour=3, minute=20),
-        cron(sweep_share_logos, hour=3, minute=40, timeout=1800),
         cron(
             sweep_abandoned_voice_runs,
             minute=set(range(0, 60, 5)),

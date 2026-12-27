@@ -288,14 +288,14 @@ export function createTransferAgentDefinition(
     };
 }
 
-export function createHttpApiDefinition(): HttpApiToolDefinition {
+export function createHttpApiDefinition(url: string): HttpApiToolDefinition {
     return {
         schema_version: 1,
         type: "http_api",
         messages: [],
         config: {
             method: "POST",
-            url: "",
+            url: url.trim(),
         },
     };
 }
@@ -339,8 +339,7 @@ export function createToolDefinition(category: ToolCategory): ToolDefinition {
             return createTransferCallDefinition(DEFAULT_TRANSFER_CALL_CONFIG);
         case "calculator":
             return createCalculatorDefinition();
-        case "http_api":
         default:
-            return createHttpApiDefinition();
+            throw new Error(`No default definition for tool type: ${category}`);
     }
 }

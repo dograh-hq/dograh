@@ -1,8 +1,8 @@
 "use client";
 
-import { ExternalLink, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
+import { ExternalLink, Loader2, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 
 import {
     createToolApiV1ToolsPost,
@@ -12,7 +12,7 @@ import {
     unarchiveToolApiV1ToolsToolUuidUnarchivePost,
 } from "@/client/sdk.gen";
 import type { CreateToolRequest, ToolResponse } from "@/client/types.gen";
-import { CredentialSelector } from "@/components/http";
+import { CredentialSelector, validateUrl } from "@/components/http";
 import { PageLayout, PageSection } from "@/components/layout/PageLayout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 
 import {
+    createHttpApiDefinition,
     createMcpDefinition,
     createToolDefinition,
     createTransferAgentDefinition,
@@ -61,10 +62,13 @@ export default function ToolsPage() {
     const [newToolDescription, setNewToolDescription] = useState("");
     const [newToolCategory, setNewToolCategory] = useState<ToolCategory>("http_api");
     const [isCreating, setIsCreating] = useState(false);
+    const [isOpening, startOpening] = useTransition();
+    const pending = isCreating || isOpening;
     const [error, setError] = useState<string | null>(null);
     const [createError, setCreateError] = useState<string | null>(null);
 
-    // MCP-specific create dialog state
+    const [httpUrl, setHttpUrl] = useState("");
+
     // A transfer tool is defined by where it sends the caller, so the
     // destination is collected up front rather than defaulted to nothing.
     const [newTransferAgentWorkflowId, setNewTransferAgentWorkflowId] = useState("");
@@ -141,10 +145,31 @@ export default function ToolsPage() {
         }
     }, [isCreateDialogOpen, newToolCategory, fetchAgentOptions]);
 
+    const handleCreateDialogChange = (open: boolean) => {
+        setIsCreateDialogOpen(open);
+        setCreateError(null);
+        if (!open) {
+            setHttpUrl("");
+            setMcpUrl("");
+            setMcpCredentialUuid("");
+            setMcpToolsFilter("");
+        }
+    };
+
     const handleCreateTool = async () => {
+        if (pending) return;
+
         if (!newToolName.trim()) {
             setCreateError("Please enter a name for the tool");
             return;
+        }
+
+        if (newToolCategory === "http_api") {
+            const validation = validateUrl(httpUrl);
+            if (!validation.valid) {
+                setCreateError(validation.error || "Invalid URL");
+                return;
+            }
         }
 
         if (newToolCategory === "transfer_agent" && !newTransferAgentWorkflowId) {
@@ -170,7 +195,9 @@ export default function ToolsPage() {
             const categoryConfig = getCategoryConfig(newToolCategory);
 
             let definition: ToolDefinition;
-            if (newToolCategory === "mcp") {
+            if (newToolCategory === "http_api") {
+                definition = createHttpApiDefinition(httpUrl);
+            } else if (newToolCategory === "mcp") {
                 definition = createMcpDefinition(mcpUrl, mcpCredentialUuid, mcpToolsFilter);
             } else if (newToolCategory === "transfer_agent") {
                 definition = createTransferAgentDefinition({
@@ -196,23 +223,21 @@ export default function ToolsPage() {
                 },
             });
 
-            if (response.error) {
+            if (response.error || !response.data?.tool_uuid) {
                 setCreateError(detailFromError(response.error, "Failed to create tool"));
                 return;
             }
 
-            if (response.data) {
-                setIsCreateDialogOpen(false);
+            const toolUuid = response.data.tool_uuid;
+            // Keep the dialog visible until the editor navigation commits.
+            startOpening(() => {
+                router.push(`/tools/${toolUuid}`);
+                handleCreateDialogChange(false);
                 setNewToolName("");
                 setNewToolDescription("");
                 setNewToolCategory("http_api");
                 setNewTransferAgentWorkflowId("");
-                setMcpUrl("");
-                setMcpCredentialUuid("");
-                setMcpToolsFilter("");
-                // Navigate to the new tool's detail page
-                router.push(`/tools/${response.data.tool_uuid}`);
-            }
+            });
         } catch (err: unknown) {
             let errorMessage = "Failed to create tool";
             if (err && typeof err === "object") {
@@ -515,25 +540,18 @@ export default function ToolsPage() {
             </PageLayout>
 
             {/* Create Tool Dialog */}
-            <Dialog open={isCreateDialogOpen} onOpenChange={(open) => {
-                setIsCreateDialogOpen(open);
-                if (open) {
-                    setCreateError(null);
-                } else {
-                    // Reset MCP fields when dialog is closed without creating
-                    setMcpUrl("");
-                    setMcpCredentialUuid("");
-                    setMcpToolsFilter("");
-                }
-            }}>
-                <DialogContent>
+            <Dialog open={isCreateDialogOpen} onOpenChange={pending ? undefined : handleCreateDialogChange}>
+                <DialogContent
+                    data-pending={pending}
+                    className="max-h-[90dvh] overflow-y-auto data-[pending=true]:[&>button]:hidden"
+                >
                     <DialogHeader>
                         <DialogTitle>Create New Tool</DialogTitle>
                         <DialogDescription>
                             Create a new tool that can be used in your workflows.
                         </DialogDescription>
                     </DialogHeader>
-                    <div className="grid gap-4 py-4">
+                    <fieldset disabled={pending} className="grid min-w-0 gap-4 py-4">
                         <div className="grid gap-2">
                             <Label>Tool Type</Label>
                             <Select
@@ -580,6 +598,22 @@ export default function ToolsPage() {
                                 placeholder="e.g., Book Appointment, Check Inventory"
                             />
                         </div>
+                        {newToolCategory === "http_api" && (
+                            <div className="grid gap-2">
+                                <Label htmlFor="http-url">API URL</Label>
+                                <Input
+                                    id="http-url"
+                                    inputMode="url"
+                                    required
+                                    value={httpUrl}
+                                    onChange={(e) => {
+                                        setHttpUrl(e.target.value);
+                                        setCreateError(null);
+                                    }}
+                                    placeholder="https://api.example.com/orders"
+                                />
+                            </div>
+                        )}
                         <div className="grid gap-2">
                             <Label htmlFor="description">Description (Optional)</Label>
                             <Label className="text-xs text-muted-foreground">
@@ -662,21 +696,23 @@ export default function ToolsPage() {
                                 </div>
                             </>
                         )}
-                    </div>
+                    </fieldset>
                     {createError && (
-                        <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive text-sm">
+                        <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive text-sm">
                             {createError}
                         </div>
                     )}
                     <DialogFooter>
                         <Button
                             variant="outline"
-                            onClick={() => setIsCreateDialogOpen(false)}
+                            disabled={pending}
+                            onClick={() => handleCreateDialogChange(false)}
                         >
                             Cancel
                         </Button>
-                        <Button onClick={handleCreateTool} disabled={isCreating}>
-                            {isCreating ? "Creating..." : "Create Tool"}
+                        <Button onClick={handleCreateTool} disabled={pending} aria-live="polite">
+                            {pending && <Loader2 className="animate-spin" aria-hidden />}
+                            {isCreating ? "Creating tool…" : isOpening ? "Opening editor…" : "Create Tool"}
                         </Button>
                     </DialogFooter>
                 </DialogContent>

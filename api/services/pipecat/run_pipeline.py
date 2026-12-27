@@ -1448,12 +1448,27 @@ async def _run_pipeline_impl(
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
     stop_observer = None
+
+    def stop_call_observer(*_):
+        nonlocal stop_observer
+        stop, stop_observer = stop_observer, None
+        if stop:
+            try:
+                stop()
+            except Exception:  # noqa: BLE001 - Call cleanup must still run.
+                logger.exception(
+                    "Could not stop call observer for run {}", workflow_run_id
+                )
+
     if call_observer and audio_bridge:
         try:
             task.add_observer(audio_bridge)
             stop_observer = call_observer.start(
                 workflow, workflow_run, feedback_observer
             )
+            # Stop advertising a call when its media ends. The runner stays
+            # registered for deploy draining until artifact uploads finish.
+            task.add_event_handler("on_pipeline_finished", stop_call_observer)
         except Exception:  # noqa: BLE001 - Keep the call live if monitoring is unavailable.
             logger.exception(
                 "Could not attach call observer for run {}", workflow_run_id
@@ -1466,13 +1481,8 @@ async def _run_pipeline_impl(
     except asyncio.CancelledError:
         logger.warning("Received CancelledError in _run_pipeline")
     finally:
-        if stop_observer:
-            try:
-                stop_observer()
-            except Exception:  # noqa: BLE001 - Call cleanup must still run.
-                logger.exception(
-                    "Could not stop call observer for run {}", workflow_run_id
-                )
+        # Startup failures and cancellation can bypass on_pipeline_finished.
+        stop_call_observer()
         # Close MCP sessions here, not in engine.cleanup(). The anyio cancel
         # scopes opened by MCPClient.start() in engine.initialize() are
         # task-affine; this finally runs in the same task as initialize(),

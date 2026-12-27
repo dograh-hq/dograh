@@ -336,7 +336,7 @@ class DispositionCodesResponse(BaseModel):
         )
     )
     end_task_reason_codes: List[str] = Field(
-        description="Disposition codes defined by Pipecat's EndTaskReason enum."
+        description="Pipeline termination codes, including supervisor hangups."
     )
     system_codes: List[str] = Field(
         description=(

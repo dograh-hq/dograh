@@ -2498,7 +2498,7 @@ export type DispositionCodesResponse = {
     /**
      * End Task Reason Codes
      *
-     * Disposition codes defined by Pipecat's EndTaskReason enum.
+     * Pipeline termination codes, including supervisor hangups.
      */
     end_task_reason_codes: Array<string>;
     /**

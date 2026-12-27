@@ -5,6 +5,7 @@ import base64
 import hashlib
 import re
 import tempfile
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 
@@ -12,8 +13,11 @@ from fastapi import HTTPException
 from loguru import logger
 from PIL import Image, ImageDraw, ImageOps, ImageStat
 
+from api.db import db_client
 from api.services.storage import storage_fs
 
+LOGO_PREFIX = "share-logos/"
+LOGO_GRACE_PERIOD = timedelta(days=1)
 MAX_LOGO_BYTES = 2 * 1024 * 1024
 LOGO_ID_PATTERN = r"^[0-9a-f]{64}$"
 
@@ -21,7 +25,7 @@ LOGO_ID_PATTERN = r"^[0-9a-f]{64}$"
 def _key(organization_id: int, workflow_id: int, logo_id: str) -> str:
     if not re.fullmatch(LOGO_ID_PATTERN, logo_id):
         raise ValueError("Invalid logo ID")
-    return f"share-logos/{organization_id}/{workflow_id}/{logo_id}.png"
+    return f"{LOGO_PREFIX}{organization_id}/{workflow_id}/{logo_id}.png"
 
 
 def _ensure_contrast(image: Image.Image) -> Image.Image:
@@ -29,10 +33,7 @@ def _ensure_contrast(image: Image.Image) -> Image.Image:
     alpha = image.getchannel("A")
     if not alpha.getbbox():
         raise HTTPException(422, "Choose a logo with visible content.")
-    if (
-        alpha.getextrema()[0] == 255
-        or ImageStat.Stat(image.convert("L"), alpha).mean[0] < 190
-    ):
+    if ImageStat.Stat(image.convert("L"), alpha).mean[0] < 190:
         return image
 
     padding = 16
@@ -72,8 +73,13 @@ async def store_logo(organization_id: int, workflow_id: int, raw: bytes) -> str:
     # Duplicates can safely reuse an immutable image. Replacements get a new ID.
     logo_id = hashlib.sha256(png).hexdigest()
     key = _key(organization_id, workflow_id, logo_id)
-    if not await storage_fs.acreate_file_from_bytes(key, png):
-        raise HTTPException(503, "Could not store this logo. Try again.")
+    async with db_client.share_logo_storage_guard(
+        workflow_id, organization_id
+    ) as exists:
+        if not exists:
+            raise HTTPException(404, "Agent not found.")
+        if not await storage_fs.acreate_file_from_bytes(key, png):
+            raise HTTPException(503, "Could not store this logo. Try again.")
     return logo_id
 
 
@@ -103,3 +109,39 @@ async def logo_data_url(
     except Exception as exc:  # noqa: BLE001 - a storage outage must not prevent a call
         logger.warning("Share logo unavailable ({})", type(exc).__name__)
     return None
+
+
+async def sweep_share_logos(ctx, *, now: datetime | None = None) -> int:
+    """Reclaim unlinked uploads, including those from failed or abandoned saves."""
+    cutoff = (now or datetime.now(UTC)) - LOGO_GRACE_PERIOD
+    removed = 0
+    async for key, modified in storage_fs.aiter_files(LOGO_PREFIX):
+        if modified >= cutoff:
+            continue
+        match = re.fullmatch(
+            re.escape(LOGO_PREFIX)
+            + r"([1-9][0-9]{0,9})/([1-9][0-9]{0,9})/([0-9a-f]{64})\.png",
+            key,
+        )
+        if not match:
+            continue
+        org, workflow, logo_id = match.groups()
+        try:
+            async with db_client.share_logo_storage_guard(
+                int(workflow), int(org), delete_if_unused=logo_id
+            ) as unused:
+                if not unused:
+                    continue
+                # Uploading identical content refreshes the same key. It may have
+                # happened after the listing but before we took the workflow lock.
+                metadata = await storage_fs.aget_file_metadata(key)
+                if (
+                    metadata
+                    and metadata.get("modified_at")
+                    and metadata["modified_at"] < cutoff
+                ):
+                    await storage_fs.adelete_file(key)
+                    removed += 1
+        except Exception as exc:  # noqa: BLE001 - leave this object for the next sweep
+            logger.warning("Share logo cleanup failed ({})", type(exc).__name__)
+    return removed

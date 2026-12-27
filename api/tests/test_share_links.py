@@ -2,6 +2,7 @@
 
 import base64
 import uuid
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,12 +18,13 @@ from api.db.models import EmbedTokenModel, WorkflowModel, WorkflowRunModel
 from api.routes.webrtc_signaling import SignalingManager, public_signaling_websocket
 from api.services.auth.depends import ORGANIZATION_ROLE_ATTR
 from api.services.configuration.model_connections import dograh_model_configuration_spec
+from api.services.workflow import share_logos
 from api.services.workflow.embed_session_service import (
     EmbedTokenInactiveError,
     resolve_embed_session,
 )
 from api.services.workflow.share_links import cap_call_seconds, suggested_variables
-from api.services.workflow.share_logos import _normalize
+from api.services.workflow.share_logos import _normalize, sweep_share_logos
 
 
 @pytest.fixture(autouse=True)
@@ -74,13 +76,26 @@ async def agent(db, role="owner", models=True):
 @pytest.fixture
 def logo_store(monkeypatch):
     objects = {}
+    modified = {}
 
     async def save(key, image):
+        modified[key] = datetime.now(UTC)
         objects[key] = image
         return True
 
     async def metadata(key):
-        return {"size": len(objects[key])} if key in objects else None
+        if key in objects:
+            return {"size": len(objects[key]), "modified_at": modified[key]}
+        return None
+
+    async def files(prefix):
+        for key in list(objects):
+            if key.startswith(prefix):
+                yield key, modified[key]
+
+    async def delete(key):
+        del objects[key]
+        del modified[key]
 
     async def download(key, path):
         if key not in objects:
@@ -94,6 +109,8 @@ def logo_store(monkeypatch):
             acreate_file_from_bytes=save,
             aget_file_metadata=metadata,
             adownload_file=download,
+            aiter_files=files,
+            adelete_file=delete,
         ),
     )
     return objects
@@ -119,6 +136,21 @@ def test_only_light_transparent_logos_get_a_contrasting_background(
         ) is needs_background
         assert logo.getpixel((logo.width // 2, logo.height // 2)) == image.getpixel(
             (50, 20)
+        )
+
+
+def test_opaque_light_wordmark_gets_contrast_without_recoloring_its_pixels():
+    image = Image.new("RGB", (100, 40), "white")
+    image.paste("#eeeeee", (5, 5, 95, 35))
+    source = BytesIO()
+    image.save(source, format="PNG")
+    with Image.open(BytesIO(_normalize(source.getvalue()))) as logo:
+        assert logo.getpixel((10, logo.height // 2)) == (20, 44, 45, 255)
+        assert logo.getpixel((logo.width // 2, logo.height // 2)) == (
+            238,
+            238,
+            238,
+            255,
         )
 
 
@@ -175,6 +207,77 @@ async def test_logos_can_be_duplicated_replaced_and_removed_independently(
         logo_store.clear()
         preview = (await client.get(other)).json()["share_preview"]
         assert preview == {"display_name": "Clinic", "description": ""}
+
+
+async def test_logo_cleanup_keeps_disabled_duplicates_until_the_last_reference_is_gone(
+    test_client_factory, db_session, logo_store
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+
+        async def upload(color):
+            result = await client.post(f"{url}/logos", files=_logo(color))
+            assert result.status_code == 201
+            return result.json()
+
+        first = await upload("red")
+        settings = {"name": "Original", "logo_id": first}
+        original = (await client.post(url, json=settings)).json()
+        copy = (await client.post(url, json={**settings, "name": "Copy"})).json()
+        source = f"{url}/{original['id']}"
+        duplicate = f"{url}/{copy['id']}"
+        assert (
+            await client.patch(duplicate, json={"active": False})
+        ).status_code == 204
+
+        replacement = await upload("blue")
+        update = {**settings, "logo_id": replacement}
+        assert (await client.patch(source, json=update)).status_code == 204
+        abandoned = await upload("green")
+        assert (await client.post(url, json={"logo_id": abandoned})).status_code == 422
+
+        # Use a fixed future cutoff without waiting for the daily worker.
+        assert await sweep_share_logos({}) == 0
+        later = datetime.now(UTC) + timedelta(days=2)
+        assert await sweep_share_logos({}, now=later) == 1
+        assert (await client.get(f"{url}/logos/{abandoned}")).status_code == 404
+        assert (await client.get(f"{url}/logos/{first}")).status_code == 200
+        assert (await client.get(f"{url}/logos/{replacement}")).status_code == 200
+
+        assert (
+            await client.patch(source, json={**settings, "logo_id": None})
+        ).status_code == 204
+        assert await sweep_share_logos({}, now=later) == 1
+        assert (await client.get(f"{url}/logos/{replacement}")).status_code == 404
+        assert (await client.delete(duplicate)).status_code == 204
+        assert await sweep_share_logos({}, now=later) == 1
+        assert not logo_store
+        assert await sweep_share_logos({}, now=later) == 0
+
+
+async def test_logo_cleanup_skips_refreshed_keys_and_unrelated_objects(
+    test_client_factory, db_session, logo_store, monkeypatch
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+        uploaded = await client.post(f"{url}/logos", files=_logo())
+        assert uploaded.status_code == 201
+        key = next(iter(logo_store))
+
+        async def stale_listing(prefix):
+            assert prefix == "share-logos/"
+            old = datetime.now(UTC) - timedelta(days=2)
+            yield key, old
+            yield key + ".backup", old
+            yield "recordings/clip.wav", old
+
+        fs = share_logos.storage_fs
+        monkeypatch.setattr(fs, "aiter_files", stale_listing)
+        metadata = AsyncMock(wraps=fs.aget_file_metadata)
+        monkeypatch.setattr(fs, "aget_file_metadata", metadata)
+        assert await sweep_share_logos({}) == 0
+        metadata.assert_awaited_once_with(key)
+        assert key in logo_store
 
 
 async def test_logo_access_requires_publish_and_is_scoped_to_the_workflow(

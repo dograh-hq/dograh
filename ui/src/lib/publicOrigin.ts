@@ -1,4 +1,4 @@
-const HOST_PATTERN = /^[a-z0-9.-]+(:\d{1,5})?$/i;
+const HOST_PATTERN = /^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?$/i;
 
 /**
  * The origin the browser used to reach this deployment.

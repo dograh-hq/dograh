@@ -188,15 +188,20 @@ async def create_share_link(
 ) -> ShareLink:
     workflow = await _workflow(workflow_id, user)
     await require_shareable(workflow)
-    await require_logo(workflow.organization_id, workflow.id, settings.logo_id)
+
+    async def authorize_creation():
+        # Recheck under the workflow lock, before consuming the creation quota.
+        await require_logo(workflow.organization_id, workflow.id, settings.logo_id)
+        await account_policy.consume(
+            "embed.create", workflow.organization_id, user=user
+        )
+
     link = await db_client.create_share_link(
         workflow.id,
         workflow.organization_id,
         user.id,
         settings.model_dump(),
-        authorize_creation=lambda: account_policy.consume(
-            "embed.create", workflow.organization_id, user=user
-        ),
+        authorize_creation=authorize_creation,
     )
     if link is None:
         raise HTTPException(404, "Agent not found.")
@@ -225,8 +230,6 @@ async def update_share_link(
 ) -> None:
     workflow = await _workflow(workflow_id, user)
     active = change.active if isinstance(change, ShareLinkToggle) else None
-    if isinstance(change, ShareLinkSettings):
-        await require_logo(workflow.organization_id, workflow.id, change.logo_id)
     if active:
         await require_shareable(workflow)
     link = await db_client.update_share_link(
@@ -240,6 +243,7 @@ async def update_share_link(
         ),
         active=active,
         validate_owner=_check_owner,
+        validate_logo=require_logo,
     )
     if link is None:
         raise HTTPException(404, "Share link not found.")

@@ -37,8 +37,13 @@ describe('publicOrigin', () => {
     );
   });
 
+  it.each(['[::1]', '[2001:db8::10]:8443'])('accepts the public IPv6 host %s', (host) => {
+    const req = request('/', { 'x-forwarded-host': host, 'x-forwarded-proto': 'https' });
+    expect(publicOrigin(req)).toBe(`https://${host}`);
+  });
+
   it('ignores a host that is not a plain hostname', () => {
-    for (const host of ['evil.example/path', 'a b', 'user@evil.example', '']) {
+    for (const host of ['evil.example/path', 'a b', 'user@evil.example', '[::1]@evil.test', '[1::2::3]', '[::1]:65536', '']) {
       expect(publicOrigin(request('/', { 'x-forwarded-host': host }))).toBe(
         'http://localhost:3000',
       );

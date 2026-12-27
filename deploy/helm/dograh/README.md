@@ -30,9 +30,22 @@ and `examples/values-aws.yaml` for topology-specific overrides.
 
 ### Upgrading S3 storage settings
 
-For AWS S3, set `storage.s3.bucket` and `storage.s3.region`. The chart
-ignores bucket URLs such as `https://dograh-voice-audio.s3.amazonaws.com`
-from older managed examples so the SDK can add the bucket once.
+Set `storage.mode` to `s3` to switch from bundled MinIO to AWS S3. Replace
+the example bucket and region with your own.
+
+```yaml
+storage:
+  mode: s3
+  s3:
+    bucket: dograh-voice-audio
+    region: us-east-1
+```
+
+Leave both endpoints blank for AWS S3. During upgrades, the chart ignores
+legacy `storage.s3.publicEndpoint` bucket URLs such as
+`https://dograh-voice-audio.s3.amazonaws.com` and
+`https://s3.us-east-1.amazonaws.com/dograh-voice-audio` so the SDK adds
+the bucket only once.
 
 If you set `storage.s3.endpoint` for API and worker traffic, set
 `storage.s3.publicEndpoint` to a browser-reachable service origin without

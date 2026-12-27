@@ -38,7 +38,10 @@ data:
   {{- with .Values.storage.s3.publicEndpoint }}
   {{- /* Older managed values used a bucket URL. Let the SDK resolve AWS
          from the region and add the configured bucket exactly once. */}}
-  {{- $bucketURL := regexMatch `(?i)^https?://[a-z0-9.-]+\.s3(\.dualstack)?([.-][a-z0-9-]+)?\.amazonaws\.com(\.cn)?(:[0-9]+)?/?$` . }}
+  {{- $awsService := `s3(-fips)?(\.dualstack)?([.-][a-z0-9-]+)?\.amazonaws\.com(\.cn)?(:[0-9]+)?` }}
+  {{- $virtualHosted := regexMatch (printf `(?i)^https?://[a-z0-9.-]+\.%s/?$` $awsService) . }}
+  {{- $pathStyle := regexMatch (printf `(?i)^https?://%s/[a-z0-9._-]+/?$` $awsService) . }}
+  {{- $bucketURL := or $virtualHosted $pathStyle }}
   {{- if and $bucketURL $.Values.storage.s3.endpoint }}
   {{- fail "With storage.s3.endpoint set, use a service URL without the bucket name for storage.s3.publicEndpoint, or clear it to use the same endpoint." }}
   {{- else if not $bucketURL }}

@@ -589,7 +589,7 @@ class WorkflowRunClient(BaseDBClient):
             return True
 
     async def get_workflow_run_answer_state(self, run_id: int) -> tuple | None:
-        """``(is_completed, gathered_context, logs)`` for one run, or ``None``.
+        """``(state, gathered_context, logs)`` for one run, or ``None``.
 
         A three-column read for callers that poll while a call is ringing and
         need neither the workflow nor its owner.
@@ -597,7 +597,7 @@ class WorkflowRunClient(BaseDBClient):
         async with self.async_session() as session:
             result = await session.execute(
                 select(
-                    WorkflowRunModel.is_completed,
+                    WorkflowRunModel.state,
                     WorkflowRunModel.gathered_context,
                     WorkflowRunModel.logs,
                 ).where(WorkflowRunModel.id == run_id)

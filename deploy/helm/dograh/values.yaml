@@ -67,7 +67,11 @@ storage:
   s3:
     region: us-east-1
     bucket: voice-audio
-    publicEndpoint: ""  # e.g. https://s3.amazonaws.com
+    # Optional S3-compatible storage overrides. Leave blank for AWS S3.
+    endpoint: ""  # API and worker origin, e.g. http://storage:9000
+    publicEndpoint: ""  # browser origin, e.g. https://files.example.com
+    signatureVersion: ""  # e.g. s3v4
+    addressingStyle: ""  # e.g. path
 
 exposure:
   # Default is `ingress` because it works out-of-the-box on any cluster

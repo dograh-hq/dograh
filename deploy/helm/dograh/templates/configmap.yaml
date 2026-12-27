@@ -30,7 +30,30 @@ data:
   MINIO_PUBLIC_ENDPOINT: {{ .Values.storage.externalMinio.publicEndpoint | quote }}
   {{- else if eq .Values.storage.mode "s3" }}
   AWS_REGION: {{ .Values.storage.s3.region | quote }}
-  MINIO_PUBLIC_ENDPOINT: {{ .Values.storage.s3.publicEndpoint | quote }}
+  S3_BUCKET: {{ .Values.storage.s3.bucket | quote }}
+  S3_REGION: {{ .Values.storage.s3.region | quote }}
+  {{- with .Values.storage.s3.endpoint }}
+  S3_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.storage.s3.publicEndpoint }}
+  {{- /* Older managed values used a bucket URL. Let the SDK resolve AWS
+         from the region and add the configured bucket exactly once. */}}
+  {{- $awsService := `s3(-fips)?(\.dualstack)?([.-][a-z0-9-]+)?\.amazonaws\.com(\.cn)?(:[0-9]+)?` }}
+  {{- $virtualHosted := regexMatch (printf `(?i)^https?://[a-z0-9.-]+\.%s/?$` $awsService) . }}
+  {{- $pathStyle := regexMatch (printf `(?i)^https?://%s/[a-z0-9._-]+/?$` $awsService) . }}
+  {{- $bucketURL := or $virtualHosted $pathStyle }}
+  {{- if and $bucketURL $.Values.storage.s3.endpoint }}
+  {{- fail "With storage.s3.endpoint set, use a service URL without the bucket name for storage.s3.publicEndpoint, or clear it to use the same endpoint." }}
+  {{- else if not $bucketURL }}
+  S3_PUBLIC_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.storage.s3.signatureVersion }}
+  S3_SIGNATURE_VERSION: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.storage.s3.addressingStyle }}
+  S3_ADDRESSING_STYLE: {{ . | quote }}
+  {{- end }}
   {{- end }}
   {{- /* TURN external IP visible to the web service for credential issuance. */ -}}
   {{- if .Values.coturn.enabled }}

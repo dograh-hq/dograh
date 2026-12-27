@@ -19,6 +19,7 @@ class S3FileSystem(BaseFileSystem):
         endpoint_url: Optional[str] = None,
         signature_version: Optional[str] = None,
         addressing_style: Optional[str] = None,
+        public_endpoint_url: str | None = None,
     ):
         """Initialize S3 filesystem.
 
@@ -31,10 +32,13 @@ class S3FileSystem(BaseFileSystem):
                 ``"s3v4"``). ``None`` keeps botocore's default signing behavior.
             addressing_style: Optional S3 addressing style (``"path"`` /
                 ``"virtual"`` / ``"auto"``). ``None`` keeps botocore's default.
+            public_endpoint_url: Optional browser-facing endpoint for signing
+                download URLs and upload forms. Defaults to the storage endpoint.
         """
         self.bucket_name = bucket_name
         self.region_name = region_name
         self.endpoint_url = endpoint_url
+        self.public_endpoint_url = public_endpoint_url or endpoint_url
         self.session = aioboto3.Session()
 
         # Build a botocore Config only when an override is requested so that the
@@ -46,15 +50,16 @@ class S3FileSystem(BaseFileSystem):
             config_kwargs["s3"] = {"addressing_style": addressing_style}
         self._config = Config(**config_kwargs) if config_kwargs else None
 
-    def _client_kwargs(self) -> Dict[str, Any]:
+    def _client_kwargs(self, *, public: bool = False) -> dict[str, Any]:
         """Common kwargs for every ``session.client("s3", ...)`` call.
 
         Only includes ``endpoint_url`` / ``config`` when configured, so default
         deployments behave exactly as before.
         """
         kwargs: Dict[str, Any] = {"region_name": self.region_name}
-        if self.endpoint_url:
-            kwargs["endpoint_url"] = self.endpoint_url
+        endpoint = self.public_endpoint_url if public else self.endpoint_url
+        if endpoint:
+            kwargs["endpoint_url"] = endpoint
         if self._config is not None:
             kwargs["config"] = self._config
         return kwargs
@@ -94,7 +99,9 @@ class S3FileSystem(BaseFileSystem):
         disposition on the response.
         """
         try:
-            async with self.session.client("s3", **self._client_kwargs()) as s3_client:
+            # SigV4 includes the host, so sign against the destination directly.
+            kwargs = self._client_kwargs(public=not use_internal_endpoint)
+            async with self.session.client("s3", **kwargs) as s3_client:
                 params = {"Bucket": self.bucket_name, "Key": file_path}
 
                 # Make artifacts viewable inline in the browser when requested
@@ -152,7 +159,9 @@ class S3FileSystem(BaseFileSystem):
     async def aget_presigned_post(
         self, *, file_path: str, content_type: str, max_size: int, expiration: int
     ) -> PresignedPost:
-        async with self.session.client("s3", **self._client_kwargs()) as s3_client:
+        async with self.session.client(
+            "s3", **self._client_kwargs(public=True)
+        ) as s3_client:
             return await s3_client.generate_presigned_post(
                 Bucket=self.bucket_name,
                 Key=file_path,

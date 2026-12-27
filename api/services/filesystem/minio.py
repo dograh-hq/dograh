@@ -1,5 +1,4 @@
 import asyncio
-import io
 import json
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
@@ -7,10 +6,12 @@ from itertools import islice
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
+import aiohttp
 from loguru import logger
 from minio import Minio
 from minio.datatypes import PostPolicy
 from minio.error import S3Error
+from yarl import URL
 
 from .base import AsyncReadable, BaseFileSystem, PresignedPost
 from .errors import storage_error_details
@@ -159,19 +160,24 @@ class MinioFileSystem(BaseFileSystem):
     async def acreate_file(self, file_path: str, content: AsyncReadable) -> bool:
         try:
             data = await content.read()
-
-            def _put():
-                # The MinIO SDK requires a stream with .read(), not raw bytes.
-                self.client.put_object(
-                    self.bucket_name,
-                    file_path,
-                    data=io.BytesIO(data),
-                    length=len(data),
-                )
-
-            await asyncio.to_thread(_put)
-            return True
-        except S3Error:
+            # Only signing (which can look up the bucket region) runs in a
+            # thread. Keep the PUT on the event loop so an artifact timeout
+            # closes the connection instead of leaving a background writer.
+            signed_url = await asyncio.to_thread(
+                self.client.presigned_put_object,
+                self.bucket_name,
+                file_path,
+                expires=timedelta(minutes=5),
+            )
+            async with (
+                aiohttp.ClientSession() as session,
+                session.put(
+                    URL(signed_url, encoded=True), data=data, allow_redirects=False
+                ) as response,
+            ):
+                return 200 <= response.status < 300
+        except (S3Error, aiohttp.ClientError) as exc:
+            logger.error("MinIO upload failed ({})", storage_error_details(exc))
             return False
 
     async def aupload_file(self, local_path: str, destination_path: str) -> bool:

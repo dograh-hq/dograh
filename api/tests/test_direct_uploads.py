@@ -1,5 +1,6 @@
-"""Browser upload policies, generated locally without network credentials."""
+"""Storage uploads and browser policies using local endpoints and test credentials."""
 
+import asyncio
 import base64
 import json
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import aioboto3
 import pytest
+from aiohttp import web
 from fastapi import HTTPException
 from minio import Minio
 
@@ -17,6 +19,93 @@ from api.services.direct_uploads import create_upload_form
 from api.services.filesystem import MinioFileSystem, S3FileSystem
 
 MIB = 1024 * 1024
+
+
+async def _minio_for_put(aiohttp_server, put):
+    app = web.Application()
+    app.router.add_put("/bucket/{key:.*}", put)
+    server = await aiohttp_server(app)
+    storage = object.__new__(MinioFileSystem)
+    storage.bucket_name = "bucket"
+    storage.client = Minio(
+        f"{server.host}:{server.port}",
+        access_key="test",
+        secret_key="test-secret",
+        secure=False,
+        region="us-east-1",
+    )
+    return storage
+
+
+@pytest.mark.parametrize(
+    "status,stored",
+    [(200, True), (201, True), (204, True), (302, False), (403, False), (503, False)],
+)
+async def test_minio_upload_status(aiohttp_server, status, stored):
+    requests = []
+
+    async def put(request):
+        requests.append((request.path, await request.read()))
+        return web.Response(status=status)
+
+    storage = await _minio_for_put(aiohttp_server, put)
+    assert (
+        await storage.acreate_file_from_bytes("run/notes #1+%.txt", b"text") is stored
+    )
+    assert requests == [("/bucket/run/notes #1+%.txt", b"text")]
+
+
+async def test_cancelling_minio_upload_closes_the_in_flight_put(aiohttp_server):
+    started = asyncio.Event()
+    disconnected = asyncio.Event()
+    release = asyncio.Event()
+
+    async def put(request):
+        await request.read()
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            # The test server cancels a request handler on client disconnect.
+            disconnected.set()
+            raise
+        return web.Response()
+
+    storage = await _minio_for_put(aiohttp_server, put)
+    upload = asyncio.create_task(
+        storage.acreate_file_from_bytes("run/mixed.wav", b"audio")
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upload
+        await asyncio.wait_for(disconnected.wait(), 2)
+    finally:
+        release.set()
+        await asyncio.gather(upload, return_exceptions=True)
+
+
+async def test_s3_signs_browser_links_separately_from_worker_storage():
+    storage = S3FileSystem(
+        "test-bucket",
+        endpoint_url="http://storage.local:9000",
+        public_endpoint_url="https://files.example.com",
+        signature_version="s3v4",
+        addressing_style="path",
+    )
+    storage.session = aioboto3.Session(
+        aws_access_key_id="test", aws_secret_access_key="test-secret"
+    )
+    key = "workflow-runs/7/42/mixed.wav"
+    public = await storage.aget_signed_url(key)
+    internal = await storage.aget_signed_url(key, use_internal_endpoint=True)
+    assert public.startswith(f"https://files.example.com/test-bucket/{key}?")
+    assert internal.startswith(f"http://storage.local:9000/test-bucket/{key}?")
+    form = await storage.aget_presigned_post(
+        file_path=key, content_type="audio/wav", max_size=1024, expiration=60
+    )
+    assert form["url"].rstrip("/") == "https://files.example.com/test-bucket"
 
 
 @pytest.mark.parametrize("backend", ["s3", "minio"])

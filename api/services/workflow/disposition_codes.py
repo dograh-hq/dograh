@@ -9,7 +9,7 @@ behind the code that produces the dispositions.
 Three kinds of built-in value feed that field:
 
 * the pipeline, via ``PipecatEngine.end_call_with_reason`` /
-  ``set_call_disposition`` — an ``EndTaskReason`` value;
+  ``set_call_disposition`` — a Pipecat or Dograh termination reason;
 * the telephony status callback, via ``status_processor`` and
   ``mark_workflow_run_failed`` — a ``TelephonyCallStatus`` value, for calls
   that never connected;
@@ -28,10 +28,13 @@ from api.enums import TelephonyCallStatus
 from api.services.workflow.answer_handling import ANSWER_TERMINAL_REASONS
 from api.services.workflow.disposition_extraction import DEFAULT_DISPOSITION_CODES
 
-# Keep this derived directly from the enum so every pipeline disposition is
-# available to clients without maintaining a second list.
-END_TASK_REASON_DISPOSITION_CODES: tuple[str, ...] = tuple(
-    reason.value for reason in EndTaskReason
+# Live monitoring is a Dograh capability. Its hangup follows the same
+# disposition mapping and business-outcome rules as other pipeline endings.
+SUPERVISOR_ENDED = "supervisor_ended"
+
+END_TASK_REASON_DISPOSITION_CODES: tuple[str, ...] = (
+    *(reason.value for reason in EndTaskReason),
+    SUPERVISOR_ENDED,
 )
 
 # Statuses written when the call never reached the pipeline.

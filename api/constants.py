@@ -129,6 +129,7 @@ S3_REGION = os.environ.get("S3_REGION", "us-east-1")
 # S3_ADDRESSING_STYLE: "auto" (default), "path", or "virtual". Many S3-compatible
 #   servers and TLS setups require "path".
 S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL")
+S3_PUBLIC_ENDPOINT_URL = os.environ.get("S3_PUBLIC_ENDPOINT_URL")
 S3_SIGNATURE_VERSION = os.environ.get("S3_SIGNATURE_VERSION")
 S3_ADDRESSING_STYLE = os.environ.get("S3_ADDRESSING_STYLE")
 

@@ -1,5 +1,6 @@
 """Run ownership and call-content permissions across a rolling storage upgrade."""
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -133,6 +134,33 @@ async def test_forged_or_missing_run_denied_before_storage(
 def test_writer_requires_an_organization(org):
     with pytest.raises(ValueError, match="organization"):
         build_run_artifact_key(42, "mixed.wav", org)
+
+
+async def test_stalled_recording_does_not_block_transcript_upload(monkeypatch):
+    async def upload(key, data):
+        if key.endswith("mixed.wav"):
+            await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(artifacts, "ARTIFACT_UPLOAD_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(
+        artifacts.db_client,
+        "get_organization_id_by_workflow_run_id",
+        AsyncMock(return_value=7),
+    )
+    update = AsyncMock()
+    monkeypatch.setattr(artifacts.db_client, "update_workflow_run", update)
+    monkeypatch.setattr(artifacts.storage_fs, "acreate_file_from_bytes", upload)
+    async with asyncio.timeout(1):
+        await artifacts.upload_workflow_run_artifacts(
+            42, mixed_audio_wav=b"mixed", transcript_text="text"
+        )
+    update.assert_awaited_once()
+    assert (
+        update.await_args.kwargs["transcript_url"]
+        == "workflow-runs/7/42/transcript.txt"
+    )
+    assert "recording_url" not in update.await_args.kwargs
 
 
 async def test_writes_persist_and_public_links_resolve(monkeypatch):

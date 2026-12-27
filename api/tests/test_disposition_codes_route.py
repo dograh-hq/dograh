@@ -52,8 +52,11 @@ def test_catalog_exposes_end_task_reason_codes_for_superadmin_filters():
     catalog = _get_catalog(["XFER"])
 
     assert catalog["end_task_reason_codes"] == [
-        reason.value for reason in EndTaskReason
+        *(reason.value for reason in EndTaskReason),
+        "supervisor_ended",
     ]
+    assert "supervisor_ended" in catalog["system_codes"]
+    assert "supervisor_ended" in catalog["codes"]
     assert catalog["end_task_reason_codes"] == list(END_TASK_REASON_DISPOSITION_CODES)
     assert "XFER" not in catalog["end_task_reason_codes"]
 

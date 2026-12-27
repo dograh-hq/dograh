@@ -15,12 +15,15 @@ completion flag, and ``gathered_context`` entries.
 """
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
 
 from api.enums import WorkflowRunMode, WorkflowRunState
+from api.services.enterprise import enterprise
 from api.services.observability import active_calls
 from api.services.pipecat.audio_config import create_audio_config
 from api.services.pipecat.run_pipeline import _run_pipeline
@@ -163,6 +166,11 @@ async def test_call_stays_registered_for_drain_until_artifacts_uploaded(
     """
     workflow_run, user, workflow = workflow_run_setup
     active_calls._active_run_ids.clear()
+    stop_monitor = Mock()
+    observer = SimpleNamespace(input_gate=None, start=Mock(return_value=stop_monitor))
+    monkeypatch.setattr(
+        enterprise(), "create_call_observer", Mock(return_value=observer)
+    )
 
     run_task_ref: list[asyncio.Task] = []
     observed: dict = {}
@@ -172,6 +180,7 @@ async def test_call_stays_registered_for_drain_until_artifacts_uploaded(
         # while the upload is still in flight, then sample the registry.
         await asyncio.sleep(0.2)
         observed["count_during_upload"] = active_calls.active_call_count()
+        observed["monitor_stopped"] = stop_monitor.call_count
         observed["run_task_done_during_upload"] = run_task_ref[0].done()
 
     monkeypatch.setattr(
@@ -213,10 +222,14 @@ async def test_call_stays_registered_for_drain_until_artifacts_uploaded(
             pipeline_task, timeout=3.0, run_task=run_task
         )
         assert active_calls.active_call_count() == 1
+        observer.start.assert_called_once()
+        stop_monitor.assert_not_called()
         await pipeline_task.cancel()
         await asyncio.wait_for(run_task, timeout=5.0)
 
     assert observed, "upload_workflow_run_artifacts was never called"
     assert observed["count_during_upload"] == 1
+    assert observed["monitor_stopped"] == 1
+    stop_monitor.assert_called_once()
     assert observed["run_task_done_during_upload"] is False
     assert active_calls.active_call_count() == 0

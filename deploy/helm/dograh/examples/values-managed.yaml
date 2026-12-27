@@ -18,7 +18,6 @@ storage:
   s3:
     region: us-east-1
     bucket: dograh-voice-audio
-    publicEndpoint: https://dograh-voice-audio.s3.amazonaws.com
 exposure:
   mode: gatewayApi
   gatewayApi:

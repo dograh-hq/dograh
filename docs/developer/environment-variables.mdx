@@ -100,7 +100,8 @@ Browser uploads use signed multipart POST forms. Allow POST on the bucket root (
 | `ENABLE_AWS_S3` | `false` | Set to `true` to use AWS S3 instead of MinIO |
 | `S3_BUCKET` | `null` | S3 bucket name |
 | `S3_REGION` | `us-east-1` | AWS region |
-| `S3_ENDPOINT_URL` | `null` | Custom S3 endpoint for S3-compatible servers (e.g. `https://s3.example.com`). Leave unset for AWS. |
+| `S3_ENDPOINT_URL` | `null` | Endpoint the API and workers use to reach your S3-compatible server. Leave unset for AWS. |
+| `S3_PUBLIC_ENDPOINT_URL` | `S3_ENDPOINT_URL` or the AWS default | Browser-facing endpoint for signed downloads and upload forms. Set this when browsers cannot reach the worker endpoint. |
 | `S3_SIGNATURE_VERSION` | `null` | Signing version. Unset uses botocore's default; set `s3v4` for servers that require SigV4. |
 | `S3_ADDRESSING_STYLE` | `null` | `auto` (default), `path`, or `virtual`. Many S3-compatible servers and TLS setups require `path`. |
 
@@ -110,13 +111,14 @@ Credentials come from the standard `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
 
 Use the S3 backend for private buckets with signed downloads. The native MinIO backend relies on public object reads for downloads. Both backends require support for signed POST policies with a file size range for browser uploads.
 
-To use it, set `ENABLE_AWS_S3=true` and point it at your server with the `S3_*` overrides above. For example, against [rustfs](https://github.com/rustfs/rustfs):
+Set `ENABLE_AWS_S3=true` in your Compose `.env` file. If the API and browsers use the same address, leave `S3_PUBLIC_ENDPOINT_URL` unset. This [rustfs](https://github.com/rustfs/rustfs) example uses an internal service for worker uploads and an HTTPS proxy for browser access.
 
 ```bash
 ENABLE_AWS_S3=true
 S3_BUCKET=voice-audio
 S3_REGION=us-east-1
-S3_ENDPOINT_URL=https://s3.example.com
+S3_ENDPOINT_URL=http://rustfs:9000
+S3_PUBLIC_ENDPOINT_URL=https://files.example.com
 S3_SIGNATURE_VERSION=s3v4   # rustfs rejects SigV2 with SignatureDoesNotMatch
 S3_ADDRESSING_STYLE=path    # rustfs and most non-AWS TLS certs require path-style
 AWS_ACCESS_KEY_ID=...
@@ -124,7 +126,7 @@ AWS_SECRET_ACCESS_KEY=...
 ```
 
 <Note>
-The browser must be able to reach `S3_ENDPOINT_URL`. For cross-origin storage, allow your app's origin to use `POST` for uploads and `GET` and `HEAD` for reads in the bucket CORS configuration. Keep the bucket private. Before upgrading, update any custom clients that send raw `PUT` requests to submit the signed form as shown in [Upload contacts CSV](/api-reference/campaigns/upload-contacts).
+Both endpoints must reach the same bucket. Use the storage service origin without the bucket name and configure your proxy to preserve the signed host, path and query string. For cross-origin storage, allow your app's origin to use `POST` for uploads and `GET` and `HEAD` for reads in the bucket CORS configuration. Keep the bucket private. Before upgrading, update any custom clients that send raw `PUT` requests to submit the signed form as shown in [Upload contacts CSV](/api-reference/campaigns/upload-contacts).
 </Note>
 
 ---

@@ -28,6 +28,17 @@ helm install dograh . \
 See `examples/values-single-node.yaml`, `examples/values-managed.yaml`,
 and `examples/values-aws.yaml` for topology-specific overrides.
 
+### Upgrading S3 storage settings
+
+For AWS S3, set `storage.s3.bucket` and `storage.s3.region`. The chart
+ignores bucket URLs such as `https://dograh-voice-audio.s3.amazonaws.com`
+from older managed examples so the SDK can add the bucket once.
+
+If you set `storage.s3.endpoint` for API and worker traffic, set
+`storage.s3.publicEndpoint` to a browser-reachable service origin without
+the bucket name, or leave it blank to share the worker endpoint. The chart
+rejects an AWS bucket URL paired with a custom worker endpoint.
+
 ## Architecture summary
 
 | Workload                     | Replicas    | Strategy        | Notes |

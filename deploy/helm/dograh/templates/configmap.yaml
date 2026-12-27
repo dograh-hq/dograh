@@ -36,7 +36,14 @@ data:
   S3_ENDPOINT_URL: {{ . | quote }}
   {{- end }}
   {{- with .Values.storage.s3.publicEndpoint }}
+  {{- /* Older managed values used a bucket URL. Let the SDK resolve AWS
+         from the region and add the configured bucket exactly once. */}}
+  {{- $bucketURL := regexMatch `(?i)^https?://[a-z0-9.-]+\.s3(\.dualstack)?([.-][a-z0-9-]+)?\.amazonaws\.com(\.cn)?(:[0-9]+)?/?$` . }}
+  {{- if and $bucketURL $.Values.storage.s3.endpoint }}
+  {{- fail "With storage.s3.endpoint set, use a service URL without the bucket name for storage.s3.publicEndpoint, or clear it to use the same endpoint." }}
+  {{- else if not $bucketURL }}
   S3_PUBLIC_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
   {{- end }}
   {{- with .Values.storage.s3.signatureVersion }}
   S3_SIGNATURE_VERSION: {{ . | quote }}

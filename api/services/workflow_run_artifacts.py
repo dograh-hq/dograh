@@ -22,6 +22,11 @@ from api.services.storage import (
 )
 from api.utils.run_artifact_keys import build_run_artifact_key, parse_run_artifact_key
 
+# Bound each upload separately so a stuck recording cannot starve the
+# transcript or the completion job. Four attempts fit inside the worker's
+# five-minute idle timeout.
+ARTIFACT_UPLOAD_TIMEOUT_SECONDS = 60
+
 
 class InvalidTranscriptReference(Exception):
     """The stored transcript key does not belong to the requested call."""
@@ -48,12 +53,19 @@ async def _upload_bytes(
 ) -> bool:
     try:
         logger.debug(f"{label} size: {len(data)} bytes")
-        if await storage_fs.acreate_file_from_bytes(storage_key, data):
+        async with asyncio.timeout(ARTIFACT_UPLOAD_TIMEOUT_SECONDS):
+            uploaded = await storage_fs.acreate_file_from_bytes(storage_key, data)
+        if uploaded:
             logger.info(f"Successfully uploaded {label}: {storage_key}")
             return True
         logger.error(
             f"Storage backend rejected {label} upload for workflow "
             f"{workflow_run_id}: {storage_key}"
+        )
+        return False
+    except TimeoutError:
+        logger.error(
+            "Timed out uploading {} for workflow run {}", label, workflow_run_id
         )
         return False
     except Exception as e:

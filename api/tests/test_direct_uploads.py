@@ -19,6 +19,28 @@ from api.services.filesystem import MinioFileSystem, S3FileSystem
 MIB = 1024 * 1024
 
 
+async def test_s3_signs_browser_links_separately_from_worker_storage():
+    storage = S3FileSystem(
+        "test-bucket",
+        endpoint_url="http://storage.local:9000",
+        public_endpoint_url="https://files.example.com",
+        signature_version="s3v4",
+        addressing_style="path",
+    )
+    storage.session = aioboto3.Session(
+        aws_access_key_id="test", aws_secret_access_key="test-secret"
+    )
+    key = "workflow-runs/7/42/mixed.wav"
+    public = await storage.aget_signed_url(key)
+    internal = await storage.aget_signed_url(key, use_internal_endpoint=True)
+    assert public.startswith(f"https://files.example.com/test-bucket/{key}?")
+    assert internal.startswith(f"http://storage.local:9000/test-bucket/{key}?")
+    form = await storage.aget_presigned_post(
+        file_path=key, content_type="audio/wav", max_size=1024, expiration=60
+    )
+    assert form["url"].rstrip("/") == "https://files.example.com/test-bucket"
+
+
 @pytest.mark.parametrize("backend", ["s3", "minio"])
 async def test_signed_policy_binds_literal_key_type_and_size(backend):
     # Use the real SDKs with explicit regions and dummy keys, so generating a

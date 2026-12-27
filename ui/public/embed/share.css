@@ -6,7 +6,7 @@ body {
 }
 main { align-self: center; width: min(92%, 420px); margin: 32px auto; padding: 44px 24px;
   background: white; border: 1px solid #dce7e4; border-radius: 24px; box-shadow: 0 12px 36px #16443e09; }
-img { object-fit: contain; }
+img { max-width: 100%; object-fit: contain; }
 h1 { font-size: clamp(24px, 6vw, 30px); line-height: 1.2; letter-spacing: -.035em; margin: 20px 0 6px; overflow-wrap: anywhere; }
 p, small, footer { margin: 0; color: #5a6b6b; }
 p { overflow-wrap: anywhere; white-space: pre-line; }

@@ -620,6 +620,16 @@ export type BodyTranscribeAudioApiV1WorkflowRecordingsTranscribePost = {
 };
 
 /**
+ * Body_upload_share_logo_api_v1_workflow__workflow_id__share_links_logos_post
+ */
+export type BodyUploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPost = {
+    /**
+     * File
+     */
+    file: Blob | File;
+};
+
+/**
  * BuilderApprovalDetail
  *
  * One row of an approval card: a labelled value, or a change from one to another.
@@ -5928,6 +5938,10 @@ export type ShareLink = {
      */
     description?: string;
     /**
+     * Logo Id
+     */
+    logo_id?: string | null;
+    /**
      * Context
      */
     context?: {
@@ -5974,6 +5988,10 @@ export type ShareLinkSettings = {
      */
     description?: string;
     /**
+     * Logo Id
+     */
+    logo_id?: string | null;
+    /**
      * Context
      */
     context?: {
@@ -6012,7 +6030,7 @@ export type ShareLinks = {
 /**
  * SharePreview
  *
- * Only text explicitly chosen for public display on this link.
+ * Only content explicitly chosen for public display on this link.
  */
 export type SharePreview = {
     /**
@@ -6023,6 +6041,10 @@ export type SharePreview = {
      * Description
      */
     description: string;
+    /**
+     * Logo Data Url
+     */
+    logo_data_url?: string | null;
 };
 
 /**
@@ -18026,6 +18048,102 @@ export type CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostRespons
 };
 
 export type CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponse = CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponses[keyof CreateOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPostResponses];
+
+export type UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostData = {
+    body: BodyUploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPost;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links/logos';
+};
+
+export type UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostError = UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostErrors[keyof UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostErrors];
+
+export type UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostResponses = {
+    /**
+     * Response Upload Share Logo Api V1 Workflow  Workflow Id  Share Links Logos Post
+     *
+     * Successful Response
+     */
+    201: string;
+};
+
+export type UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostResponse = UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostResponses[keyof UploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPostResponses];
+
+export type GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Workflow Id
+         */
+        workflow_id: number;
+        /**
+         * Logo Id
+         */
+        logo_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workflow/{workflow_id}/share-links/logos/{logo_id}';
+};
+
+export type GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetError = GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetErrors[keyof GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetErrors];
+
+export type GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetResponses = {
+    /**
+     * Response Get Share Logo Api V1 Workflow  Workflow Id  Share Links Logos  Logo Id  Get
+     *
+     * Successful Response
+     */
+    200: string;
+};
+
+export type GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetResponse = GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetResponses[keyof GetShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGetResponses];
 
 export type ListShareLinksApiV1WorkflowWorkflowIdShareLinksGetData = {
     body?: never;

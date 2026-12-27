@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import ShareAgentPage from "./page";
 
@@ -13,9 +13,13 @@ const api = vi.hoisted(() => ({
     update: vi.fn(),
     remove: vi.fn(),
     copy: vi.fn(),
+    upload: vi.fn(),
+    logo: vi.fn(),
 }));
 vi.mock("@/client/sdk.gen", () => ({
     listShareLinksApiV1WorkflowWorkflowIdShareLinksGet: api.list,
+    uploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPost: api.upload,
+    getShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGet: api.logo,
     createShareLinkApiV1WorkflowWorkflowIdShareLinksPost: api.create,
     updateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatch: api.update,
     deleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDelete: api.remove,
@@ -126,6 +130,76 @@ it("creates a new share with its own public copy", async () => {
         path: { workflow_id: 7 },
         body: { name: "Share link 1", display_name: "Scheduling", description: "Choose a time.", context: {} },
     });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+function chooseLogo(file: File) {
+    fireEvent.change(screen.getByLabelText("Logo file"), { target: { files: [file] } });
+}
+
+it("previews a new logo locally, keeps the draft when upload fails, and retries on save", async () => {
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+        static createObjectURL = () => "blob:preview";
+        static revokeObjectURL = revoke;
+    });
+    await openPage();
+    fireEvent.click(screen.getByText("New share link"));
+    chooseLogo(new File(["wrong"], "wrong.svg", { type: "image/svg+xml" }));
+    expect(screen.getByText("Choose a PNG, JPEG or WebP image.")).toBeTruthy();
+    chooseLogo(new File([new Uint8Array(2097153)], "big.png", { type: "image/png" }));
+    expect(screen.getByText("Choose a logo up to 2 MB.")).toBeTruthy();
+    const file = new File(["png"], "clinic.png", { type: "image/png" });
+    chooseLogo(file);
+    expect(screen.getByAltText("Logo preview").getAttribute("src")).toBe("blob:preview");
+    expect(api.upload).not.toHaveBeenCalled();
+    api.upload.mockResolvedValueOnce({ error: { detail: "Upload failed." } }).mockResolvedValueOnce({ data: "new-id" });
+    fireEvent.click(screen.getByText("Create link"));
+    await screen.findByText("Upload failed.");
+    expect(api.create).not.toHaveBeenCalled();
+    expect(screen.getByText("clinic.png")).toBeTruthy();
+    fireEvent.click(screen.getByText("Create link"));
+    await screen.findByText("Share link 1");
+    expect(api.upload).toHaveBeenCalledWith({ path: { workflow_id: 7 }, body: { file } });
+    expect(api.create.mock.calls[0][0].body.logo_id).toBe("new-id");
+    expect(revoke).toHaveBeenCalledWith("blob:preview");
+});
+
+it("duplicates the saved logo and removes it independently from the original link", async () => {
+    api.list.mockResolvedValueOnce({
+        data: { agent_name: "Front desk", links: [{ ...link, logo_id: "old-id" }], variables: [] },
+    });
+    api.logo.mockResolvedValue({ data: "data:image/png;base64,YQ==" });
+    await openPage();
+    await menu("Duplicate");
+    expect((await screen.findByAltText("Logo preview")).getAttribute("src")).toBe("data:image/png;base64,YQ==");
+    expect(api.logo).toHaveBeenCalledWith(expect.objectContaining({ path: { workflow_id: 7, logo_id: "old-id" } }));
+    fireEvent.click(screen.getByText("Create link"));
+    await screen.findByText("Apollo (copy)");
+    expect(api.create.mock.calls[0][0].body.logo_id).toBe("old-id");
+    await menu("Edit");
+    fireEvent.click(await screen.findByText("Remove logo"));
+    expect(screen.getByAltText("Default Dograh logo")).toBeTruthy();
+    fireEvent.click(screen.getByText("Save changes"));
+    await screen.findByText("Apollo");
+    expect(api.update).toHaveBeenCalledWith({ path, body: expect.objectContaining({ logo_id: null }) });
+    expect(api.upload).not.toHaveBeenCalled();
+});
+
+it("allows text edits without overwriting a saved logo that could not load", async () => {
+    api.list.mockResolvedValueOnce({
+        data: { agent_name: "Front desk", links: [{ ...link, logo_id: "old-id" }], variables: [] },
+    });
+    api.logo.mockResolvedValue({ error: { detail: "Image storage unavailable" } });
+    await openPage();
+    await menu("Edit");
+    await screen.findByText("Couldn’t load the saved logo.");
+    fireEvent.change(screen.getByLabelText("Public name"), { target: { value: "Help desk" } });
+    fireEvent.click(screen.getByText("Save changes"));
+    await screen.findByText("Help desk");
+    expect(api.update.mock.calls[0][0].body).not.toHaveProperty("logo_id");
+    expect(api.upload).not.toHaveBeenCalled();
 });
 
 it("requires login on a direct visit", () => {

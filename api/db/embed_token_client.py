@@ -467,6 +467,9 @@ class EmbedTokenClient(BaseDBClient):
             if active is not None:
                 link.is_active = active
             if settings is not None:
+                # Older clients omit the logo. Only explicit null removes it.
+                if "logo_id" not in settings and (link.settings or {}).get("logo_id"):
+                    settings = {**settings, "logo_id": link.settings["logo_id"]}
                 link.settings = settings
             link.updated_at = datetime.now(UTC)
             await session.commit()

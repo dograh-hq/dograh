@@ -32,7 +32,9 @@ it("renders closed, widget and unreachable links without call controls", async (
         config.mockResolvedValueOnce(result);
         const response = await load();
         expect(response.status).toBe(status);
-        expect(await response.text()).not.toContain("dograh-widget");
+        const html = await response.text();
+        expect(html).not.toContain("dograh-widget");
+        expect(html).not.toContain("og:image");
     }
 });
 
@@ -71,6 +73,38 @@ it("uses only the link's public copy on the page and in link preview metadata", 
     for (const selector of ['[name="description"]', '[property="og:description"]', '[name="twitter:description"]']) {
         expect(doc.querySelector(selector)?.getAttribute("content")).toBe(description);
     }
+});
+
+it("uses the public host and versions the preview when the logo or public name changes", async () => {
+    const imageUrls = new Set<string>();
+    for (const [display_name, logo_data_url] of [
+        ["Clinic", "data:image/png;base64,YQ=="],
+        ["Clinic", "data:image/png;base64,Yg=="],
+        ["Dental", "data:image/png;base64,Yg=="],
+    ]) {
+        config.mockResolvedValueOnce({ data: { share_preview: { display_name, description: "", logo_data_url } } });
+        const request = new Request("http://localhost:3000", {
+            headers: { "x-forwarded-host": "voice.example.com", "x-forwarded-proto": "https" },
+        });
+        const response = await GET(request, { params: Promise.resolve({ token }) });
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        expect(doc.querySelector("main img")?.getAttribute("src")).toBe(logo_data_url);
+        const image = doc.querySelector('[property="og:image"]')!.getAttribute("content")!;
+        expect(image).toMatch(`https://voice.example.com/share/${token}/preview.png?v=`);
+        expect(doc.querySelector('[name="twitter:image"]')?.getAttribute("content")).toBe(image);
+        imageUrls.add(image);
+    }
+    expect(imageUrls.size).toBe(3);
+});
+
+it("ignores external logo URLs and keeps the call available", async () => {
+    config.mockResolvedValueOnce({
+        data: { share_preview: { display_name: "Clinic", description: "", logo_data_url: "https://evil.test/a.png" } },
+    });
+    const html = await (await load()).text();
+    expect(html).not.toContain("evil.test");
+    expect(html).toContain('src="/dograh-mark.png"');
+    expect(html).toContain("Start call");
 });
 
 it("does not fall back to a workspace name from an older server", async () => {

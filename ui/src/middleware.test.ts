@@ -3,8 +3,9 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OSS_TOKEN_COOKIE } from '@/lib/auth/cookies';
+import { publicOrigin } from '@/lib/publicOrigin';
 
-import { middleware, publicOrigin } from './middleware';
+import { middleware } from './middleware';
 
 function request(path: string, headers: Record<string, string> = {}) {
   // What Next hands the middleware behind a proxy: its own listen address.

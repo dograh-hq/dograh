@@ -24,6 +24,7 @@ import {
     deleteShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdDelete as deleteLink,
     listShareLinksApiV1WorkflowWorkflowIdShareLinksGet as listLinks,
     updateShareLinkApiV1WorkflowWorkflowIdShareLinksLinkIdPatch as updateLink,
+    uploadShareLogoApiV1WorkflowWorkflowIdShareLinksLogosPost as uploadLogo,
 } from "@/client/sdk.gen";
 import type { ShareLink, ShareLinks, ShareLinkSettings } from "@/client/types.gen";
 import { PageShell } from "@/components/layout/PageShell";
@@ -45,6 +46,8 @@ import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
+
+import { type Logo, LogoPicker } from "./LogoPicker";
 
 const DEFAULT_DISPLAY_NAME = "AI voice agent";
 
@@ -155,22 +158,25 @@ function LinkRow({
 }
 
 function LinkForm({
+    workflowId,
     screen,
     data,
     busy,
     cancel,
     save,
 }: {
+    workflowId: number;
     screen: Exclude<Screen, { kind: "list" }>;
     data: ShareLinks;
     busy: boolean;
     cancel?: () => void;
-    save: (settings: ShareLinkSettings) => void;
+    save: (settings: ShareLinkSettings, file?: File) => void;
 }) {
     const source = "link" in screen ? screen.link : undefined;
     let number = 1;
     while (data.links.some((link) => link.name === `Share link ${number}`)) number++;
     const fallback = `Share link ${number}`;
+    const [logo, setLogo] = useState<Logo>(source?.logo_id ?? null);
     const [displayName, setDisplayName] = useState(source?.display_name ?? "");
     const [description, setDescription] = useState(source?.description ?? "");
     const [name, setName] = useState(
@@ -191,16 +197,21 @@ function LinkForm({
         if (keys.some((key) => !key)) return setError("Give each value a variable name.");
         if (new Set(keys).size !== keys.length) return setError("Each variable needs a unique name.");
         setError("");
-        save({
+        const settings: ShareLinkSettings = {
             name: name.trim() || fallback,
             display_name: displayName.trim(),
             description: description.trim(),
             context: Object.fromEntries(entries),
-        });
+        };
+        // An unrelated edit should neither revalidate nor overwrite a saved logo.
+        if (screen.kind === "duplicate" && typeof logo === "string") settings.logo_id = logo;
+        if (screen.kind === "edit" && source?.logo_id && logo === null) settings.logo_id = null;
+        save(settings, logo instanceof File ? logo : undefined);
     }
 
     return (
         <form onSubmit={submit} className="space-y-5">
+            <LogoPicker workflowId={workflowId} logo={logo} onChange={setLogo} busy={busy} />
             <div className="space-y-2">
                 <Label htmlFor="display-name">Public name</Label>
                 <Input
@@ -392,11 +403,17 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
         return () => controller.abort();
     }, [workflowId, retry]);
 
-    async function change(link?: ShareLink, settings?: ShareLinkSettings | { active: boolean }) {
+    async function change(link?: ShareLink, settings?: ShareLinkSettings | { active: boolean }, file?: File) {
         if (!data || busy) return;
         setBusy(true);
         setError("");
         try {
+            if (file && settings && "name" in settings) {
+                const upload = await uploadLogo({ path, body: { file } });
+                if (upload.error || !upload.data)
+                    return setError(detailFromError(upload.error, "Couldn’t upload this logo."));
+                settings = { ...settings, logo_id: upload.data };
+            }
             if (link) {
                 const target = { path: { ...path, link_id: link.id } };
                 const result = settings ? await updateLink({ ...target, body: settings }) : await deleteLink(target);
@@ -460,11 +477,12 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
                         <p className="text-sm text-muted-foreground">Your changes will appear at the same URL.</p>
                     )}
                     <LinkForm
+                        workflowId={workflowId}
                         screen={action}
                         data={data}
                         busy={busy}
                         cancel={firstLink ? undefined : back}
-                        save={(settings) => change(action.kind === "edit" ? action.link : undefined, settings)}
+                        save={(settings, file) => change(action.kind === "edit" ? action.link : undefined, settings, file)}
                     />
                 </>
             )}

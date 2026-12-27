@@ -16,7 +16,7 @@ from fastapi import (
 )
 from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -57,6 +57,7 @@ from api.services.workflow.share_links import (
     legacy_limit_reached,
     share_run_annotations,
 )
+from api.services.workflow.share_logos import logo_data_url
 from api.services.workflow.text_chat_session_service import (
     TextChatPendingTurnLostError,
     TextChatSessionExecutionError,
@@ -96,10 +97,13 @@ class InitEmbedResponse(BaseModel):
 
 
 class SharePreview(BaseModel):
-    """Only text explicitly chosen for public display on this link."""
+    """Only content explicitly chosen for public display on this link."""
 
     display_name: str
     description: str
+    logo_data_url: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EmbedConfigResponse(BaseModel):
@@ -553,6 +557,11 @@ async def get_embed_config(token: str, request: Request, response: Response):
         share_preview = SharePreview(
             display_name=saved.get("display_name") or "AI voice agent",
             description=saved.get("description") or "",
+            logo_data_url=await logo_data_url(
+                embed_token.organization_id,
+                embed_token.workflow_id,
+                saved.get("logo_id"),
+            ),
         )
         settings = {"embedMode": "headless"}
     else:

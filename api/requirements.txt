@@ -13,6 +13,7 @@ aioboto3==15.1.0
 arq==0.26.3
 twilio==9.8.0
 minio==7.2.16
+Pillow>=11.1.0,<14
 alembic-postgresql-enum==1.8.0
 python-multipart==0.0.34
 sentry-sdk[fastapi]==2.38.0

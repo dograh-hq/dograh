@@ -1,11 +1,16 @@
 """Share links use real workspace permissions, model configuration and sessions."""
 
+import base64
 import uuid
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException, WebSocketDisconnect
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db.models import EmbedTokenModel, WorkflowModel, WorkflowRunModel
@@ -17,6 +22,7 @@ from api.services.workflow.embed_session_service import (
     resolve_embed_session,
 )
 from api.services.workflow.share_links import cap_call_seconds, suggested_variables
+from api.services.workflow.share_logos import _normalize
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +69,160 @@ async def agent(db, role="owner", models=True):
     user = await db.get_user_by_id(user.id)
     setattr(user, ORGANIZATION_ROLE_ATTR, role)
     return user, f"/api/v1/workflow/{workflow.id}/share-links"
+
+
+@pytest.fixture
+def logo_store(monkeypatch):
+    objects = {}
+
+    async def save(key, image):
+        objects[key] = image
+        return True
+
+    async def metadata(key):
+        return {"size": len(objects[key])} if key in objects else None
+
+    async def download(key, path):
+        if key not in objects:
+            return False
+        Path(path).write_bytes(objects[key])
+        return True
+
+    monkeypatch.setattr(
+        "api.services.workflow.share_logos.storage_fs",
+        SimpleNamespace(
+            acreate_file_from_bytes=save,
+            aget_file_metadata=metadata,
+            adownload_file=download,
+        ),
+    )
+    return objects
+
+
+def _logo(color="red", fmt="PNG", **options):
+    source = BytesIO()
+    Image.new("RGB", (1200, 300), color).save(source, format=fmt, **options)
+    return {"file": ("logo.png", source.getvalue(), "image/png")}
+
+
+@pytest.mark.parametrize("color, needs_background", [("white", True), ("black", False)])
+def test_only_light_transparent_logos_get_a_contrasting_background(
+    color, needs_background
+):
+    image = Image.new("RGBA", (100, 40))
+    image.paste(color, (5, 5, 95, 35))
+    source = BytesIO()
+    image.save(source, format="PNG")
+    with Image.open(BytesIO(_normalize(source.getvalue()))) as logo:
+        assert (
+            logo.getpixel((10, logo.height // 2)) == (20, 44, 45, 255)
+        ) is needs_background
+        assert logo.getpixel((logo.width // 2, logo.height // 2)) == image.getpixel(
+            (50, 20)
+        )
+
+
+async def test_logos_can_be_duplicated_replaced_and_removed_independently(
+    test_client_factory, db_session, logo_store
+):
+    user, url = await agent(db_session)
+    private = PngInfo()
+    private.add_text("Comment", "Private metadata")
+    async with test_client_factory(user) as client:
+        logo = await client.post(f"{url}/logos", files=_logo(pnginfo=private))
+        assert logo.status_code == 201
+        logo_id = logo.json()
+        publisher_preview = await client.get(f"{url}/logos/{logo_id}")
+        assert publisher_preview.headers["cache-control"] == "private, no-store"
+        saved = publisher_preview.json()
+        assert saved.startswith("data:image/png;base64,")
+        image = base64.b64decode(saved.split(",")[1])
+        assert b"Private metadata" not in image
+        with Image.open(BytesIO(image)) as png:
+            assert png.size == (512, 128)
+            assert png.format == "PNG"
+
+        settings = {"name": "Private", "display_name": "Clinic", "logo_id": logo_id}
+        link = (await client.post(url, json=settings)).json()
+        duplicate = (await client.post(url, json={**settings, "name": "Copy"})).json()
+        assert len(logo_store) == 1
+        target = f"{url}/{link['id']}"
+        config = f"/api/v1/public/embed/config/{link['token']}"
+        other = f"/api/v1/public/embed/config/{duplicate['token']}"
+        expected = {"display_name": "Clinic", "description": "", "logo_data_url": saved}
+        assert (await client.get(config)).json()["share_preview"] == expected
+        assert (await client.patch(target, json={"active": False})).status_code == 204
+        assert (await client.get(config)).status_code == 403
+        assert (await client.get(f"{url}/logos/{logo_id}")).json() == saved
+        assert (await client.patch(target, json={"active": True})).status_code == 204
+        # Saving from an older editor that omits logo_id must keep the logo.
+        await client.patch(target, json={"name": "Rename", "display_name": "Clinic"})
+        assert (await client.get(config)).json()["share_preview"] == expected
+        replacement = await client.post(f"{url}/logos", files=_logo("blue", "JPEG"))
+        update = await client.patch(
+            target, json={**settings, "logo_id": replacement.json()}
+        )
+        assert update.status_code == 204
+        assert (await client.get(config)).json()["share_preview"][
+            "logo_data_url"
+        ] != saved
+        assert (await client.get(other)).json()["share_preview"] == expected
+        assert (
+            await client.patch(target, json={**settings, "logo_id": None})
+        ).status_code == 204
+        assert "logo_data_url" not in (await client.get(config)).json()["share_preview"]
+        assert (await client.get(other)).json()["share_preview"] == expected
+        logo_store.clear()
+        preview = (await client.get(other)).json()["share_preview"]
+        assert preview == {"display_name": "Clinic", "description": ""}
+
+
+async def test_logo_access_requires_publish_and_is_scoped_to_the_workflow(
+    test_client_factory, db_session, logo_store
+):
+    user, url = await agent(db_session)
+    other, theirs = await agent(db_session)
+    viewer, readonly = await agent(db_session, role="viewer")
+    async with test_client_factory(user) as client:
+        upload = await client.post(f"{url}/logos", files=_logo(fmt="WEBP"))
+        assert upload.status_code == 201
+        logo_id = upload.json()
+    async with test_client_factory(other) as client:
+        assert (await client.get(f"{url}/logos/{logo_id}")).status_code == 404
+        assert (await client.get(f"{theirs}/logos/{logo_id}")).status_code == 404
+        settings = {"name": "Link", "logo_id": logo_id}
+        assert (await client.post(theirs, json=settings)).status_code == 422
+        link = (await client.post(theirs, json={"name": "Link"})).json()
+        target = f"{theirs}/{link['id']}"
+        assert (await client.patch(target, json=settings)).status_code == 422
+    async with test_client_factory(viewer) as client:
+        assert (
+            await client.post(f"{readonly}/logos", files=_logo())
+        ).status_code == 403
+        assert (await client.get(f"{readonly}/logos/{logo_id}")).status_code == 403
+    assert len(logo_store) == 1
+
+
+async def test_invalid_share_logos_are_never_stored(
+    test_client_factory, db_session, logo_store
+):
+    user, url = await agent(db_session)
+    async with test_client_factory(user) as client:
+        for raw, status in [
+            (b"<svg/>", 422),
+            (b"\x89PNG\r\n\x1a\n", 422),
+            (b"x" * (2 * 1024 * 1024 + 1), 413),
+        ]:
+            files = {"file": ("logo.png", raw, "image/png")}
+            assert (
+                await client.post(f"{url}/logos", files=files)
+            ).status_code == status
+        frames = [Image.new("RGB", (1200, 300), "blue")]
+        animated = _logo(save_all=True, append_images=frames)
+        assert (await client.post(f"{url}/logos", files=animated)).status_code == 422
+        body = {"name": "Invalid", "logo_id": "../other"}
+        assert (await client.post(url, json=body)).status_code == 422
+        assert not logo_store
 
 
 @pytest.mark.parametrize("prefix", ["", "{% if true %}{% endif %}"])

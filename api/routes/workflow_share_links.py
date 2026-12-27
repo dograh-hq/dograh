@@ -3,8 +3,8 @@
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from api.db import db_client
 from api.db.models import EmbedTokenModel, UserModel, WorkflowModel
@@ -26,8 +26,16 @@ from api.services.workflow.share_links import (
     suggested_variables,
     valid_variable,
 )
+from api.services.workflow.share_logos import (
+    LOGO_ID_PATTERN,
+    MAX_LOGO_BYTES,
+    logo_data_url,
+    require_logo,
+    store_logo,
+)
 
 router = APIRouter(prefix="/workflow/{workflow_id}/share-links")
+LogoId = Annotated[str, StringConstraints(pattern=LOGO_ID_PATTERN)]
 
 
 class ShareLinkSettings(BaseModel):
@@ -38,6 +46,7 @@ class ShareLinkSettings(BaseModel):
     )
     display_name: str = Field(default="", max_length=80)
     description: str = Field(default="", max_length=240)
+    logo_id: LogoId | None = None
     context: dict[str, str] = Field(
         default_factory=dict, max_length=MAX_CONTEXT_VARIABLES
     )
@@ -101,6 +110,34 @@ async def _check_owner(link: EmbedTokenModel) -> None:
         ) from exc
 
 
+@router.post("/logos", status_code=201)
+async def upload_share_logo(
+    workflow_id: int,
+    file: UploadFile,
+    user: Annotated[UserModel, Depends(require(Perm.WORKFLOWS_PUBLISH))],
+) -> str:
+    workflow = await _workflow(workflow_id, user)
+    return await store_logo(
+        workflow.organization_id, workflow.id, await file.read(MAX_LOGO_BYTES + 1)
+    )
+
+
+@router.get("/logos/{logo_id}")
+async def get_share_logo(
+    workflow_id: int,
+    logo_id: LogoId,
+    response: Response,
+    user: Annotated[UserModel, Depends(require(Perm.WORKFLOWS_PUBLISH))],
+) -> str:
+    """Let a publisher preview a saved logo even when the share is off."""
+    workflow = await _workflow(workflow_id, user)
+    logo = await logo_data_url(workflow.organization_id, workflow.id, logo_id)
+    if not logo:
+        raise HTTPException(404, "Logo unavailable.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return logo
+
+
 @router.get("")
 async def list_share_links(
     workflow_id: int,
@@ -128,6 +165,7 @@ async def list_share_links(
                 name=link_name(link),
                 display_name=settings.get("display_name", ""),
                 description=settings.get("description", ""),
+                logo_id=settings.get("logo_id"),
                 context=settings.get("context", {}),
                 token=link.token,
                 calls=calls,
@@ -150,6 +188,7 @@ async def create_share_link(
 ) -> ShareLink:
     workflow = await _workflow(workflow_id, user)
     await require_shareable(workflow)
+    await require_logo(workflow.organization_id, workflow.id, settings.logo_id)
     link = await db_client.create_share_link(
         workflow.id,
         workflow.organization_id,
@@ -186,13 +225,19 @@ async def update_share_link(
 ) -> None:
     workflow = await _workflow(workflow_id, user)
     active = change.active if isinstance(change, ShareLinkToggle) else None
+    if isinstance(change, ShareLinkSettings):
+        await require_logo(workflow.organization_id, workflow.id, change.logo_id)
     if active:
         await require_shareable(workflow)
     link = await db_client.update_share_link(
         workflow_id,
         workflow.organization_id,
         link_id,
-        settings=change.model_dump() if isinstance(change, ShareLinkSettings) else None,
+        settings=(
+            change.model_dump(exclude_unset=True)
+            if isinstance(change, ShareLinkSettings)
+            else None
+        ),
         active=active,
         validate_owner=_check_owner,
     )

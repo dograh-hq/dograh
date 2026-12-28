@@ -141,7 +141,7 @@ function serviceInfo(role: ServiceRole, selection: ServiceOverride | null | unde
     const account = models?.connections.find(item => item.uuid === selection?.provider_connection_uuid);
     const entry = account && models?.catalog?.services[role]?.[account.provider];
     const name = account?.name?.trim() || entry?.title || (account && label(account.provider));
-    const defaults = schemaDefaults(entry?.settings_schema);
+    const defaults = schemaDefaults(entry?.settings_schema, selection?.settings);
     const settings = { ...defaults, ...selection?.settings };
     // Whole services arrive or disappear on a mode switch. Preview only
     // recognizable call settings, never the raw service object or account ID.
@@ -155,9 +155,9 @@ function serviceInfo(role: ServiceRole, selection: ServiceOverride | null | unde
 
 // A draft can gain documents while embeddings stay off. This warning belongs
 // to the final draft and must never inflate the number of changes.
-export function publishModelWarning(draft: PublishDraft) {
-    const override = draft.workflow_configurations?.model_configuration_override;
-    if (!isObject(override) || override.embeddings !== null) return;
+export function publishModelWarning(draft: PublishDraft, defaults?: WorkflowConfigurationDefaults | null) {
+    const { model_configuration_override } = resolveWorkflowConfigurations(draft.workflow_configurations, defaults);
+    if (model_configuration_override?.embeddings !== null) return;
     const nodes = draft.workflow_json.nodes;
     if (Array.isArray(nodes) && nodes.some(node => isObject(node) && isObject(node.data)
         && Array.isArray(node.data.document_uuids) && node.data.document_uuids.length > 0)) {
@@ -241,15 +241,6 @@ function compareModels(changes: PublishChange[], before: ModelConfigurationOverr
             details.push(...fields);
         }
     }
-    // A policy has at most one rule per condition. Reordering rules or
-    // materializing the default delay does not change what a caller hears.
-    for (const [type, name] of [["no_output", "Slow response"], ["error", "Request error"]] as const) {
-        const previous = fallbackInfo(left.llm_fallback?.rules?.find(rule => rule.condition.type === type), models);
-        const next = fallbackInfo(right.llm_fallback?.rules?.find(rule => rule.condition.type === type), models);
-        if (!different(previous, next)) continue;
-        details.push({ section: "Models", title: `Fallback model · ${name}`, action: action(previous, next),
-            before: previous?.summary, after: next?.summary });
-    }
     delete left.llm_fallback;
     delete right.llm_fallback;
     collectFields(details, "Models", "", sortJsonKeys(left) as Fields, sortJsonKeys(right) as Fields);
@@ -257,6 +248,16 @@ function compareModels(changes: PublishChange[], before: ModelConfigurationOverr
         changes.push({ section: "Models", title: `${modeLabels[from]} → ${modeLabels[to]}`, action: "Updated", details });
     } else {
         changes.push(...details);
+    }
+
+    // Fallback rules are independent of the mode. Keep each changed trigger
+    // visible even when the mode's service details are collapsed.
+    for (const [type, name] of [["no_output", "Slow response"], ["error", "Request error"]] as const) {
+        const previous = fallbackInfo(before?.llm_fallback?.rules?.find(rule => rule.condition.type === type), models);
+        const next = fallbackInfo(after?.llm_fallback?.rules?.find(rule => rule.condition.type === type), models);
+        if (!different(previous, next)) continue;
+        changes.push({ section: "Models", title: `Fallback model · ${name}`, action: action(previous, next),
+            before: previous?.summary, after: next?.summary });
     }
 }
 

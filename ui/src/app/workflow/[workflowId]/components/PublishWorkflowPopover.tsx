@@ -96,7 +96,8 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
 
     // Don't flash a count based on raw settings while the model form loads.
     const needsModels = Boolean(draft.workflow_configurations?.model_configuration_override
-        || live?.workflow_configurations?.model_configuration_override);
+        || live?.workflow_configurations?.model_configuration_override
+        || configurationDefaults?.model_configuration_override);
     const modelError = needsModels && modelConnections?.error;
     const reviewError = loadError || modelError;
     const baseline = defaultsLoading || specsLoading || reviewError || (needsModels && modelConnections?.loading) ? null : live;
@@ -176,7 +177,7 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                                 else void modelConnections?.reload?.();
                             }}>Retry</Button>
                         </div> : baseline
-                            ? <PublishChanges key={draft.draft_revision} changes={changes} modelWarning={publishModelWarning(draft)}
+                            ? <PublishChanges key={draft.draft_revision} changes={changes} modelWarning={publishModelWarning(draft, configurationDefaults)}
                                 onEditModels={onEditModels && canPublish && !publishing ? () => {
                                     setOpen(false);
                                     onEditModels();

@@ -84,6 +84,23 @@ describe("publish review", () => {
             null, undefined, allProviders)).toEqual(changes.slice(0, 2));
     });
 
+    it("keeps changed fallbacks visible alongside a mode switch and skips unchanged rules", () => {
+        const target = { provider_connection_uuid: "second-id", settings: { model: "backup" } };
+        const fallback = (after_ms: number) => ({ rules: [{ condition: { type: "no_output" as const, after_ms }, target }] });
+        const previous = modelSnapshot(false, {}, { llm: realtime.llm, llm_fallback: fallback(1500) });
+        const review = (delay: number) => buildPublishChanges(previous, { ...live, workflow_configurations: {
+            model_configuration_override: { ...realtime, llm_fallback: fallback(delay) },
+        } }, null, undefined, allProviders);
+        const changes = review(800);
+        expect(changes).toMatchObject([
+            { title: "BYOK → Realtime", action: "Updated" },
+            { title: "Fallback model · Slow response", action: "Updated",
+                before: "Sales · backup · After 1500 ms · Temperature 0.2", after: "Sales · backup · After 800 ms · Temperature 0.2" },
+        ]);
+        expect(changes[0].details?.some(row => row.title.includes("Fallback"))).toBe(false);
+        expect(review(1500)).toEqual([changes[0]]);
+    });
+
     it("compares fallbacks by condition with account names, model defaults and delay, without raw connection data", () => {
         const slow = { condition: { type: "no_output" as const }, target: { provider_connection_uuid: "external-id" } };
         const error = { condition: { type: "error" as const }, target: { provider_connection_uuid: "second-id" } };
@@ -118,7 +135,25 @@ describe("publish review", () => {
         expect(buildPublishChanges(draft, draft)).toEqual([]);
         expect(publishModelWarning({ ...modelSnapshot(false), workflow_json: graph })).toBeUndefined();
         expect(publishModelWarning({ ...live, workflow_json: graph })).toBeUndefined();
+        const disabled = { model_configuration_override: { embeddings: null } };
+        expect(publishModelWarning({ ...live, workflow_json: graph }, disabled)).toMatch(/Enable embeddings/);
+        expect(publishModelWarning({ ...modelSnapshot(false), workflow_json: graph }, disabled)).toBeUndefined();
         expect(publishModelWarning({ ...draft, workflow_json: live.workflow_json })).toBeUndefined();
+    });
+
+    it("treats an inferred voice family and its explicit model as the same selection", () => {
+        const speech: ReviewModelConnections = {
+            loading: false, connections: [{ uuid: "speech", provider: "deepgram" }],
+            catalog: { services: { tts: { deepgram: {
+                credential_fields: {}, connection_fields: {}, settings_schema: { properties: {
+                    model: { default: "aura-2", default_by_voice_prefix: [["flux-", "flux"]] },
+                } },
+            } } } },
+        };
+        const version = (settings: Record<string, unknown>) => modelSnapshot(false, {}, {
+            tts: { provider_connection_uuid: "speech", settings: { voice: "flux-maeve-en", ...settings } },
+        });
+        expect(buildPublishChanges(version({}), version({ model: "flux" }), null, undefined, speech)).toEqual([]);
     });
 
     it("distinguishes Dograh and BYOK even when both use the pipeline format", () => {

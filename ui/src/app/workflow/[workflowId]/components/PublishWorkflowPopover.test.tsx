@@ -151,16 +151,19 @@ describe("PublishWorkflowPopover", () => {
         expect(screen.getByRole("dialog").textContent).not.toMatch(/account-id|private-key|api_key/);
     });
 
-    it("offers an embeddings fix on a document-only edit without inventing a model change", async () => {
-        const settings = { model_configuration_override: { mode: "pipeline", embeddings: null } };
+    it.each(["saved", "inherited"])("offers an embeddings fix for %s settings on a document-only edit without inventing a model change", async source => {
+        const models = { model_configuration_override: { mode: "pipeline" as const, embeddings: null } };
+        const settings = source === "saved" ? models : {};
         versions.mockResolvedValueOnce({ data: [{ ...live, workflow_configurations: settings }] });
         const saved = { ...draft, workflow_configurations: settings, workflow_json: {
             nodes: [{ id: "1", data: { name: "Start", greeting: "Welcome", document_uuids: ["document-id"] } }], edges: [],
         } };
         const onEditModels = vi.fn();
-        render(<PublishWorkflowPopover workflowId={42} draft={saved} canPublish onPublished={vi.fn()} onEditModels={onEditModels} />);
+        render(<PublishWorkflowPopover workflowId={42} draft={saved} canPublish onPublished={vi.fn()} onEditModels={onEditModels}
+            configurationDefaults={source === "inherited" ? models : undefined} />);
         fireEvent.click(await screen.findByRole("button", { name: "Publish", description: "1 unpublished change" }));
         expect(screen.getByText("Start · Documents")).toBeDefined();
+        expect(screen.queryByRole("heading", { name: "Models" })).toBeNull();
         expect(screen.getByText(/Enable embeddings in Model/)).toBeDefined();
         fireEvent.click(screen.getByRole("button", { name: "Edit models" }));
         expect(onEditModels).toHaveBeenCalledOnce();

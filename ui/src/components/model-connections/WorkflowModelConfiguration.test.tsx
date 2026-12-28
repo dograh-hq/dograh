@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { initializeWorkspaceServices } from "@/client/sdk.gen";
@@ -97,14 +97,14 @@ describe("workflow model configuration", () => {
         expect(onSave).not.toHaveBeenCalled();
     });
 
-    it("does not fetch old configurations for a standalone agent and keeps dormant services", async () => {
+    it("saves only the active services of a standalone agent without fetching old configurations", async () => {
         const realtime = { provider_connection_uuid: "connection", settings: { model: "rt" } };
         const { onSave, saveAt } = renderCard({ model_configuration_override: { ...changed, realtime, llm_fallback: { rules: [] } } });
         expect(useModelConnections).toHaveBeenCalledWith({ enabled: true, includeLegacy: false });
         expect(llmModel().value).toBe("model-z");
         fireEvent.change(llmModel(), { target: { value: "model-y" } });
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
-        expect(saveAt(0)[0].model_configuration_override?.realtime).toEqual(realtime);
+        expect(saveAt(0)[0].model_configuration_override).not.toHaveProperty("realtime");
         expect(saveAt(0)[0].dictionary).toBe("customer name");
     });
 
@@ -183,6 +183,41 @@ describe("workflow model configuration", () => {
         await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
         expect(saveAt(1)[0].model_configuration_override).toEqual(changed);
         await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    });
+
+    it("cleans unchanged service and fallback settings against the current catalog on save", async () => {
+        const { onSave, saveAt } = renderCard({ model_configuration_override: {
+            ...changed,
+            tts: { ...changed.tts, settings: { voice: "Bob", retired: true } },
+            llm_fallback: { rules: [{ condition: { type: "error" }, target: {
+                provider_connection_uuid: "connection", settings: { model: "backup", retired: true },
+            } }] },
+        } });
+        fireEvent.change(screen.getByDisplayValue("model-z"), { target: { value: "new-primary" } });
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
+        const saved = saveAt(0)[0].model_configuration_override;
+        expect(saved?.tts?.settings).toEqual({ voice: "Bob" });
+        expect(saved?.llm_fallback?.rules?.[0].target.settings).toEqual({ model: "backup" });
+    });
+
+    it("blocks autosave for a duplicate fallback until its target changes", async () => {
+        vi.useFakeTimers();
+        try {
+            const { onSave } = renderCard({ model_configuration_override: {
+                ...changed, llm: { provider_connection_uuid: "connection", settings: {} }, llm_fallback: { rules: [] },
+            } });
+            fireEvent.click(screen.getByText("LLM fallbacks"));
+            fireEvent.click(screen.getByRole("switch", { name: "Request error" }));
+            expect(screen.getByRole("alert").textContent).toContain("different connection or model");
+            await act(() => vi.advanceTimersByTimeAsync(500));
+            expect(onSave).not.toHaveBeenCalled();
+            fireEvent.change(within(screen.getByText(/^LLM fallbacks/).parentElement!).getByLabelText("Model"), { target: { value: "backup" } });
+            await act(() => vi.advanceTimersByTimeAsync(500));
+            expect(onSave).toHaveBeenCalledOnce();
+            expect(screen.queryByRole("alert")).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("saves a fallback in the same draft without changing the primary", async () => {

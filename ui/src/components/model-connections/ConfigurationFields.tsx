@@ -13,7 +13,6 @@ import { AddProviderDialog, type ProviderOption, ProviderSelect } from "./Provid
 import { SchemaFields } from "./SchemaFields";
 import type { ConfigurationEditorMode, ConfigurationSpec, FieldSchema, ModeDrafts, ModelConnectionCatalog, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
 import { MODE_LABELS, ROLE_LABELS } from "./types";
-import { isComplete } from "./workflowModelOverride";
 
 export type ConfigurationFieldsDensity = "full" | "compact";
 
@@ -145,7 +144,7 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
         const drafts = (modeDrafts ?? localDrafts).current;
         // Edits replace selections immutably. Remember the exact settings,
         // including optional services and any edits still waiting to autosave.
-        if (isComplete(configuration)) drafts[mode] = configuration;
+        drafts[mode] = configuration;
         setUnconfiguredMode(nextMode);
         setActiveRole(null);
         onChange(drafts[nextMode] ?? configurationForMode(nextMode, configuration, catalog, connections));

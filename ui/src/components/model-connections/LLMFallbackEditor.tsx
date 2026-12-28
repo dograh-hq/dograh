@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
-import { compatibleConnections, selectionForConnection } from "./configuration";
+import { compatibleConnections, duplicatesPrimaryLLM, selectionForConnection } from "./configuration";
 import { ConfigurationSelect } from "./ConfigurationSelect";
 import { SchemaFields } from "./SchemaFields";
 import type { ConfigurationSpec, FallbackCondition, FallbackRule, ModelConnectionCatalog, ProviderConnection } from "./types";
@@ -28,8 +28,6 @@ export function LLMFallbackEditor({ configuration, catalog, connections, onChang
     const available = compatibleConnections(catalog, connections, "llm");
     const primary = connections.find(connection => connection.uuid === configuration.llm.provider_connection_uuid);
     const primaryModel = configuration.llm.settings.model || (primary && catalog.services.llm?.[primary.provider]?.settings_schema.properties?.model?.default);
-    const duplicatesPrimary = (rule: FallbackRule) => rule.target.provider_connection_uuid === configuration.llm.provider_connection_uuid
-        && (rule.target.settings.model || (primary && catalog.services.llm?.[primary.provider]?.settings_schema.properties?.model?.default)) === primaryModel;
     const update = (type: FallbackCondition["type"], rule: FallbackRule) => setRules(current => current.map(item => item.condition.type === type ? rule : item));
 
     return <details className="w-full space-y-4">
@@ -81,7 +79,7 @@ export function LLMFallbackEditor({ configuration, catalog, connections, onChang
                                 if (value === undefined) delete settings[name];
                                 update(type, { ...rule, target: { ...rule.target, settings } });
                             }} />}
-                        {duplicatesPrimary(rule) && <p role="alert" className="text-sm text-destructive">Choose a different connection or model from the primary LLM.</p>}
+                        {duplicatesPrimaryLLM(configuration.llm, rule.target, catalog, connections) && <p role="alert" className="text-sm text-destructive">Choose a different connection or model from the primary LLM.</p>}
                     </div>}
                 </section>;
             })}

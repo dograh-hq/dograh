@@ -174,19 +174,37 @@ export function cleanFallbackPolicy(policy: FallbackPolicy, catalog: ModelConnec
     }) };
 }
 
-export function cleanConfiguration(configuration: ConfigurationSpec, catalog: ModelConnectionCatalog, connections: ProviderConnection[], saved?: ConfigurationSpec | null): ConfigurationSpec {
+export function duplicatesPrimaryLLM(primary: ServiceSelection, target: ServiceSelection, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): boolean {
+    if (!primary.provider_connection_uuid || primary.provider_connection_uuid !== target.provider_connection_uuid) return false;
+    const connection = connections.find(item => item.uuid === primary.provider_connection_uuid);
+    const schema = connection && catalog.services.llm?.[connection.provider]?.settings_schema;
+    if (!schema) return false;
+    // The resolver compares the effective settings on the same account. A
+    // saved service may omit defaults that the picker fills in explicitly.
+    const effective = (selection: ServiceSelection) => ({
+        ...schemaDefaults(schema),
+        ...cleanSettings(selection.settings, schema, connection.connection_settings),
+    });
+    const a = effective(primary);
+    const b = effective(target);
+    return Object.keys(schema.properties ?? {}).every(key => JSON.stringify(a[key]) === JSON.stringify(b[key]));
+}
+
+export function activeRoles(mode: ConfigurationSpec["mode"]): ServiceRole[] {
+    return mode === "realtime" ? ["llm", "realtime", "embeddings"] : ["llm", "stt", "tts", "embeddings"];
+}
+
+export function cleanConfiguration(configuration: ConfigurationSpec, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): ConfigurationSpec {
     const mode = configurationMode(configuration, connections);
     const result = { ...configuration };
     if (mode === "dograh") {
         delete result.llm_fallback;
-    } else if (result.llm_fallback && saved?.llm_fallback !== result.llm_fallback) {
+    } else if (result.llm_fallback) {
         result.llm_fallback = cleanFallbackPolicy(result.llm_fallback, catalog, connections);
     }
-    // Preserve untouched services, including dormant choices used by a later
-    // per-call mode change. An explicit mode switch starts with active roles only.
-    const roles: ServiceRole[] = configuration.mode === "pipeline" ? ["llm", "stt", "tts", "embeddings"] : ["llm", "realtime", "embeddings"];
+    // An unchanged selection can still predate the current provider schema.
+    const roles = activeRoles(configuration.mode);
     for (const role of ROLES) {
-        if (saved?.mode === result.mode && (!roles.includes(role) || saved[role] === result[role])) continue;
         if (!roles.includes(role)) { delete result[role]; continue; }
         const selection = result[role];
         if (!selection) continue;

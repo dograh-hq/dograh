@@ -1,7 +1,7 @@
 import type { ModelConfigurationOverride } from "@/client/types.gen";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
-import { configurationMode } from "./configuration";
+import { activeRoles, configurationMode, duplicatesPrimaryLLM } from "./configuration";
 import type { ConfigurationSpec, ModelConnectionCatalog, NamedModelConfiguration, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
 import { ROLE_LABELS, ROLES } from "./types";
 
@@ -50,10 +50,6 @@ export function describeWorkflowModel(
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 type EditableSpec = Omit<ConfigurationSpec, ServiceRole> & Partial<Record<ServiceRole, ServiceSelection | null>>;
-
-export function activeRoles(mode: ConfigurationSpec["mode"]): ServiceRole[] {
-    return mode === "realtime" ? ["llm", "realtime", "embeddings"] : ["llm", "stt", "tts", "embeddings"];
-}
 
 // Saved patches can omit defaults that are always present in the editor.
 function fallbackPolicy(policy: ModelPatch["llm_fallback"]): ConfigurationSpec["llm_fallback"] {
@@ -145,6 +141,7 @@ export function modelSetupIssue(spec: ConfigurationSpec, catalog: ModelConnectio
     }
     for (const { condition, target } of spec.llm_fallback?.rules ?? []) {
         if (!available("llm", target.provider_connection_uuid)) return "Choose a working LLM fallback provider or turn off the rule.";
+        if (duplicatesPrimaryLLM(spec.llm, target, catalog, connections)) return "Choose a different LLM fallback or turn off the rule to save your draft.";
         if (condition.type === "no_output") {
             const delay = condition.after_ms ?? 1500;
             if (!Number.isInteger(delay) || delay < 100 || delay > 10000) return "Set the LLM fallback delay to a whole number from 100 to 10,000 ms.";
@@ -154,7 +151,7 @@ export function modelSetupIssue(spec: ConfigurationSpec, catalog: ModelConnectio
 }
 
 /**
- * The override that stores custom settings: the whole spec, so the agent's
+ * The override stores the complete active mode, so the agent's
  * settings never depend on what any shared configuration says. Setting the
  * mode tells the resolver to take the named services as given, and the
  * explicit empty fallback policy stops the organization default's fallbacks
@@ -163,7 +160,7 @@ export function modelSetupIssue(spec: ConfigurationSpec, catalog: ModelConnectio
  */
 export function customOverride(spec: ConfigurationSpec): ModelConfigurationOverride {
     const override: Record<string, unknown> = { mode: spec.mode };
-    for (const role of ROLES) {
+    for (const role of activeRoles(spec.mode)) {
         const selection = spec[role];
         if (role === "embeddings") { override.embeddings = selection ? { provider_connection_uuid: selection.provider_connection_uuid, settings: { ...selection.settings } } : null; continue; }
         if (selection) override[role] = { provider_connection_uuid: selection.provider_connection_uuid, settings: { ...selection.settings } };

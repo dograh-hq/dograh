@@ -83,6 +83,17 @@ describe("configuration modes", () => {
         expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("tts");
     });
 
+    it("restores unfinished BYOK edits even when a voice provider is missing", () => {
+        render(<Editor available={connections.filter(item => item.provider !== "openai")} />);
+        chooseMode("BYOK");
+        const model = () => within(servicePanel("LLM")).getByLabelText<HTMLInputElement>("Model");
+        fireEvent.change(model(), { target: { value: "unfinished-model" } });
+        chooseMode("Dograh");
+        chooseMode("BYOK");
+        expect(model().value).toBe("unfinished-model");
+        expect(providerSelect("TTS").textContent).toContain("Choose a provider");
+    });
+
     it("fills required BYOK roles when a saved realtime setup has explicit nulls", () => {
         const onChange = vi.fn();
         render(<ConfigurationFields catalog={catalog} connections={connections} onChange={onChange} configuration={{ version: 3, mode: "realtime", llm: { provider_connection_uuid: "OpenAI", settings: { model: "existing-llm" } }, realtime: { provider_connection_uuid: "OpenAI", settings: {} }, stt: null, tts: null, embeddings: null }} />);

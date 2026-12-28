@@ -86,8 +86,8 @@ describe("custom overrides", () => {
         expect(override).toEqual({ mode: "pipeline", llm: cascade.llm, stt: cascade.stt, tts: cascade.tts, embeddings: cascade.embeddings, llm_fallback: { rules: [] } });
         expect(specFromPatch(splitOverride(override).patch)).toEqual(cascade);
         const realtime: ConfigurationSpec = { ...cascade, mode: "realtime", realtime: { provider_connection_uuid: "openai-a", settings: { model: "gpt-realtime" } }, embeddings: null };
-        expect(customOverride(realtime)).toEqual({ mode: "realtime", llm: cascade.llm, stt: cascade.stt, tts: cascade.tts, realtime: realtime.realtime, embeddings: null, llm_fallback: { rules: [] } });
-        expect(specFromPatch(customOverride(realtime)).stt).toEqual(cascade.stt);
+        expect(customOverride(realtime)).toEqual({ mode: "realtime", llm: cascade.llm, realtime: realtime.realtime, embeddings: null, llm_fallback: { rules: [] } });
+        expect(customOverride({ ...cascade, realtime: realtime.realtime })).not.toHaveProperty("realtime");
         const withPolicy = { ...cascade, llm_fallback: { version: 1 as const, rules: [{ condition: { type: "error" as const }, target: { provider_connection_uuid: "openai-b", settings: {} } }] } };
         expect(customOverride(withPolicy).llm_fallback).toEqual(withPolicy.llm_fallback);
         expect(specFromPatch(splitOverride(customOverride(withPolicy)).patch).llm_fallback).toEqual(withPolicy.llm_fallback);

@@ -24,13 +24,31 @@ beforeEach(() => {
 describe("model connection loading", () => {
     it("does not request model data for a historical or read-only canvas", async () => {
         state.auth = { loading: false, user: { id: "user" } };
-        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled }), { initialProps: false });
+        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled, includeLegacy: true }), { initialProps: false });
+        expect(hook.result.current.loading).toBe(false);
         expect(getModelConnectionCatalog).not.toHaveBeenCalled();
         expect(listProviderConnections).not.toHaveBeenCalled();
+        expect(listNamedModelConfigurations).not.toHaveBeenCalled();
+        expect(getDefaultModelConfiguration).not.toHaveBeenCalled();
         hook.rerender(true);
         await waitFor(() => expect(hook.result.current.loading).toBe(false));
         expect(getModelConnectionCatalog).toHaveBeenCalledOnce();
         expect(listProviderConnections).toHaveBeenCalledOnce();
+        expect(listNamedModelConfigurations).toHaveBeenCalledOnce();
+        expect(getDefaultModelConfiguration).toHaveBeenCalledOnce();
+    });
+
+    it("stops loading and ignores an in-flight catalog when disabled", async () => {
+        state.auth = { loading: false, user: { id: "user" } };
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof getModelConnectionCatalog<false>>>>();
+        vi.mocked(getModelConnectionCatalog).mockReturnValueOnce(pending.promise);
+        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled }), { initialProps: true });
+        expect(hook.result.current.loading).toBe(true);
+        hook.rerender(false);
+        expect(hook.result.current.loading).toBe(false);
+        await act(async () => pending.resolve({ data: { services: {} } } as never));
+        expect(hook.result.current.catalog).toBeNull();
+        expect(hook.result.current.loading).toBe(false);
     });
 
     it("waits for authenticated user readiness before calling the API", async () => {

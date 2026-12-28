@@ -18,16 +18,20 @@ export function useModelConnections({ includeArchived = false, includeLegacy = f
     const [connections, setConnections] = useState<ProviderConnection[]>([]);
     const [configurations, setConfigurations] = useState<NamedModelConfiguration[]>([]);
     const [defaultUuid, setDefaultUuid] = useState<string | null>(null);
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(enabled);
     const [error, setError] = useState<string | null>(null);
     const request = useRef(0);
     const organizationId = orgContext?.organization_id;
     const userId = user?.id;
 
     const reload = useCallback(async () => {
+        if (!enabled) {
+            setLoading(false);
+            return;
+        }
         // Organization-context requests also finish signup provisioning. Wait
         // for them so parallel catalog reads cannot capture a half-built setup.
-        if (!enabled || authLoading || organizationLoading) return;
+        if (authLoading || organizationLoading) return;
         if (!userId || organizationId == null) {
             setLoading(false);
             setError(!userId ? "Sign in to manage model configurations." : "Select an organization to manage model configurations.");

@@ -81,7 +81,7 @@ export function AddProviderDialog({ open, onOpenChange, title, catalog, provider
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
             <DialogHeader>
                 <DialogTitle>{title}</DialogTitle>
-                <DialogDescription>Connect an account with its API key. It is saved to Providers, so every model configuration can use it.</DialogDescription>
+                <DialogDescription>Connect an account with its API key. It is saved to Providers, so other agents can use it.</DialogDescription>
             </DialogHeader>
             <ConnectionEditor embedded catalog={catalog} providerKeys={providerKeys} role={role} onSaved={async (_, connection) => onSaved(connection)} />
         </DialogContent>

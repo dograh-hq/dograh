@@ -426,12 +426,40 @@ async def test_tts_model_is_inferred_from_the_voice_and_must_agree_with_it(catal
     assert switched.effective.tts.voice == "flux-maeve-en"
 
 
+def test_catalog_infers_the_same_model_as_the_runtime_for_saved_deepgram_voices():
+    entry = service.model_connection_catalog()["services"]["tts"]["deepgram"]
+    model = entry["settings_schema"]["properties"]["model"]
+    for voice in ("flux-maeve-en", "aura-2-helena-en", "aura-asteria-en", "custom"):
+        inferred = next(
+            (
+                family
+                for prefix, family in model["default_by_voice_prefix"]
+                if voice.startswith(prefix)
+            ),
+            model["default"],
+        )
+        runtime = service._build_service(
+            "tts", "deepgram", {"api_key": "key"}, {}, {"voice": voice}
+        )
+        assert inferred == runtime.model
+
+
 def test_catalog_separates_credentials_connection_and_model_fields():
     entry = service.model_connection_catalog()["services"]["llm"]["google_vertex"]
     assert "credentials" in entry["credential_fields"]
     assert "project_id" in entry["connection_fields"]
     assert "fallback_model" not in entry["settings_schema"]["properties"]
     assert "api_key" not in entry["settings_schema"]["properties"]
+
+
+def test_catalog_exposes_empty_list_defaults_for_model_comparisons():
+    services = service.model_connection_catalog()["services"]
+    for role, provider, field in (
+        ("llm", "openrouter", "provider_order"),
+        ("stt", "dograh", "language_hints"),
+    ):
+        properties = services[role][provider]["settings_schema"]["properties"]
+        assert properties[field]["default"] == []
 
 
 @pytest.mark.parametrize(

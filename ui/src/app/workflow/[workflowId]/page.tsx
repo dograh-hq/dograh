@@ -15,6 +15,7 @@ import { useAuth } from '@/lib/auth';
 import logger from '@/lib/logger';
 import { WorkflowConfigurations } from '@/types/workflow-configurations';
 
+import { draftForReview } from './utils/publishReview';
 
 export default function WorkflowDetailPage() {
     const params = useParams();
@@ -144,6 +145,7 @@ export default function WorkflowDetailPage() {
                         ? (configurations as WorkflowConfigurations)
                         : undefined
                 }
+                initialDraft={draftForReview(workflow)}
                 initialVersionNumber={workflow.version_number ?? null}
                 initialVersionStatus={workflow.version_status ?? null}
                 initialCreatedVia={workflow.created_via ?? null}

@@ -1,31 +1,25 @@
 ---
-title: "Model Configurations"
-description: "Connect provider accounts, save reusable model setups, and choose defaults or overrides for your agents."
+title: "Agent model settings"
+description: "Connect provider accounts and choose the voice, speech recognition, language model and fallbacks for each agent."
 ---
 
-## Provider connections and model configurations
+## How settings are shared
 
-Use **Providers** in the sidebar to connect provider accounts, and **Models** to create named model configurations. Providers lists each added connection in its own row. You can connect multiple accounts for the same provider and reuse them across configurations.
+Use **Providers** to manage accounts, credentials, endpoints and regions. Multiple agents can share a connection. Rotating its credentials affects everyone who uses it.
 
-| Item | What it contains |
-|------|------------------|
-| **Provider Connection** | A provider account's credentials and connection settings, such as an endpoint, cloud project, or region. |
-| **Named Model Configuration** | A reusable choice of connections and model settings, such as the LLM model, temperature, and TTS voice. |
-| **Organization Default** | The named setup agents inherit when they have no model override. |
-
-Connections and configurations belong to your organization. Dograh provisions an initial Dograh connection and default setup during signup. You can add more Dograh connections with different Service Keys, or connect external providers. On a self-hosted installation, [connect a Dograh account](#connect-a-self-hosted-installation-to-dograh-models) to use Dograh-managed models.
-
-When you upgrade an existing deployment, the database migration converts your organization's saved model settings into connections and an **Organization default** configuration, and gives each agent that had its own model settings a named configuration of its own. Agents without their own settings keep inheriting the default.
+Open an agent’s **Model** tab to choose its providers, models, voice and other settings. Each agent has its own copy. Changing the voice on one agent leaves every other agent unchanged, even if they use the same account.
 
 ## Connect a self-hosted installation to Dograh models
 
-A self-hosted installation without a working Dograh key shows a **Set up AI models** dialog when you submit a prompt in the agent builder or start a call. The same connect form appears as **Dograh-managed models** at the top of the **Models** page.
+On a self-hosted installation, open **Providers** and look for **Dograh-managed models**. If you manage credentials, you can also connect in **Billing** or from the **Model** tab of an unconfigured agent. Signup alone does not send a verification code.
 
-- **Dograh models** (recommended): enter your email address, click **Send verification code**, then enter the 6-digit code and click **Verify email**. Dograh saves the Service Key on a **Dograh** provider connection for your organization and creates an organization default if you have none. Dograh models then use that account's credits.
+If the workspace has no working Dograh key, submitting a prompt in the agent builder or starting a call opens the **Set up AI models** dialog.
+
+- **Dograh models** (recommended): enter your email address, click **Send verification code**, then enter the 6-digit code and click **Verify email**. Dograh saves the Service Key on a **Dograh** provider connection for your organization and initializes workspace services if needed. Dograh models then use that account's credits.
 - **Your own provider keys**: click **Add provider keys** to add external provider connections. You can build agents on the canvas this way, but the natural-language agent builder needs a connected Dograh account.
 - **Skip for now**: continue without connecting. The dialog stops appearing when you start calls in this organization, but the agent builder still asks for a Dograh account.
 
-If Dograh stops accepting your installation's key, the dialog and the **Models** page ask you to reconnect with the same email verification.
+If Dograh stops accepting your installation's key, the dialog and **Billing** ask you to reconnect with the same email verification.
 
 You can still paste a Service Key manually instead. See [API Keys and Service Keys](/configurations/api-keys#service-keys).
 
@@ -39,7 +33,7 @@ You need the credentials and any connection settings required by your provider. 
 
 Click **Edit** on a provider row to open its editor page. Use **All provider connections** to return to the list.
 
-You choose which services use the connection when editing a named model configuration in **Models**.
+Choose which services use the connection in each agent’s **Model** tab.
 
 You can repeat these steps for multiple accounts at the same provider. Editing a connection lets you keep or replace configured credentials; saved secrets are not returned to the browser. Model settings reference the connection instead of copying its key.
 
@@ -47,12 +41,12 @@ Saving a new connection, replacing credentials, or changing connection settings 
 
 A provider's realtime and standard services may require separate connection types, even when they accept the same key. The available roles come from the provider definitions.
 
-## Create a named configuration
+## Configure an agent
 
-1. Open **Models** in the sidebar, click **Add Configuration**, and give it a name.
-2. Choose **Realtime**, **Dograh**, or **BYOK** mode. In BYOK and Realtime, each service has its own tab where you select a provider connection. To connect a new account without leaving the page, choose **Add a provider** at the end of a provider list.
-3. Adjust the available settings, then save.
-4. Click **Make org default** on its row in **Named Model Configurations** if agents should inherit it. The current default has an **Org default** badge.
+1. Open **Voice Agents**, select the agent, then open **Model**.
+2. Choose **Realtime**, **Dograh**, or **BYOK**. For BYOK and Realtime, choose a connection on each service tab. You can select **Add a provider** to connect an account here.
+3. Adjust the settings. If the agent has no saved settings, review the suggested connections before selecting **Use these settings** or making your first edit.
+4. Use a test call to check the draft. **Publish** when you want live calls to use it.
 
 | Mode | Provider selection |
 |------|-------------------|
@@ -62,41 +56,50 @@ A provider's realtime and standard services may require separate connection type
 
 In BYOK and Realtime modes, you can also select an external embedding connection on the **Embedding** tab. Its model must match the indexes of the knowledge-base documents you use. Changing the configuration does not rebuild existing indexes. Dograh mode manages embeddings automatically and has no separate embedding controls. Dograh connections are selected only through Dograh mode in the editor.
 
-Use **Duplicate** to create a variation, or **Copy UUID** to reference a saved configuration or connection from your API integration. Names are labels; UUIDs identify references.
-
-Creating, editing, and duplicating model configurations opens a dedicated page. Use **All model configurations** to return to the list. In Dograh mode, choose the managed tier under **LLM model**, and click **Voice** to browse, filter, and play voice samples before selecting **Use this voice**. For Dograh's Flux-supported languages and Deepgram Flux multilingual, select **Language hints** with the language checkboxes. Model and language dropdowns offer **Enter Custom Value** where the provider supports it.
+In Dograh mode, choose the managed tier under **LLM model**, and click **Voice** to browse, filter, and play voice samples before selecting **Use this voice**. For Dograh's Flux-supported languages and Deepgram Flux multilingual, select **Language hints** with the language checkboxes. Model and language dropdowns offer **Enter Custom Value** where the provider supports it.
 
 In BYOK mode, ElevenLabs, Cartesia, and Deepgram voices load using the selected provider connection's saved API key. Rime uses its public voice catalog, and Sarvam offers model-specific speaker lists. Voice choices refresh when you change the connection, model, or language. If a catalog cannot load, you can retry or enter a voice ID manually.
 
-Saving a named model configuration checks its structure and supported settings without repeating provider credential checks. A run's final configuration is validated before billing and quota authorization.
+Under **LLM fallbacks** on the LLM tab, you can choose a backup for slow responses or request errors. These rules save with the agent’s draft. Dograh manages its own fallbacks.
 
-For one run, all selected Dograh services must share a service key. You can keep multiple Dograh connections in the catalog and use them in different configurations.
+Dograh checks the settings locally. For one run, all selected Dograh services must share a service key.
 
-## Configure an individual agent
+### Workspace services
 
-1. Open the agent's **Settings** and its model configuration section.
-2. Inherit the organization default or select a named configuration.
-3. Save and publish the agent.
-
-Create and edit configurations in **Models**. For a variation, duplicate a named configuration there and select it in your workflow. Override individual fields such as temperature or voice through the API trigger for a single run.
-
-If an existing workflow has custom model settings, they remain in use until you explicitly select and save a named configuration or the organization default. Workflow settings show that existing override without offering individual field editing.
-
-A named selection follows edits to that configuration for future runs. A run that has already started keeps its saved settings and credential selection.
+New agents start with a copy of the workspace setup when one exists. If you use your own provider keys on a fresh installation, a member who can manage credentials can open **Set up workspace services** on a configured agent and select **Initialize workspace services**. This copies the setup once for knowledge base indexing, new agents and agents without model settings. Check the embedding model first. This action is only available until the workspace is configured.
 
 ## Override a single run
 
-The effective order is organization default, published workflow override (or draft for test calls), API trigger override, then pre-call data fetch override. The pre-call data fetch runs once the call is connected, so it can only change the services the agent owns: `llm`, `llm_fallback`, and `tts`. The mode, `stt`, `realtime`, and `embeddings` are fixed by the first three layers.
+Dograh starts with the agent version used for the call. An API trigger can change individual settings or choose a different provider connection for one service. After connection, pre-call data fetch can adjust `llm`, `llm_fallback` and `tts` for that call. Neither action edits the agent.
 
-An override can select a named configuration by UUID, select a provider connection for a service, or change a field such as temperature or voice. Selecting a different named configuration replaces earlier model-setting patches; that override's own explicit fields then apply. Changing to a connection for the same provider preserves model settings. Changing provider starts that service from the new provider's defaults plus your explicit settings.
+Existing API integrations that send `model_configuration_uuid` can still select an active saved setup in the same workspace. For new integrations use provider connection IDs and settings. See [API Trigger](/voice-agent/api-trigger) and [Pre-call Data Fetch](/voice-agent/pre-call-data-fetch).
 
-See [API Trigger](/voice-agent/api-trigger) for request examples and [Pre-call Data Fetch](/voice-agent/pre-call-data-fetch) for response examples. Overrides do not edit your saved configurations.
+## Archive unused connections
 
-## Archive unused setups
+Use **Archive** in **Providers**. Workspace services, active agents and pending campaign versions can block archiving. Check external integrations before archiving a connection they use. Expand **Archived** and select **Restore** to reactivate it with the same ID.
 
-Archive a named configuration or connection when you no longer need it. Dograh rejects archiving references still needed by a default, active configuration, workflow, or pending campaign. Change those references first. Started runs keep their resolved model settings and load the connection's current credentials. Credential updates replace the stored values; previous credentials are not retained.
+## Upgrade an existing installation
 
-Expand **Archived** at the bottom of Models or Providers to see archived items and select **Restore** to use them again. Restoring preserves the item's UUID and settings without changing your org default. If a model configuration uses archived provider connections, restore those providers first. Archived items do not appear in configuration selectors.
+Back up PostgreSQL before upgrading. Update the API and workers together. The worker converts each workspace automatically on startup and retries busy workspaces every 15 minutes. The conversion copies the settings each version used, including fallback rules and embeddings. It leaves provider credentials in **Providers**. Drafts stay drafts, released versions keep serving calls, and existing run snapshots stay unchanged. You do not need to republish.
+
+The previous organization default remains available to workspace services. Previous named setups are read-only. If an agent has a missing or unsupported connection, review it in **Model**, select a working replacement, test the draft and publish it. Dograh never picks a replacement voice during conversion.
+
+When upgrading directly from a version that stored credentials on agents, older versions of an agent can reuse an exact provider account match from the same workspace. If that match is missing, restore the version as a draft and choose providers in **Model** before testing or publishing it. The migration leaves retired credentials on the original record. On installations that already use the provider catalog, the migration preserves the settings agents actually used, even if old credential fields remain in storage.
+
+<Accordion title="Operator checks and recovery">
+  For a rolling upgrade, set `INLINE_MODEL_MIGRATION_PAUSED=true` on the new workers until every old writer has stopped. Unset it and restart the new workers. No extra setting is needed when you replace the services together.
+
+  Run the following commands inside the API environment after schema migration. Replace `42` with the workspace ID. The dry run uses a read-only transaction and reports counts. Status lists the affected workflow and definition IDs with issue codes.
+
+  ```bash
+  python -m api.tasks.inline_models dry-run 42
+  python -m api.tasks.inline_models status 42
+  ```
+
+  Use `apply` in place of `dry-run` to run a pending workspace immediately. Use `retry` after fixing missing connections or to repeat a scan. A `skipped` result can mean another transaction has the workspace lock. Retry once that transaction finishes.
+
+  To reverse a conversion, pause the workers, then run `python -m api.tasks.inline_models undo 42`. This restores previous model settings only where the converted copy is unchanged. Review any `edited` entries separately. The worker leaves reversed workspaces alone until you explicitly run `retry`. Keep the database backup until you finish verifying the upgrade.
+</Accordion>
 
 <Note>
 When you use external providers, Dograh sends the data required for the selected service, which can include prompts, conversation history, transcripts, audio, tool definitions and results, and request metadata. Provider data handling, retention, training, and regional hosting policies vary.

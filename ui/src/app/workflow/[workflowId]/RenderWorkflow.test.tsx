@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -41,6 +41,7 @@ vi.mock('@/client/sdk.gen', () => ({
 }));
 vi.mock('./hooks/useWorkflowState', () => ({ useWorkflowState: () => ({ ...mocks.state, saveWorkflow: mocks.save }) }));
 vi.mock('@/components/flow/renderer', () => ({ useNodeSpecs: () => ({ specs: [] }) }));
+vi.mock('@/components/model-connections/useWorkflowModelOverride', () => ({ useWorkflowModelConnections: () => ({}) }));
 vi.mock('@/context/OnboardingContext', () => ({ useOnboarding: () => ({ hasCompletedAction: () => true }) }));
 vi.mock('@/components/lead-forms/HireExpertNudge', () => ({ HireExpertNudge: () => null }));
 vi.mock('@/components/flow/AddNodePanel', () => ({ default: () => null }));
@@ -71,7 +72,9 @@ vi.mock('@xyflow/react', () => ({
     ReactFlow: ({ nodesDraggable, children }: { nodesDraggable: boolean; children: ReactNode }) => <div data-testid="canvas" data-editable={nodesDraggable}>{children}</div>,
 }));
 vi.mock('./components/WorkflowEditorHeader', () => ({
-    WorkflowEditorHeader: ({ activeVersionLabel, onHistoryClick, onBackToDraft, saveWorkflow }: {
+    WorkflowEditorHeader: ({ activeVersionLabel, onHistoryClick, onBackToDraft, saveWorkflow, draft, onPublished }: {
+        draft?: { version_number: number };
+        onPublished: () => void;
         activeVersionLabel: string;
         onHistoryClick: () => void;
         onBackToDraft: () => void;
@@ -81,6 +84,7 @@ vi.mock('./components/WorkflowEditorHeader', () => ({
         <button onClick={onHistoryClick}>History</button>
         <button onClick={onBackToDraft}>Back to draft</button>
         <button onClick={saveWorkflow}>Save</button>
+        {draft && <button onClick={onPublished}>Publish v{draft.version_number}</button>}
     </div>,
 }));
 
@@ -112,6 +116,22 @@ it('refreshes the canvas and draft version after saving a retained builder sessi
     expect(mocks.state.setIsDirty).toHaveBeenCalledWith(false);
     expect(screen.getByTestId('version-label').textContent).toContain('v22');
     expect(mocks.replace).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Publish v22' })).toBeDefined();
+});
+
+it('keeps the published state when an older history request arrives late', async () => {
+    mocks.query = 'view=canvas';
+    let finish!: (response: unknown) => void;
+    mocks.versions.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" initialVersionNumber={21} initialVersionStatus="draft"
+        initialDraft={version(21, 'draft')} user={{ id: '1' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close version history' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Publish v21' }));
+    await act(async () => finish({ data: [version(21, 'draft'), version(20, 'published')] }));
+    expect(screen.getByTestId('version-label').textContent).toBe('v21 (Published)');
+    expect(screen.queryByRole('button', { name: 'Publish v21' })).toBeNull();
+    expect(mocks.versions).toHaveBeenCalledOnce();
 });
 
 it('holds test calls while the builder is applying changes', () => {

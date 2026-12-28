@@ -170,7 +170,7 @@ it.each(['allowed', 'refused', 'not loaded'])('handles a credit denial with bill
         expect(alert.textContent).toContain('This workspace needs more credits. Ask a workspace admin to add credits.');
         expect(screen.queryByRole('link', { name: 'Open Billing page' })).toBeNull();
     }
-    expect(screen.queryByRole('link', { name: 'Open Models page' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open Providers page' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(mocks.refreshDograh).not.toHaveBeenCalled();
     expect(mocks.send).toHaveBeenCalledOnce();
@@ -192,7 +192,7 @@ it('keeps testing blocked until the worker has saved the changes', async () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the greeting' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await screen.findByText('Updating your agent…');
-    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(true));
     expect(onSaved).not.toHaveBeenCalled();
     finish();
     await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(false));
@@ -372,13 +372,39 @@ it('retains an edit request when setup is skipped and asks again on resubmission
     expect(await screen.findByRole('dialog', { name: 'Set up AI models' })).toBeTruthy();
 });
 
-it('asks hosted organizations to fix their Dograh connection on the Models page', async () => {
+it.each([
+    ['oss', 'allowed', '/billing'],
+    ['oss', 'refused', null],
+    ['oss', 'not loaded', null],
+    ['saas', 'refused', '/provider-connections'],
+] as const)('routes %s setup errors with billing access %s', async (deployment, billing, href) => {
+    mocks.deploymentMode = deployment;
+    can.mockReturnValue(billing !== 'refused');
+    access.loaded = billing !== 'not loaded';
+    const message = deployment === 'oss' ? 'Connect your Dograh account in Billing.' : 'Add a Dograh connection on the Providers page.';
+    mocks.send.mockImplementation(async () => ({ stream: (async function* () {
+        yield { type: 'error', message, status_code: 400 };
+    })() }));
+    render(<WorkflowBuilder />);
+    await screen.findByText('Build a receptionist');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Change the greeting' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    const alert = await screen.findByRole('alert');
+    if (href) {
+        expect(within(alert).getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe(href);
+    } else {
+        expect(alert.textContent).toContain('Ask a workspace admin');
+        expect(within(alert).queryByRole('link')).toBeNull();
+    }
+});
+
+it('asks hosted organizations to fix their Dograh connection on the Providers page', async () => {
     mocks.dograhStatus = 'invalid';
     mocks.deploymentMode = 'saas';
     render(<WorkflowBuilder workflowId={41} />);
     const gate = await screen.findByRole('region', { name: 'Agent builder setup' });
     expect(gate.textContent).toContain('no longer accepts');
-    expect(screen.getByRole('link', { name: 'Open Models page' }).getAttribute('href')).toBe('/model-configurations');
+    expect(screen.getByRole('link', { name: 'Open Providers page' }).getAttribute('href')).toBe('/provider-connections');
     expect(screen.queryByRole('button', { name: 'Connect Dograh account' })).toBeNull();
     // Editing an agent already has a canvas.
     expect(screen.queryByRole('button', { name: 'Start from a blank canvas' })).toBeNull();

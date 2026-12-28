@@ -14,7 +14,7 @@ vi.mock("./PublishWorkflowPopover", () => ({ PublishWorkflowPopover: () => null 
 
 function renderHeader(isDirty: boolean) {
     push.mockClear();
-    render(
+    return render(
         <UnsavedChangesProvider>
             <WorkflowEditorHeader
                 workflowName="Reception"
@@ -29,7 +29,6 @@ function renderHeader(isDirty: boolean) {
                 onHistoryClick={vi.fn()}
                 isViewingHistoricalVersion={false}
                 onBackToDraft={vi.fn()}
-                hasDraft={false}
                 onPublished={vi.fn()}
                 renameWorkflow={vi.fn()}
             />
@@ -37,11 +36,35 @@ function renderHeader(isDirty: boolean) {
     );
 }
 
+it("inherits the surrounding theme when switching from dark to light without remounting", () => {
+    const { container } = renderHeader(false);
+    const header = screen.getByRole("banner");
+    const title = screen.getByRole("heading", { level: 1 });
+    container.classList.add("dark");
+    expect(title.closest(".dark")).toBe(container);
+    expect(header.classList.contains("bg-card")).toBe(true);
+    expect(header.classList.contains("text-card-foreground")).toBe(true);
+
+    container.classList.remove("dark");
+    expect(title.closest(".dark")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Rename workflow" }));
+    expect(screen.getByRole("textbox", { name: "Workflow name" }).closest(".dark")).toBeNull();
+    expect(screen.getByRole("banner")).toBe(header);
+});
+
 async function openSharing() {
     expect(screen.queryByText("Share Agent")).toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: "More options" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Share Agent" }));
 }
+
+it.each([true, false])("emphasizes Save only when the canvas has edits (dirty=%s)", (isDirty) => {
+    renderHeader(isDirty);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(save.classList.contains("bg-cta")).toBe(isDirty);
+    expect(save.disabled).toBe(!isDirty);
+    expect(save.classList.contains("cta-pulse")).toBe(false);
+});
 
 it("opens sharing directly when the canvas is saved", async () => {
     renderHeader(false);

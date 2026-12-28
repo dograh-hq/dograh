@@ -1,8 +1,8 @@
 """Resolve a run's model configuration in two steps around the call connecting.
 
 Before the caller is connected, authorization pins the call-scoped setup:
-organization default, then the workflow definition's override, then the API
-trigger's override. After the caller is connected the pre-call fetch may still
+the workflow definition's settings, then the API trigger's override.
+After the caller is connected the pre-call fetch may still
 patch the services an agent visit owns, and only those, so the call pipeline
 that is already running is never rebuilt.
 """
@@ -22,9 +22,10 @@ from api.errors.failure import (
 )
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.schemas.model_connections import PreCallModelOverride
+from api.services.configuration.ai_model_configuration import (
+    get_workflow_model_override,
+)
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
-
-WORKFLOW_MODEL_CONFIGURATION_OVERRIDE_KEY = "model_configuration_override"
 
 
 async def get_effective_ai_model_configuration_for_run(
@@ -52,15 +53,6 @@ async def get_effective_ai_model_configuration_for_run(
         organization_id=organization_id,
         workflow_configurations=workflow_configurations,
     )
-
-
-def get_workflow_model_override(configurations: dict) -> dict | None:
-    """The definition's catalog binding; absent or {} inherits the default.
-
-    Retired inline model keys that older rows still carry are audit data and
-    are never read.
-    """
-    return configurations.get(WORKFLOW_MODEL_CONFIGURATION_OVERRIDE_KEY)
 
 
 async def validate_workflow_model_compatibility(
@@ -139,7 +131,7 @@ async def resolve_run_model_configuration(
 ) -> EffectiveAIModelConfiguration:
     """Pin the call-scoped model setup before the caller is connected.
 
-    Layers organization, workflow and API overrides, validates, and stores the
+    Applies per-call overrides to the workflow settings, validates, and stores the
     result on the run once. Authorization runs against this setup, so the
     pre-call fetch applied later can only patch within its Dograh key.
     """

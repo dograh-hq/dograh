@@ -9,9 +9,11 @@ import { useAuth } from "@/lib/auth";
 
 import type { ModelConnectionCatalog, NamedModelConfiguration, ProviderConnection } from "./types";
 
-export function useModelConnections({ includeArchived = false }: { includeArchived?: boolean } = {}) {
+export function useModelConnections({ includeArchived = false, includeLegacy = false, enabled = true }: {
+    includeArchived?: boolean; includeLegacy?: boolean; enabled?: boolean;
+} = {}) {
     const { user, loading: authLoading } = useAuth();
-    const { orgContext, loading: organizationLoading } = useOrgConfig();
+    const { orgContext, loading: organizationLoading, refreshConfig } = useOrgConfig();
     const [catalog, setCatalog] = useState<ModelConnectionCatalog | null>(null);
     const [connections, setConnections] = useState<ProviderConnection[]>([]);
     const [configurations, setConfigurations] = useState<NamedModelConfiguration[]>([]);
@@ -21,11 +23,12 @@ export function useModelConnections({ includeArchived = false }: { includeArchiv
     const request = useRef(0);
     const organizationId = orgContext?.organization_id;
     const userId = user?.id;
+    const waitingForContext = authLoading || organizationLoading;
 
     const reload = useCallback(async () => {
         // Organization-context requests also finish signup provisioning. Wait
         // for them so parallel catalog reads cannot capture a half-built setup.
-        if (authLoading || organizationLoading) return;
+        if (!enabled || waitingForContext) return;
         if (!userId || organizationId == null) {
             setLoading(false);
             setError(!userId ? "Sign in to manage model configurations." : "Select an organization to manage model configurations.");
@@ -38,24 +41,24 @@ export function useModelConnections({ includeArchived = false }: { includeArchiv
             const [catalogResult, connectionsResult, configurationsResult, defaultResult] = await Promise.all([
                 getModelConnectionCatalog(),
                 listProviderConnections({ query: { include_archived: includeArchived } }),
-                listNamedModelConfigurations({ query: { include_archived: includeArchived } }),
-                getDefaultModelConfiguration(),
+                includeLegacy ? listNamedModelConfigurations() : null,
+                includeLegacy ? getDefaultModelConfiguration() : null,
             ]);
             if (currentRequest !== request.current) return;
             for (const response of [catalogResult, connectionsResult, configurationsResult, defaultResult]) {
-                if (response.error) throw new Error(detailFromError(response.error, "Failed to load model configurations"));
+                if (response?.error) throw new Error(detailFromError(response.error, "Failed to load model configurations"));
             }
-            if (!catalogResult.data || !connectionsResult.data || !configurationsResult.data || !defaultResult.data) throw new Error("Failed to load model configurations");
+            if (!catalogResult.data || !connectionsResult.data || (includeLegacy && (!configurationsResult?.data || !defaultResult?.data))) throw new Error("Failed to load model configurations");
             setCatalog(catalogResult.data as unknown as ModelConnectionCatalog);
             setConnections(connectionsResult.data as ProviderConnection[]);
-            setConfigurations(configurationsResult.data as NamedModelConfiguration[]);
-            setDefaultUuid(defaultResult.data.model_configuration_uuid);
+            setConfigurations((configurationsResult?.data ?? []) as NamedModelConfiguration[]);
+            setDefaultUuid(defaultResult?.data?.model_configuration_uuid ?? null);
         } catch (cause) {
             if (currentRequest === request.current) setError(cause instanceof Error ? cause.message : "Failed to load model configurations");
         } finally {
             if (currentRequest === request.current) setLoading(false);
         }
-    }, [authLoading, userId, organizationLoading, organizationId, includeArchived]);
+    }, [enabled, waitingForContext, userId, organizationId, includeArchived, includeLegacy]);
 
     useEffect(() => {
         // Keep the current catalog visible when refreshConfig toggles loading.
@@ -79,5 +82,10 @@ export function useModelConnections({ includeArchived = false }: { includeArchiv
         setConnections(previous => [...previous.filter(item => item.uuid !== connection.uuid), connection]);
     }, []);
 
-    return { catalog, connections, configurations, defaultUuid, loading, error, reload, addConnection };
+    return {
+        catalog, connections, configurations, defaultUuid, reload, addConnection,
+        loading: enabled && (waitingForContext || loading),
+        error: enabled && !waitingForContext ? error : null,
+        ...(orgContext?.model_services?.config_source === "empty" && { onWorkspaceInitialized: refreshConfig }),
+    };
 }

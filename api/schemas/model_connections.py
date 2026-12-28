@@ -1,4 +1,4 @@
-"""Secret-free reusable model configuration and override contracts."""
+"""Agent model settings, provider connections and per-call overrides."""
 
 from typing import Any, Literal
 from uuid import UUID
@@ -23,6 +23,13 @@ CONNECTION_FIELDS = frozenset(
         "bill_to",
     }
 )
+
+
+def has_unresolved_legacy_settings(settings: dict) -> bool:
+    """Only a direct V2 upgrade marks failures. V3 audit fields have no effect."""
+    return settings.get(
+        "model_configuration_review_required"
+    ) is True and not settings.get("model_configuration_override")
 
 
 def merge_provider_credentials(current: dict, updates: dict) -> dict:
@@ -152,33 +159,12 @@ class ProviderConnectionResponse(CatalogSchema):
     is_active: bool
 
 
-class NamedModelConfigurationCreate(CatalogSchema):
-    name: str = Field(min_length=1, max_length=128)
-    configuration: ModelConfigurationSpec
-
-
-class NamedModelConfigurationUpdate(CatalogSchema):
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    configuration: ModelConfigurationSpec | None = None
-    revision: int | None = Field(default=None, ge=1)
-
-    @model_validator(mode="after")
-    def reject_null_updates(self):
-        if any(getattr(self, key) is None for key in self.model_fields_set):
-            raise ValueError("Omit unchanged fields instead of supplying null")
-        return self
-
-
 class NamedModelConfigurationResponse(CatalogSchema):
     uuid: UUID
     name: str
     configuration: ModelConfigurationSpec
     revision: int
     is_active: bool
-
-
-class DefaultModelConfigurationRequest(CatalogSchema):
-    model_configuration_uuid: UUID
 
 
 class DefaultModelConfigurationResponse(CatalogSchema):

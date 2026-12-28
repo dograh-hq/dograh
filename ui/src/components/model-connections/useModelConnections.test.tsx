@@ -22,6 +22,54 @@ beforeEach(() => {
 });
 
 describe("model connection loading", () => {
+    it("does not request model data for a historical or read-only canvas", async () => {
+        state.auth = { loading: false, user: { id: "user" } };
+        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled, includeLegacy: true }), { initialProps: false });
+        expect(hook.result.current.loading).toBe(false);
+        expect(getModelConnectionCatalog).not.toHaveBeenCalled();
+        expect(listProviderConnections).not.toHaveBeenCalled();
+        expect(listNamedModelConfigurations).not.toHaveBeenCalled();
+        expect(getDefaultModelConfiguration).not.toHaveBeenCalled();
+        hook.rerender(true);
+        await waitFor(() => expect(hook.result.current.loading).toBe(false));
+        expect(getModelConnectionCatalog).toHaveBeenCalledOnce();
+        expect(listProviderConnections).toHaveBeenCalledOnce();
+        expect(listNamedModelConfigurations).toHaveBeenCalledOnce();
+        expect(getDefaultModelConfiguration).toHaveBeenCalledOnce();
+    });
+
+    it.each(["auth", "organization"])("shows loading when enabled during %s bootstrap", async prerequisite => {
+        state.auth = { loading: prerequisite === "auth", user: { id: "user" } };
+        state.organizationLoading = prerequisite === "organization";
+        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled }), { initialProps: false });
+        expect(hook.result.current.loading).toBe(false);
+        hook.rerender(true);
+        expect(hook.result.current.loading).toBe(true);
+        expect(hook.result.current.error).toBeNull();
+        expect(getModelConnectionCatalog).not.toHaveBeenCalled();
+        expect(listProviderConnections).not.toHaveBeenCalled();
+
+        state.auth.loading = false;
+        state.organizationLoading = false;
+        hook.rerender(true);
+        await waitFor(() => expect(hook.result.current.loading).toBe(false));
+        expect(getModelConnectionCatalog).toHaveBeenCalledOnce();
+        expect(listProviderConnections).toHaveBeenCalledOnce();
+    });
+
+    it("stops loading and ignores an in-flight catalog when disabled", async () => {
+        state.auth = { loading: false, user: { id: "user" } };
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof getModelConnectionCatalog<false>>>>();
+        vi.mocked(getModelConnectionCatalog).mockReturnValueOnce(pending.promise);
+        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled }), { initialProps: true });
+        expect(hook.result.current.loading).toBe(true);
+        hook.rerender(false);
+        expect(hook.result.current.loading).toBe(false);
+        await act(async () => pending.resolve({ data: { services: {} } } as never));
+        expect(hook.result.current.catalog).toBeNull();
+        expect(hook.result.current.loading).toBe(false);
+    });
+
     it("waits for authenticated user readiness before calling the API", async () => {
         const hook = renderHook(useModelConnections);
         expect(getModelConnectionCatalog).not.toHaveBeenCalled();
@@ -36,7 +84,8 @@ describe("model connection loading", () => {
         expect(getModelConnectionCatalog).toHaveBeenCalledOnce();
         expect(hook.result.current.catalog).toEqual({ services: {} });
         expect(listProviderConnections).toHaveBeenCalledWith({ query: { include_archived: false } });
-        expect(listNamedModelConfigurations).toHaveBeenCalledWith({ query: { include_archived: false } });
+        expect(listNamedModelConfigurations).not.toHaveBeenCalled();
+        expect(getDefaultModelConfiguration).not.toHaveBeenCalled();
     });
 
     it("requests archived records only for the management list", async () => {
@@ -44,7 +93,8 @@ describe("model connection loading", () => {
         const hook = renderHook(() => useModelConnections({ includeArchived: true }));
         await waitFor(() => expect(hook.result.current.loading).toBe(false));
         expect(listProviderConnections).toHaveBeenCalledWith({ query: { include_archived: true } });
-        expect(listNamedModelConfigurations).toHaveBeenCalledWith({ query: { include_archived: true } });
+        expect(listNamedModelConfigurations).not.toHaveBeenCalled();
+        expect(getDefaultModelConfiguration).not.toHaveBeenCalled();
     });
 
     it("handles generated client HTTP errors and clears loading", async () => {
@@ -88,7 +138,7 @@ describe("model connection loading", () => {
         vi.mocked(listNamedModelConfigurations).mockResolvedValue({ data: configurations } as never);
         vi.mocked(listProviderConnections).mockResolvedValue({ data: connections } as never);
         vi.mocked(getDefaultModelConfiguration).mockResolvedValue({ data: { model_configuration_uuid: "sales" } } as never);
-        const hook = renderHook(useModelConnections);
+        const hook = renderHook(() => useModelConnections({ includeLegacy: true }));
         await waitFor(() => expect(hook.result.current.loading).toBe(false));
 
         state.organizationLoading = true;
@@ -114,7 +164,7 @@ describe("model connection loading", () => {
     it.each(["organization", "user"])("clears loaded data when the %s changes while organization context is loading", async scope => {
         state.auth = { loading: false, user: { id: "user" } };
         vi.mocked(listNamedModelConfigurations).mockResolvedValue({ data: [{ uuid: "sales" }] } as never);
-        const hook = renderHook(useModelConnections);
+        const hook = renderHook(() => useModelConnections({ includeLegacy: true }));
         await waitFor(() => expect(hook.result.current.loading).toBe(false));
 
         state.organizationLoading = true;

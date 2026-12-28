@@ -1,17 +1,11 @@
 import type { ModelConfigurationOverride } from "@/client/types.gen";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
-import { configurationMode } from "./configuration";
-import type { ConfigurationSpec, NamedModelConfiguration, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
-import { ROLES } from "./types";
+import { activeRoles, configurationMode, duplicatesPrimaryLLM } from "./configuration";
+import type { ConfigurationSpec, ModelConnectionCatalog, NamedModelConfiguration, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
+import { ROLE_LABELS, ROLES } from "./types";
 
-/**
- * A workflow's model settings live entirely in its definition, as
- * `model_configuration_override`. Either the agent follows a configuration
- * (`model_configuration_uuid`, or the organization default when the override
- * is empty) or it carries custom settings: a complete spec stored as the
- * override patch, which the runtime resolver layers over the default.
- */
+// Legacy bindings are read only while a workspace is awaiting conversion.
 export type ModelPatch = Omit<ModelConfigurationOverride, "model_configuration_uuid">;
 
 const PATCH_KEYS = ["mode", "llm", "llm_fallback", "stt", "tts", "realtime", "embeddings"] as const;
@@ -30,7 +24,7 @@ export function hasPatch(patch: ModelPatch): boolean {
 export type WorkflowModelBinding =
     /** Nothing resolves: no organization default and no configuration chosen. */
     | { kind: "none" }
-    /** Inline settings saved before named configurations existed. */
+    /** A direct upgrade could not recover the previous account. */
     | { kind: "legacy" }
     /** Bound to a configuration that was archived or removed. */
     | { kind: "unavailable"; uuid: string }
@@ -39,14 +33,16 @@ export type WorkflowModelBinding =
     | { kind: "custom"; spec: ConfigurationSpec; baseUuid: string | null };
 
 export function describeWorkflowModel(
-    workflowConfigurations: { model_configuration_override?: ModelConfigurationOverride | null; model_overrides?: unknown; model_configuration_v2_override?: unknown },
+    workflowConfigurations: { model_configuration_override?: ModelConfigurationOverride | null; model_configuration_review_required?: boolean },
     { configurations, defaultUuid, connections }: { configurations: NamedModelConfiguration[]; defaultUuid: string | null; connections: ProviderConnection[] },
 ): WorkflowModelBinding {
     const override = workflowConfigurations.model_configuration_override;
-    if (override == null && (workflowConfigurations.model_overrides || workflowConfigurations.model_configuration_v2_override)) return { kind: "legacy" };
+    if (workflowConfigurations.model_configuration_review_required && !Object.keys(override ?? {}).length) return { kind: "legacy" };
     const { uuid, patch } = splitOverride(override);
+    if (isInlineOverride(override)) return { kind: "custom", spec: specFromPatch(patch), baseUuid: null };
     const active = configurations.filter(item => item.is_active);
     const base = active.find(item => item.uuid === (uuid ?? defaultUuid));
+    if (uuid && !base) return { kind: "unavailable", uuid };
     if (hasPatch(patch)) return { kind: "custom", spec: base ? applyModelPatch(base.configuration, patch, connections) : specFromPatch(patch), baseUuid: uuid };
     if (uuid) return base ? { kind: "existing", base, isDefault: false } : { kind: "unavailable", uuid };
     return base ? { kind: "existing", base, isDefault: true } : { kind: "none" };
@@ -55,8 +51,16 @@ export function describeWorkflowModel(
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 type EditableSpec = Omit<ConfigurationSpec, ServiceRole> & Partial<Record<ServiceRole, ServiceSelection | null>>;
 
-export function activeRoles(mode: ConfigurationSpec["mode"]): ServiceRole[] {
-    return mode === "realtime" ? ["llm", "realtime", "embeddings"] : ["llm", "stt", "tts", "embeddings"];
+// Saved patches can omit defaults that are always present in the editor.
+function fallbackPolicy(policy: ModelPatch["llm_fallback"]): ConfigurationSpec["llm_fallback"] {
+    if (!policy?.rules?.length) return null;
+    return {
+        version: 1,
+        rules: policy.rules.map(({ condition, target }) => ({
+            condition: condition.type === "no_output" ? { ...condition, after_ms: condition.after_ms ?? 1500 } : condition,
+            target: { ...target, settings: { ...target.settings } },
+        })),
+    };
 }
 
 /**
@@ -78,7 +82,7 @@ export function applyModelPatch(base: ConfigurationSpec, patch: ModelPatch, conn
         const active = activeRoles(patch.mode);
         for (const role of ROLES) if (!active.includes(role)) delete result[role];
     }
-    if (patch.llm_fallback !== undefined) result.llm_fallback = (patch.llm_fallback ?? null) as ConfigurationSpec["llm_fallback"];
+    if (patch.llm_fallback !== undefined) result.llm_fallback = fallbackPolicy(patch.llm_fallback);
     for (const role of ROLES) {
         const selection = patch[role];
         if (selection === undefined) continue;
@@ -102,14 +106,21 @@ export function specFromPatch(patch: ModelPatch): ConfigurationSpec {
         return value ? { provider_connection_uuid: value.provider_connection_uuid ?? "", settings: { ...(value.settings ?? {}) } } : null;
     };
     const spec: EditableSpec = { version: 3, mode, llm: selection("llm") ?? { provider_connection_uuid: "", settings: {} }, embeddings: selection("embeddings") };
-    for (const role of activeRoles(mode)) if (role !== "llm" && role !== "embeddings") spec[role] = selection(role);
+    for (const role of ROLES) if (role !== "llm" && role !== "embeddings" && (patch[role] || activeRoles(mode).includes(role))) spec[role] = selection(role);
     // An empty policy only disables inherited fallbacks; it is not a policy to show.
-    if (patch.llm_fallback?.rules?.length) spec.llm_fallback = patch.llm_fallback as ConfigurationSpec["llm_fallback"];
+    if (patch.llm_fallback?.rules?.length) spec.llm_fallback = fallbackPolicy(patch.llm_fallback);
     return spec as unknown as ConfigurationSpec;
+}
+
+export function isInlineOverride(value?: ModelConfigurationOverride | null): boolean {
+    if (!value?.mode || value.model_configuration_uuid || !value.llm_fallback || value.embeddings === undefined) return false;
+    return ROLES.every(role => !value[role] || Boolean(value[role].provider_connection_uuid))
+        && isComplete(specFromPatch(value));
 }
 
 /** Every service the mode needs has an account chosen; embeddings may be off, but not half chosen. */
 export function isComplete(spec: ConfigurationSpec): boolean {
+    if (spec.llm_fallback?.rules.some(rule => !rule.target.provider_connection_uuid)) return false;
     return activeRoles(spec.mode).every(role => {
         const selection = spec[role];
         if (role === "embeddings" && selection == null) return true;
@@ -117,28 +128,49 @@ export function isComplete(spec: ConfigurationSpec): boolean {
     });
 }
 
+/** Do not replace an unavailable account or autosave an unrelated edit over it. */
+export function modelSetupIssue(spec: ConfigurationSpec, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): string | null {
+    if (!isComplete(spec)) return "Choose a provider for each service to save your draft.";
+    const available = (role: ServiceRole, uuid: string) => connections.some(item =>
+        item.is_active && item.uuid === uuid && catalog.services[role]?.[item.provider]);
+    for (const role of activeRoles(spec.mode)) {
+        const selection = spec[role];
+        if (selection && !available(role, selection.provider_connection_uuid)) {
+            return `The saved ${ROLE_LABELS[role]} provider is unavailable. Choose a replacement to save this draft.`;
+        }
+    }
+    for (const { condition, target } of spec.llm_fallback?.rules ?? []) {
+        if (!available("llm", target.provider_connection_uuid)) return "Choose a working LLM fallback provider or turn off the rule.";
+        if (duplicatesPrimaryLLM(spec.llm, target, catalog, connections)) return "Choose a different LLM fallback or turn off the rule to save your draft.";
+        if (condition.type === "no_output") {
+            const delay = condition.after_ms ?? 1500;
+            if (!Number.isInteger(delay) || delay < 100 || delay > 10000) return "Set the LLM fallback delay to a whole number from 100 to 10,000 ms.";
+        }
+    }
+    return null;
+}
+
 /**
- * The override that stores custom settings: the whole spec, so the agent's
+ * The override stores the complete active mode, so the agent's
  * settings never depend on what any shared configuration says. Setting the
  * mode tells the resolver to take the named services as given, and the
  * explicit empty fallback policy stops the organization default's fallbacks
  * from being inherited (they could target the account chosen as primary, or
  * be rejected in Dograh mode).
  */
-export function customOverride(spec: ConfigurationSpec): ModelConfigurationOverride {
+export function customOverride(spec: ConfigurationSpec, saved?: ConfigurationSpec | null): ModelConfigurationOverride {
     const override: Record<string, unknown> = { mode: spec.mode };
-    for (const role of activeRoles(spec.mode)) {
-        const selection = spec[role];
-        if (role === "embeddings") { override.embeddings = selection ? { provider_connection_uuid: selection.provider_connection_uuid, settings: { ...selection.settings } } : null; continue; }
+    const active = activeRoles(spec.mode);
+    // API callers can switch modes per call. Keep their saved selections on
+    // ordinary edits, without ever copying an inactive editor draft.
+    const retained = saved?.mode === spec.mode ? saved : null;
+    for (const role of ROLES) {
+        const selection = active.includes(role) ? spec[role] : retained?.[role];
         if (selection) override[role] = { provider_connection_uuid: selection.provider_connection_uuid, settings: { ...selection.settings } };
+        else if (role === "embeddings") override.embeddings = null;
     }
     override.llm_fallback = spec.llm_fallback?.rules.length ? spec.llm_fallback : { rules: [] };
     return override as ModelConfigurationOverride;
-}
-
-/** The override that follows a configuration; empty means the organization default. */
-export function followOverride(uuid: string | null): ModelConfigurationOverride {
-    return uuid ? { model_configuration_uuid: uuid } : {};
 }
 
 /** Workflow configurations with the override replaced and retired inline keys dropped. */
@@ -146,6 +178,7 @@ export function withOverride(workflowConfigurations: WorkflowConfigurations, ove
     const next: WorkflowConfigurations = { ...workflowConfigurations, model_configuration_override: override };
     delete next.model_overrides;
     delete next.model_configuration_v2_override;
+    delete next.model_configuration_review_required;
     return next;
 }
 

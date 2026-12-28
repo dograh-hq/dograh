@@ -53,6 +53,11 @@ describe("inline email connection", () => {
         fireEvent.change(screen.getByLabelText("Verification code"), { target: { value: "000000" } });
         fireEvent.click(screen.getByRole("button", { name: "Verify email" }));
         expect((await screen.findByRole("alert")).textContent).toContain("The code could not be verified");
+        const input = screen.getByLabelText("Verification code") as HTMLInputElement;
+        await waitFor(() => {
+            expect(document.activeElement).toBe(input);
+            expect([input.selectionStart, input.selectionEnd]).toEqual([0, 6]);
+        });
         expect(screen.queryByRole("button", { name: /browser sign-in/i })).toBeNull();
         await verify();
         await screen.findByRole("status");

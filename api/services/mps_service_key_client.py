@@ -169,8 +169,9 @@ class MPSServiceKeyClient:
         raise HTTPException(
             status_code=400,
             detail=(
-                "Connect your Dograh account on the Models page, or add a Dograh "
-                "provider with a service key, to use this feature"
+                "Connect your Dograh account in Billing to use this feature."
+                if DEPLOYMENT_MODE == "oss"
+                else "Add a Dograh connection on the Providers page to use this feature."
             ),
         )
 

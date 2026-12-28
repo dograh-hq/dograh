@@ -26,6 +26,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from api.services.observability import worker as worker_metrics
+from api.tasks.inline_models import migrate_inline_models
 
 parsed_url = urlparse(REDIS_URL)
 
@@ -219,6 +220,13 @@ class WorkerSettings:
             minute=set(range(0, 60, 5)) if is_hosted() else 17,
             run_at_startup=True,
             timeout=30,
+        ),
+        cron(
+            migrate_inline_models,
+            minute={0, 15, 30, 45},
+            second=10,
+            run_at_startup=True,
+            timeout=840,
         ),
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),

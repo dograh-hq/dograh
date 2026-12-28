@@ -12,6 +12,9 @@ from api.db import db_client
 from api.enums import ToolCategory
 from api.schemas.prompt_preview import NodePromptPreview, PromptPreviewResponse
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.configuration.ai_model_configuration import (
+    get_workflow_model_override,
+)
 from api.services.configuration.model_connections import resolve_model_configuration
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.pipecat_engine_context_composer import (
@@ -111,8 +114,8 @@ async def build_prompt_preview(
     try:
         resolved = await resolve_model_configuration(
             organization_id,
-            workflow_override=(definition.workflow_configurations or {}).get(
-                "model_configuration_override"
+            workflow_override=get_workflow_model_override(
+                definition.workflow_configurations or {}
             ),
         )
         if resolved.effective.llm and not resolved.effective.is_realtime:
@@ -278,7 +281,7 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
     try:
         resolved = await resolve_model_configuration(
             organization_id,
-            workflow_override=configs.get("model_configuration_override"),
+            workflow_override=get_workflow_model_override(configs),
         )
         if resolved.effective.is_realtime:
             return

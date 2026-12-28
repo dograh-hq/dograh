@@ -395,7 +395,7 @@ async def _run(test_engine):
 
 
 @pytest.mark.asyncio
-async def test_backfill_binds_current_rows_once_and_leaves_history_alone(
+async def test_backfill_binds_history_only_when_live_accounts_match(
     test_engine, seeded
 ):
     session_factory, ids = seeded
@@ -403,12 +403,13 @@ async def test_backfill_binds_current_rows_once_and_leaves_history_alone(
 
     summary = await _run(test_engine)
     assert summary["organizations_without_default"] == []
-    assert summary["inherited"] == [
+    assert summary["needs_review"] == [
         (
             "workflow_definitions",
             ids["broken"],
             "llm_override_without_provider_credentials",
-        )
+        ),
+        ("workflow_definitions", ids["historical"], "historical_account_unavailable"),
     ]
 
     async with session_factory() as session:
@@ -477,9 +478,11 @@ async def test_backfill_binds_current_rows_once_and_leaves_history_alone(
     assert configurations[draft_binding["model_configuration_uuid"]].configuration[
         "tts"
     ]["settings"] == {"voice": "rachel", "speed": 1.0}
+    assert workflows[ids["archived"]]["model_configuration_override"] == binding
+    for key in ("historical", "broken"):
+        assert definitions[ids[key]]["model_configuration_review_required"] is True
     for untouched in (
         workflows[ids["inherits"]],
-        workflows[ids["archived"]],
         definitions[ids["historical"]],
         definitions[ids["broken"]],
     ):
@@ -497,3 +500,75 @@ async def test_backfill_binds_current_rows_once_and_leaves_history_alone(
             )
             == 3
         )
+
+
+@pytest.mark.asyncio
+async def test_direct_upgrade_dry_run_concurrent_sweep_and_atomic_retry(
+    test_engine, seeded, monkeypatch
+):
+    """Exercise the real old backfill and converter with independent transactions."""
+    from api.db import db_client, inline_models
+    from api.db.models import InlineModelMigrationModel
+
+    sessions, ids = seeded
+    org = ids["organization"]
+    await _run(test_engine)
+    monkeypatch.setattr(db_client, "async_session", sessions)
+    expected = {"converted": 5, "legacy_unresolved": 2}
+    # The read-only snapshot works even while another writer owns the workspace.
+    async with sessions() as writer:
+        await writer.scalar(
+            select(OrganizationModel.id)
+            .where(OrganizationModel.id == org)
+            .with_for_update()
+        )
+        assert await db_client.migrate_inline_models(org) == expected
+        assert await db_client.migrate_inline_models(org, action="apply") == {
+            "skipped": 1
+        }
+        await writer.rollback()
+
+    original = inline_models._workspace_settings
+
+    async def interrupt(session, *args, **kwargs):
+        async for ref, row in original(session, *args, **kwargs):
+            yield ref, row
+            await session.flush()
+            raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as temporary:
+        temporary.setattr(inline_models, "_workspace_settings", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await db_client.migrate_inline_models(org, action="apply")
+    async with sessions() as check:
+        assert await check.get(InlineModelMigrationModel, org) is None
+        assert (
+            await check.get(WorkflowModel, ids["inherits"])
+        ).workflow_configurations == {"max_call_duration": 60}
+
+    assert await db_client.migrate_inline_models(org, action="apply") == expected
+    assert await db_client.migrate_inline_models(org, action="retry") == {
+        "inline": 5,
+        "legacy_unresolved": 2,
+    }
+    async with sessions() as check:
+        active = await check.get(WorkflowDefinitionModel, ids["published"])
+        archived = await check.get(WorkflowModel, ids["archived"])
+        inline = active.workflow_configurations[inline_models.BINDING]
+        assert "model_configuration_uuid" not in inline
+        assert inline == archived.workflow_configurations[inline_models.BINDING]
+        assert inline["tts"]["settings"]["voice"] == "aura-2-thalia-en"
+        record = await check.get(InlineModelMigrationModel, org)
+        journal = json.dumps(record.journal)
+        for forbidden in (
+            "api_key",
+            "credentials",
+            "svc-key",
+            "{service-account}",
+            "dg-key",
+            "g-key",
+            "oa-key",
+        ):
+            assert forbidden not in journal
+    assert await db_client.migrate_inline_models(org, action="undo") == {"restored": 5}
+    assert await db_client.migrate_inline_models(org) == expected

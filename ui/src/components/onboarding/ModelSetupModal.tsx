@@ -44,7 +44,7 @@ export function ModelSetupModal({ open, reconnect, onConnected, onDone, onCancel
                 <DialogTitle>Set up AI models</DialogTitle>
                 <DialogDescription>
                     Your agents need large language models to hold a conversation.
-                    Choose where this installation gets them. You can change it later on the Models page.
+                    Choose where this installation gets them. You can change it later in Billing or Providers.
                 </DialogDescription>
             </DialogHeader>
 

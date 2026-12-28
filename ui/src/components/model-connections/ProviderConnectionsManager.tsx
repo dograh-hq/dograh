@@ -17,6 +17,7 @@ import { useOrgConfig } from "@/context/OrgConfigContext";
 import { detailFromError } from "@/lib/apiError";
 
 import { connectionProviders } from "./configuration";
+import { DograhProviderSetup } from "./DograhAccountConnect";
 import { useModelConnections } from "./useModelConnections";
 
 export default function ProviderConnectionsManager({ docsUrl }: { docsUrl?: string }) {
@@ -44,9 +45,10 @@ export default function ProviderConnectionsManager({ docsUrl }: { docsUrl?: stri
     };
 
     return <PageLayout title="Providers"
-        description={<>Connect provider accounts with their credentials, then use them in your <Link href="/model-configurations" className="underline">named model configurations</Link>.
+        description={<>Connect provider accounts here, then choose them in each agent’s model settings.
             {docsUrl && <> <a href={docsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline">Learn more<ExternalLink className="h-3 w-3" /></a></>}</>}
     >
+        <DograhProviderSetup reload={reload} />
         <PageSection title="Provider Connections" description="Add multiple accounts from any provider, including Dograh."
             actions={<Button asChild><Link href="/provider-connections/new"><Plus className="h-4 w-4" />Add Provider</Link></Button>}>
             {loading && !catalog && <div className="grid gap-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-24 w-full" /></div>}
@@ -99,7 +101,14 @@ export default function ProviderConnectionsManager({ docsUrl }: { docsUrl?: stri
                 </Collapsible>}
                 <Dialog open={archive !== null} onOpenChange={open => { if (!open && !busy) setArchive(null); }}>
                     <DialogContent onOpenAutoFocus={() => undefined}>
-                        <DialogHeader><DialogTitle>Archive {archive?.name}?</DialogTitle><DialogDescription>Archived items cannot be selected for future runs. Items still referenced by active configurations or workflows must be unlinked first.</DialogDescription></DialogHeader>
+                        <DialogHeader>
+                            <DialogTitle>Archive {archive?.name}?</DialogTitle>
+                            <DialogDescription>
+                                Archived providers are unavailable for future runs. First replace this provider in workspace services
+                                and in the draft and published versions of active agents. If a campaign is pinned to a version that
+                                uses this provider, finish the campaign or update its pinned version first.
+                            </DialogDescription>
+                        </DialogHeader>
                         {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
                         <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setArchive(null)}>Cancel</Button>
                             <Button disabled={busy} onClick={async () => {

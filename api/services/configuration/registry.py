@@ -38,6 +38,7 @@ from api.services.configuration.options import (
     DEEPGRAM_NOVA_MODELS,
     DEEPGRAM_STT_MODELS,
     DEEPGRAM_TTS_DEFAULT_VOICES,
+    DEEPGRAM_TTS_VOICE_PREFIXES,
     ELEVENLABS_STT_LANGUAGES,
     ELEVENLABS_STT_MODELS,
     GLADIA_STT_LANGUAGES,
@@ -1282,7 +1283,8 @@ class DeepgramTTSConfiguration(BaseServiceConfiguration):
             "expressivity. Changing the model clears the voice."
         ),
         json_schema_extra={
-            "option_labels": {"aura-2": "Aura-2", "aura-1": "Aura-1", "flux": "Flux"}
+            "option_labels": {"aura-2": "Aura-2", "aura-1": "Aura-1", "flux": "Flux"},
+            "default_by_voice_prefix": DEEPGRAM_TTS_VOICE_PREFIXES,
         },
     )
     voice: str = Field(

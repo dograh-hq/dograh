@@ -113,6 +113,7 @@ from api.utils.recording_artifacts import (
 )
 from api.utils.storage_keys import is_plain_filename
 from api.utils.url_security import hosted
+from api.utils.workflow_revision import DraftChangedError, draft_revision
 
 router = APIRouter(prefix="/workflow")
 
@@ -322,6 +323,7 @@ class WorkflowResponse(BaseModel):
     workflow_configurations: dict | None = None
     version_number: int | None = None
     version_status: str | None = None
+    draft_revision: str | None = None
     workflow_uuid: str | None = None
     # Analytics attribution: how the agent was first created ("builder" |
     # "template" | "blank" | "unknown") and whether the builder was later used
@@ -385,7 +387,9 @@ class UpdateWorkflowRequest(BaseModel):
     workflow_configurations: WorkflowConfigurationDefaults | None = None
 
 
-class PublishWorkflowRequest(BaseModel):
+class UpdateWorkflowVersionMetadataRequest(BaseModel):
+    """Omitted fields are preserved on edits. Null clears a release note."""
+
     model_config = ConfigDict(extra="forbid")
 
     version_name: (
@@ -402,8 +406,8 @@ class PublishWorkflowRequest(BaseModel):
     ) = None
 
 
-class UpdateWorkflowVersionMetadataRequest(PublishWorkflowRequest):
-    """Omitted fields are preserved; null clears a release note."""
+class PublishWorkflowRequest(UpdateWorkflowVersionMetadataRequest):
+    expected_draft_revision: str | None = Field(default=None, max_length=64)
 
 
 class WorkflowVersionMetadataResponse(BaseModel):
@@ -416,6 +420,7 @@ class WorkflowVersionResponse(BaseModel):
     id: int
     version_number: int
     status: str
+    draft_revision: str | None = None
     created_at: datetime
     published_at: datetime | None = None
     version_name: str | None = None
@@ -957,6 +962,7 @@ async def get_workflow(
         "workflow_configurations": mask_workflow_configurations(workflow_configs),
         "version_number": active_def.version_number if active_def else None,
         "version_status": active_def.status if active_def else None,
+        "draft_revision": draft_revision(draft) if draft else None,
         "workflow_uuid": workflow.workflow_uuid,
         "created_via": created_via,
         "builder_edited": builder_edited,
@@ -1087,6 +1093,7 @@ async def get_workflow_versions(
     return [
         WorkflowVersionResponse(
             id=v.id,
+            draft_revision=draft_revision(v) if v.status == "draft" else None,
             version_number=v.version_number,
             status=v.status,
             created_at=v.created_at,
@@ -1151,6 +1158,10 @@ async def publish_workflow(
 
     draft = await db_client.get_draft_version(workflow_id)
     if draft is None:
+        if request and request.expected_draft_revision is not None:
+            raise HTTPException(
+                409, "This draft is no longer available. Reload the editor."
+            )
         raise HTTPException(status_code=400, detail="No draft to publish")
 
     model_override = (draft.workflow_configurations or {}).get(
@@ -1178,7 +1189,12 @@ async def publish_workflow(
             workflow_id,
             version_name=request.version_name if request else None,
             change_description=request.change_description if request else None,
+            expected_draft_revision=(
+                request.expected_draft_revision if request else None
+            ),
         )
+    except DraftChangedError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1237,6 +1253,7 @@ async def create_workflow_draft(
     draft = await db_client.save_workflow_draft(workflow_id)
     return WorkflowVersionResponse(
         id=draft.id,
+        draft_revision=draft_revision(draft),
         version_number=draft.version_number,
         status=draft.status,
         created_at=draft.created_at,
@@ -1475,12 +1492,12 @@ async def update_workflow(
         except ExternalPBXConfigurationDisabledError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         if workflow_configurations:
-            # Model settings live in the catalog. Old clients may still echo
-            # the retired inline keys; they are dropped rather than re-imported.
+            # Older clients may echo retired, credential-bearing audit fields.
             workflow_configurations.pop(
                 WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY, None
             )
             workflow_configurations.pop("model_overrides", None)
+            workflow_configurations.pop("model_configuration_review_required", None)
             if workflow_configurations.get("model_configuration_override") is not None:
                 from api.services.configuration.model_connections import (
                     resolve_model_configuration,
@@ -1553,6 +1570,7 @@ async def update_workflow(
             "workflow_configurations": mask_workflow_configurations(workflow_configs),
             "version_number": active_def.version_number if active_def else None,
             "version_status": active_def.status if active_def else None,
+            "draft_revision": draft_revision(draft) if draft else None,
         }
     except HTTPException:
         raise

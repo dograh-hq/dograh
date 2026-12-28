@@ -153,7 +153,7 @@ export function SchemaFields({ schema, values, onChange, secret = false, configu
 }) {
     const prefix = useId();
     const [replacing, setReplacing] = useState<string[]>([]);
-    const resolvedValues = { ...schemaDefaults(schema), ...values };
+    const resolvedValues = { ...schemaDefaults(schema, values), ...values };
     return <div className={className}>
         {Object.entries(schema.properties || {}).map(([name, raw]) => {
             const field = fieldForModel(resolveFieldSchema(raw, schema), { ...context, ...resolvedValues });
@@ -175,7 +175,7 @@ export function SchemaFields({ schema, values, onChange, secret = false, configu
                 {editing ? <ValueInput key={resetKey} id={id} name={name} provider={provider} providerConnectionUuid={providerConnectionUuid} connectionRevision={connectionRevision} model={String(resolvedValues.model || "") || undefined}
                     language={String(resolvedValues.language || "") || undefined}
                     schema={suggestions ? { ...field, examples: suggestions, enum: field.enum ? suggestions : undefined } : field}
-                    value={Object.hasOwn(values, name) ? values[name] : field.default} secret={secret}
+                    value={Object.hasOwn(resolvedValues, name) ? resolvedValues[name] : field.default} secret={secret}
                     required={Boolean(schema.required?.includes(name))} onChange={value => onChange(name, value)} />
                     : <div className="flex h-10 items-center justify-between rounded-md border px-3 text-sm">
                         <span className="text-muted-foreground">{removing ? "Will be removed" : "Configured"}</span>

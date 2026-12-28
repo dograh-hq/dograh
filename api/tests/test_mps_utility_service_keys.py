@@ -169,14 +169,17 @@ async def test_utility_fallback_is_scoped_to_each_organization(
 
 
 @pytest.mark.parametrize("keys", [None, "", "   ", [], [None, ""]])
+@pytest.mark.parametrize("deployment", ["oss", "saas"])
 async def test_utilities_require_an_existing_usable_key(
-    custom_models, connections, keys
+    custom_models, connections, keys, deployment, monkeypatch
 ):
+    monkeypatch.setattr(client_module, "DEPLOYMENT_MODE", deployment)
     connections.return_value[-1].credentials = {"api_key": keys}
     with pytest.raises(HTTPException) as error:
         await MPSServiceKeyClient()._runtime_service_key(42)
     assert error.value.status_code == 400
-    assert "Connect your Dograh account" in error.value.detail
+    assert ("account in Billing" in error.value.detail) == (deployment == "oss")
+    assert ("Providers page" in error.value.detail) == (deployment == "saas")
     assert "default" not in error.value.detail
 
 

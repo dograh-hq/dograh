@@ -519,6 +519,18 @@ class OrganizationConfigurationModel(Base):
     )
 
 
+class InlineModelMigrationModel(Base):
+    __tablename__ = "inline_model_migrations"
+
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    state = Column(String, nullable=False)
+    journal = Column(JSON, nullable=False)
+    issues = Column(JSON, nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class ProviderConnectionModel(Base):
     __tablename__ = "provider_connections"
 

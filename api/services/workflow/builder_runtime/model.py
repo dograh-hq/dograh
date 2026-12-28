@@ -63,11 +63,11 @@ def builder_requires_dograh_message() -> str:
     if DEPLOYMENT_MODE == "oss":
         return (
             "Agent builder runs on Dograh models. Connect your Dograh account "
-            "on the Models page to use it."
+            "in Billing to use it."
         )
     return (
         "Agent builder runs on Dograh models. Add a Dograh connection on the "
-        "Models page to use it."
+        "Providers page to use it."
     )
 
 

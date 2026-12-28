@@ -321,7 +321,6 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
     await create_connection(db_session, other, "other-org-secret")
     await db_session.archive_named_model_configuration(org, named.uuid)
     await db_session.archive_provider_connection(org, connection.uuid)
-    original_configuration = named.configuration
     monkeypatch.setattr(routes, "db_client", db_session)
     from api.services.configuration import model_connections as resolver
 
@@ -364,18 +363,13 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
             await db_session.get_provider_connection(org, connection.uuid)
         ).credentials == {"api_key": "original"}
 
-        restored_model = await client.post(model_path)
-        assert restored_model.status_code == 200
-        assert restored_model.json()["uuid"] == named.uuid
-        assert restored_model.json()["is_active"] is True
+        # The legacy catalog is read-only, even once the connection is active.
+        assert (await client.post(model_path)).status_code == 404
         assert (
-            restored_model.json()["configuration"]["llm"]
-            == original_configuration["llm"]
-        )
-        revision = restored_model.json()["revision"]
-        repeated = await client.post(model_path)
-        assert repeated.status_code == 200
-        assert repeated.json()["revision"] == revision
+            await client.post("/model-connections/model-configurations")
+        ).status_code == 405
+        assert (await client.put("/model-connections/default")).status_code == 405
+        assert await db_session.get_named_model_configuration(org, named.uuid) is None
         default = await client.get("/model-connections/default")
         assert default.json()["model_configuration_uuid"] is None
 
@@ -404,8 +398,10 @@ async def test_restore_is_org_scoped_and_rechecks_provider_references(db_session
         )
     restored = await db_session.restore_named_model_configuration(org, named.uuid)
     assert restored.is_active
-    with pytest.raises(ModelCatalogConflict):
-        await db_session.archive_provider_connection(org, connection.uuid)
+    # No workflows or default reference this preset. The migration sweep will
+    # never create a ledger here, so the unused provider can be archived.
+    await db_session.archive_provider_connection(org, connection.uuid)
+    assert await db_session.get_provider_connection(org, connection.uuid) is None
 
 
 @pytest.mark.asyncio
@@ -529,10 +525,11 @@ async def test_fallback_reference_guard_checks_tenant_and_prevents_archive(db_se
     config["llm_fallback"]["rules"][0]["target"]["provider_connection_uuid"] = (
         backup.uuid
     )
-    await db_session.create_named_model_configuration(
+    named = await db_session.create_named_model_configuration(
         org, name="Fallback", configuration=config
     )
-    with pytest.raises(ModelCatalogConflict):
+    await db_session.set_default_named_model_configuration(org, named.uuid)
+    with pytest.raises(ModelCatalogConflict, match="workspace services"):
         await db_session.archive_provider_connection(org, backup.uuid)
 
 

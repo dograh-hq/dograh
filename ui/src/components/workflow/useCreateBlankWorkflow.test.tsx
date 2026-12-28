@@ -39,6 +39,11 @@ describe('blank canvas creation', () => {
         expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Creating Agent…' }).disabled).toBe(true);
 
         await act(async () => creation.resolve({ data: { id: 42 } }));
+        const definition = vi.mocked(createWorkflowApiV1WorkflowCreateDefinitionPost).mock.calls[0][0].body.workflow_definition;
+        expect(definition).toHaveProperty('nodes.0.type', 'startCall');
+        for (const flag of ['selected', 'dragging', 'selected_through_edge', 'hovered_through_edge', 'invalid', 'validationMessage']) {
+            expect(definition).not.toHaveProperty(`nodes.0.data.${flag}`);
+        }
         expect(push).toHaveBeenCalledWith('/workflow/42');
         expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Opening Agent…' }).disabled).toBe(true);
 

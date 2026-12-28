@@ -43,7 +43,7 @@ open agent, and only once it is saved.
 - A voice or language change can need a matching change to speech recognition
   language. Check both and say so.
 - If the organisation has not connected the provider the user wants, say so and
-  point to the Models page. Do not change other settings to work around it.
+  point to the Providers page. Do not change other settings to work around it.
 - These settings do not change what the agent says. A request to sound
   friendlier or to say something else is wording, which is the `builder`'s
   job; a different accent, speed or speaker is a voice setting.

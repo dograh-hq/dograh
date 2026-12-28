@@ -2407,16 +2407,6 @@ export type DefaultConfigurationsResponse = {
 };
 
 /**
- * DefaultModelConfigurationRequest
- */
-export type DefaultModelConfigurationRequest = {
-    /**
-     * Model Configuration Uuid
-     */
-    model_configuration_uuid: string;
-};
-
-/**
  * DefaultModelConfigurationResponse
  */
 export type DefaultModelConfigurationResponse = {
@@ -4022,17 +4012,6 @@ export type MoveWorkflowToFolderRequest = {
 };
 
 /**
- * NamedModelConfigurationCreate
- */
-export type NamedModelConfigurationCreate = {
-    /**
-     * Name
-     */
-    name: string;
-    configuration: ModelConfigurationSpec;
-};
-
-/**
  * NamedModelConfigurationResponse
  */
 export type NamedModelConfigurationResponse = {
@@ -4053,21 +4032,6 @@ export type NamedModelConfigurationResponse = {
      * Is Active
      */
     is_active: boolean;
-};
-
-/**
- * NamedModelConfigurationUpdate
- */
-export type NamedModelConfigurationUpdate = {
-    /**
-     * Name
-     */
-    name?: string | null;
-    configuration?: ModelConfigurationSpec | null;
-    /**
-     * Revision
-     */
-    revision?: number | null;
 };
 
 /**
@@ -5486,6 +5450,10 @@ export type PublishWorkflowRequest = {
      * Change Description
      */
     change_description?: string | null;
+    /**
+     * Expected Draft Revision
+     */
+    expected_draft_revision?: string | null;
 };
 
 /**
@@ -7627,7 +7595,7 @@ export type UpdateWorkflowStatusRequest = {
 /**
  * UpdateWorkflowVersionMetadataRequest
  *
- * Omitted fields are preserved; null clears a release note.
+ * Omitted fields are preserved on edits. Null clears a release note.
  */
 export type UpdateWorkflowVersionMetadataRequest = {
     /**
@@ -8467,6 +8435,10 @@ export type WorkflowResponse = {
      */
     version_status?: string | null;
     /**
+     * Draft Revision
+     */
+    draft_revision?: string | null;
+    /**
      * Workflow Uuid
      */
     workflow_uuid?: string | null;
@@ -8923,6 +8895,10 @@ export type WorkflowVersionResponse = {
      * Status
      */
     status: string;
+    /**
+     * Draft Revision
+     */
+    draft_revision?: string | null;
     /**
      * Created At
      */
@@ -15396,6 +15372,45 @@ export type RestoreProviderConnectionResponses = {
 
 export type RestoreProviderConnectionResponse = RestoreProviderConnectionResponses[keyof RestoreProviderConnectionResponses];
 
+export type InitializeWorkspaceServicesData = {
+    body: ModelConfigurationSpec;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/model-connections/workspace-services';
+};
+
+export type InitializeWorkspaceServicesErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type InitializeWorkspaceServicesError = InitializeWorkspaceServicesErrors[keyof InitializeWorkspaceServicesErrors];
+
+export type InitializeWorkspaceServicesResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type InitializeWorkspaceServicesResponse = InitializeWorkspaceServicesResponses[keyof InitializeWorkspaceServicesResponses];
+
 export type ListNamedModelConfigurationsData = {
     body?: never;
     headers?: {
@@ -15442,89 +15457,6 @@ export type ListNamedModelConfigurationsResponses = {
 
 export type ListNamedModelConfigurationsResponse = ListNamedModelConfigurationsResponses[keyof ListNamedModelConfigurationsResponses];
 
-export type CreateNamedModelConfigurationData = {
-    body: NamedModelConfigurationCreate;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations';
-};
-
-export type CreateNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type CreateNamedModelConfigurationError = CreateNamedModelConfigurationErrors[keyof CreateNamedModelConfigurationErrors];
-
-export type CreateNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    201: NamedModelConfigurationResponse;
-};
-
-export type CreateNamedModelConfigurationResponse = CreateNamedModelConfigurationResponses[keyof CreateNamedModelConfigurationResponses];
-
-export type ArchiveNamedModelConfigurationData = {
-    body?: never;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Configuration Uuid
-         */
-        configuration_uuid: string;
-    };
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations/{configuration_uuid}';
-};
-
-export type ArchiveNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ArchiveNamedModelConfigurationError = ArchiveNamedModelConfigurationErrors[keyof ArchiveNamedModelConfigurationErrors];
-
-export type ArchiveNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type ArchiveNamedModelConfigurationResponse = ArchiveNamedModelConfigurationResponses[keyof ArchiveNamedModelConfigurationResponses];
-
 export type GetNamedModelConfigurationData = {
     body?: never;
     headers?: {
@@ -15569,94 +15501,6 @@ export type GetNamedModelConfigurationResponses = {
 
 export type GetNamedModelConfigurationResponse = GetNamedModelConfigurationResponses[keyof GetNamedModelConfigurationResponses];
 
-export type UpdateNamedModelConfigurationData = {
-    body: NamedModelConfigurationUpdate;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Configuration Uuid
-         */
-        configuration_uuid: string;
-    };
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations/{configuration_uuid}';
-};
-
-export type UpdateNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type UpdateNamedModelConfigurationError = UpdateNamedModelConfigurationErrors[keyof UpdateNamedModelConfigurationErrors];
-
-export type UpdateNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    200: NamedModelConfigurationResponse;
-};
-
-export type UpdateNamedModelConfigurationResponse = UpdateNamedModelConfigurationResponses[keyof UpdateNamedModelConfigurationResponses];
-
-export type RestoreNamedModelConfigurationData = {
-    body?: never;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Configuration Uuid
-         */
-        configuration_uuid: string;
-    };
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations/{configuration_uuid}/restore';
-};
-
-export type RestoreNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RestoreNamedModelConfigurationError = RestoreNamedModelConfigurationErrors[keyof RestoreNamedModelConfigurationErrors];
-
-export type RestoreNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    200: NamedModelConfigurationResponse;
-};
-
-export type RestoreNamedModelConfigurationResponse = RestoreNamedModelConfigurationResponses[keyof RestoreNamedModelConfigurationResponses];
-
 export type GetDefaultModelConfigurationData = {
     body?: never;
     headers?: {
@@ -15695,45 +15539,6 @@ export type GetDefaultModelConfigurationResponses = {
 };
 
 export type GetDefaultModelConfigurationResponse = GetDefaultModelConfigurationResponses[keyof GetDefaultModelConfigurationResponses];
-
-export type SetDefaultModelConfigurationData = {
-    body: DefaultModelConfigurationRequest;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/v1/model-connections/default';
-};
-
-export type SetDefaultModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type SetDefaultModelConfigurationError = SetDefaultModelConfigurationErrors[keyof SetDefaultModelConfigurationErrors];
-
-export type SetDefaultModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    200: DefaultModelConfigurationResponse;
-};
-
-export type SetDefaultModelConfigurationResponse = SetDefaultModelConfigurationResponses[keyof SetDefaultModelConfigurationResponses];
 
 export type PreviewModelConfigurationData = {
     body: ModelConfigurationOverride;

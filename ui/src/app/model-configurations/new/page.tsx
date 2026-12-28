@@ -1,7 +1,5 @@
-import { ModelConfigurationPage } from "@/components/model-connections/ModelConfigurationPage";
+import { redirect } from "next/navigation";
 
-export default async function NewModelConfigurationPage({ searchParams }: { searchParams: Promise<{ duplicate?: string | string[] }> }) {
-    const { duplicate: value } = await searchParams;
-    const duplicate = Array.isArray(value) ? value[0] : value;
-    return <ModelConfigurationPage duplicateUuid={duplicate} />;
+export default function LegacyModelsPage() {
+    redirect("/provider-connections");
 }

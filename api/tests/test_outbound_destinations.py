@@ -663,7 +663,11 @@ async def test_duplicate_reports_every_blocked_node(monkeypatch):
     monkeypatch.setattr(
         db,
         "get_draft_version",
-        AsyncMock(return_value=SimpleNamespace(workflow_json={"nodes": nodes})),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                workflow_json={"nodes": nodes}, workflow_configurations={}
+            )
+        ),
     )
     monkeypatch.setattr(db, "create_workflow", AsyncMock())
     with pytest.raises(HTTPException) as exc:

@@ -47,6 +47,7 @@
   --radius-xl: calc(var(--radius) + 4px);
   --color-cta: var(--cta);
   --color-cta-foreground: var(--cta-foreground);
+  --text-color-cta: var(--cta-text);
 }
 
 :root {
@@ -82,9 +83,10 @@
   --sidebar-ring: oklch(0.708 0 0);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
-  /* Single restrained warm accent — used only on primary CTAs + focus rings. */
-  --cta: oklch(0.72 0.15 65);
+  /* Small text needs a deeper amber than button fills and focus rings. */
+  --cta: oklch(0.63 0.14 63);
   --cta-foreground: oklch(0.16 0.02 60);
+  --cta-text: oklch(0.5 0.115 60);
   /* Giant faded "dograh" wordmark (authentic Proxima Nova letterforms traced
      from the brand logo PNG — the font is commercial, so the lettering ships
      as static artwork in /public; fill + 0.9% opacity are baked into the
@@ -127,6 +129,7 @@
   /* Warm accent, slightly brighter against the near-black surfaces. */
   --cta: oklch(0.78 0.16 67);
   --cta-foreground: oklch(0.16 0.02 60);
+  --cta-text: var(--cta);
   --brand-imprint: url("/brand-imprint-dark.svg");
 }
 
@@ -295,6 +298,27 @@
   @media (prefers-reduced-motion: reduce) {
     .signal-pulse {
       animation: none;
+    }
+  }
+
+  /* Two short rings, then a steady button. The separate layer keeps the
+     label, icon and keyboard focus ring at full contrast throughout. */
+  @media (prefers-reduced-motion: no-preference) {
+    .cta-pulse {
+      position: relative;
+    }
+
+    .cta-pulse::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      animation: signal-pulse 2s ease-out 2;
+    }
+
+    .cta-pulse:is(:hover, :focus-visible, [data-state="open"])::after {
+      visibility: hidden;
     }
   }
 

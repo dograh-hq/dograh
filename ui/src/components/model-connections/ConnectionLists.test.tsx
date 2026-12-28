@@ -1,24 +1,27 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { archiveNamedModelConfiguration, archiveProviderConnection, restoreNamedModelConfiguration, restoreProviderConnection, setDefaultModelConfiguration } from "@/client/sdk.gen";
-import { useAppConfig } from "@/context/AppConfigContext";
+import { archiveProviderConnection, confirmDograhEmailConnect, restoreProviderConnection, startDograhEmailConnect, verifyDograhEmailConnect } from "@/client/sdk.gen";
 import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 
-import ModelConfigurationsManager from "./ModelConfigurationsManager";
 import ProviderConnectionsManager from "./ProviderConnectionsManager";
 import type { ModelConnectionCatalog, NamedModelConfiguration, ProviderConnection } from "./types";
 import { useModelConnections } from "./useModelConnections";
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+const setup = vi.hoisted(() => ({ mode: "saas", canManage: true, refresh: vi.fn() }));
+vi.mock("@/context/AppConfigContext", () => ({ useAppConfig: () => ({ config: { deploymentMode: setup.mode, authProvider: "stack" } }) }));
+vi.mock("@/context/AccessContext", () => ({ useAccess: () => ({ can: () => setup.canManage }) }));
+vi.mock("@/context/DograhAccountContext", () => ({ useDograhAccount: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: { id: "user", email: "person@example.com", organizationId: "org" }, loading: false }) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
-vi.mock("@/client/sdk.gen", () => ({ archiveNamedModelConfiguration: vi.fn(), archiveProviderConnection: vi.fn(), restoreNamedModelConfiguration: vi.fn(), restoreProviderConnection: vi.fn(), setDefaultModelConfiguration: vi.fn() }));
+vi.mock("@/client/sdk.gen", () => ({
+    archiveProviderConnection: vi.fn(), restoreProviderConnection: vi.fn(),
+    startDograhEmailConnect: vi.fn(), verifyDograhEmailConnect: vi.fn(), confirmDograhEmailConnect: vi.fn(),
+}));
 vi.mock("./useModelConnections", () => ({ useModelConnections: vi.fn() }));
 vi.mock("@/context/OrgConfigContext", () => ({ useOrgConfig: vi.fn() }));
-vi.mock("@/context/AppConfigContext", () => ({ useAppConfig: vi.fn(() => ({ config: null })) }));
-vi.mock("@/context/DograhAccountContext", () => ({ useDograhAccount: vi.fn(() => ({ status: "connected", isChecking: false, refresh: vi.fn() })) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const provider = { credential_fields: {}, connection_fields: {}, settings_schema: { properties: {} } };
@@ -31,83 +34,58 @@ const refreshConfig = vi.fn();
 
 beforeEach(() => {
     vi.clearAllMocks();
+    setup.mode = "saas";
+    setup.canManage = true;
+    vi.mocked(useDograhAccount).mockReturnValue({ status: "missing", isChecking: false, refresh: setup.refresh });
     vi.mocked(useModelConnections).mockReturnValue({ catalog, connections, configurations, defaultUuid: "Sales", loading: false, error: null, reload, addConnection: vi.fn() });
     vi.mocked(useOrgConfig).mockReturnValue({ refreshConfig, orgContext: { organization_id: 42 }, loading: false } as unknown as ReturnType<typeof useOrgConfig>);
-    vi.mocked(setDefaultModelConfiguration).mockResolvedValue({ data: {} } as never);
-    vi.mocked(restoreNamedModelConfiguration).mockResolvedValue({ data: {} } as never);
     vi.mocked(restoreProviderConnection).mockResolvedValue({ data: {} } as never);
     reload.mockReset();
-    vi.mocked(useAppConfig).mockReturnValue({ config: null } as unknown as ReturnType<typeof useAppConfig>);
-    vi.mocked(useDograhAccount).mockReturnValue({ status: "connected", isChecking: false, refresh: vi.fn() });
 });
 
-function deployment(mode: string, status: ReturnType<typeof useDograhAccount>["status"]) {
-    vi.mocked(useAppConfig).mockReturnValue({ config: { deploymentMode: mode } } as unknown as ReturnType<typeof useAppConfig>);
-    vi.mocked(useDograhAccount).mockReturnValue({ status, isChecking: false, refresh: vi.fn() });
-}
-
-describe("Dograh account section on the Models page", () => {
-    it.each(["missing", "invalid"] as const)("offers to connect a self-hosted installation whose key is %s", (status) => {
-        deployment("oss", status);
-        render(<ModelConfigurationsManager />);
-        expect(screen.getByRole("button", { name: "Send verification code" })).toBeDefined();
-        expect(vi.mocked(useDograhAccount)).toHaveBeenCalledWith(true);
-        expect(screen.getByLabelText("Email address")).toBeDefined();
+describe("Dograh email setup on Providers", () => {
+    it("connects an empty self-hosted workspace and reloads provider and workspace settings", async () => {
+        setup.mode = "oss";
+        vi.mocked(useModelConnections).mockReturnValue({ catalog, connections: [], configurations: [], defaultUuid: null, loading: false, error: null, reload, addConnection: vi.fn() });
+        vi.mocked(startDograhEmailConnect).mockResolvedValue({ data: { device_code: "device", expires_in: 600 } } as never);
+        vi.mocked(verifyDograhEmailConnect).mockResolvedValue({ data: { selected_team: { id: "team" } } } as never);
+        vi.mocked(confirmDograhEmailConnect).mockResolvedValue({ data: { status: "connected" } } as never);
+        render(<ProviderConnectionsManager />);
+        expect(screen.getByRole("link", { name: "Add Provider" })).toBeDefined();
+        expect(startDograhEmailConnect).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+        fireEvent.change(await screen.findByLabelText("Verification code"), { target: { value: "123456" } });
+        fireEvent.click(screen.getByRole("button", { name: "Verify email" }));
+        await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+        expect(confirmDograhEmailConnect).toHaveBeenCalledWith(expect.objectContaining({ body: { device_code: "device", team_id: "team" } }));
+        expect(refreshConfig).toHaveBeenCalledOnce();
+        expect(setup.refresh).toHaveBeenCalledOnce();
     });
 
-    it.each(["connected", "loading", "unknown"] as const)("shows no connect option while the status is %s", (status) => {
-        deployment("oss", status);
-        render(<ModelConfigurationsManager />);
+    it("offers reconnection for an invalid key", () => {
+        setup.mode = "oss";
+        vi.mocked(useDograhAccount).mockReturnValue({ status: "invalid", isChecking: false, refresh: setup.refresh });
+        render(<ProviderConnectionsManager />);
+        expect(screen.getByText(/verify your email to reconnect/i)).toBeDefined();
+    });
+
+    it.each(["connected", "loading", "unknown"] as const)("does not offer setup when status is %s", status => {
+        setup.mode = "oss";
+        vi.mocked(useDograhAccount).mockReturnValue({ status, isChecking: false, refresh: setup.refresh });
+        render(<ProviderConnectionsManager />);
         expect(screen.queryByRole("button", { name: "Send verification code" })).toBeNull();
     });
 
-    it("never offers connecting on hosted deployments or reads the status there", () => {
-        deployment("saas", "missing");
-        render(<ModelConfigurationsManager />);
+    it.each([["saas", true], ["oss", false]] as const)("skips setup and account lookup for %s with manage permission %s", (mode, canManage) => {
+        setup.mode = mode;
+        setup.canManage = canManage;
+        render(<ProviderConnectionsManager />);
+        expect(useDograhAccount).not.toHaveBeenCalled();
         expect(screen.queryByRole("button", { name: "Send verification code" })).toBeNull();
-        expect(vi.mocked(useDograhAccount)).toHaveBeenCalledWith(false);
     });
 });
 
-describe("provider connection and model configuration lists", () => {
-    it("sets the organization default directly from the configuration row", async () => {
-        render(<ModelConfigurationsManager />);
-        expect(screen.getByText("Named Model Configurations")).toBeDefined();
-        expect(screen.queryByText("Organization Default")).toBeNull();
-        expect(screen.queryByRole("combobox")).toBeNull();
-        expect(screen.getByText("Org default").parentElement?.textContent).toContain("Sales");
-        fireEvent.click(screen.getByRole("button", { name: "Make org default" }));
-        await waitFor(() => expect(refreshConfig).toHaveBeenCalledOnce());
-        expect(setDefaultModelConfiguration).toHaveBeenCalledWith({ body: { model_configuration_uuid: "Support" } });
-        expect(reload).toHaveBeenCalledOnce();
-        expect(push).not.toHaveBeenCalled();
-    });
-
-    it("shows default selection errors without reporting a successful change", async () => {
-        vi.mocked(setDefaultModelConfiguration).mockResolvedValue({ error: { detail: "Configuration is unavailable" } } as never);
-        render(<ModelConfigurationsManager />);
-        fireEvent.click(screen.getByRole("button", { name: "Make org default" }));
-        expect((await screen.findByRole("alert")).textContent).toContain("Configuration is unavailable");
-        expect(reload).not.toHaveBeenCalled();
-        expect(screen.getByText("Org default").parentElement?.textContent).toContain("Sales");
-    });
-
-    it("links each configuration's name to its edit page, with the row actions outside the link", () => {
-        render(<ModelConfigurationsManager />);
-        expect(screen.getByRole("link", { name: "Add Configuration" }).getAttribute("href")).toBe("/model-configurations/new");
-        expect(screen.getAllByRole("link", { name: "Edit" })[0].getAttribute("href")).toBe("/model-configurations/Sales");
-        expect(screen.getAllByRole("link", { name: "Duplicate" })[0].getAttribute("href")).toBe("/model-configurations/new?duplicate=Sales");
-        expect(screen.queryByRole("dialog")).toBeNull();
-        const name = screen.getByRole("link", { name: "Sales" });
-        expect(name.getAttribute("href")).toBe("/model-configurations/Sales");
-        expect(screen.getByRole("heading", { name: /^Sales/ }).contains(name)).toBe(true);
-        for (const control of [...screen.getAllByRole("button", { name: "Archive" }), ...screen.getAllByRole("link", { name: "Duplicate" })]) {
-            expect(name.contains(control)).toBe(false);
-        }
-        expect(screen.queryByRole("link", { name: "Edit Sales" })).toBeNull();
-        expect(push).not.toHaveBeenCalled();
-    });
-
+describe("provider connections", () => {
     it("links each provider's name to its edit page, with the row actions outside the link", () => {
         render(<ProviderConnectionsManager />);
         expect(screen.getByRole("link", { name: "Add Provider" }).getAttribute("href")).toBe("/provider-connections/new");
@@ -121,23 +99,21 @@ describe("provider connection and model configuration lists", () => {
     });
 
     it("hides the archive section when there are no archived items", () => {
-        render(<ModelConfigurationsManager />);
+        render(<ProviderConnectionsManager />);
         expect(screen.queryByRole("button", { name: "Toggle Archived" })).toBeNull();
         expect(useModelConnections).toHaveBeenCalledWith({ includeArchived: true });
     });
 
-    it.each(["models", "providers"] as const)("shows collapsed archived %s and restores them to the active list", async view => {
+    it("shows collapsed archived providers and restores them to the active list", async () => {
         const activeState = vi.mocked(useModelConnections).getMockImplementation()!();
-        const archived = view === "models"
-            ? { ...configurations[1], uuid: "archived", name: "Archived item", is_active: false }
-            : { ...connections[1], uuid: "archived", name: "Archived item", is_active: false };
-        const key = view === "models" ? "configurations" : "connections";
+        const archived = { ...connections[1], uuid: "archived", name: "Archived item", is_active: false };
+        const key = "connections";
         const archivedState = { ...activeState, [key]: [...activeState[key], archived] };
         vi.mocked(useModelConnections).mockReturnValue(archivedState);
         reload.mockImplementation(async () => {
             vi.mocked(useModelConnections).mockReturnValue({ ...activeState, [key]: [...activeState[key], { ...archived, is_active: true }] });
         });
-        render(view === "models" ? <ModelConfigurationsManager /> : <ProviderConnectionsManager />);
+        render(<ProviderConnectionsManager />);
         expect(screen.queryByText("Archived item")).toBeNull();
         const toggle = screen.getByRole("button", { name: "Toggle Archived" });
         expect(toggle.textContent).toContain("1");
@@ -147,50 +123,41 @@ describe("provider connection and model configuration lists", () => {
         expect(screen.getAllByRole("link", { name: "Edit" })).toHaveLength(2);
         fireEvent.click(screen.getByRole("button", { name: "Restore" }));
         await waitFor(() => expect(refreshConfig).toHaveBeenCalledOnce());
-        expect(view === "models" ? restoreNamedModelConfiguration : restoreProviderConnection).toHaveBeenCalledWith({ path: { [view === "models" ? "configuration_uuid" : "connection_uuid"]: "archived" } });
+        expect(restoreProviderConnection).toHaveBeenCalledWith({ path: { connection_uuid: "archived" } });
         await waitFor(() => expect(screen.queryByRole("button", { name: "Toggle Archived" })).toBeNull());
         expect(screen.getByText("Archived item")).toBeDefined();
         expect(screen.getAllByRole("link", { name: "Edit" })).toHaveLength(3);
-        expect(setDefaultModelConfiguration).not.toHaveBeenCalled();
     });
 
     it("keeps a failed restore in the archive and shows the server error", async () => {
         const state = vi.mocked(useModelConnections).getMockImplementation()!();
-        vi.mocked(useModelConnections).mockReturnValue({ ...state, configurations: [{ ...configurations[1], is_active: false }] });
-        vi.mocked(restoreNamedModelConfiguration).mockResolvedValue({ error: { detail: "Provider connection not found" } } as never);
-        render(<ModelConfigurationsManager />);
+        vi.mocked(useModelConnections).mockReturnValue({ ...state, connections: [{ ...connections[1], is_active: false }] });
+        vi.mocked(restoreProviderConnection).mockResolvedValue({ error: { detail: "Provider connection not found" } } as never);
+        render(<ProviderConnectionsManager />);
         fireEvent.click(screen.getByRole("button", { name: "Toggle Archived" }));
         fireEvent.click(screen.getByRole("button", { name: "Restore" }));
         expect((await screen.findByRole("alert")).textContent).toContain("Provider connection not found");
         expect(reload).not.toHaveBeenCalled();
-        expect(screen.getByText("Support")).toBeDefined();
+        expect(screen.getByText("Secondary")).toBeDefined();
     });
 
-    it("asks users to restore archived provider dependencies before restoring a model", () => {
+    it("shows newly archived providers in the archive section", async () => {
         const state = vi.mocked(useModelConnections).getMockImplementation()!();
-        vi.mocked(useModelConnections).mockReturnValue({ ...state, connections: connections.map(connection => ({ ...connection, is_active: false })), configurations: [{ ...configurations[1], is_active: false }] });
-        render(<ModelConfigurationsManager />);
-        fireEvent.click(screen.getByRole("button", { name: "Toggle Archived" }));
-        expect((screen.getByRole("button", { name: "Restore" }) as HTMLButtonElement).disabled).toBe(true);
-        expect(screen.getByText(/Restore this configuration/).textContent).toContain("provider connections");
-        expect(screen.getByText("Dograh · Primary")).toBeDefined();
-    });
-
-    it.each(["models", "providers"] as const)("shows newly archived %s in the archive section", async view => {
-        const state = vi.mocked(useModelConnections).getMockImplementation()!();
-        const key = view === "models" ? "configurations" : "connections";
+        const key = "connections";
         const item = state[key][1];
-        const archiveItem = view === "models" ? archiveNamedModelConfiguration : archiveProviderConnection;
+        const archiveItem = archiveProviderConnection;
         vi.mocked(archiveItem).mockResolvedValue({ data: undefined } as never);
         reload.mockImplementation(async () => {
             vi.mocked(useModelConnections).mockReturnValue({ ...state, [key]: state[key].map(current => ({ ...current, is_active: current.uuid !== item.uuid })) });
         });
-        render(view === "models" ? <ModelConfigurationsManager /> : <ProviderConnectionsManager />);
+        render(<ProviderConnectionsManager />);
         fireEvent.click(screen.getAllByRole("button", { name: "Archive" })[1]);
         expect(push).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog").textContent).toContain("draft and published versions");
+        expect(screen.getByRole("dialog").textContent).toContain("campaign is pinned");
         fireEvent.click(screen.getAllByRole("button", { name: "Archive" }).at(-1)!);
         await waitFor(() => expect(refreshConfig).toHaveBeenCalledOnce());
-        expect(archiveItem).toHaveBeenCalledWith({ path: { [view === "models" ? "configuration_uuid" : "connection_uuid"]: item.uuid } });
+        expect(archiveItem).toHaveBeenCalledWith({ path: { connection_uuid: item.uuid } });
         expect(screen.queryByText(item.name)).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "Toggle Archived" }));
         expect(screen.getByText(item.name)).toBeDefined();

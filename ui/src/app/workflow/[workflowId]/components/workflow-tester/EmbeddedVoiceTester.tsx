@@ -214,7 +214,7 @@ export function EmbeddedVoiceTester({
                 errorCode={apiKeyErrorCode}
                 onNavigateToBilling={() => router.push("/billing")}
                 onNavigateToDevelopers={() => router.push("/api-keys")}
-                onNavigateToModelConfig={() => router.push("/model-configurations")}
+                onNavigateToModelConfig={() => router.push("/provider-connections")}
             />
 
             <WorkflowConfigErrorDialog

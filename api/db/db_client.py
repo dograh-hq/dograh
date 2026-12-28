@@ -5,6 +5,7 @@ from api.db.builder_run_client import BuilderRunClient
 from api.db.campaign_client import CampaignClient
 from api.db.embed_token_client import EmbedTokenClient
 from api.db.folder_client import FolderClient
+from api.db.inline_models import InlineModelClient
 from api.db.integration_client import IntegrationClient
 from api.db.knowledge_base_client import KnowledgeBaseClient
 from api.db.membership_client import MembershipClient
@@ -35,6 +36,7 @@ class DBClient(
     BuilderRunClient,
     WorkflowBuilderClient,
     ModelConnectionClient,
+    InlineModelClient,
     WorkflowClient,
     WorkflowCompletionClient,
     WorkflowRunClient,

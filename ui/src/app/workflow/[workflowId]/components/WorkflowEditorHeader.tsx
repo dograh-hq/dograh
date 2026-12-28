@@ -30,7 +30,9 @@ import { useAccess } from "@/context/AccessContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import type { WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
 
+import type { PublishDraft, ReviewModelConnections } from "../utils/publishReview";
 import { PublishWorkflowPopover } from "./PublishWorkflowPopover";
 
 interface WorkflowEditorHeaderProps {
@@ -48,7 +50,11 @@ interface WorkflowEditorHeaderProps {
     activeVersionLabel?: string;
     isViewingHistoricalVersion: boolean;
     onBackToDraft: () => void;
-    hasDraft: boolean;
+    draft?: PublishDraft;
+    configurationDefaults?: WorkflowConfigurationDefaults | null;
+    defaultsLoading?: boolean;
+    modelConnections?: ReviewModelConnections;
+    onEditModels?: () => void;
     /** A settings edit is still saving; publishing or calling now would use the previous settings. */
     savingSettings?: boolean;
     showSave?: boolean;
@@ -68,7 +74,11 @@ export const WorkflowEditorHeader = ({
     activeVersionLabel,
     isViewingHistoricalVersion,
     onBackToDraft,
-    hasDraft,
+    draft,
+    configurationDefaults,
+    defaultsLoading,
+    modelConnections,
+    onEditModels,
     savingSettings = false,
     showSave = true,
     onPublished,
@@ -78,7 +88,7 @@ export const WorkflowEditorHeader = ({
 }: WorkflowEditorHeaderProps) => {
     const router = useRouter();
     // Leaving the editor with unsaved settings asks first.
-    const { confirmNavigate } = useUnsavedChangesContext();
+    const { confirmNavigate, hasDirtyChanges } = useUnsavedChangesContext();
     useUnsavedChanges("canvas", isDirty);
     const { toggleSidebar } = useSidebar();
     const [savingWorkflow, setSavingWorkflow] = useState(false);
@@ -97,6 +107,7 @@ export const WorkflowEditorHeader = ({
     const renameButtonRef = useRef<HTMLButtonElement>(null);
 
     const hasValidationErrors = workflowValidationErrors.length > 0;
+    const hasUnsavedEdits = isDirty || hasDirtyChanges;
     const isCallDisabled = isDirty || hasValidationErrors || savingSettings;
 
     // What the signed-in member's role allows. The API enforces these; here
@@ -231,24 +242,29 @@ export const WorkflowEditorHeader = ({
     };
 
     return (
-        <div className="flex items-center justify-between w-full h-14 px-4 bg-[#1a1a1a] border-b border-[#2a2a2a]">
+        <header className="flex min-h-14 w-full shrink-0 flex-wrap items-center justify-between gap-y-1 border-b bg-card px-2 py-1 text-card-foreground sm:flex-nowrap lg:px-4">
             {/* Left section: Mobile menu + Back button + Workflow name */}
-            <div className="flex items-center gap-3 mr-4">
-                <button
+            <div className="flex w-full min-w-0 items-center gap-1 mr-1 sm:w-auto lg:gap-3 lg:mr-4">
+                <Button
+                    variant="ghost"
+                    size="icon"
                     onClick={toggleSidebar}
-                    className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[#2a2a2a] transition-colors md:hidden"
+                    className="size-8 rounded-lg text-muted-foreground md:hidden"
                     aria-label="Open menu"
                 >
-                    <Menu className="w-5 h-5 text-gray-400" />
-                </button>
-                <button
+                    <Menu className="size-5" />
+                </Button>
+                <Button
+                    variant="ghost"
+                    size="icon"
                     onClick={handleBack}
-                    className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[#2a2a2a] transition-colors"
+                    aria-label="Back to voice agents"
+                    className="size-8 rounded-lg text-muted-foreground"
                 >
-                    <ArrowLeft className="w-5 h-5 text-gray-400" />
-                </button>
+                    <ArrowLeft className="size-5" />
+                </Button>
 
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                     {rename.kind !== "display" ? (
                         <div className="flex flex-col gap-1">
                             <Input
@@ -268,30 +284,32 @@ export const WorkflowEditorHeader = ({
                                 onFocus={(e) => e.currentTarget.select()}
                                 aria-label="Workflow name"
                                 aria-invalid={rename.kind === "editing" && rename.error !== null}
-                                className="h-8 max-w-xs bg-[#2a2a2a] border-[#3a3a3a] text-white text-base font-medium"
+                                className="h-8 max-w-xs text-base font-medium"
                             />
                             {rename.kind === "editing" && rename.error && (
-                                <span className="text-xs text-red-500" role="alert">{rename.error}</span>
+                                <span className="text-xs text-destructive" role="alert">{rename.error}</span>
                             )}
                         </div>
                     ) : (
                         <>
-                            <h1 className="text-base font-medium text-white whitespace-nowrap truncate max-w-[14rem] md:max-w-md">
+                            <h1 className="max-w-[14rem] truncate text-base font-medium md:max-w-md">
                                 <span className="md:hidden">
                                     {workflowName.length > 8 ? `${workflowName.slice(0, 8)}…` : workflowName}
                                 </span>
                                 <span className="hidden md:inline">{workflowName}</span>
                             </h1>
                             {!isViewingHistoricalVersion && canEdit && (
-                                <button
+                                <Button
                                     ref={renameButtonRef}
                                     type="button"
+                                    variant="ghost"
+                                    size="icon"
                                     onClick={enterEditMode}
                                     aria-label="Rename workflow"
-                                    className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[#2a2a2a] transition-colors"
+                                    className="size-8 rounded-lg text-muted-foreground"
                                 >
-                                    <Pencil className="w-4 h-4 text-gray-400" />
-                                </button>
+                                    <Pencil className="size-4" />
+                                </Button>
                             )}
                         </>
                     )}
@@ -299,51 +317,41 @@ export const WorkflowEditorHeader = ({
             </div>
 
             {/* Right section: Version + status + tester/call actions + save */}
-            <div className="flex items-center gap-3">
-                {/* Read-only banner for members whose role cannot edit agents */}
-                {!canEdit && !isViewingHistoricalVersion && (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-blue-500/30 bg-blue-500/10">
-                        <Eye className="w-4 h-4 text-blue-400" />
-                        <span className="text-sm text-blue-400">Read only</span>
-                    </div>
-                )}
-
-                {/* Read-only banner when viewing a historical version */}
-                {isViewingHistoricalVersion && (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-blue-500/30 bg-blue-500/10">
-                        <Eye className="w-4 h-4 text-blue-400" />
-                        <span className="text-sm text-blue-400">
-                            Viewing {activeVersionLabel} - Read only
+            <div className="flex w-full shrink-0 items-center justify-between gap-1 overflow-x-auto py-1 sm:w-auto lg:gap-3">
+                {(!canEdit || isViewingHistoricalVersion) && (
+                    <div className="flex items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-sm text-blue-800 dark:text-blue-300">
+                        <Eye className="size-4" />
+                        <span>
+                            {isViewingHistoricalVersion && activeVersionLabel && `Viewing ${activeVersionLabel} - `}Read only
                         </span>
                     </div>
                 )}
 
                 {/* Back to Draft button when viewing history */}
                 {isViewingHistoricalVersion && (
-                    <Button
-                        onClick={onBackToDraft}
-                        className="bg-teal-600 hover:bg-teal-700 text-white px-4"
-                    >
+                    <Button onClick={onBackToDraft} variant="cta">
                         Back to Draft
                     </Button>
                 )}
 
                 {/* Version history button */}
-                <button
+                <Button
+                    variant="outline"
                     onClick={onHistoryClick}
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#3a3a3a] hover:bg-[#2a2a2a] transition-colors cursor-pointer"
+                    aria-label={activeVersionLabel ? `Version history, ${activeVersionLabel}` : "Version history"}
+                    className="max-lg:px-2"
                 >
-                    <History className="w-4 h-4 text-gray-400" />
+                    <History className="size-4" />
                     {activeVersionLabel && !isViewingHistoricalVersion && (
-                        <span className="text-sm text-gray-300">{activeVersionLabel}</span>
+                        <span className="hidden md:inline">{activeVersionLabel}</span>
                     )}
-                </button>
+                </Button>
 
                 {/* Unsaved changes indicator (hidden when viewing history) */}
-                {isDirty && !isViewingHistoricalVersion && (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-yellow-500/30 bg-yellow-500/10">
-                        <div className="w-2 h-2 rounded-full bg-yellow-500" />
-                        <span className="text-sm text-yellow-500">Unsaved changes</span>
+                {hasUnsavedEdits && !isViewingHistoricalVersion && (
+                    <div role="status" title="Unsaved changes" className="flex items-center gap-2 rounded-md text-amber-800 dark:text-amber-400 lg:border lg:border-amber-500/30 lg:bg-amber-500/10 lg:px-3 lg:py-1.5">
+                        <div className="size-2 rounded-full bg-current" />
+                        <span className="sr-only text-sm lg:not-sr-only">Unsaved changes</span>
                     </div>
                 )}
 
@@ -351,37 +359,37 @@ export const WorkflowEditorHeader = ({
                 {hasValidationErrors && (
                     <Popover>
                         <PopoverTrigger asChild>
-                            <button className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 transition-colors cursor-pointer">
-                                <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                                <AlertCircle className="w-4 h-4 text-red-500" />
-                                <span className="text-sm text-red-500">
+                            <button className="flex cursor-pointer items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-red-800 transition-colors hover:bg-red-500/20 dark:text-red-300">
+                                <div className="size-2 animate-pulse rounded-full bg-current" />
+                                <AlertCircle className="size-4" />
+                                <span className="text-sm">
                                     {workflowValidationErrors.length} {workflowValidationErrors.length === 1 ? "error" : "errors"}
                                 </span>
                             </button>
                         </PopoverTrigger>
                         <PopoverContent
                             align="end"
-                            className="w-80 bg-[#1a1a1a] border-[#3a3a3a] p-0"
+                            className="w-80 p-0"
                         >
-                            <div className="px-4 py-3 border-b border-[#3a3a3a]">
-                                <h3 className="text-sm font-medium text-white">Validation Errors</h3>
+                            <div className="border-b px-4 py-3">
+                                <h3 className="text-sm font-medium">Validation Errors</h3>
                             </div>
                             <div className="max-h-64 overflow-y-auto">
                                 {workflowValidationErrors.map((error, index) => (
                                     <div
                                         key={index}
-                                        className="px-4 py-3 border-b border-[#2a2a2a] last:border-b-0"
+                                        className="border-b px-4 py-3 last:border-b-0"
                                     >
                                         <div className="flex items-start gap-2">
-                                            <AlertCircle className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
+                                            <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
                                             <div className="flex-1 min-w-0">
                                                 {(error.kind === "node" || error.kind === "edge") && error.id && (
-                                                    <p className="text-xs text-gray-400 mb-1">
+                                                    <p className="mb-1 text-xs text-muted-foreground">
                                                         {error.kind === "node" ? "Node" : "Edge"}: {error.id}
-                                                        {error.field && <span className="text-gray-500"> • {error.field}</span>}
+                                                        {error.field && ` • ${error.field}`}
                                                     </p>
                                                 )}
-                                                <p className="text-sm text-white break-words">
+                                                <p className="break-words text-sm">
                                                     {error.message}
                                                 </p>
                                             </div>
@@ -393,12 +401,17 @@ export const WorkflowEditorHeader = ({
                     </Popover>
                 )}
 
-                {/* Publish button (only when on draft with no unsaved changes) */}
-                {!isViewingHistoricalVersion && hasDraft && canPublish && (
+                {!isViewingHistoricalVersion && draft && (canPublish || canEdit) && (
                     <PublishWorkflowPopover
-                        key={workflowId}
+                        key={`${workflowId}:${draft.version_number}`}
                         workflowId={workflowId}
-                        canPublish={!isDirty && !hasValidationErrors && !savingSettings}
+                        draft={draft}
+                        configurationDefaults={configurationDefaults}
+                        defaultsLoading={defaultsLoading}
+                        modelConnections={modelConnections}
+                        onEditModels={canEdit ? onEditModels : undefined}
+                        reviewOnly={!canPublish}
+                        canPublish={!hasUnsavedEdits && !hasValidationErrors && !savingSettings && !savingWorkflow}
                         onPublished={onPublished}
                     />
                 )}
@@ -406,23 +419,23 @@ export const WorkflowEditorHeader = ({
                 {!isViewingHistoricalVersion && canRun && (
                     <Button
                         variant="outline"
-                        className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
+                        className="max-lg:px-2"
                         disabled={isCallDisabled}
                         onClick={onPhoneCallClick}
                     >
                         <Phone className="w-4 h-4" />
-                        Phone Call
+                        <span className="sr-only lg:not-sr-only">Phone Call</span>
                     </Button>
                 )}
 
                 {canRun && (
                     <Button
                         variant="outline"
-                        className="flex items-center gap-2 bg-transparent border-[#3a3a3a] hover:bg-[#2a2a2a] text-white"
+                        className="max-lg:px-2"
                         onClick={onTestAgentClick}
                     >
                         <Bot className="w-4 h-4" />
-                        Test Agent
+                        <span className="sr-only lg:not-sr-only">Test Agent</span>
                     </Button>
                 )}
 
@@ -431,7 +444,8 @@ export const WorkflowEditorHeader = ({
                     <Button
                         onClick={handleSave}
                         disabled={!isDirty || savingWorkflow}
-                        className="bg-teal-600 hover:bg-teal-700 text-white px-4"
+                        variant={isDirty ? "cta" : "secondary"}
+                        className="max-sm:px-2"
                     >
                         {savingWorkflow ? (
                             <>
@@ -451,15 +465,15 @@ export const WorkflowEditorHeader = ({
                             variant="ghost"
                             size="icon"
                             aria-label="More options"
-                            className="text-gray-400 hover:text-white hover:bg-[#2a2a2a]"
+                            className="text-muted-foreground"
                         >
                             <MoreVertical className="w-5 h-5" />
                         </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="bg-[#1a1a1a] border-[#3a3a3a]">
+                    <DropdownMenuContent align="end">
                         <DropdownMenuItem
                             onClick={() => confirmNavigate(() => router.push(`/workflow/${workflowId}/runs`))}
-                            className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                            className="cursor-pointer"
                         >
                             <History className="w-4 h-4 mr-2" />
                             View Runs
@@ -467,7 +481,7 @@ export const WorkflowEditorHeader = ({
                         {!isViewingHistoricalVersion && canPublish && (
                             <DropdownMenuItem
                                 onSelect={() => confirmNavigate(() => router.push(`/workflow/${workflowId}/share`))}
-                                className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                                className="cursor-pointer"
                             >
                                 <Link2 className="w-4 h-4 mr-2" />
                                 Share Agent
@@ -476,7 +490,7 @@ export const WorkflowEditorHeader = ({
                         <DropdownMenuItem
                             onClick={handleDuplicate}
                             disabled={duplicating || !canEdit}
-                            className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                            className="cursor-pointer"
                         >
                             {duplicating ? (
                                 <LoaderCircle className="w-4 h-4 mr-2 animate-spin" />
@@ -487,7 +501,7 @@ export const WorkflowEditorHeader = ({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={handleDownloadWorkflow}
-                            className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                            className="cursor-pointer"
                         >
                             <Download className="w-4 h-4 mr-2" />
                             Download Workflow
@@ -495,7 +509,7 @@ export const WorkflowEditorHeader = ({
                         <DropdownMenuItem
                             onClick={handleCopyAgentUuid}
                             disabled={!workflowUuid}
-                            className="text-white hover:bg-[#2a2a2a] cursor-pointer"
+                            className="cursor-pointer"
                         >
                             <Clipboard className="w-4 h-4 mr-2" />
                             Copy Agent UUID
@@ -504,10 +518,10 @@ export const WorkflowEditorHeader = ({
                 </DropdownMenu>
 
                 {/* GitHub star badge - desktop only */}
-                <div className="hidden md:block">
-                    <GitHubStarBadge className="border-[#3a3a3a] bg-[#2a2a2a] text-white [&_span]:bg-transparent" source="workflow_editor_header" />
+                <div className="hidden xl:block">
+                    <GitHubStarBadge source="workflow_editor_header" />
                 </div>
             </div>
-        </div>
+        </header>
     );
 };

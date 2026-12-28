@@ -1,6 +1,5 @@
-import { LLMConfigurationPage } from "@/components/model-connections/LLMConfigurationPage";
+import { redirect } from "next/navigation";
 
-export default async function EditLLMConfigurationPage({ params }: { params: Promise<{ configurationUuid: string }> }) {
-    const { configurationUuid } = await params;
-    return <LLMConfigurationPage configurationUuid={configurationUuid} />;
+export default function LegacyModelsPage() {
+    redirect("/provider-connections");
 }

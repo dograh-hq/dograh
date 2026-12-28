@@ -115,7 +115,8 @@ export function LeadModalShell({
               type="button"
               onClick={primary.onClick}
               disabled={primary.disabled || primary.loading}
-              className="bg-cta text-cta-foreground shadow-md shadow-cta/25 hover:bg-cta/90 hover:shadow-cta/35 focus-visible:ring-cta/50"
+              variant="cta"
+              className="shadow-md shadow-cta/25 hover:shadow-cta/35"
             >
               {primary.loading ? "Submitting…" : primary.label}
             </Button>

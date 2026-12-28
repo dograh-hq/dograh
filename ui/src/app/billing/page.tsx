@@ -1,6 +1,7 @@
 "use client";
 
 import {
+    ArrowRight,
     ChevronLeft,
     ChevronRight,
     CircleDollarSign,
@@ -18,9 +19,10 @@ import { toast } from "sonner";
 import { createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost, getBillingCreditsApiV1OrganizationsBillingCreditsGet } from "@/client/sdk.gen";
 import type { MpsBillingCreditsResponse, MpsCreditLedgerEntryResponse } from "@/client/types.gen";
 import { PageLayout } from "@/components/layout/PageLayout";
+import { DograhAccountConnectFlow } from "@/components/model-connections/DograhAccountConnect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -36,6 +38,7 @@ import { useAppConfig } from "@/context/AppConfigContext";
 import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { getBillingActivity, getBillingDateRange, getBillingPeriod } from "@/lib/billingFilters";
@@ -143,8 +146,8 @@ export default function BillingPage() {
     const searchParams = useSearchParams();
     const auth = useAuth();
     const { config, loading: configLoading } = useAppConfig();
-    const { orgContext, loading: orgLoading } = useOrgConfig();
-    const { access } = useAccess();
+    const { orgContext, loading: orgLoading, refreshConfig } = useOrgConfig();
+    const { access, can } = useAccess();
     const workspaceName = access?.workspace?.name ?? null;
     const inSeveralWorkspaces = (access?.workspaces?.length ?? 0) > 1;
     const organizationTimezone = useOrganizationTimezone();
@@ -154,6 +157,7 @@ export default function BillingPage() {
     const [fetchError, setFetchError] = useState<string | null>(null);
     const [purchasing, setPurchasing] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
+    const [connectionPending, setConnectionPending] = useState(false);
     const currentPage = getPageFromSearchParams(searchParams);
     const activity = getBillingActivity(searchParams.get("activity"));
     const period = getBillingPeriod(searchParams.get("period"));
@@ -295,6 +299,11 @@ export default function BillingPage() {
     };
 
     if ((loading && !credits && !fetchError) || auth.loading || configLoading || orgLoading || checkingDograh) {
+        if (isOssMode && !connectedAccount && (checkingDograh || keyNeedsConnection)) {
+            return <PageLayout title="Billing" width="narrow">
+                <Skeleton className="h-64 rounded-xl" />
+            </PageLayout>;
+        }
         return (
             <PageLayout title="Billing" description={PAGE_DESCRIPTION}>
                 <div className="grid gap-4 md:grid-cols-2">
@@ -306,35 +315,59 @@ export default function BillingPage() {
         );
     }
 
-    const refreshButton = <Button variant="outline" onClick={handleRefresh} disabled={loading || refreshing}>
-        <RefreshCw className={`h-4 w-4 mr-2 ${loading || refreshing ? "animate-spin" : ""}`} />
+    // Refresh rechecks the provider and unmounts the form. Keep the code entry
+    // alive until the user finishes verification or changes their email.
+    const refreshDisabled = loading || refreshing || connectionPending;
+    const refreshIcon = <RefreshCw className={refreshing ? "animate-spin" : ""} />;
+    const refreshButton = <Button variant="outline" onClick={handleRefresh} disabled={refreshDisabled}>
+        {refreshIcon}
         Refresh
     </Button>;
-
-    if (needsDograhConnection) {
-        const reconnect = dograh.status === "invalid";
-        return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
-            <Card>
-                <CardHeader>
-                    <CardTitle>{reconnect ? "Reconnect your Dograh account" : "Connect Dograh to use credits"}</CardTitle>
-                    <CardDescription>{reconnect
-                        ? "Your Dograh Service Key is no longer valid. Reconnect your account or replace the key in Providers to view your balance and add credits."
-                        : "Connect a Dograh account to view your balance and add credits for Dograh-managed services."}</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                    <p className="text-sm text-muted-foreground">If you use your own provider keys, those providers bill you directly.</p>
-                    <div className="flex flex-wrap gap-2">
-                        <Button asChild><Link href="/model-configurations">{reconnect ? "Reconnect Dograh account" : "Connect Dograh account"}</Link></Button>
-                        <Button variant="outline" asChild><Link href="/provider-connections">Manage provider keys</Link></Button>
-                    </div>
-                </CardContent>
-            </Card>
-        </PageLayout>;
-    }
 
     if (isOssMode && fetchError) {
         return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
             <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{fetchError}</p>
+        </PageLayout>;
+    }
+
+    const connectionSetup = keyNeedsConnection && can(Perm.CREDENTIALS_MANAGE)
+        ? <DograhAccountConnectFlow onPendingChange={setConnectionPending} onConnected={async () => {
+            toast.success("Dograh account connected");
+            // The previous response may be empty or belong to a different account.
+            setCredits(null);
+            setLoading(true);
+            await Promise.all([refreshConfig(), handleRefresh()]);
+        }} />
+        : null;
+    if (needsDograhConnection) {
+        const reconnect = dograh.status === "invalid";
+        return <PageLayout title="Billing" width="narrow">
+            <Card role="region" aria-labelledby="billing-connection-title">
+                <CardHeader className="flex-row items-start justify-between gap-3 space-y-0">
+                    <div className="space-y-2">
+                        <h2 id="billing-connection-title" className="text-xl font-semibold tracking-tight">
+                            {reconnect ? "Reconnect your Dograh account" : "Connect your Dograh account"}
+                        </h2>
+                        <CardDescription>
+                            {reconnect && "Your Dograh service key is no longer valid. "}
+                            {connectionSetup
+                                ? "Verify your email to use Dograh models, track usage, and add credits for this workspace."
+                                : "Ask a workspace admin to connect Dograh so you can view usage and credits here."}
+                        </CardDescription>
+                    </div>
+                    <Button variant="ghost" size="icon" aria-label="Refresh" title="Refresh connection status"
+                        className="-mr-2 -mt-1 text-muted-foreground" onClick={handleRefresh} disabled={refreshDisabled}>
+                        {refreshIcon}
+                    </Button>
+                </CardHeader>
+                {connectionSetup && <CardContent>{connectionSetup}</CardContent>}
+                {!connectionPending && <CardFooter className="flex-wrap gap-x-4 gap-y-1 border-t py-4 text-sm">
+                    <p className="text-muted-foreground">If you use your own API keys, your providers bill you directly.</p>
+                    {connectionSetup && <Link href="/provider-connections" className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline">
+                        Manage provider keys <ArrowRight aria-hidden="true" className="size-4" />
+                    </Link>}
+                </CardFooter>}
+            </Card>
         </PageLayout>;
     }
 
@@ -369,14 +402,21 @@ export default function BillingPage() {
             {isOssMode && billingConnected && (
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="text-sm text-amber-900 dark:text-amber-200">
+                    <div className="min-w-0 text-sm text-amber-900 dark:text-amber-200">
                         <p className="font-medium">{connectedAccount
                             ? `Balance of your connected Dograh account${connectedAccountName ? ` (${connectedAccountName})` : ""}`
                             : "Credits for Dograh-managed models"}</p>
                         {connectedAccount && (
                             <p className="mt-1">Calls are charged to the Dograh key in their model configuration. Usage on a key from a different account does not appear in this balance.</p>
                         )}
-                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance. Connect models in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> if you have not already.</p>
+                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance.</p>
+                        {connectionSetup && <details className="mt-3">
+                            <summary className="cursor-pointer font-medium">
+                                {dograh.status === "invalid" ? "Reconnect Dograh models" : "Set up Dograh models"}
+                            </summary>
+                            <p className="my-3">Billing is connected. Verify your email to use Dograh models in this workspace.</p>
+                            {connectionSetup}
+                        </details>}
                     </div>
                 </div>
             )}

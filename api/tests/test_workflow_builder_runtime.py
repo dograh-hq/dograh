@@ -407,11 +407,14 @@ async def test_scenario_uses_current_tools_when_replaying_provider_history(
     ],
     ids=["missing", "empty", "blank", "byok"],
 )
+@pytest.mark.parametrize("deployment", ["oss", "saas"])
 async def test_model_adapter_requires_a_dograh_key(
-    monkeypatch, managed_builder_config, llm
+    monkeypatch, managed_builder_config, llm, deployment
 ):
     from api.services.configuration import ai_model_configuration
+    from api.services.workflow.builder_runtime import model as adapter
 
+    monkeypatch.setattr(adapter, "DEPLOYMENT_MODE", deployment)
     monkeypatch.setattr(
         ai_model_configuration,
         "get_resolved_ai_model_configuration",
@@ -437,7 +440,8 @@ async def test_model_adapter_requires_a_dograh_key(
         await model.ainvoke([HumanMessage(content="Hello")])
     assert error.value.status_code == 400
     assert "Agent builder runs on Dograh models" in error.value.detail
-    assert "Models page" in error.value.detail
+    assert ("account in Billing" in error.value.detail) == (deployment == "oss")
+    assert ("Providers page" in error.value.detail) == (deployment == "saas")
     managed_builder_config[1].assert_not_awaited()
     client.assert_not_called()
 

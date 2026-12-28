@@ -72,7 +72,7 @@ export function EditVersionMetadataPopover({ workflowId, version, onUpdated }: E
                     size="icon"
                     disabled={saving}
                     aria-label={`Edit details for v${version.version_number}`}
-                    className="h-7 w-7 text-gray-400 hover:bg-[#303030] hover:text-white"
+                    className="h-7 w-7 text-muted-foreground"
                 >
                     <MoreVertical className="h-4 w-4" />
                 </Button>
@@ -82,7 +82,7 @@ export function EditVersionMetadataPopover({ workflowId, version, onUpdated }: E
                 align="start"
                 sideOffset={8}
                 aria-labelledby={titleId}
-                className="z-60 w-80 max-w-[calc(100vw-2rem)] space-y-3 border-[#3a3a3a] bg-[#1a1a1a] text-white"
+                className="z-60 w-80 max-w-[calc(100vw-2rem)] space-y-3"
             >
                 <h3 id={titleId} className="text-sm font-medium">Edit v{version.version_number} details</h3>
                 <form onSubmit={handleSave} className="space-y-3">
@@ -93,10 +93,10 @@ export function EditVersionMetadataPopover({ workflowId, version, onUpdated }: E
                         onDescriptionChange={setDescription}
                         disabled={saving}
                     />
-                    {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+                    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
                     <div className="flex justify-end gap-2">
                         <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => handleOpenChange(false)}>Cancel</Button>
-                        <Button type="submit" size="sm" disabled={saving} className="bg-teal-600 text-white hover:bg-teal-700">
+                        <Button type="submit" size="sm" variant="cta" disabled={saving}>
                             {saving && <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />}
                             {saving ? "Saving…" : "Save changes"}
                         </Button>

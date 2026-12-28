@@ -157,18 +157,18 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                     {reviewOnly ? "Review" : "Publish"}
                 </Button>
             </DialogTrigger>
-            <DialogContent className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden border-[#3a3a3a] bg-[#1a1a1a] p-0 text-white sm:max-w-xl"
+            <DialogContent className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden bg-card p-0 text-card-foreground sm:max-w-xl"
                 onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus(); }}>
-                <DialogHeader className="border-b border-white/10 p-5 pr-10 text-left">
+                <DialogHeader className="border-b p-5 pr-10 text-left">
                     <DialogTitle ref={title} tabIndex={-1} className="outline-none">{reviewOnly ? "Unpublished changes" : "Publish version"}</DialogTitle>
-                    <DialogDescription className="text-gray-400">
-                        {baseline && <>Live <strong className="text-gray-200">v{baseline.version_number}</strong> → Draft <strong className="text-yellow-400">v{draft.version_number}</strong> · {count}</>}
+                    <DialogDescription>
+                        {baseline && <>Live <strong className="text-foreground">v{baseline.version_number}</strong> → Draft <strong className="text-amber-800 dark:text-amber-400">v{draft.version_number}</strong> · {count}</>}
                     </DialogDescription>
                 </DialogHeader>
                 <form onSubmit={handlePublish} className="flex min-h-0 flex-col">
                     <div className="min-h-0 space-y-5 overflow-y-auto p-5">
                         {loadError ? <div className="flex items-center justify-between gap-2">
-                            <p role="alert" className="text-sm text-red-400">{loadError}</p>
+                            <p role="alert" className="text-sm text-destructive">{loadError}</p>
                             <Button type="button" size="sm" variant="ghost" onClick={() => setRetry(value => value + 1)}>Retry</Button>
                         </div> : baseline
                             ? <PublishChanges key={draft.draft_revision} changes={changes}
@@ -176,8 +176,8 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                                     setOpen(false);
                                     onEditModels();
                                 } : undefined} />
-                            : <p role="status" className="text-sm text-gray-400">Comparing with the live version…</p>}
-                        {!reviewOnly && <div className="space-y-3 border-t border-white/10 pt-4">
+                            : <p role="status" className="text-sm text-muted-foreground">Comparing with the live version…</p>}
+                        {!reviewOnly && <div className="space-y-3 border-t pt-4">
                             <VersionMetadataFields
                                 versionName={versionName}
                                 description={description}
@@ -187,14 +187,14 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                             />
                         </div>}
                     </div>
-                    <div className="space-y-3 border-t border-white/10 p-4">
-                        {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-                        {!canPublish && <p className="text-sm text-yellow-400">Save your draft and resolve validation errors before publishing.</p>}
-                        {stale && <p role="alert" className="text-sm text-yellow-400">
+                    <div className="space-y-3 border-t p-4">
+                        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                        {!canPublish && <p className="text-sm text-amber-800 dark:text-amber-400">Save your draft and resolve validation errors before publishing.</p>}
+                        {stale && <p role="alert" className="text-sm text-amber-800 dark:text-amber-400">
                             This draft is out of date. Reload the editor to review the latest changes.
                         </p>}
                         <div className="flex flex-wrap items-center justify-end gap-2">
-                            <span className="mr-auto text-xs text-gray-400">
+                            <span className="mr-auto text-xs text-muted-foreground">
                                 {reviewOnly ? "Someone with publish access can make these changes live." : "New calls will use this version."}
                             </span>
                             <Button type="button" size="sm" variant="ghost" disabled={publishing} onClick={() => setOpen(false)}>{reviewOnly ? "Close" : "Cancel"}</Button>

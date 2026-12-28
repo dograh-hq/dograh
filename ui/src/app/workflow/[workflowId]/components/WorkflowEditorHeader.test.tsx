@@ -14,7 +14,7 @@ vi.mock("./PublishWorkflowPopover", () => ({ PublishWorkflowPopover: () => null 
 
 function renderHeader(isDirty: boolean) {
     push.mockClear();
-    render(
+    return render(
         <UnsavedChangesProvider>
             <WorkflowEditorHeader
                 workflowName="Reception"
@@ -35,6 +35,22 @@ function renderHeader(isDirty: boolean) {
         </UnsavedChangesProvider>,
     );
 }
+
+it("inherits the surrounding theme when switching from dark to light without remounting", () => {
+    const { container } = renderHeader(false);
+    const header = screen.getByRole("banner");
+    const title = screen.getByRole("heading", { level: 1 });
+    container.classList.add("dark");
+    expect(title.closest(".dark")).toBe(container);
+    expect(header.classList.contains("bg-card")).toBe(true);
+    expect(header.classList.contains("text-card-foreground")).toBe(true);
+
+    container.classList.remove("dark");
+    expect(title.closest(".dark")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Rename workflow" }));
+    expect(screen.getByRole("textbox", { name: "Workflow name" }).closest(".dark")).toBeNull();
+    expect(screen.getByRole("banner")).toBe(header);
+});
 
 async function openSharing() {
     expect(screen.queryByText("Share Agent")).toBeNull();

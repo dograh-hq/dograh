@@ -7,17 +7,17 @@ import type { PublishChange } from "../utils/publishReview";
 import { buildInlineDiff, type DiffSegment } from "../utils/workflowVersionDiff";
 
 const actionColors = {
-    Added: "text-emerald-400",
-    Removed: "text-red-400",
-    Updated: "text-yellow-400",
+    Added: "text-emerald-800 dark:text-emerald-400",
+    Removed: "text-red-700 dark:text-red-400",
+    Updated: "text-amber-800 dark:text-amber-400",
 };
 
 function Value({ label, segments }: { label: string; segments: DiffSegment[] }) {
     return <div className="min-w-0">
-        <dt className="mb-1 text-xs font-medium text-gray-400">{label}</dt>
-        <dd className="whitespace-pre-wrap text-sm leading-relaxed text-gray-300 [overflow-wrap:anywhere]">
+        <dt className="mb-1 text-xs font-medium text-muted-foreground">{label}</dt>
+        <dd className="whitespace-pre-wrap text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]">
             {segments.map(({ kind, text }, index) => <span key={index}
-                className={kind === "added" ? "bg-emerald-500/20 text-emerald-100" : kind === "removed" ? "bg-red-500/20 text-red-100" : undefined}>
+                className={kind === "added" ? "bg-emerald-500/20 text-emerald-950 dark:text-emerald-100" : kind === "removed" ? "bg-red-500/20 text-red-950 dark:text-red-100" : undefined}>
                 {text}
             </span>)}
         </dd>
@@ -34,20 +34,20 @@ function ChangedValues({ before, after }: PublishChange) {
 
 function ModelDetails({ fields }: { fields: PublishChange[] }) {
     const row = "grid grid-cols-2 gap-x-3 gap-y-1 px-3 py-2 sm:grid-cols-[1.2fr_1fr_1fr] [overflow-wrap:anywhere]";
-    return <div className="mb-3 overflow-hidden rounded-lg border border-white/10 text-xs">
-        <div className={`${row} bg-white/5 font-medium text-gray-300`} aria-hidden>
+    return <div className="mb-3 overflow-hidden rounded-lg border text-xs">
+        <div className={`${row} bg-muted font-medium text-foreground`} aria-hidden>
             <span className="hidden sm:block">Setting</span>
             <span>Live</span>
             <span>Draft</span>
         </div>
-        <ul className="divide-y divide-white/10">
+        <ul className="divide-y divide-border">
             {fields.map(({ title, before, after, action }, index) => <li key={index} className={row}>
-                <span className="col-span-2 font-medium text-gray-300 sm:col-span-1">{title}</span>
+                <span className="col-span-2 font-medium text-foreground sm:col-span-1">{title}</span>
                 {before == null && after == null
                     ? <span className={`col-span-2 ${actionColors[action]}`}>{action}</span>
                     : <>
-                        <span className="text-gray-400"><span className="sr-only">Live </span>{before ?? "—"}</span>
-                        <span className="text-gray-100"><span className="sr-only">Draft </span>{after ?? "—"}</span>
+                        <span className="text-muted-foreground"><span className="sr-only">Live </span>{before ?? "—"}</span>
+                        <span className="text-foreground"><span className="sr-only">Draft </span>{after ?? "—"}</span>
                     </>}
             </li>)}
         </ul>
@@ -63,12 +63,12 @@ function ChangeRow({ change, expanded }: { change: PublishChange; expanded: bool
     </>;
     return <li>
         {expandable ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-            className="flex w-full items-center gap-2 rounded-sm py-2.5 text-left text-gray-200 hover:text-white focus-visible:outline-cta">
+            className="flex w-full items-center gap-2 rounded-sm py-2.5 text-left hover:bg-accent hover:text-accent-foreground focus-visible:outline-cta">
             {label}
-            {change.details && <span className="text-xs text-gray-400">{open ? "Hide details" : "Details"}</span>}
-            <ChevronDown aria-hidden className={`size-4 shrink-0 text-gray-400 ${open ? "rotate-180" : ""}`} />
+            {change.details && <span className="text-xs text-muted-foreground">{open ? "Hide details" : "Details"}</span>}
+            <ChevronDown aria-hidden className={`size-4 shrink-0 text-muted-foreground ${open ? "rotate-180" : ""}`} />
         </button> : <div className="flex items-center gap-2 py-2.5">{label}</div>}
-        {change.warning && <p className="mb-3 flex items-start gap-2 rounded-md bg-amber-400/10 p-2 text-xs leading-relaxed text-amber-200">
+        {change.warning && <p className="mb-3 flex items-start gap-2 rounded-md bg-amber-400/10 p-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
             <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />{change.warning}
         </p>}
         {open && (change.details ? <ModelDetails fields={change.details} /> : <ChangedValues {...change} />)}
@@ -77,19 +77,19 @@ function ChangeRow({ change, expanded }: { change: PublishChange; expanded: bool
 
 export function PublishChanges({ changes, onEditModels }: { changes: PublishChange[]; onEditModels?: () => void }) {
     if (!changes.length) {
-        return <p className="text-sm text-gray-300">No changes to how this agent works. Publishing will still create a new version.</p>;
+        return <p className="text-sm text-foreground">No changes to how this agent works. Publishing will still create a new version.</p>;
     }
     const sections = new Set(changes.map(change => change.section));
     return <div className="space-y-4">
         {Array.from(sections, section => <section key={section}>
             <div className="flex items-center justify-between">
-                <h3 className="text-xs font-medium uppercase tracking-wide text-gray-400">{section}</h3>
+                <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{section}</h3>
                 {section === "Models" && onEditModels && <Button type="button" variant="ghost" size="sm"
-                    onClick={onEditModels} className="h-7 text-xs text-gray-300 hover:bg-white/10 hover:text-white">
+                    onClick={onEditModels} className="h-7 text-xs text-muted-foreground">
                     <Pencil aria-hidden className="size-3" />Edit models
                 </Button>}
             </div>
-            <ul className="divide-y divide-white/10">
+            <ul className="divide-y divide-border">
                 {changes.filter(change => change.section === section).map((item, index) => <ChangeRow key={index} change={item} expanded={changes.length <= 3} />)}
             </ul>
         </section>)}

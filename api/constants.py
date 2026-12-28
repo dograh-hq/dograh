@@ -63,7 +63,7 @@ BACKEND_API_ENDPOINT = (
 CLOUDFLARED_METRICS_URL = os.getenv(
     "CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/metrics"
 )
-UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3010")
+UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3000")
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 REDIS_URL = os.environ["REDIS_URL"]
@@ -90,6 +90,13 @@ ENABLE_SIGNUP = os.getenv("ENABLE_SIGNUP", "true").lower() == "true"
 # needs them baked into the bundle at build time.
 STACK_AUTH_PROJECT_ID = os.getenv("STACK_AUTH_PROJECT_ID")
 STACK_PUBLISHABLE_CLIENT_KEY = os.getenv("STACK_PUBLISHABLE_CLIENT_KEY")
+# Server-only. Keep these out of the public Stack client configuration.
+IMPERSONATION_EXCHANGE_SECRET = os.getenv("IMPERSONATION_EXCHANGE_SECRET", "")
+IMPERSONATION_ALLOWED_ORIGINS = frozenset(
+    origin.strip().rstrip("/")
+    for origin in (os.getenv("IMPERSONATION_ALLOWED_ORIGINS") or UI_APP_URL).split(",")
+    if origin.strip()
+)
 DOGRAH_MPS_SECRET_KEY = os.getenv("DOGRAH_MPS_SECRET_KEY", None)
 MPS_API_URL = os.getenv("MPS_API_URL", "https://services.dograh.com")
 DOGRAH_DEPLOYMENT_ID = os.getenv(

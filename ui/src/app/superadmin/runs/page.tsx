@@ -23,10 +23,10 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDispositionCodes } from '@/hooks/useDispositionCodes';
 import { useAuth } from '@/lib/auth';
+import { impersonateAsSuperadmin } from '@/lib/auth/impersonate';
 import { formatDateTime } from '@/lib/dateTime';
 import { superadminFilterAttributes, withDispositionCodeOptions } from "@/lib/filterAttributes";
 import { decodeFiltersFromURL, encodeFiltersToURL } from '@/lib/filters';
-import { impersonateAsSuperadmin } from '@/lib/utils';
 import { ActiveFilter } from '@/types/filters';
 
 interface WorkflowRun {
@@ -264,24 +264,18 @@ export default function RunsPage() {
     };
 
 
-    /**
-     * Wrapper around shared impersonation util – we only need to fetch the
-     * current superadmin token and then delegate the heavy lifting.
-     */
     const impersonateAndMaybeRedirect = useCallback(
         async (targetUserId: number | undefined, redirectPath?: string) => {
             if (!targetUserId || !auth.isAuthenticated) return;
             try {
-                const token = await auth.getAccessToken();
                 await impersonateAsSuperadmin({
-                    accessToken: token,
+                    getAccessToken: auth.getAccessToken,
                     userId: targetUserId,
                     redirectPath,
-                    openInNewTab: true,
                 });
             } catch (err) {
                 console.error('Failed to impersonate user', err);
-                alert('Failed to impersonate the user. Please try again.');
+                alert(err instanceof Error ? err.message : 'Failed to impersonate the user. Please try again.');
             }
         },
         [auth],

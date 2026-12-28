@@ -1,13 +1,116 @@
+import { createHash, randomBytes } from "node:crypto";
+
 import { NextRequest, NextResponse } from "next/server";
 
+import { redeemImpersonationApiV1SuperuserImpersonateRedeemPost } from "@/client/sdk.gen";
+import { getServerBackendUrl } from "@/lib/apiClient";
 import { getStackConfig } from "@/lib/auth/config";
 import { isSecureRequest } from "@/lib/auth/cookies";
+import { publicOrigin } from "@/lib/publicOrigin";
+
+const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+// Both messages fit in a few dozen bytes. Bound the actual stream even when
+// a caller omits Content-Length or sends a chunked body.
+async function readMessage(request: NextRequest) {
+    const reader = request.body?.getReader();
+    if (!reader) return null;
+    const buffer = new Uint8Array(1024);
+    let length = 0;
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (length + value.length > buffer.length) {
+                await reader.cancel();
+                return null;
+            }
+            buffer.set(value, length);
+            length += value.length;
+        }
+        return JSON.parse(new TextDecoder().decode(buffer.subarray(0, length)));
+    } catch {
+        return null;
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+// Only the exact admin origin can prepare or complete a handoff. Both POSTs
+// are credentialed, same-site fetches, even when the two hosts differ.
+function corsHeaders(request: NextRequest): Headers | null {
+    const origin = request.headers.get("origin");
+    const trusted = process.env.IMPERSONATION_ADMIN_ORIGIN || publicOrigin(request);
+    if (!origin || origin === "null" || origin !== trusted) return null;
+    return new Headers({
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Credentials": "true",
+        "Access-Control-Allow-Methods": "POST",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Cache-Control": "no-store",
+        Vary: "Origin",
+    });
+}
+
+export function OPTIONS(request: NextRequest) {
+    const headers = corsHeaders(request);
+    return headers ? new Response(null, { status: 204, headers }) : new Response(null, { status: 403 });
+}
+
+// There is intentionally no GET handler. Opening a link can never switch users.
+export async function POST(request: NextRequest) {
+    const headers = corsHeaders(request);
+    if (!headers) return new Response(null, { status: 403 });
+    const fail = (status: number) => new Response(null, { status, headers });
+    if (request.nextUrl.search || request.headers.get("content-type")?.split(";")[0] !== "application/json") {
+        return fail(400);
+    }
+    const body = await readMessage(request);
+    if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return fail(400);
+
+    const secret = process.env.IMPERSONATION_EXCHANGE_SECRET;
+    const stack = await getStackConfig();
+    if (!stack || !secret || secret.length < 32) return fail(503);
+
+    const destination = publicOrigin(request);
+    const secure = isSecureRequest(request);
+    if (!secure && new URL(destination).hostname !== "localhost") return fail(403);
+    const cookie = secure ? "__Host-dograh-impersonation" : "dograh-impersonation";
+    const attrs = `Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
+
+    if (body.prepare === true) {
+        // Only the digest leaves this origin. The admin tab cannot read the
+        // random verifier, and a different browser cannot use a copied code.
+        const verifier = randomBytes(32).toString("base64url");
+        const challenge = createHash("sha256").update(verifier).digest("hex");
+        headers.append("Set-Cookie", `${cookie}=${verifier}; Max-Age=90; ${attrs}`);
+        return NextResponse.json({ challenge }, { headers });
+    }
+
+    if (typeof body.code !== "string" || !TOKEN.test(body.code)) return fail(400);
+    const verifier = request.cookies.get(cookie)?.value;
+    if (!verifier || !TOKEN.test(verifier)) return fail(403);
+
+    const result = await redeemImpersonationApiV1SuperuserImpersonateRedeemPost({
+        baseUrl: process.env.IMPERSONATION_API_URL || getServerBackendUrl(),
+        headers: { authorization: `Bearer ${secret}` },
+        body: { code: body.code, verifier, destination, project_id: stack.projectId },
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+    });
+    const token = result.data?.refresh_token;
+    if (result.error || typeof token !== "string" || !token) {
+        return fail(result.response?.status === 403 ? 403 : 502);
+    }
+
+    // Do not touch a single session cookie until redemption has succeeded.
+    headers.append("Set-Cookie", `${cookie}=; Max-Age=0; ${attrs}`);
+    setSessionCookies(request, headers, stack.projectId, token, new URL(destination).hostname);
+    return new Response(null, { status: 204, headers });
+}
 
 /**
- * Helper route that receives a Stack refresh token via query parameters, wipes
- * every Stack SDK session cookie the browser presented, stores the impersonated
- * session as a fresh cookie and finally redirects to the requested path.
- *
  * On HTTPS Chrome the Stack SDK writes its cookies into the CHIPS-partitioned
  * jar (`Secure; SameSite=None; Partitioned`), which coexists with the regular
  * jar under the same cookie name. A Set-Cookie without the `Partitioned`
@@ -25,11 +128,7 @@ import { isSecureRequest } from "@/lib/auth/cookies";
  * cases exactly the jar the SDK's own writes will later overwrite. Writing
  * both jars instead would plant a copy the SDK never updates, recreating the
  * stale-session bug this route exists to fix.
- *
- * Example usage (client side):
- *   /impersonate?refresh_token=<REFRESH>&redirect_path=/workflow/123
  */
-
 // Stack SDK cookies that hold session identity: hexclave/stack access cookies
 // and every refresh-cookie variant (bare legacy, project-scoped legacy,
 // --default, --custom-<domain>, __Host- prefixed). Deliberately excludes
@@ -89,50 +188,25 @@ function serializeSetCookie(
     return parts.join("; ");
 }
 
-export async function GET(request: NextRequest) {
-    const { searchParams } = new URL(request.url);
-
-    const refreshToken = searchParams.get("refresh_token");
-    const redirectPath = searchParams.get("redirect_path") ?? "/workflow/create";
-
-    if (!refreshToken) {
-        return new Response("Missing refresh_token", { status: 400 });
-    }
-
-    // The project id comes from the backend at runtime, so no inlined
-    // NEXT_PUBLIC_* is needed.
-    const stackConfig = await getStackConfig();
-    if (!stackConfig) {
-        return new Response("Stack auth is not configured", { status: 400 });
-    }
-
-    const fallbackRedirectUrl = new URL("/workflow/create", request.url);
-    let redirectUrl = fallbackRedirectUrl.toString();
-    try {
-        const requestedRedirectUrl = new URL(redirectPath, request.url);
-        if (requestedRedirectUrl.origin === request.nextUrl.origin) {
-            redirectUrl = requestedRedirectUrl.toString();
-        }
-    } catch {
-        // Malformed redirect_path (e.g. "https://") — keep the fallback.
-    }
-
-    const response = NextResponse.redirect(redirectUrl);
-
+function setSessionCookies(
+    request: NextRequest,
+    headers: Headers,
+    projectId: string,
+    refreshToken: string,
+    hostname: string,
+) {
     const isSecure = isSecureRequest(request);
-
     // Every scope a stale SDK cookie may live in: host-only plus each parent
     // domain, each in the regular jar and (on https) its partitioned twin. The
     // request's Cookie header is the complete list of names to clear: the SDK
     // only sets Lax or None+Partitioned cookies, both of which the browser
-    // attaches to this top-level navigation.
+    // sends on same-site credentialed requests.
     const domains: (string | undefined)[] = [
         undefined,
-        ...parentDomains(request.nextUrl.hostname),
+        ...parentDomains(hostname),
     ];
     const jars = isSecure ? [false, true] : [false];
 
-    const setCookieHeaders: string[] = [];
     for (const cookie of request.cookies.getAll()) {
         if (!SESSION_COOKIE_RE.test(cookie.name)) {
             continue;
@@ -143,7 +217,8 @@ export async function GET(request: NextRequest) {
                 if (isHostPrefixed && domain) {
                     continue; // __Host- cookies never have a Domain attribute
                 }
-                setCookieHeaders.push(
+                headers.append(
+                    "Set-Cookie",
                     serializeSetCookie(cookie.name, "", {
                         maxAge: 0,
                         secure: isHostPrefixed || isSecure,
@@ -158,22 +233,17 @@ export async function GET(request: NextRequest) {
     // Fresh impersonated session, written AFTER the deletions so it survives
     // them, in the name/shape Stack's nextjs-cookie token store reads. Single
     // write with Partitioned (see the header comment for why).
-    const refreshCookieName = `${isSecure ? "__Host-" : ""}hexclave-refresh-${stackConfig.projectId}--default`;
+    const refreshCookieName = `${isSecure ? "__Host-" : ""}hexclave-refresh-${projectId}--default`;
     const refreshCookieValue = JSON.stringify({
         refresh_token: refreshToken,
         updated_at_millis: Date.now(),
     });
-    setCookieHeaders.push(
+    headers.append(
+        "Set-Cookie",
         serializeSetCookie(refreshCookieName, refreshCookieValue, {
-            maxAge: 60 * 60 * 24 * 365,
+            maxAge: 60 * 60,
             secure: isSecure,
             partitioned: isSecure,
         }),
     );
-
-    for (const header of setCookieHeaders) {
-        response.headers.append("set-cookie", header);
-    }
-
-    return response;
 }

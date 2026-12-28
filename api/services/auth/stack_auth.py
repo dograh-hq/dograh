@@ -71,7 +71,7 @@ class StackAuth:
         return identity
 
     async def impersonate(self, stack_user_id: str):
-        url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/auth/sessions"
+        url = _stack_setting("STACK_AUTH_API_URL") + "/api/v1/auth/sessions"
         headers = {
             "x-stack-access-type": "server",
             "x-stack-project-id": self.project_id,
@@ -86,20 +86,26 @@ class StackAuth:
 
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.post(url, headers=headers, json=data) as response:
-                    if response.status >= 400:
+                async with session.post(
+                    url,
+                    headers=headers,
+                    json=data,
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as response:
+                    if not 200 <= response.status < 300:
                         raise StackAuthSessionError(
                             "Stack Auth session creation failed"
                         )
 
                     return await response.json()
-        except (aiohttp.ClientError, ValueError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise StackAuthSessionError("Stack Auth session creation failed") from exc
 
     async def find_users_by_email(self, email: str) -> list[dict[str, Any]]:
         """Return Stack Auth users whose primary email exactly matches."""
         normalized_email = email.strip().lower()
-        url = os.environ.get("STACK_AUTH_API_URL") + "/api/v1/users"
+        url = _stack_setting("STACK_AUTH_API_URL") + "/api/v1/users"
         headers = {
             "x-stack-access-type": "server",
             "x-stack-project-id": self.project_id,
@@ -112,12 +118,18 @@ class StackAuth:
 
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, headers=headers, params=params) as response:
-                    if response.status >= 400:
+                async with session.get(
+                    url,
+                    headers=headers,
+                    params=params,
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as response:
+                    if not 200 <= response.status < 300:
                         raise StackAuthUserSearchError("Stack Auth user search failed")
 
                     payload = await response.json()
-        except (aiohttp.ClientError, ValueError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise StackAuthUserSearchError("Stack Auth user search failed") from exc
 
         users = payload.get("items", []) if isinstance(payload, dict) else []

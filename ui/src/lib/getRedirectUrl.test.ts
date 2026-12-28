@@ -12,7 +12,6 @@ vi.mock('@/client/sdk.gen', () => ({
     getAuthUserApiV1UserAuthUserGet: getAuthUserMock,
     getAccessContextApiV1UserAccessGet: getAccessContextMock,
     getWorkflowCountApiV1WorkflowCountGet: getWorkflowCountMock,
-    impersonateApiV1SuperuserImpersonatePost: vi.fn(),
 }));
 
 const VIEWER = ['workflows.read', 'calls.read', 'campaigns.read', 'settings.read', 'members.read'];

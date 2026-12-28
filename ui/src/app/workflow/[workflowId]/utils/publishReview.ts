@@ -1,4 +1,4 @@
-import type { ModelConfigurationOverride, NodeSpec, ServiceOverride, WorkflowResponse, WorkflowVersionResponse } from "@/client/types.gen";
+import type { FallbackRuleServiceSelection, ModelConfigurationOverride, NodeSpec, ServiceOverride, WorkflowResponse, WorkflowVersionResponse } from "@/client/types.gen";
 import { configurationMode, schemaDefaults } from "@/components/model-connections/configuration";
 import { MODE_LABELS, type ModelConnectionCatalog, type ProviderConnection, ROLES, type ServiceRole } from "@/components/model-connections/types";
 import { resolveWorkflowConfigurations, type WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
@@ -27,7 +27,6 @@ export type PublishChange = {
     before?: string;
     after?: string;
     details?: PublishChange[];
-    warning?: string;
 };
 
 type Fields = Record<string, unknown>;
@@ -126,6 +125,8 @@ export type ReviewModelConnections = {
     catalog: ModelConnectionCatalog | null;
     connections: readonly (Pick<ProviderConnection, "uuid" | "provider"> & { name?: string })[];
     loading: boolean;
+    error?: string | null;
+    reload?: () => Promise<void>;
 };
 
 const modeLabels = { ...MODE_LABELS, pipeline: "Pipeline" };
@@ -152,8 +153,37 @@ function serviceInfo(role: ServiceRole, selection: ServiceOverride | null | unde
     return { name, defaults, summary, known: Boolean(entry) };
 }
 
+// A draft can gain documents while embeddings stay off. This warning belongs
+// to the final draft and must never inflate the number of changes.
+export function publishModelWarning(draft: PublishDraft) {
+    const override = draft.workflow_configurations?.model_configuration_override;
+    if (!isObject(override) || override.embeddings !== null) return;
+    const nodes = draft.workflow_json.nodes;
+    if (Array.isArray(nodes) && nodes.some(node => isObject(node) && isObject(node.data)
+        && Array.isArray(node.data.document_uuids) && node.data.document_uuids.length > 0)) {
+        return "Enable embeddings in Model to use the attached knowledge base documents.";
+    }
+}
+
+function fallbackInfo(rule: FallbackRuleServiceSelection | undefined, models?: ReviewModelConnections) {
+    if (!rule) return;
+    const { condition, target } = rule;
+    const { name, defaults } = serviceInfo("llm", target, models);
+    const settings = { ...defaults, ...target.settings };
+    const delay = condition.type === "no_output" ? condition.after_ms ?? 1500 : undefined;
+    // Only the summary is rendered. Account IDs and arbitrary provider fields
+    // participate in comparison without being exposed in the review.
+    const parts = [name || "Unavailable account", display("model", settings.model) || "Provider default"];
+    if (delay != null) parts.push(`After ${delay} ms`);
+    if (typeof settings.temperature === "number") parts.push(`Temperature ${settings.temperature}`);
+    if (Array.isArray(settings.provider_order) && settings.provider_order.length && settings.provider_order.every(item => typeof item === "string")) {
+        parts.push(`Provider order ${settings.provider_order.join(" → ")}`);
+    }
+    return { account: target.provider_connection_uuid, delay, settings: sortJsonKeys(settings), summary: parts.join(" · ") };
+}
+
 function compareModels(changes: PublishChange[], before: ModelConfigurationOverride | null | undefined,
-    after: ModelConfigurationOverride | null | undefined, models: ReviewModelConnections | undefined, hasDocuments: boolean) {
+    after: ModelConfigurationOverride | null | undefined, models?: ReviewModelConnections) {
     const left = { ...before }, right = { ...after };
     const from = reviewMode(before, models), to = reviewMode(after, models);
     // An unavailable account can't tell us whether a pipeline was managed.
@@ -178,9 +208,7 @@ function compareModels(changes: PublishChange[], before: ModelConfigurationOverr
             };
             details.push({ section: "Models", title, action: action(previous, next),
                 before: previous ? oldService.summary || "Configured" : inactive(from),
-                after: next ? newService.summary || "Configured" : inactive(to),
-                warning: role === "embeddings" && after?.embeddings === null && hasDocuments
-                    ? "Enable embeddings in Model to use the attached knowledge base documents." : undefined });
+                after: next ? newService.summary || "Configured" : inactive(to) });
             continue;
         }
 
@@ -213,10 +241,20 @@ function compareModels(changes: PublishChange[], before: ModelConfigurationOverr
             details.push(...fields);
         }
     }
+    // A policy has at most one rule per condition. Reordering rules or
+    // materializing the default delay does not change what a caller hears.
+    for (const [type, name] of [["no_output", "Slow response"], ["error", "Request error"]] as const) {
+        const previous = fallbackInfo(left.llm_fallback?.rules?.find(rule => rule.condition.type === type), models);
+        const next = fallbackInfo(right.llm_fallback?.rules?.find(rule => rule.condition.type === type), models);
+        if (!different(previous, next)) continue;
+        details.push({ section: "Models", title: `Fallback model · ${name}`, action: action(previous, next),
+            before: previous?.summary, after: next?.summary });
+    }
+    delete left.llm_fallback;
+    delete right.llm_fallback;
     collectFields(details, "Models", "", sortJsonKeys(left) as Fields, sortJsonKeys(right) as Fields);
     if (switched) {
-        changes.push({ section: "Models", title: `${modeLabels[from]} → ${modeLabels[to]}`, action: "Updated", details,
-            warning: details.find(field => field.warning)?.warning });
+        changes.push({ section: "Models", title: `${modeLabels[from]} → ${modeLabels[to]}`, action: "Updated", details });
     } else {
         changes.push(...details);
     }
@@ -263,9 +301,7 @@ export function buildPublishChanges(live: PublishDraft, draft: PublishDraft, def
     const settings = (version: PublishDraft) => resolveWorkflowConfigurations(version.workflow_configurations, defaults);
     const { model_configuration_override: oldModels, ...oldSettings } = settings(live);
     const { model_configuration_override: newModels, ...newSettings } = settings(draft);
-    const hasDocuments = [...next.values()].some(node => isObject(node.data) &&
-        Array.isArray(node.data.document_uuids) && node.data.document_uuids.length > 0);
-    compareModels(changes, oldModels, newModels, models, hasDocuments);
+    compareModels(changes, oldModels, newModels, models);
     collectFields(changes, "Settings", "", sortJsonKeys(oldSettings) as Fields, sortJsonKeys(newSettings) as Fields);
 
     const oldVars = live.template_context_variables ?? {}, newVars = draft.template_context_variables ?? {};

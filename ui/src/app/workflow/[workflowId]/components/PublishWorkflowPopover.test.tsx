@@ -134,6 +134,39 @@ describe("PublishWorkflowPopover", () => {
         expect(versions).toHaveBeenCalledOnce();
     });
 
+    it("expands a new fallback to show its trigger, provider account, model and delay", async () => {
+        const saved = { ...draft, workflow_json: live.workflow_json, workflow_configurations: {
+            model_configuration_override: { llm_fallback: { rules: [{
+                condition: { type: "no_output", after_ms: 900 },
+                target: { provider_connection_uuid: "account-id", settings: { model: "backup", api_key: "private-key" } },
+            }] } },
+        } };
+        render(<PublishWorkflowPopover workflowId={42} draft={saved} canPublish onPublished={vi.fn()}
+            modelConnections={{ loading: false, catalog: { services: {} }, connections: [
+                { uuid: "account-id", name: "Sales", provider: "external" },
+            ] }} />);
+        fireEvent.click(await screen.findByRole("button", { name: "Publish", description: "1 unpublished change" }));
+        fireEvent.click(screen.getByRole("button", { name: /Fallback model · Slow response/, expanded: false }));
+        expect(screen.getByRole("definition").textContent).toBe("Sales · backup · After 900 ms");
+        expect(screen.getByRole("dialog").textContent).not.toMatch(/account-id|private-key|api_key/);
+    });
+
+    it("offers an embeddings fix on a document-only edit without inventing a model change", async () => {
+        const settings = { model_configuration_override: { mode: "pipeline", embeddings: null } };
+        versions.mockResolvedValueOnce({ data: [{ ...live, workflow_configurations: settings }] });
+        const saved = { ...draft, workflow_configurations: settings, workflow_json: {
+            nodes: [{ id: "1", data: { name: "Start", greeting: "Welcome", document_uuids: ["document-id"] } }], edges: [],
+        } };
+        const onEditModels = vi.fn();
+        render(<PublishWorkflowPopover workflowId={42} draft={saved} canPublish onPublished={vi.fn()} onEditModels={onEditModels} />);
+        fireEvent.click(await screen.findByRole("button", { name: "Publish", description: "1 unpublished change" }));
+        expect(screen.getByText("Start · Documents")).toBeDefined();
+        expect(screen.getByText(/Enable embeddings in Model/)).toBeDefined();
+        fireEvent.click(screen.getByRole("button", { name: "Edit models" }));
+        expect(onEditModels).toHaveBeenCalledOnce();
+        expect(publish).not.toHaveBeenCalled();
+    });
+
     it("summarizes a mode switch, surfaces the document impact while collapsed and lets editors return to Model", async () => {
         const managed = { provider_connection_uuid: "managed", settings: {} };
         const external = { provider_connection_uuid: "external", settings: { model: "text-model" } };
@@ -188,6 +221,35 @@ describe("PublishWorkflowPopover", () => {
         expect(trigger.classList.contains("bg-cta")).toBe(false);
         expect(trigger.classList.contains("cta-pulse")).toBe(false);
         expect(trigger.getAttribute("title")).toBeNull();
+    });
+
+    it.each(["live", "draft"])("waits for the catalog when only the %s version has model settings", async side => {
+        const settings = { model_configuration_override: { tts: { provider_connection_uuid: "voice-account" } } };
+        versions.mockResolvedValueOnce({ data: [{ ...live, workflow_configurations: side === "live" ? settings : {} }] });
+        const props = {
+            workflowId: 42, canPublish: true, onPublished: vi.fn(),
+            draft: { ...draft, workflow_configurations: side === "draft" ? settings : {} },
+        };
+        const pending = { loading: true, catalog: null, connections: [], reload: vi.fn() };
+        const view = await act(async () => render(<PublishWorkflowPopover {...props} modelConnections={pending} />));
+        const trigger = screen.getByRole("button", { name: "Publish" });
+        expect(trigger.title).toBe("");
+        fireEvent.click(trigger);
+        expect(publishInDialog().disabled).toBe(true);
+        fireEvent.submit(publishInDialog().closest("form")!);
+        expect(publish).not.toHaveBeenCalled();
+        view.rerender(<PublishWorkflowPopover {...props} modelConnections={{ ...pending, loading: false, error: "Catalog unavailable" }} />);
+        expect(screen.getByRole("alert").textContent).toBe("Catalog unavailable");
+        expect(publishInDialog().disabled).toBe(true);
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        expect(pending.reload).toHaveBeenCalledOnce();
+        view.rerender(<PublishWorkflowPopover {...props} modelConnections={{
+            loading: false, catalog: { services: {} }, connections: [{ uuid: "voice-account", provider: "test", name: "Voice team" }],
+        }} />);
+        expect(publishInDialog().disabled).toBe(false);
+        fireEvent.click(screen.getByRole("button", { name: /Speech synthesis/ }));
+        expect(screen.getByText(/Voice team/)).toBeDefined();
+        expect(versions).toHaveBeenCalledOnce();
     });
 
     it("waits for the model catalog before showing a count and uses it for subsequent saves", async () => {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelConfigurationOverride, NodeSpec, WorkflowResponse } from "@/client/types.gen";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
-import { buildPublishChanges, draftForReview, type PublishDraft, type ReviewModelConnections } from "./publishReview";
+import { buildPublishChanges, draftForReview, type PublishDraft, publishModelWarning, type ReviewModelConnections } from "./publishReview";
 
 const start = { id: "start", type: "startCall", data: { name: "Welcome", greeting: "Hi" } };
 const help = { id: "agent", type: "agentNode", data: { name: "Support", prompt: "Help the caller" } };
@@ -67,7 +67,7 @@ describe("publish review", () => {
             { section: "Models", title: "Dograh → Realtime", action: "Updated" },
         ]);
         const mode = changes[2];
-        expect(mode.warning).toBeUndefined();
+        expect(publishModelWarning(draft)).toBeUndefined();
         expect(mode.details).toHaveLength(7);
         expect(mode.details).toEqual(expect.arrayContaining([
             expect.objectContaining({ title: "Language model · Provider account", before: "Dograh", after: "Support" }),
@@ -82,6 +82,43 @@ describe("publish review", () => {
         expect(buildPublishChanges(draft, previous, null, undefined, allProviders).at(-1)?.title).toBe("Realtime → Dograh");
         expect(buildPublishChanges(previous, { ...draft, workflow_configurations: previous.workflow_configurations },
             null, undefined, allProviders)).toEqual(changes.slice(0, 2));
+    });
+
+    it("compares fallbacks by condition with account names, model defaults and delay, without raw connection data", () => {
+        const slow = { condition: { type: "no_output" as const }, target: { provider_connection_uuid: "external-id" } };
+        const error = { condition: { type: "error" as const }, target: { provider_connection_uuid: "second-id" } };
+        const previous = modelSnapshot(false, {}, { llm_fallback: { rules: [slow, error] } });
+        const reordered = modelSnapshot(false, {}, { llm_fallback: { version: 1, rules: [error, {
+            condition: { ...slow.condition, after_ms: 1500 }, target: { ...slow.target, settings: { model: "text-model", temperature: 0.2 } },
+        }] } });
+        expect(buildPublishChanges(previous, reordered, null, undefined, allProviders)).toEqual([]);
+
+        const next = modelSnapshot(false, {}, { llm_fallback: { rules: [{
+            condition: { ...slow.condition, after_ms: 800 }, target: { ...error.target, settings: {
+                model: "backup", temperature: 0.4, api_key: "private-value", credentials: { token: "private-token" },
+            } },
+        }] } });
+        const changes = buildPublishChanges(previous, next, null, undefined, allProviders);
+        expect(changes).toEqual([
+            { section: "Models", action: "Updated", title: "Fallback model · Slow response",
+                before: "Support · text-model · After 1500 ms · Temperature 0.2", after: "Sales · backup · After 800 ms · Temperature 0.4" },
+            { section: "Models", action: "Removed", title: "Fallback model · Request error",
+                before: "Sales · text-model · Temperature 0.2" },
+        ]);
+        expect(JSON.stringify(changes)).not.toMatch(/private|api_key|credentials|external-id|second-id/);
+        expect(buildPublishChanges(next, previous, null, undefined, allProviders).at(-1)).toMatchObject({
+            title: "Fallback model · Request error", action: "Added", after: "Sales · text-model · Temperature 0.2",
+        });
+    });
+
+    it("checks the final draft for documents with embeddings explicitly off, independent of the diff", () => {
+        const graph = { nodes: [{ ...help, data: { ...help.data, document_uuids: ["indexed"] } }], edges: [] };
+        const draft = { ...modelSnapshot(false, {}, { embeddings: null }), workflow_json: graph };
+        expect(publishModelWarning(draft)).toMatch(/Enable embeddings/);
+        expect(buildPublishChanges(draft, draft)).toEqual([]);
+        expect(publishModelWarning({ ...modelSnapshot(false), workflow_json: graph })).toBeUndefined();
+        expect(publishModelWarning({ ...live, workflow_json: graph })).toBeUndefined();
+        expect(publishModelWarning({ ...draft, workflow_json: live.workflow_json })).toBeUndefined();
     });
 
     it("distinguishes Dograh and BYOK even when both use the pipeline format", () => {

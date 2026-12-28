@@ -400,8 +400,10 @@ function WorkflowEditor({
         workflowConfigurations,
         !isViewingHistoricalVersion && (canEdit || (hasDraft && can(Perm.WORKFLOWS_PUBLISH))),
     );
-    const { catalog, connections, loading: loadingModels } = modelConnections;
-    const reviewModels = useMemo(() => ({ catalog, connections, loading: loadingModels }), [catalog, connections, loadingModels]);
+    const { catalog, connections, loading: loadingModels, error: modelError, reload: reloadModels } = modelConnections;
+    const reviewModels = useMemo(() => ({
+        catalog, connections, loading: loadingModels, error: modelError, reload: reloadModels,
+    }), [catalog, connections, loadingModels, modelError, reloadModels]);
 
     useEffect(() => {
         if (!isViewingHistoricalVersion) {

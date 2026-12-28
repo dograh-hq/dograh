@@ -68,26 +68,30 @@ function ChangeRow({ change, expanded }: { change: PublishChange; expanded: bool
             {change.details && <span className="text-xs text-muted-foreground">{open ? "Hide details" : "Details"}</span>}
             <ChevronDown aria-hidden className={`size-4 shrink-0 text-muted-foreground ${open ? "rotate-180" : ""}`} />
         </button> : <div className="flex items-center gap-2 py-2.5">{label}</div>}
-        {change.warning && <p className="mb-3 flex items-start gap-2 rounded-md bg-amber-400/10 p-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
-            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />{change.warning}
-        </p>}
         {open && (change.details ? <ModelDetails fields={change.details} /> : <ChangedValues {...change} />)}
     </li>;
 }
 
-export function PublishChanges({ changes, onEditModels }: { changes: PublishChange[]; onEditModels?: () => void }) {
-    if (!changes.length) {
-        return <p className="text-sm text-foreground">No changes to how this agent works. Publishing will still create a new version.</p>;
-    }
+export function PublishChanges({ changes, modelWarning, onEditModels }: {
+    changes: PublishChange[]; modelWarning?: string; onEditModels?: () => void;
+}) {
     const sections = new Set(changes.map(change => change.section));
+    const editModels = onEditModels && <Button type="button" variant="ghost" size="sm"
+        onClick={onEditModels} className="h-7 text-xs">
+        <Pencil aria-hidden className="size-3" />Edit models
+    </Button>;
     return <div className="space-y-4">
+        {modelWarning && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-400/10 p-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+            <p className="flex min-w-40 flex-1 items-start gap-2">
+                <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />{modelWarning}
+            </p>
+            {editModels}
+        </div>}
+        {!changes.length && <p className="text-sm text-foreground">No changes to how this agent works. Publishing will still create a new version.</p>}
         {Array.from(sections, section => <section key={section}>
             <div className="flex items-center justify-between">
                 <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{section}</h3>
-                {section === "Models" && onEditModels && <Button type="button" variant="ghost" size="sm"
-                    onClick={onEditModels} className="h-7 text-xs text-muted-foreground">
-                    <Pencil aria-hidden className="size-3" />Edit models
-                </Button>}
+                {section === "Models" && !modelWarning && editModels}
             </div>
             <ul className="divide-y divide-border">
                 {changes.filter(change => change.section === section).map((item, index) => <ChangeRow key={index} change={item} expanded={changes.length <= 3} />)}

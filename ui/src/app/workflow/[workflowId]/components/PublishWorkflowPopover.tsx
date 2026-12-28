@@ -13,7 +13,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import type { WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
 
-import { buildPublishChanges, type PublishDraft, type ReviewModelConnections } from "../utils/publishReview";
+import { buildPublishChanges, type PublishDraft, publishModelWarning, type ReviewModelConnections } from "../utils/publishReview";
 import { PublishChanges } from "./PublishChanges";
 import { VersionMetadataFields } from "./VersionMetadataFields";
 
@@ -95,16 +95,18 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
     }, [workflowId, draft.version_number, loading, userId, retry]);
 
     // Don't flash a count based on raw settings while the model form loads.
-    const waitingForModels = modelConnections?.loading && !modelConnections.catalog
-        && draft.workflow_configurations?.model_configuration_override && live?.workflow_configurations?.model_configuration_override;
-    const baseline = defaultsLoading || specsLoading || waitingForModels ? null : live;
+    const needsModels = Boolean(draft.workflow_configurations?.model_configuration_override
+        || live?.workflow_configurations?.model_configuration_override);
+    const modelError = needsModels && modelConnections?.error;
+    const reviewError = loadError || modelError;
+    const baseline = defaultsLoading || specsLoading || reviewError || (needsModels && modelConnections?.loading) ? null : live;
     const changes = useMemo(() => baseline ? buildPublishChanges(baseline, draft, configurationDefaults, bySpecName, modelConnections) : [],
         [draft, baseline, configurationDefaults, bySpecName, modelConnections]);
     const unchanged = useUnchangedDraft(`dograh.unchangedDraft:${userId}:${workflowId}`, draft.draft_revision,
         baseline ? changes.length === 0 : undefined);
     // We already have the saved draft when the toolbar mounts. Only pulse and
     // allow confirmation after the current comparison finishes.
-    const eligible = canPublish && !reviewOnly && !stale && !loading && !!userId && !loadError;
+    const eligible = canPublish && !reviewOnly && !stale && !loading && !!userId && !reviewError;
     const ready = eligible && !!baseline;
     const highlight = eligible && !publishing && !unchanged;
     const count = `${changes.length} unpublished ${changes.length === 1 ? "change" : "changes"}`;
@@ -167,11 +169,14 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                 </DialogHeader>
                 <form onSubmit={handlePublish} className="flex min-h-0 flex-col">
                     <div className="min-h-0 space-y-5 overflow-y-auto p-5">
-                        {loadError ? <div className="flex items-center justify-between gap-2">
-                            <p role="alert" className="text-sm text-destructive">{loadError}</p>
-                            <Button type="button" size="sm" variant="ghost" onClick={() => setRetry(value => value + 1)}>Retry</Button>
+                        {reviewError ? <div className="flex items-center justify-between gap-2">
+                            <p role="alert" className="text-sm text-destructive">{reviewError}</p>
+                            <Button type="button" size="sm" variant="ghost" onClick={() => {
+                                if (loadError) setRetry(value => value + 1);
+                                else void modelConnections?.reload?.();
+                            }}>Retry</Button>
                         </div> : baseline
-                            ? <PublishChanges key={draft.draft_revision} changes={changes}
+                            ? <PublishChanges key={draft.draft_revision} changes={changes} modelWarning={publishModelWarning(draft)}
                                 onEditModels={onEditModels && canPublish && !publishing ? () => {
                                     setOpen(false);
                                     onEditModels();

@@ -1,5 +1,7 @@
 import base64
+import io
 import json
+import wave
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -60,20 +62,28 @@ def test_openai_speech_keeps_a_chosen_realtime_model():
     assert mock_service.call_args.kwargs["settings"].model == "gpt-realtime-2.1"
 
 
-def test_custom_base_url_keeps_the_speech_api():
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("my-model", "my-model"),
+        # Nobody chose a model, so the Realtime default must not reach the server.
+        (OPENAI_TTS_DEFAULT_MODEL, "gpt-4o-mini-tts"),
+    ],
+)
+def test_custom_base_url_keeps_the_speech_api(model, expected):
     url = "https://tts.example.com/v1"
     with (
         patch(f"{FACTORY}._validate_runtime_service_url"),
         patch(f"{FACTORY}.OpenAITTSService") as mock_service,
     ):
         create_tts_service(
-            _config(model="my-model", voice="nova", base_url=url), AUDIO_CONFIG
+            _config(model=model, voice="nova", base_url=url), AUDIO_CONFIG
         )
 
     kwargs = mock_service.call_args.kwargs
     assert kwargs["base_url"] == url
     assert kwargs["sample_rate"] == OPENAI_SAMPLE_RATE
-    assert kwargs["settings"].model == "my-model"
+    assert kwargs["settings"].model == expected
     assert kwargs["settings"].voice == "nova"
 
 
@@ -101,9 +111,10 @@ def test_create_openai_tts_service_passes_configured_voice(voice, expected):
 
 
 @pytest.mark.asyncio
-async def test_saved_openai_config_still_speaks():
+@pytest.mark.parametrize("sample_rate", [8000, 16000, 24000])
+async def test_saved_openai_config_still_speaks(sample_rate):
     """A configuration saved with the old model produces audio over the socket."""
-    pcm = b"\x01\x00" * 2400
+    pcm = b"\x01\x00" * 24000  # 1 s at the API's 24 kHz
     seen = {}
 
     async def realtime_server(ws):
@@ -141,11 +152,16 @@ async def test_saved_openai_config_still_speaks():
             tts = create_tts_service(
                 _config(model="gpt-4o-mini-tts", voice="sage"), AUDIO_CONFIG
             )
-        wav = await synthesize_speech(tts, "Hello there.", timeout=10)
+        audio = await synthesize_speech(
+            tts, "Hello there.", sample_rate=sample_rate, timeout=10
+        )
 
     assert seen == {
         "path": f"/v1/realtime?model={OPENAI_TTS_DEFAULT_MODEL}",
         "text": "Hello there.",
         "voice": "sage",
     }
-    assert pcm in wav
+    with wave.open(io.BytesIO(audio)) as wav:
+        assert wav.getframerate() == sample_rate
+        # The wrong rate would change the speed: 1 s of speech must last 1 s.
+        assert wav.getnframes() / sample_rate == pytest.approx(1, abs=0.1)

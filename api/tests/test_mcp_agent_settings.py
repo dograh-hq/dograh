@@ -24,6 +24,7 @@ from api.mcp_server.tools.agent_settings import (
     update_agent_settings,
 )
 from api.schemas.voices import VoiceInfo, VoicesResponse
+from api.services.configuration.registry import OPENAI_TTS_DEFAULT_MODEL
 from api.services.workflow import agent_settings as service
 
 GRAPH = {
@@ -529,7 +530,7 @@ async def test_switching_provider_resets_that_services_settings(
         "to": 1.1,
     }
     # A side effect the caller did not ask for is still reported.
-    assert changed["tts.model"]["from"] == "gpt-4o-mini-tts"
+    assert changed["tts.model"]["from"] == OPENAI_TTS_DEFAULT_MODEL
     assert changed["tts.model"]["to"] == "eleven_flash_v2_5"
     assert any("resets the other tts settings" in w for w in preview["warnings"])
     assert result["updated"] is True

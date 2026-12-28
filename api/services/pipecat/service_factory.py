@@ -961,6 +961,9 @@ def create_stt_service(
         )
 
 
+# Sent to OpenAI-compatible servers when no model was chosen.
+_OPENAI_COMPATIBLE_TTS_DEFAULT_MODEL = "gpt-4o-mini-tts"
+
 # Speech API voices with no Realtime API equivalent.
 _OPENAI_SPEECH_API_ONLY_VOICES = {"fable", "nova", "onyx"}
 
@@ -1068,11 +1071,16 @@ def create_tts_service(
                 skip_text_types=["recording_router", "recording"],
                 silence_time_s=1.0,
             )
+        speech_model = user_config.tts.model
+        if speech_model == OPENAI_TTS_DEFAULT_MODEL:
+            # The Speech API has no Realtime models. Custom servers that never
+            # had a model chosen were sent this name, so keep sending it.
+            speech_model = _OPENAI_COMPATIBLE_TTS_DEFAULT_MODEL
         return guard_openai_service(
             OpenAITTSService(
                 api_key=user_config.tts.api_key,
                 sample_rate=OPENAI_SAMPLE_RATE,
-                settings=OpenAITTSSettings(model=user_config.tts.model, voice=voice),
+                settings=OpenAITTSSettings(model=speech_model, voice=voice),
                 skip_text_types=["recording_router", "recording"],
                 silence_time_s=1.0,
                 **kwargs,

@@ -40,6 +40,12 @@ type TurnContent = Pick<BuilderTurnRequest, 'message' | 'answers' | 'skip_questi
 
 const ENDED = 'has ended';
 
+function dograhSetupHref(message?: string) {
+    if (message?.includes('account in Billing')) return '/billing';
+    if (message?.includes('Providers page')) return '/provider-connections';
+    return null;
+}
+
 /**
  * Replies are shown as plain text. Bold is the one piece of Markdown the model
  * still adds to label parts of a longer answer, so it is shown as bold instead
@@ -88,6 +94,8 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     // `can` answers yes until permissions load. A link to a page the member
     // cannot open is worse than the hint, so this one waits for them.
     const canViewBilling = access !== null && can(Perm.BILLING_READ);
+    const setupHref = dograhSetupHref(error?.message);
+    const needsBillingAdmin = setupHref === '/billing' && !canViewBilling;
     const [optimisticMessage, setOptimisticMessage] = useState('');
     const bottom = useRef<HTMLDivElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
@@ -177,11 +185,11 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
 
     // A refusal that points at account setup means the key changed since the
     // status was read; refresh it so the next submission can offer setup.
-    useEffect(() => { if (error?.message.match(/Providers page|account in Billing/)) void refreshDograh(); }, [error, refreshDograh]);
+    useEffect(() => { if (dograhSetupHref(error?.message)) void refreshDograh(); }, [error, refreshDograh]);
     // Once reconnected here, that refusal no longer applies.
     const onDograhConnected = async () => {
         await refreshDograh();
-        setError(current => current?.message.match(/Providers page|account in Billing/) ? null : current);
+        setError(current => dograhSetupHref(current?.message) ? null : current);
     };
 
     useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [session?.messages?.length, session?.pending?.length, status]);
@@ -410,13 +418,15 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                         <Button variant="outline" size="sm" disabled={execution.stopping} onClick={() => { posthog.capture(PostHogEvent.BUILDER_CANCELLED, { mode: workflowId ? 'edit' : 'create', session_id: sessionId }); void execution.stop(); }}><Square className="mr-2 h-3 w-3" />{execution.stopping ? 'Stopping…' : 'Stop'}</Button>
                     </div>}
                     {error && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-                        {needsCredits && !canViewBilling
-                            ? `${error.message} Ask a workspace admin to add credits.`
-                            : error.message}
+                        {needsBillingAdmin
+                            ? 'Ask a workspace admin to connect the Dograh account in Billing.'
+                            : needsCredits && !canViewBilling
+                                ? `${error.message} Ask a workspace admin to add credits.`
+                                : error.message}
                         {!sessionId && !restoring && <Button variant="outline" size="sm" onClick={() => setRestoreAttempt(value => value + 1)}>Retry restoring conversation</Button>}
                         {error.message.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>Start a new conversation</Button>}
                         {needsCredits && canViewBilling && <Link href="/billing" target="_blank" rel="noopener noreferrer" className="mt-2 block font-medium underline">Open Billing page</Link>}
-                        {error.message.match(/Providers page|account in Billing/) && <Link href={error.message.includes("Billing") ? "/billing" : "/provider-connections"} className="mt-2 block font-medium underline">Manage connection</Link>}
+                        {setupHref && !needsBillingAdmin && <Link href={setupHref} className="mt-2 block font-medium underline">Manage connection</Link>}
                     </div>}
                     {!busy && !awaitingUser && !readOnly && !showDograhGate && session?.can_continue && <Button variant="outline" disabled={disabled || saving || checkingDograh} onClick={() => void send()}>Resume building</Button>}
                     <div ref={bottom} />

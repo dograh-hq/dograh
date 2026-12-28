@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, insert
 from api.db.base_client import BaseDBClient
 from api.db.models import ProductUpdateModel as Post
 from api.db.models import UserModel
-from api.schemas.product_updates import CatalogItem, ProductUpdateCatalog
+from api.schemas.product_update_catalog import CatalogItem, ProductUpdateCatalog
 
 
 @dataclass(frozen=True)
@@ -80,12 +80,9 @@ class ProductUpdateClient(BaseDBClient):
     ) -> tuple[list[tuple[Post, bool, bool]], int]:
         visible = audience.visible()
         unread = visible & audience.unread(user, seen_through)
-        query = select(
-            Post,
-            unread,
-            audience.locked(),
-            func.count().filter(unread).over().label("new_count"),
-        ).where(audience.active())
+        # The count describes the whole eligible feed, including on an empty page.
+        total = select(func.count()).select_from(Post).where(audience.active(), unread)
+        query = select(Post, unread, audience.locked()).where(audience.active())
         # Editors also need to manage posts targeting other installations.
         if not (audience.publisher and user.is_superuser):
             query = query.where(visible)
@@ -95,8 +92,8 @@ class ProductUpdateClient(BaseDBClient):
             rows = (
                 await session.execute(query.order_by(Post.id.desc()).limit(limit))
             ).all()
-            count = rows[0].new_count if rows else 0
-            return [(post, new, locked) for post, new, locked, _ in rows], count
+            count = await session.scalar(total)
+            return [(post, new, locked) for post, new, locked in rows], count
 
     async def product_update_catalog(self) -> ProductUpdateCatalog:
         async with self.async_session() as session:
@@ -116,13 +113,10 @@ class ProductUpdateClient(BaseDBClient):
     async def initialize_product_update_publisher(
         self, catalog: ProductUpdateCatalog
     ) -> None:
-        """Seed a new publisher once. Never replace edits or revive withdrawn posts."""
+        """Seed missing reserved IDs, preserving all edits and withdrawals."""
         async with self.async_session() as session:
-            if await session.scalar(
-                select(Post.id).where(Post.source_id.is_(None)).limit(1)
-            ):
-                return
-            # The migration reserves these IDs. A concurrent worker may win the insert.
+            # A manual post can arrive before the first worker starts. Check
+            # each reserved ID atomically, even if the publisher is non-empty.
             await session.execute(
                 insert(Post)
                 .values([item.model_dump() for item in catalog.items])
@@ -164,9 +158,17 @@ class ProductUpdateClient(BaseDBClient):
                     post.youtube_id = post.docs_url = None
             await session.commit()
 
-    async def product_update_exists(self, post_id: int) -> bool:
-        # A post may be withdrawn between loading the page and clicking dismiss.
-        query = select(Post.id).where(Post.id == post_id)
+    async def can_acknowledge_product_update(
+        self, user: UserModel, post_id: int, audience: UpdateAudience
+    ) -> bool:
+        # Use the same eligibility as the badge, even for catalog editors.
+        # Ignore the current cursor so retries from another tab are idempotent.
+        query = select(Post.id).where(
+            Post.id == post_id,
+            audience.active(),
+            audience.visible(),
+            audience.unread(user, after_id=0),
+        )
         async with self.async_session() as session:
             return await session.scalar(query) is not None
 

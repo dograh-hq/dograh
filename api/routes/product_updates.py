@@ -7,11 +7,13 @@ from loguru import logger
 from api.db import db_client
 from api.db.models import UserModel
 from api.schemas.onboarding_state import OnboardingState
+from api.schemas.product_update_catalog import (
+    ProductUpdateCatalog,
+    ProductUpdateContent,
+)
 from api.schemas.product_updates import (
     ProductUpdate,
     ProductUpdateAcknowledgement,
-    ProductUpdateCatalog,
-    ProductUpdateContent,
     ProductUpdateDraft,
     ProductUpdateFeed,
     ProductUpdateStatus,
@@ -104,7 +106,7 @@ async def list_product_updates(
 async def acknowledge_product_updates(
     request: ProductUpdateAcknowledgement, user: Reader
 ) -> OnboardingState:
-    result = await record_product_updates(user.id, request)
+    result = await record_product_updates(user, request)
     if result is None:
         raise HTTPException(404, "Update not found.")
     return result

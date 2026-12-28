@@ -17,7 +17,7 @@ async function stableTags(image: string, signal: AbortSignal) {
         // Only follow pagination on the same repository, never forward a bearer
         // token to a URL supplied by a redirect or an unrelated Link header.
         if (url.origin !== GHCR || url.pathname !== path || url.username || url.password
-            || visited.has(url.href) || visited.size >= 30) {
+            || visited.has(url.href)) {
             throw new Error("Invalid registry pagination");
         }
         visited.add(url.href);
@@ -34,7 +34,7 @@ async function stableTags(image: string, signal: AbortSignal) {
     }
 }
 
-export async function registryReleases(confirmedEnterprise?: string): Promise<Releases> {
+async function fetchCommonTags() {
     const signal = AbortSignal.timeout(12000);
     const [ui, api] = await Promise.all([
         stableTags("dograh-hq/dograh-ui", signal),
@@ -42,8 +42,28 @@ export async function registryReleases(confirmedEnterprise?: string): Promise<Re
     ]);
     // The lower of two maximum versions may itself be absent in one registry.
     const common = [...ui].filter(tag => api.has(tag)).sort(compareVersions);
-    const community = common.at(-1);
-    if (!community) throw new Error("No complete release found");
+    if (!common.length) throw new Error("No complete release found");
+    return common;
+}
+
+// Share complete public tag lists across browsers on this server. Never cache
+// bearer tokens, failed lookups, or the operator's Enterprise confirmation.
+const CACHE_MS = 5 * 60 * 1000;
+let cached: { tags: string[]; expiresAt: number } | undefined;
+let inFlight: Promise<string[]> | undefined;
+
+async function commonTags() {
+    if (cached && Date.now() < cached.expiresAt) return cached.tags;
+    inFlight ??= fetchCommonTags().then(tags => {
+        cached = { tags, expiresAt: Date.now() + CACHE_MS };
+        return tags;
+    }).finally(() => { inFlight = undefined; });
+    return inFlight;
+}
+
+export async function registryReleases(confirmedEnterprise?: string): Promise<Releases> {
+    const common = await commonTags();
+    const community = common[common.length - 1];
     // The private release process finishes separately from the public build.
     const enterprise = confirmedEnterprise && common.includes(confirmedEnterprise)
         ? confirmedEnterprise : null;

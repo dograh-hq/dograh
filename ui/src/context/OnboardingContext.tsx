@@ -89,6 +89,13 @@ const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
     const authRef = useRef(auth);
     authRef.current = auth;
     const hasFetched = useRef(false);
+    const acknowledgements = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        acknowledgements.current = controller;
+        return () => controller.abort();
+    }, []);
 
     useEffect(() => {
         if (auth.loading || hasFetched.current) return;
@@ -137,12 +144,18 @@ const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
     // Only explicit dismissals and seen actions advance the publication IDs.
     // Loading a tab or rendering the popup must never consume a reminder.
     const recordProductUpdates = useCallback(async (body: ProductUpdateAcknowledgement) => {
-        const userId = authRef.current.user?.id;
-        if (!userId || authRef.current.loading) return;
-        const { data, error } = await acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost({ body });
-        if (error || !data) throw new Error(detailFromError(error, 'Could not save update status.'));
-        if (authRef.current.user?.id !== userId) return;
-        setState(prev => absorb(prev, data));
+        const signal = acknowledgements.current?.signal;
+        if (!signal || signal.aborted || !authRef.current.isAuthenticated || authRef.current.loading) return;
+        try {
+            const { data, error } = await acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost({ body, signal });
+            if (signal.aborted) return;
+            if (error || !data) throw new Error(detailFromError(error, 'Could not save update status.'));
+            setState(prev => absorb(prev, data));
+        } catch (error) {
+            // Account changes cancel pending token lookups and fetches. Avoid
+            // showing an error toast in the newly signed-in account.
+            if (!signal.aborted) throw error;
+        }
     }, []);
 
     const markOnboardingCompleted = useCallback((opts?: { skipped?: boolean }) => {

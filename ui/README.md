@@ -37,7 +37,7 @@ Vercel caches successful responses for five minutes. Other Cloud regions sync at
 
 For self-hosted Docker Compose, set `DOGRAH_UPDATES_MODE` in the deployment's `.env` and recreate the API and UI containers. For separate services, match the setting on the API, ARQ worker, and UI.
 
-- `online` (default) fetches public announcements and checks releases. The UI server falls back to GHCR if the releases endpoint is unavailable.
+- `online` (default) fetches public announcements and checks releases. The UI server falls back to GHCR if the releases endpoint is unavailable. For Enterprise notices during an outage, you can set `DOGRAH_ENTERPRISE_RELEASE` on the UI server to a confirmed private release. Both matching public image tags must also exist.
 - `bundled` imports the snapshot included in the API image without outbound update checks.
 - `disabled` hides announcements and skips both checks.
 

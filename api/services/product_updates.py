@@ -11,14 +11,13 @@ from api.constants import APP_VERSION
 from api.db import db_client
 from api.db.models import UserModel
 from api.db.product_update_client import UpdateAudience
-from api.schemas.product_updates import ProductUpdateCatalog
+from api.schemas.product_update_catalog import MAX_CATALOG_BYTES, ProductUpdateCatalog
 from api.services.entitlements import enabled_features, is_hosted
 
 FEED_URL = "https://app.dograh.com/api/updates/v1/feed"
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 LAUNCH_CATALOG = ASSETS / "product-updates-launch.json"
 SNAPSHOT = ASSETS / "product-updates.json"
-MAX_CATALOG_BYTES = 3_000_000
 
 
 def updates_mode() -> str:
@@ -76,10 +75,13 @@ async def sync_product_updates(ctx: dict) -> None:
             return
     # A snapshot can add missing posts on a fresh offline install. Revisions
     # and withdrawals prevent it from rolling a previously online install back.
-    try:
-        snapshot = SNAPSHOT if SNAPSHOT.exists() else LAUNCH_CATALOG
-        catalog = ProductUpdateCatalog.model_validate_json(snapshot.read_bytes())
-    except (OSError, ValueError) as exc:
-        logger.warning("Unable to read bundled updates ({})", type(exc).__name__)
+    for snapshot in (SNAPSHOT, LAUNCH_CATALOG):
+        if not snapshot.exists():
+            continue
+        try:
+            catalog = ProductUpdateCatalog.from_snapshot(snapshot.read_bytes())
+        except (OSError, ValueError) as exc:
+            logger.warning("Unable to read bundled updates ({})", type(exc).__name__)
+            continue
+        await db_client.import_product_updates(catalog)
         return
-    await db_client.import_product_updates(catalog)

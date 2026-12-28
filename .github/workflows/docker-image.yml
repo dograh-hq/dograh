@@ -59,13 +59,27 @@ jobs:
 
       # Both API architectures ship the same public posts. A publishing outage
       # must not prevent shipping a release or replace the bundled fallback.
+      - name: Check out the subscriber catalog schema
+        if: github.event_name == 'release'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: api/schemas
+          persist-credentials: false
+
+      - name: Set up Python for snapshot validation
+        if: github.event_name == 'release'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Fetch the public product updates snapshot
         id: snapshot
         if: github.event_name == 'release'
         run: |
           if curl --fail --silent --show-error --max-time 15 --max-filesize 3000000 \
               https://app.dograh.com/api/updates/v1/feed -o product-updates.json \
-              && jq -e '.schema_version == 1 and (.items | type == "array") and (.withdrawn_ids | type == "array")' product-updates.json >/dev/null; then
+              && python -m pip install --quiet 'pydantic>=2.10.6,<3' \
+              && python -c 'from pathlib import Path; from api.schemas.product_update_catalog import ProductUpdateCatalog; ProductUpdateCatalog.from_snapshot(Path("product-updates.json").read_bytes())' 2>/dev/null; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Using the checked-in product updates snapshot"

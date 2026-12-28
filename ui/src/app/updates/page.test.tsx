@@ -39,7 +39,7 @@ vi.mock("@/client/sdk.gen", () => ({
 }));
 
 const item = {
-    id: 27, title: "Use live data", body: "Connect your API.", category: "Feature",
+    id: 27, is_new: true, title: "Use live data", body: "Connect your API.", category: "Feature",
     youtube_id: "gJCBmsHW8_A", published_at: "2026-12-15T12:00:00Z",
 };
 const feed = { items: [item], has_more: false, can_publish: false, new_count: 1 };
@@ -85,7 +85,7 @@ describe("Product updates", () => {
         fireEvent.click(await screen.findByRole("button", { name: "Dismiss updates notice" }));
         await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
         expect(mocks.acknowledge).toHaveBeenCalledTimes(1);
-        expect(mocks.acknowledge).toHaveBeenCalledWith({ body: { action: "dismiss", through_id: 27 } });
+        expect(mocks.acknowledge).toHaveBeenCalledWith({ body: { action: "dismiss", through_id: 27 }, signal: expect.any(AbortSignal) });
         const link = screen.getByRole("link", { name: "What’s new, 2 new updates" });
         expect(link.getAttribute("href")).toBe("/updates");
         expect(link.textContent).toContain("2");
@@ -101,7 +101,7 @@ describe("Product updates", () => {
         expect(screen.getByRole("link", { name: "What’s new, 2 new updates" })).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
         await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
-        expect(mocks.acknowledge).toHaveBeenLastCalledWith({ body: { action: "seen", through_id: 27 } });
+        expect(mocks.acknowledge).toHaveBeenLastCalledWith({ body: { action: "seen", through_id: 27 }, signal: expect.any(AbortSignal) });
         expect(screen.getByRole("link", { name: "What’s new" })).toBeTruthy();
         fireEvent(document, new Event("visibilitychange"));
         await waitFor(() => expect(mocks.status).toHaveBeenCalledTimes(2));
@@ -172,6 +172,24 @@ describe("Product updates", () => {
         fireEvent.click(mark);
         await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
         expect(mocks.acknowledge).toHaveBeenCalledTimes(2);
+    });
+
+    it("cancels a pending acknowledgement when the account changes", async () => {
+        let pending: AbortSignal | undefined;
+        mocks.acknowledge.mockImplementationOnce(({ signal }) => {
+            pending = signal;
+            return new Promise(resolve => signal?.addEventListener("abort", () => resolve({ error: "aborted" })));
+        });
+        const { rerender } = render(<Navigation />);
+        fireEvent.click(await screen.findByRole("button", { name: "Mark as seen" }));
+        expect(pending?.aborted).toBe(false);
+        mocks.userId = "another-member";
+        rerender(<Navigation />);
+        expect(pending?.aborted).toBe(true);
+        await screen.findByText("2 new updates");
+        fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
+        await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+        expect(mocks.acknowledge.mock.calls[1][0].signal.aborted).toBe(false);
     });
 
     it("loads a separate onboarding history when the signed-in account changes", async () => {
@@ -245,15 +263,43 @@ describe("Product updates", () => {
             expect(mocks.acknowledge).not.toHaveBeenCalled();
             hidden.mockReturnValue(false);
             fireEvent(document, new Event("visibilitychange"));
-            await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith({ body: { action: "seen", through_id: item.id } }));
+            await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith({ body: { action: "seen", through_id: item.id }, signal: expect.any(AbortSignal) }));
         } finally {
             hidden.mockRestore();
         }
     });
 
+    it("retries a failed read receipt when the feed becomes visible and stops on success", async () => {
+        mocks.acknowledge.mockResolvedValueOnce({ error: { detail: "Try later" } });
+        render(<UpdatesPage />, { wrapper: OnboardingProvider });
+        await screen.findByText(item.title);
+        await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledOnce());
+        fireEvent(document, new Event("visibilitychange"));
+        fireEvent(document, new Event("visibilitychange"));
+        await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledTimes(2));
+        fireEvent(document, new Event("visibilitychange"));
+        expect(mocks.acknowledge).toHaveBeenCalledTimes(2);
+    });
+
+    it("waits for a rendered eligible item before advancing a publisher’s read cursor", async () => {
+        mocks.list.mockResolvedValueOnce({ data: { ...feed, can_publish: true, has_more: true, items: [
+            { ...item, id: 29, title: "Future version", is_new: false, min_version: "9.0.0" },
+            { ...item, id: 28, title: "Other audience", is_new: false, audience: "cloud" },
+        ] } }).mockResolvedValueOnce({ data: { ...feed, can_publish: true } });
+        render(<UpdatesPage />, { wrapper: OnboardingProvider });
+        const loadOlder = await screen.findByText("Load older updates");
+        expect(mocks.acknowledge).not.toHaveBeenCalled();
+        fireEvent.click(loadOlder);
+        await screen.findByText(item.title);
+        await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith(
+            expect.objectContaining({ body: { action: "seen", through_id: item.id } }),
+        ));
+        expect(mocks.acknowledge).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps the original new boundary when loading older posts and loads one player only on demand", async () => {
         mocks.list.mockResolvedValueOnce({ data: { ...feed, has_more: true } }).mockResolvedValueOnce({
-            data: { ...feed, items: [{ ...item, id: 26, title: "An older update" }], new_count: 0 },
+            data: { ...feed, items: [{ ...item, id: 26, is_new: false, title: "An older update" }], new_count: 0 },
         });
         const { container } = render(<UpdatesPage />, { wrapper: OnboardingProvider });
         fireEvent.click(await screen.findByText("Load older updates"));
@@ -295,6 +341,9 @@ describe("Product updates", () => {
         ] } });
         render(<UpdatesPage />, { wrapper: OnboardingProvider });
         const badge = await screen.findByText("Enterprise");
+        expect(mocks.acknowledge).toHaveBeenCalledWith(
+            expect.objectContaining({ body: { action: "seen", through_id: item.id } }),
+        );
         expect(badge.closest("article")?.textContent).toContain("Audit log");
         expect(screen.getByText("New").closest("article")?.textContent).toContain(item.title);
         expect(screen.getByText("Learn about Enterprise").getAttribute("href")).toBe("https://docs.dograh.com/deployment/enterprise");

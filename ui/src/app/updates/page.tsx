@@ -69,21 +69,31 @@ function UpdatesFeed() {
 
     // A visit counts only after the feed renders in a visible tab. Keep the
     // original boundary for the "New" labels throughout this visit.
-    const newest = feed?.new_count ? feed.items[0]?.id : undefined;
+    // The descending list can start with locked, silent or editor-only posts.
+    const newest = feed?.items.find(post => post.is_new)?.id;
     useEffect(() => {
         if (!newest) return;
+        let saving = false;
+        let active = true;
         const markSeen = async () => {
-            if (document.hidden) return;
-            document.removeEventListener("visibilitychange", markSeen);
+            if (document.hidden || saving) return;
+            saving = true;
             try {
                 await recordProductUpdates({ action: "seen", through_id: newest });
+                document.removeEventListener("visibilitychange", markSeen);
             } catch {
-                toast.error("Could not clear the updates badge.");
+                // A failed save should retry when the user returns to this tab.
+                if (active) toast.error("Could not clear the updates badge.");
+            } finally {
+                saving = false;
             }
         };
         document.addEventListener("visibilitychange", markSeen);
         void markSeen();
-        return () => document.removeEventListener("visibilitychange", markSeen);
+        return () => {
+            active = false;
+            document.removeEventListener("visibilitychange", markSeen);
+        };
     }, [newest, recordProductUpdates]);
 
     function openEditor(action: EditorAction) {
@@ -118,7 +128,7 @@ function UpdatesFeed() {
                     <div className="relative min-w-0 pb-12 sm:border-l sm:pl-9 sm:group-last-of-type/post:border-transparent">
                         <span aria-hidden className={cn("absolute -left-[5px] top-2 hidden size-[9px] rounded-full sm:block",
                             index === 0 ? "bg-cta ring-4 ring-cta/15" : "bg-neutral-400 dark:bg-neutral-600")} />
-                        <UpdateContent post={post} isNew={post.is_new ?? index < feed.new_count}
+                        <UpdateContent post={post} isNew={!!post.is_new}
                             playing={playingId === post.id} onPlay={() => setPlayingId(post.id)}
                             actions={feed.can_publish && (
                                 <DropdownMenu modal={false}>

@@ -15,10 +15,8 @@ from api.db import db_client
 from api.db.models import ProductUpdateModel, UserConfigurationModel, UserModel
 from api.routes.product_updates import PAGE_SIZE, router
 from api.schemas.onboarding_state import OnboardingStateUpdate
-from api.schemas.product_updates import (
-    ProductUpdateAcknowledgement,
-    ProductUpdateCatalog,
-)
+from api.schemas.product_update_catalog import ProductUpdateCatalog
+from api.schemas.product_updates import ProductUpdateAcknowledgement
 from api.services import product_updates as distribution
 from api.services.auth import depends
 from api.services.entitlements import Feature
@@ -112,7 +110,7 @@ async def test_popup_reappears_until_dismissed_and_counts_only_newer_posts(
     status = (await client.get("/updates/status")).json()
     assert status["new_count"] == 1 and status["notice_count"] == 0
 
-    await client.post("/updates", json=DRAFT)
+    second = (await client.post("/updates", json=DRAFT)).json()["id"]
     third = (await client.post("/updates", json=DRAFT)).json()["id"]
     status = (await client.get("/updates/status")).json()
     assert status["new_count"] == 3 and status["notice_count"] == 2
@@ -125,7 +123,11 @@ async def test_popup_reappears_until_dismissed_and_counts_only_newer_posts(
     # A late dismissal for the first post cannot undo a newer one.
     await client.post("/updates/acknowledge", json=dismissal)
 
-    for post_id in (third, first):
+    withdrawn = await client.post(
+        "/updates/acknowledge", json={"action": "seen", "through_id": third}
+    )
+    assert withdrawn.status_code == 404
+    for post_id in (second, first):
         await client.post(
             "/updates/acknowledge", json={"action": "seen", "through_id": post_id}
         )
@@ -133,7 +135,8 @@ async def test_popup_reappears_until_dismissed_and_counts_only_newer_posts(
         user.id, OnboardingStateUpdate(completed_actions=["web_call_started"])
     )
     state = await get_onboarding_state(user.id)
-    assert state.updates_seen_through == state.updates_dismissed_through == third
+    assert state.updates_seen_through == second
+    assert state.updates_dismissed_through == third
     assert state.seen_tooltips == ["web_call"]
     assert state.completed_actions == ["web_call_started"]
     assert (await client.get("/updates/status")).json()["new_count"] == 0
@@ -148,21 +151,25 @@ async def test_popup_reappears_until_dismissed_and_counts_only_newer_posts(
 async def test_concurrent_dismissal_seen_and_tooltip_use_one_record(
     test_engine, monkeypatch
 ):
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "publisher")
     # Use separate transactions so the first-row race and lock are exercised.
     sessions = async_sessionmaker(test_engine, expire_on_commit=False)
     monkeypatch.setattr(db_client, "async_session", sessions)
     async with sessions.begin() as session:
-        user = UserModel(provider_id=f"updates-{uuid4()}")
+        user = UserModel(
+            provider_id=f"updates-{uuid4()}",
+            created_at=datetime.now(UTC) - timedelta(days=1),
+        )
         post = ProductUpdateModel(title="New feature", body="Demo", category="Feature")
         session.add_all([user, post])
     try:
         await asyncio.gather(
             record_product_updates(
-                user.id,
+                user,
                 ProductUpdateAcknowledgement(action="dismiss", through_id=post.id),
             ),
             record_product_updates(
-                user.id, ProductUpdateAcknowledgement(action="seen", through_id=post.id)
+                user, ProductUpdateAcknowledgement(action="seen", through_id=post.id)
             ),
             update_onboarding_state(
                 user.id, OnboardingStateUpdate(seen_tooltips=["web_call"])
@@ -226,6 +233,10 @@ async def test_paging_while_publishing_and_withdrawing(client):
     more = (
         await client.get("/updates", params={"before_id": page["items"][-1]["id"]})
     ).json()
+    assert more["new_count"] == len(ids)
+    empty = (await client.get("/updates", params={"before_id": ids[0]})).json()
+    assert empty["items"] == []
+    assert empty["new_count"] == len(ids)
     assert not more["has_more"]
     assert [item["id"] for item in more["items"]] == ids[:1]
 
@@ -402,7 +413,7 @@ async def test_offline_snapshot_and_failed_refresh_keep_last_good_data(
     client, monkeypatch, tmp_path
 ):
     snapshot = tmp_path / "snapshot.json"
-    snapshot.write_text(catalog(catalog_item(1)).model_dump_json())
+    snapshot.write_text(catalog(catalog_item(1), withdrawn=[2]).model_dump_json())
     monkeypatch.setattr(distribution, "SNAPSHOT", snapshot)
     fetch = AsyncMock(return_value=catalog(catalog_item(1, revision=2, title="Newer")))
     monkeypatch.setattr(distribution, "fetch_catalog", fetch)
@@ -508,3 +519,92 @@ async def test_launch_posts_survive_publisher_restarts_and_offline_sync(
     assert len(online["items"]) == 1
     assert online["items"][0]["id"] == offline["items"][0]["id"]
     assert online["items"][0]["title"] == DRAFT["title"].strip()
+
+
+async def test_initialize_launch_posts_after_an_early_manual_post(client):
+    post = (await client.post("/updates", json=DRAFT)).json()
+    assert post["id"] > 2
+    await distribution.sync_product_updates({})
+    await distribution.sync_product_updates({})
+    seeded = await db_client.product_update_catalog()
+    assert [item.id for item in seeded.items] == [1, 2, post["id"]]
+    assert seeded.items[-1].title == post["title"]
+
+
+@pytest.mark.parametrize("action", ["seen", "dismiss"])
+async def test_only_eligible_posts_can_advance_the_read_cursor(
+    client, monkeypatch, action
+):
+    monkeypatch.setattr(distribution, "APP_VERSION", "1.55.0")
+    monkeypatch.setattr(distribution, "is_hosted", lambda: False)
+    monkeypatch.setattr(
+        distribution, "enabled_features", AsyncMock(return_value=frozenset())
+    )
+    first = (await client.post("/updates", json=DRAFT)).json()["id"]
+    for overrides in [
+        {"audience": "cloud"},
+        {"min_version": "1.56.0"},
+        {"required_feature": "live_calls"},
+        {"notify": False},
+    ]:
+        hidden = (await client.post("/updates", json={**DRAFT, **overrides})).json()[
+            "id"
+        ]
+        result = await client.post(
+            "/updates/acknowledge", json={"action": action, "through_id": hidden}
+        )
+        assert result.status_code == 404
+    # Even an editor who sees the whole catalog cannot mark these posts as read.
+    publisher_feed = (await client.get("/updates")).json()
+    assert [p["is_new"] for p in publisher_feed["items"]] == [False] * 4 + [True]
+    for mode in ("disabled", "online", "bundled"):
+        monkeypatch.setenv("DOGRAH_UPDATES_MODE", mode)
+        result = await client.post(
+            "/updates/acknowledge", json={"action": action, "through_id": first}
+        )
+        assert result.status_code == 404
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "publisher")
+    status = (await client.get("/updates/status")).json()
+    assert status["notice_count"] == status["new_count"] == 1
+    assert status["latest_id"] == first
+    result = await client.post(
+        "/updates/acknowledge", json={"action": action, "through_id": first}
+    )
+    assert result.status_code == 200
+    assert (await client.get("/updates/status")).json()["notice_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"schema_version":1,"items":[{}],"withdrawn_ids":[1,2]}',
+        b'{"schema_version":1,"items":[],"withdrawn_ids":[1,1,2]}',
+        b'{"schema_version":1,"items":[],"withdrawn_ids":[]}',
+        b'{"schema_version":1,"items":[],"withdrawn_ids":[1]}',
+    ],
+)
+async def test_invalid_release_snapshot_falls_back_to_launch_catalog(
+    client, monkeypatch, tmp_path, payload
+):
+    with pytest.raises(ValueError):
+        ProductUpdateCatalog.from_snapshot(payload)
+    snapshot = tmp_path / "product-updates.json"
+    snapshot.write_bytes(payload)
+    monkeypatch.setattr(distribution, "SNAPSHOT", snapshot)
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "bundled")
+    await distribution.sync_product_updates({})
+    initial = ProductUpdateCatalog.from_snapshot(
+        distribution.LAUNCH_CATALOG.read_bytes()
+    )
+    feed = (await client.get("/updates")).json()
+    assert [i["title"] for i in feed["items"]] == [
+        p.title for p in reversed(initial.items)
+    ]
+
+
+def test_release_snapshot_allows_deliberate_withdrawals():
+    snapshot = catalog(withdrawn=[1, 2])
+    assert (
+        ProductUpdateCatalog.from_snapshot(snapshot.model_dump_json().encode())
+        == snapshot
+    )

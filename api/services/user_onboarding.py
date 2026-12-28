@@ -2,9 +2,11 @@ from loguru import logger
 from pydantic import ValidationError
 
 from api.db import db_client
+from api.db.models import UserModel
 from api.enums import UserConfigurationKey
 from api.schemas.onboarding_state import OnboardingState, OnboardingStateUpdate
 from api.schemas.product_updates import ProductUpdateAcknowledgement
+from api.services.product_updates import update_audience, updates_mode
 
 
 async def get_onboarding_state(user_id: int) -> OnboardingState:
@@ -34,13 +36,18 @@ async def update_onboarding_state(
 
 
 async def record_product_updates(
-    user_id: int, update: ProductUpdateAcknowledgement
+    user: UserModel, update: ProductUpdateAcknowledgement
 ) -> OnboardingState | None:
     # Showing the popup is read-only. Only a dismissal or a seen action
     # advances the user's history, and neither can hide future publications.
-    if not await db_client.product_update_exists(update.through_id):
+    if (
+        updates_mode() == "disabled"
+        or not await db_client.can_acknowledge_product_update(
+            user, update.through_id, await update_audience(user)
+        )
+    ):
         return None
-    return await _merge_state(user_id, update)
+    return await _merge_state(user.id, update)
 
 
 def _parse_state(value, user_id: int) -> OnboardingState:

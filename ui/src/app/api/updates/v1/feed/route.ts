@@ -2,6 +2,34 @@ import type { ProductUpdateCatalog } from "@/client/types.gen";
 
 import { publicSnapshot, unavailable } from "../responses";
 
+// Match the subscriber's limit. A compressed or chunked response can be
+// larger than Content-Length indicates, so count decoded bytes as they arrive.
+const MAX_CATALOG_BYTES = 3_000_000;
+
+async function readCatalog(response: Response): Promise<ProductUpdateCatalog> {
+    if (!response.body) throw new Error("Missing catalog");
+    if (Number(response.headers.get("content-length")) > MAX_CATALOG_BYTES) {
+        await response.body.cancel();
+        throw new Error("Catalog too large");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let bytes = 0;
+    let json = "";
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > MAX_CATALOG_BYTES) throw new Error("Catalog too large");
+            json += decoder.decode(value, { stream: true });
+        }
+        return JSON.parse(json + decoder.decode());
+    } finally {
+        await reader.cancel();
+    }
+}
+
 // This is a public cache. Only forward the publisher's explicit content fields.
 // Never use a request's region, cookies, authentication or query parameters.
 function projectCatalog(catalog: ProductUpdateCatalog): ProductUpdateCatalog {
@@ -30,7 +58,7 @@ export async function GET() {
             cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
         });
         if (!response.ok) return unavailable();
-        return publicSnapshot(projectCatalog(await response.json()));
+        return publicSnapshot(projectCatalog(await readCatalog(response)));
     } catch {
         return unavailable();
     }

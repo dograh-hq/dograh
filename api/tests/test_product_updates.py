@@ -358,7 +358,9 @@ async def test_offline_snapshot_and_failed_refresh_keep_last_good_data(
     snapshot = tmp_path / "snapshot.json"
     snapshot.write_text(catalog(catalog_item(1), withdrawn=[2]).model_dump_json())
     monkeypatch.setattr(distribution, "SNAPSHOT", snapshot)
-    fetch = AsyncMock(return_value=catalog(catalog_item(1, revision=2, title="Newer")))
+    # Newer than the bundled launch post, which the unreadable snapshot falls back to.
+    newer = catalog(catalog_item(1, revision=1000, title="Newer"))
+    fetch = AsyncMock(return_value=newer)
     monkeypatch.setattr(distribution, "fetch_catalog", fetch)
     for mode in ("bundled", "disabled", "publisher"):
         monkeypatch.setenv("DOGRAH_UPDATES_MODE", mode)

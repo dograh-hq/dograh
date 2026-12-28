@@ -3,6 +3,7 @@ import { useId } from "react";
 
 import type { ProductUpdate } from "@/client/types.gen";
 import { BrandLogo } from "@/components/BrandLogo";
+import { ENTERPRISE_UPGRADE_DOC_URL } from "@/constants/documentation";
 import { cn } from "@/lib/utils";
 
 const categoryStyles = {
@@ -88,10 +89,10 @@ export function UpdateContent({ post, playing, onPlay, isNew, actions }: {
                 </div>
             )}
             <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-medium empty:hidden">
-                {post.locked && <a className="inline-flex items-center gap-1 underline-offset-4 hover:underline" href="https://docs.dograh.com/deployment/enterprise" target="_blank" rel="noopener noreferrer">
+                {post.locked && <a className="inline-flex items-center gap-1 underline-offset-4 hover:underline" href={ENTERPRISE_UPGRADE_DOC_URL} target="_blank" rel="noopener noreferrer">
                     Learn about Enterprise <ArrowUpRight className="size-4" aria-hidden />
                 </a>}
-                {post.docs_url && <a className="inline-flex items-center gap-1 underline-offset-4 hover:underline" href={post.docs_url} target="_blank" rel="noopener noreferrer">
+                {post.docs_url && !(post.locked && post.docs_url === ENTERPRISE_UPGRADE_DOC_URL) && <a className="inline-flex items-center gap-1 underline-offset-4 hover:underline" href={post.docs_url} target="_blank" rel="noopener noreferrer">
                     Read the guide <ArrowUpRight className="size-4" aria-hidden />
                 </a>}
                 {playing && post.youtube_id && <a className="inline-flex items-center gap-1 text-muted-foreground underline-offset-4 hover:underline" href={`https://www.youtube.com/watch?v=${post.youtube_id}`} target="_blank" rel="noopener noreferrer">

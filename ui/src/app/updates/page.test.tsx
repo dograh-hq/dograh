@@ -359,4 +359,18 @@ describe("Product updates", () => {
         expect(screen.getByText("New").closest("article")?.textContent).toContain(item.title);
         expect(screen.getByText("Learn about Enterprise").getAttribute("href")).toBe("https://docs.dograh.com/deployment/enterprise");
     });
+
+    it("links the Enterprise docs once for a locked post, and as the guide once unlocked", async () => {
+        const docs_url = "https://docs.dograh.com/deployment/enterprise";
+        mocks.list.mockResolvedValue({ data: { ...feed, items: [{ ...item, docs_url, locked: true }] } });
+        const { unmount } = render(<UpdatesPage />, { wrapper: OnboardingProvider });
+        expect((await screen.findByText("Learn about Enterprise")).getAttribute("href")).toBe(docs_url);
+        expect(screen.queryByText("Read the guide")).toBeNull();
+        unmount();
+
+        mocks.list.mockResolvedValue({ data: { ...feed, items: [{ ...item, docs_url, locked: false }] } });
+        render(<UpdatesPage />, { wrapper: OnboardingProvider });
+        expect((await screen.findByText("Read the guide")).getAttribute("href")).toBe(docs_url);
+        expect(screen.queryByText("Learn about Enterprise")).toBeNull();
+    });
 });

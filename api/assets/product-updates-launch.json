@@ -3,19 +3,20 @@
   "items": [
     {
       "id": 1,
-      "revision": 1,
-      "published_at": "2026-12-28T09:07:58Z",
-      "title": "Follow live calls and listen in",
+      "revision": 3,
+      "published_at": "2026-12-26T12:00:00Z",
+      "title": "Monitor live calls, take over or end them",
       "category": "Feature",
-      "body": "Open Manage → Live Calls to see which calls are in progress. Select a call to follow its transcript, or switch to Transcript grid to follow up to 10 conversations at once.\n\nWant to hear how your agent handled a question? Select Listen to hear both sides with your microphone off. Choose Stop listening whenever you’re done. The call continues uninterrupted.",
+      "body": "Open Manage → Live Calls to see which calls are in progress. Select a call to follow its transcript, or switch to Transcript grid to follow up to 10 conversations at once.\n\n• Listen: hear both sides with your microphone off. The call continues uninterrupted, and you can stop listening at any time.\n• Take over: turn your microphone on and speak to the caller yourself. The agent stops for the rest of the call, and leaving Live Calls ends it.\n• End call: hang up for everyone, without taking over first.\n\nOnly workspace Owners and Admins can monitor calls.\n\nLive Calls is an Enterprise feature. It’s included with Dograh Cloud, and self-hosted deployments need an Enterprise licence.",
       "audience": "all",
       "required_feature": "live_calls",
-      "notify": true
+      "notify": true,
+      "docs_url": "https://docs.dograh.com/deployment/enterprise"
     },
     {
       "id": 2,
-      "revision": 1,
-      "published_at": "2026-12-28T09:07:58Z",
+      "revision": 2,
+      "published_at": "2026-12-27T12:00:00Z",
       "title": "Share your agent on a branded call page",
       "category": "Feature",
       "body": "Send a link to a client and they can talk to your published agent in their browser without a Dograh account.\n\nOpen the agent editor, choose ⋮ → Share Agent, and create a link. Give each link its own name, logo, and context. For example, the same receptionist can greet visitors on behalf of two different clinics.\n\nCalls use your workspace credits. You can turn off a link at any time without ending calls already in progress.",

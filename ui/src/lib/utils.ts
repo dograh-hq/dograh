@@ -43,8 +43,12 @@ export function debounce<T extends (...args: unknown[]) => unknown>(func: T, wai
 /** Where / and /after-sign-in send a signed-in user. */
 export async function getRedirectUrl(token: string): Promise<string> {
   const headers = { Authorization: `Bearer ${token}` };
-  const hosted = await hostedLandingPage(headers);
-  if (hosted) return hosted;
+  try {
+    const hosted = await hostedLandingPage(headers);
+    if (hosted) return hosted;
+  } catch {
+    // The optional hosted lookup must not prevent workspace sign-in.
+  }
 
   try {
     return await landingPageForRole(headers);

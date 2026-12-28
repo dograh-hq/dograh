@@ -127,7 +127,8 @@ def _routes():
 def _classify(method: str, path: str, route) -> str:
     calls = _dependency_calls(route.dependant)
     if (method, path) in SELF_ROUTES and path == f"{API}/license":
-        return "self" if get_management_user in calls else "missing-direct-session"
+        required = get_session_user if method == "GET" else get_management_user
+        return "self" if required in calls else "missing-license-session"
     if any(hasattr(call, REQUIRED_PERMISSIONS_ATTR) for call in calls):
         return "permission"
     authenticated = bool(calls & AUTH_DEPENDENCIES)

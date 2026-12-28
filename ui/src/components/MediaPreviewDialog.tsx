@@ -41,34 +41,40 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
             setSelectedRunId(runId);
             setIsOpen(true);
 
-            const [audioResult, transcriptResult] = await Promise.all([
-                recordingUrl ? (signMedia ? signMedia(runId, 'recording', false) : getSignedUrl(recordingUrl)) : null,
-                transcriptUrl ? (signMedia ? signMedia(runId, 'transcript', true) : getSignedUrl(transcriptUrl, true)) : null,
-            ]);
-
-            if (audioResult) {
-                setAudioSignedUrl(audioResult);
+            async function previewUrl(kind: MediaKind, key: string | null) {
+                if (!key) return null;
+                const inline = kind === 'transcript';
+                if (!signMedia) return getSignedUrl(key, inline);
+                const url = await signMedia(runId, kind, inline);
+                if (!url) throw new Error('Media unavailable');
+                return url;
             }
 
-            if (transcriptResult) {
-                try {
-                    const response = await fetch(transcriptResult);
-                    if (!response.ok) {
-                        throw new Error(`Failed to fetch transcript: ${response.status}`);
-                    }
+            try {
+                const [audio, transcript] = await Promise.allSettled([
+                    previewUrl('recording', recordingUrl),
+                    previewUrl('transcript', transcriptUrl),
+                ]);
+
+                if (audio.status === 'rejected' || transcript.status === 'rejected') {
+                    toast.error('Could not load all requested media.');
+                }
+                if (audio.status === 'fulfilled') setAudioSignedUrl(audio.value);
+                if (transcript.status === 'fulfilled' && transcript.value) {
+                    const response = await fetch(transcript.value);
+                    if (!response.ok) throw new Error('Transcript unavailable');
                     const text = await response.text();
                     setTranscriptContent(text);
                     posthog.capture(PostHogEvent.TRANSCRIPT_VIEWED, {
                         source: 'media_preview_dialog',
                         transcript_length: text.length,
                     });
-                } catch (error) {
-                    console.error('Error fetching transcript:', error);
-                    toast.error('Failed to load transcript');
                 }
+            } catch {
+                toast.error('Could not load media preview.');
+            } finally {
+                setMediaLoading(false);
             }
-
-            setMediaLoading(false);
         },
         [signMedia],
     );
@@ -76,9 +82,13 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
     const download = async (kind: MediaKind, key: string) => {
         if (!signMedia) return downloadFile(key);
         if (selectedRunId === null) return;
-        const url = await signMedia(selectedRunId, kind, false);
-        if (url) window.open(url, '_blank', 'noopener,noreferrer');
-        else toast.error("Could not download this file.");
+        try {
+            const url = await signMedia(selectedRunId, kind, false);
+            if (!url) throw new Error('Media unavailable');
+            window.open(url, '_blank', 'noopener,noreferrer');
+        } catch {
+            toast.error('Could not download this file.');
+        }
     };
 
     const copyTranscript = async () => {

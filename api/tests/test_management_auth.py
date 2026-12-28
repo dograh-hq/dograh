@@ -19,6 +19,23 @@ async def test_management_refuses_workspace_keys_before_auth(
     authenticate.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "session", [None, depends.StackWorkspaceSession("other", "token", None)]
+)
+async def test_management_requires_a_matching_local_session(monkeypatch, session):
+    monkeypatch.setattr(management, "AUTH_PROVIDER", "stack")
+    fetch = AsyncMock()
+    monkeypatch.setattr(management.stackauth, "workspace_request", fetch)
+    token = depends.workspace_session.set(session)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await management.get_management_user(SimpleNamespace(provider_id="me"))
+        assert exc.value.status_code == 403
+        fetch.assert_not_awaited()
+    finally:
+        depends.workspace_session.reset(token)
+
+
 async def test_management_requires_a_direct_stack_session(monkeypatch):
     user = SimpleNamespace(id=11, provider_id="me", selected_organization_id=None)
     monkeypatch.setattr(management, "AUTH_PROVIDER", "stack")

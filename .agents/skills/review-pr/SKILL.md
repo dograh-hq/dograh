@@ -55,11 +55,10 @@ Treat this file as review policy and navigation, not as a frozen inventory.
 
 There is no global auth middleware. Each route declares its own auth behavior. Forgetting one creates a silently public endpoint.
 
-Common auth deps from `api.services.auth.depends`:
+Check the authentication dependency against the route's scope.
 
-- `get_user`
-- `get_user_ws`
-- `get_management_user` for direct sessions plus the relevant scope-specific grant
+- Workspace routes use `get_user` or `get_user_ws` from `api.services.auth.depends`.
+- Management routes use `get_management_user` from `api.services.auth.management` for direct sessions and check the relevant scope-specific grant.
 
 Checks:
 

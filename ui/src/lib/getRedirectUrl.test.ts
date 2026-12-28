@@ -37,6 +37,14 @@ describe('getRedirectUrl', () => {
         expect(getAccessContextMock).not.toHaveBeenCalled();
     });
 
+    it('still chooses a workspace landing page if the hosted lookup rejects', async () => {
+        hostedLandingPage.mockRejectedValueOnce(new TypeError('fetch failed'));
+        getAccessContextMock.mockResolvedValue(access([], null));
+
+        expect(await getRedirectUrl('t')).toBe('/workspace');
+        expect(getAccessContextMock).toHaveBeenCalledWith({ headers: { Authorization: 'Bearer t' } });
+    });
+
     it('sends a member who can build agents to the agent list when they have agents', async () => {
         getAccessContextMock.mockResolvedValue(access(EDITOR));
         getWorkflowCountMock.mockResolvedValue({ data: { total: 3, active: 2 } });

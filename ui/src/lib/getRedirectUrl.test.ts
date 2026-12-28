@@ -2,14 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getRedirectUrl } from './utils';
 
-const { getAuthUserMock, getAccessContextMock, getWorkflowCountMock } = vi.hoisted(() => ({
-    getAuthUserMock: vi.fn(),
+const { hostedLandingPage, getAccessContextMock, getWorkflowCountMock } = vi.hoisted(() => ({
+    hostedLandingPage: vi.fn(),
     getAccessContextMock: vi.fn(),
     getWorkflowCountMock: vi.fn(),
 }));
 
+vi.mock('@/hosted', () => ({ hostedLandingPage }));
+
 vi.mock('@/client/sdk.gen', () => ({
-    getAuthUserApiV1UserAuthUserGet: getAuthUserMock,
     getAccessContextApiV1UserAccessGet: getAccessContextMock,
     getWorkflowCountApiV1WorkflowCountGet: getWorkflowCountMock,
 }));
@@ -25,14 +26,14 @@ describe('getRedirectUrl', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.spyOn(console, 'error').mockImplementation(() => {});
-        getAuthUserMock.mockResolvedValue({ data: { id: 1, is_superuser: false } });
+        hostedLandingPage.mockResolvedValue(null);
         getWorkflowCountMock.mockResolvedValue({ data: { total: 0, active: 0 } });
     });
 
-    it('sends a superuser to the superadmin page', async () => {
-        getAuthUserMock.mockResolvedValue({ data: { id: 1, is_superuser: true } });
+    it('honours a landing page supplied by the hosted build', async () => {
+        hostedLandingPage.mockResolvedValue('/hosted');
 
-        expect(await getRedirectUrl('t')).toBe('/superadmin');
+        expect(await getRedirectUrl('t')).toBe('/hosted');
         expect(getAccessContextMock).not.toHaveBeenCalled();
     });
 

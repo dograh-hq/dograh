@@ -4,8 +4,6 @@ A route is acceptable when it does one of these:
 
 * declares ``require(...)`` (or ``require_ws``), so a workspace permission is
   checked;
-* is restricted to platform superusers;
-* authenticates the destination UI server for an impersonation exchange;
 * is listed in ``SELF_ROUTES``: it needs a signed-in user but acts on the
   user themselves, so it must work even for someone with no workspace;
 * is listed in ``PUBLIC_ROUTES`` / ``PUBLIC_PREFIXES``: it is reachable
@@ -16,15 +14,13 @@ A new route that does none of these fails here. That is the point: nobody
 should be able to add an endpoint that silently skips access control.
 """
 
-from fastapi import Depends
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from api.app import app
-from api.routes.superuser import require_impersonation_server
 from api.services.auth import depends as auth
-from api.services.authz.context import REQUIRED_PERMISSIONS_ATTR, require
-from api.services.enterprise import enterprise
-from api.services.product_updates import cloud_publisher
+from api.services.auth.management import get_management_user, get_session_user
+from api.services.authz.context import REQUIRED_PERMISSIONS_ATTR
+from api.services.enterprise import enterprise, hosted_routers
 
 API = "/api/v1"
 
@@ -34,7 +30,8 @@ AUTH_DEPENDENCIES = {
     auth.get_workspace_user,
     auth.get_user_with_selected_organization,
     auth.get_user_ws,
-    auth.get_superuser,
+    get_management_user,
+    get_session_user,
     auth.get_service_key_user,
     auth.get_verified_stack_user,
     auth.get_verified_stack_identity,
@@ -69,10 +66,6 @@ PUBLIC_ROUTES = {
     ("GET", f"{API}/workflow/templates"),
 }
 
-
-if cloud_publisher():
-    # Public announcements only, independent of personal read history.
-    PUBLIC_ROUTES.add(("GET", f"{API}/updates/catalog"))
 
 if enterprise().installed:
     SELF_ROUTES.update(
@@ -118,7 +111,12 @@ def _dependency_calls(dependant) -> set:
 
 
 def _routes():
+    # The hosted package has its own exact route and guard inventory. Only
+    # exclude endpoints actually registered by that package, never a URL prefix.
+    hosted = {r.endpoint for router in hosted_routers() for r in router.routes}
     for route in app.routes:
+        if getattr(route, "endpoint", None) in hosted:
+            continue
         if isinstance(route, APIRoute):
             for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
                 yield method, route.path, route
@@ -128,13 +126,10 @@ def _routes():
 
 def _classify(method: str, path: str, route) -> str:
     calls = _dependency_calls(route.dependant)
-    if (method, path) == ("POST", f"{API}/superuser/impersonate/redeem"):
-        # A user permission or even a superadmin session cannot replace server auth.
-        return "server" if require_impersonation_server in calls else "undeclared"
+    if (method, path) in SELF_ROUTES and path == f"{API}/license":
+        return "self" if get_management_user in calls else "missing-direct-session"
     if any(hasattr(call, REQUIRED_PERMISSIONS_ATTR) for call in calls):
         return "permission"
-    if auth.get_superuser in calls:
-        return "superuser"
     authenticated = bool(calls & AUTH_DEPENDENCIES)
     if (method, path) in SELF_ROUTES:
         return "self" if authenticated else "self-but-unauthenticated"
@@ -145,24 +140,12 @@ def _classify(method: str, path: str, route) -> str:
     return "undeclared"
 
 
-def test_redeem_cannot_substitute_user_auth_for_server_auth():
-    path = f"{API}/superuser/impersonate/redeem"
-    for dependency in (auth.get_superuser, require()):
-        route = APIRoute(
-            path,
-            endpoint=lambda: None,
-            dependencies=[Depends(dependency)],
-            methods=["POST"],
-        )
-        assert _classify("POST", path, route) == "undeclared"
-
-
 def test_every_route_declares_its_access():
     problems = [
         f"{method} {path}: {kind}"
         for method, path, route in _routes()
         if (kind := _classify(method, path, route))
-        not in {"permission", "superuser", "server", "self", "public"}
+        not in {"permission", "self", "public"}
     ]
     assert not problems, (
         "Routes without declared access control. Add Depends(require(Perm.X)), "

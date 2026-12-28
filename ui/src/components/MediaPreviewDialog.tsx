@@ -18,7 +18,10 @@ import { PostHogEvent } from '@/constants/posthog-events';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { downloadFile, getSignedUrl } from '@/lib/files';
 
-export function MediaPreviewDialog() {
+type MediaKind = 'recording' | 'transcript';
+type MediaSigner = (runId: number, kind: MediaKind, inline: boolean) => Promise<string | null>;
+
+export function MediaPreviewDialog(signMedia?: MediaSigner) {
     const [isOpen, setIsOpen] = useState(false);
     const [audioSignedUrl, setAudioSignedUrl] = useState<string | null>(null);
     const [transcriptContent, setTranscriptContent] = useState<string | null>(null);
@@ -39,8 +42,8 @@ export function MediaPreviewDialog() {
             setIsOpen(true);
 
             const [audioResult, transcriptResult] = await Promise.all([
-                recordingUrl ? getSignedUrl(recordingUrl) : null,
-                transcriptUrl ? getSignedUrl(transcriptUrl, true) : null,
+                recordingUrl ? (signMedia ? signMedia(runId, 'recording', false) : getSignedUrl(recordingUrl)) : null,
+                transcriptUrl ? (signMedia ? signMedia(runId, 'transcript', true) : getSignedUrl(transcriptUrl, true)) : null,
             ]);
 
             if (audioResult) {
@@ -67,8 +70,16 @@ export function MediaPreviewDialog() {
 
             setMediaLoading(false);
         },
-        [],
+        [signMedia],
     );
+
+    const download = async (kind: MediaKind, key: string) => {
+        if (!signMedia) return downloadFile(key);
+        if (selectedRunId === null) return;
+        const url = await signMedia(selectedRunId, kind, false);
+        if (url) window.open(url, '_blank', 'noopener,noreferrer');
+        else toast.error("Could not download this file.");
+    };
 
     const copyTranscript = async () => {
         if (mediaLoading || !transcriptContent) return;
@@ -139,12 +150,12 @@ export function MediaPreviewDialog() {
                         </DialogClose>
                         <div className="flex gap-2">
                             {recordingKey && (
-                                <Button variant="outline" onClick={() => downloadFile(recordingKey)}>
+                                <Button variant="outline" onClick={() => download('recording', recordingKey)}>
                                     Download Recording
                                 </Button>
                             )}
                             {transcriptKey && (
-                                <Button variant="outline" onClick={() => downloadFile(transcriptKey)}>
+                                <Button variant="outline" onClick={() => download('transcript', transcriptKey)}>
                                     Download Transcript
                                 </Button>
                             )}

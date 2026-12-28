@@ -171,6 +171,10 @@ def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli, monkeypatch
     assert not page.exists()
     monkeypatch.setenv("DEPLOYMENT_MODE", "saas")
     dev.ensure_cloud("auto")
+    assert not page.exists()
+    (worktree / "api").mkdir(exist_ok=True)
+    (worktree / "api/ee").symlink_to(worktree / "ee")
+    dev.ensure_cloud("auto")
     dev.ensure_cloud("auto")  # setup is rerun on every folder open
     assert page.read_text() == "hosted"
 
@@ -226,3 +230,46 @@ def test_interrupted_cloud_staging_keeps_last_good_ui_and_retries(
     assert staged.read_text() == "original"
     dev.stage_cloud_ui(True)
     assert staged.read_text() == "updated"
+
+
+def test_hosted_ui_is_removed_when_switching_editions(tmp_path, dev_cli):
+    dev = dev_cli(tmp_path)
+    source = tmp_path / "cloud/ui"
+    ui = tmp_path / "ui/src"
+    (ui / "app").mkdir(parents=True)
+    for name in ("_lib/landing.ts", "_client/sdk.gen.ts", "example/page.tsx"):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text("example")
+    dev.stage_cloud_ui(True)
+    assert "app/(cloud)/_lib/landing" in (ui / "hosted.ts").read_text()
+    route = ui / "app/(cloud)/example/page.tsx"
+    assert route.read_text() == "example"
+    (source / "example/page.tsx").unlink()
+    dev.stage_cloud_ui(True)
+    assert not route.exists()
+    dev.ensure_enterprise("community")
+    assert not (ui / "app/(cloud)").exists()
+    assert not (ui / "hosted.ts").exists()
+    assert (source / "_lib/landing.ts").exists()
+
+
+def test_failed_landing_page_install_restores_previous_routes(
+    tmp_path, dev_cli, monkeypatch
+):
+    dev = dev_cli(tmp_path)
+    source = tmp_path / "cloud/ui/_lib/landing.ts"
+    source.parent.mkdir(parents=True)
+    source.write_text("original")
+    dev.stage_cloud_ui(True)
+    source.write_text("updated")
+    ui = tmp_path / "ui/src"
+    previous = (ui / "hosted.ts").read_text()
+
+    def interrupt_replace(path, destination):
+        raise OSError("cannot install new landing page")
+
+    monkeypatch.setattr(Path, "replace", interrupt_replace)
+    with pytest.raises(OSError):
+        dev.stage_cloud_ui(True)
+    assert (ui / "hosted.ts").read_text() == previous
+    assert (ui / "app/(cloud)/_lib/landing.ts").read_text() == "original"

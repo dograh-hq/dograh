@@ -59,12 +59,12 @@ Common auth deps from `api.services.auth.depends`:
 
 - `get_user`
 - `get_user_ws`
-- `get_superuser`
+- `get_management_user` for direct sessions plus the relevant scope-specific grant
 
 Checks:
 
 - A new `@router.<verb>(...)` handler with no auth dependency is public. Treat that as a finding unless the current file already establishes a deliberate public auth pattern such as public token auth, signed webhook auth, or an equivalent websocket token flow.
-- `get_user` on an impersonation, cross-org, or global reporting endpoint should usually be `get_superuser`.
+- Keep hosted support routes in the Cloud package. Management operations require a direct session and an explicit grant for the resource. Workspace roles and installation flags cannot authorize cross-organization support.
 - A route that reimplements bearer or API-key parsing instead of using the shared auth dependency is a finding.
 - A websocket handler without `Depends(get_user_ws)` and without a clear public token path is a finding.
 - A PR tightening `CORSMiddleware` to a fixed origin list needs strong justification. Dograh relies on cross-origin embedding; endpoint auth is the real control.
@@ -72,7 +72,7 @@ Checks:
 Useful commands:
 
 ```bash
-rg -n "Depends\\((get_user|get_user_ws|get_superuser)\\)" api/routes
+rg -n "Depends\\((get_user|get_user_ws|get_management_user)\\)" api/routes
 rg -n "@router\\.(get|post|put|delete|patch|websocket)" api/routes
 ```
 

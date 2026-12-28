@@ -66,9 +66,6 @@ async def test_run_listings_page_through_tied_durations(db_session, async_sessio
         "workflow": lambda **page: db_session.get_workflow_runs_by_workflow_id(
             workflow.id, organization_id=organization.id, **page
         ),
-        "superadmin": lambda **page: db_session.get_workflow_runs_for_superadmin(
-            **page
-        ),
     }
     for name, listing in listings.items():
         seen = []

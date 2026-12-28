@@ -148,6 +148,8 @@ services:
   api:
     image: ${REGISTRY:-dograhai}/dograh-api:latest
     environment:
+      # online, bundled (offline snapshot only), or disabled
+      DOGRAH_UPDATES_MODE: "${DOGRAH_UPDATES_MODE:-online}"
       # Core application config
       ENVIRONMENT: "${ENVIRONMENT:-local}"
       LOG_LEVEL: "INFO"
@@ -302,6 +304,8 @@ services:
 
       # Server-side URL (SSR, internal Docker network)
       BACKEND_URL: "${BACKEND_URL:-http://api:8000}"
+      DOGRAH_UPDATES_MODE: "${DOGRAH_UPDATES_MODE:-online}"
+      DOGRAH_ENTERPRISE_RELEASE: "${DOGRAH_ENTERPRISE_RELEASE:-}"
       NODE_ENV: "oss"
 
       # Flag to enable/ disable posthog

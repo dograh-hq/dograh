@@ -26,6 +26,32 @@ jobs:
       - name: Stage the Enterprise UI for Vercel
         run: ee/build/check-cloud.sh --stage-ui
 
+      - name: Read the Cloud revision pinned by the release
+        id: cloud
+        run: |
+          test "$(git ls-tree HEAD -- cloud | cut -d' ' -f1)" = 160000
+          echo "revision=$(git rev-parse HEAD:cloud)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the pinned Cloud UI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dograh-hq/dograh-cloud
+          ref: ${{ steps.cloud.outputs.revision }}
+          ssh-key: ${{ secrets.DOGRAH_CLOUD_DEPLOY_KEY }}
+          persist-credentials: false
+          path: cloud
+          sparse-checkout: ui
+
+      - name: Stage Cloud routes for Vercel
+        shell: bash
+        run: |
+          test "$(git -C cloud rev-parse HEAD)" = "$(git rev-parse HEAD:cloud)"
+          mkdir 'ui/src/app/(cloud)'
+          git -C cloud archive HEAD:ui | tar -x -C 'ui/src/app/(cloud)'
+          test -f 'ui/src/app/(cloud)/superadmin/updates/page.tsx'
+          test -f 'ui/src/app/(cloud)/api/updates/v1/feed/route.ts'
+          test -f 'ui/src/app/(cloud)/api/updates/v1/releases/route.ts'
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

@@ -1,77 +1,40 @@
 import { NextResponse } from "next/server";
 
-const GHCR_IMAGES = ["dograh-hq/dograh-ui", "dograh-hq/dograh-api"] as const;
-const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
-const REVALIDATE_SECONDS = 60 * 60;
+import { registryReleases } from "@/lib/releaseRegistry";
+import { compareVersions, isVersion, type Releases } from "@/lib/releaseVersion";
 
-type Semver = [number, number, number];
-
-function parseSemver(tag: string): Semver | null {
-  const m = tag.match(SEMVER_RE);
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-
-function compareSemver(a: Semver, b: Semver): number {
-  for (let i = 0; i < 3; i++) {
-    if (a[i] !== b[i]) return a[i] - b[i];
-  }
-  return 0;
-}
-
-async function fetchLatestTag(image: string): Promise<string | null> {
-  const tokenRes = await fetch(
-    `https://ghcr.io/token?scope=repository:${image}:pull&service=ghcr.io`,
-    { next: { revalidate: REVALIDATE_SECONDS } },
-  );
-  if (!tokenRes.ok) return null;
-  const { token } = (await tokenRes.json()) as { token?: string };
-  if (!token) return null;
-
-  const tagsRes = await fetch(`https://ghcr.io/v2/${image}/tags/list`, {
-    headers: { Authorization: `Bearer ${token}` },
-    next: { revalidate: REVALIDATE_SECONDS },
-  });
-  if (!tagsRes.ok) return null;
-  const { tags } = (await tagsRes.json()) as { tags?: string[] };
-
-  let latest: { tag: string; parsed: Semver } | null = null;
-  for (const tag of tags ?? []) {
-    const parsed = parseSemver(tag);
-    if (!parsed) continue;
-    if (!latest || compareSemver(parsed, latest.parsed) > 0) {
-      latest = { tag, parsed };
+async function getReleases(): Promise<Releases> {
+    try {
+        const response = await fetch("https://app.dograh.com/api/updates/v1/releases", {
+            signal: AbortSignal.timeout(6000), redirect: "error",
+            next: { revalidate: 300 },
+        });
+        if (response.ok) {
+            const data = await response.json();
+            if (data.schema_version === 1 && isVersion(data.community)
+                && (data.enterprise === null || (isVersion(data.enterprise)
+                    && compareVersions(data.enterprise, data.community) <= 0))) return data;
+        }
+    } catch {
+        // A self-hosted deployment may only allow connections to the registry.
     }
-  }
-  return latest?.tag ?? null;
+    return registryReleases(process.env.DOGRAH_ENTERPRISE_RELEASE);
 }
 
 export async function GET() {
-  try {
-    const results = await Promise.all(GHCR_IMAGES.map(fetchLatestTag));
-
-    // Only advertise an update once every image has published a tag at that
-    // version — otherwise we'd nudge users to upgrade before the matching
-    // container actually exists.
-    let minLatest: { tag: string; parsed: Semver } | null = null;
-    for (const tag of results) {
-      if (!tag) return NextResponse.json({ latest: null }, { status: 200 });
-      const parsed = parseSemver(tag);
-      if (!parsed) return NextResponse.json({ latest: null }, { status: 200 });
-      if (!minLatest || compareSemver(parsed, minLatest.parsed) < 0) {
-        minLatest = { tag, parsed };
-      }
+    const mode = process.env.DOGRAH_UPDATES_MODE ?? "online";
+    if (mode === "online") {
+        try {
+            const { community, enterprise } = await getReleases();
+            // Preserve the legacy "latest" field for existing Community clients.
+            return NextResponse.json({ latest: community, enterprise }, {
+                headers: { "Cache-Control": "public, max-age=300" },
+            });
+        } catch {
+            // A registry outage must not appear as "Latest" in the sidebar.
+        }
     }
-
-    return NextResponse.json(
-      { latest: minLatest?.tag ?? null },
-      {
-        headers: {
-          "Cache-Control": `public, max-age=${REVALIDATE_SECONDS}, s-maxage=${REVALIDATE_SECONDS}`,
-        },
-      },
-    );
-  } catch {
-    return NextResponse.json({ latest: null }, { status: 200 });
-  }
+    return NextResponse.json({ latest: null, enterprise: null }, {
+        headers: { "Cache-Control": "no-store" },
+    });
 }

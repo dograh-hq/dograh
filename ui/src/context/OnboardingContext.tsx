@@ -3,10 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import {
+    acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost,
     getUserOnboardingStateApiV1UserOnboardingStateGet,
     updateUserOnboardingStateApiV1UserOnboardingStatePut,
 } from '@/client/sdk.gen';
-import type { OnboardingStateUpdate } from '@/client/types.gen';
+import type { OnboardingStateUpdate, ProductUpdateAcknowledgement } from '@/client/types.gen';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 
 export type TooltipKey = 'web_call' | 'customize_workflow';
@@ -22,6 +24,8 @@ interface OnboardingState {
     skipped: boolean;
     seen_tooltips: string[];
     completed_actions: string[];
+    updates_seen_through: number;
+    updates_dismissed_through: number;
 }
 
 interface OnboardingContextType {
@@ -39,6 +43,9 @@ interface OnboardingContextType {
     markTooltipSeen: (key: TooltipKey) => void;
     hasCompletedAction: (key: OnboardingActionKey) => boolean;
     markActionCompleted: (key: OnboardingActionKey) => void;
+    updatesSeenThrough: number;
+    updatesDismissedThrough: number;
+    recordProductUpdates: (update: ProductUpdateAcknowledgement) => Promise<void>;
 }
 
 const defaultState: OnboardingState = {
@@ -46,6 +53,8 @@ const defaultState: OnboardingState = {
     skipped: false,
     seen_tooltips: [],
     completed_actions: [],
+    updates_seen_through: 0,
+    updates_dismissed_through: 0,
 };
 
 const union = (a: string[], b: string[] | null | undefined) =>
@@ -58,11 +67,20 @@ const absorb = (prev: OnboardingState, server: Partial<OnboardingState>): Onboar
     skipped: prev.skipped || Boolean(server.skipped),
     seen_tooltips: union(prev.seen_tooltips, server.seen_tooltips),
     completed_actions: union(prev.completed_actions, server.completed_actions),
+    updates_seen_through: Math.max(prev.updates_seen_through, server.updates_seen_through ?? 0),
+    updates_dismissed_through: Math.max(prev.updates_dismissed_through, server.updates_dismissed_through ?? 0),
 });
 
 const OnboardingContext = createContext<OnboardingContextType | undefined>(undefined);
 
 export const OnboardingProvider = ({ children }: { children: React.ReactNode }) => {
+    const { user } = useAuth();
+    // An account change must discard both the local history and any pending
+    // requests for the previous account, even without a full page reload.
+    return <AccountOnboarding key={user?.id}>{children}</AccountOnboarding>;
+};
+
+const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
     const [state, setState] = useState<OnboardingState>(defaultState);
     const [loaded, setLoaded] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
@@ -71,6 +89,13 @@ export const OnboardingProvider = ({ children }: { children: React.ReactNode }) 
     const authRef = useRef(auth);
     authRef.current = auth;
     const hasFetched = useRef(false);
+    const acknowledgements = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        acknowledgements.current = controller;
+        return () => controller.abort();
+    }, []);
 
     useEffect(() => {
         if (auth.loading || hasFetched.current) return;
@@ -114,6 +139,23 @@ export const OnboardingProvider = ({ children }: { children: React.ReactNode }) 
             .catch(() => {
                 console.error('[onboarding] failed to persist onboarding state');
             });
+    }, []);
+
+    // Only explicit dismissals and seen actions advance the publication IDs.
+    // Loading a tab or rendering the popup must never consume a reminder.
+    const recordProductUpdates = useCallback(async (body: ProductUpdateAcknowledgement) => {
+        const signal = acknowledgements.current?.signal;
+        if (!signal || signal.aborted || !authRef.current.isAuthenticated || authRef.current.loading) return;
+        try {
+            const { data, error } = await acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost({ body, signal });
+            if (signal.aborted) return;
+            if (error || !data) throw new Error(detailFromError(error, 'Could not save update status.'));
+            setState(prev => absorb(prev, data));
+        } catch (error) {
+            // Account changes cancel pending token lookups and fetches. Avoid
+            // showing an error toast in the newly signed-in account.
+            if (!signal.aborted) throw error;
+        }
     }, []);
 
     const markOnboardingCompleted = useCallback((opts?: { skipped?: boolean }) => {
@@ -168,6 +210,9 @@ export const OnboardingProvider = ({ children }: { children: React.ReactNode }) 
                 markTooltipSeen,
                 hasCompletedAction,
                 markActionCompleted,
+                updatesSeenThrough: state.updates_seen_through,
+                updatesDismissedThrough: state.updates_dismissed_through,
+                recordProductUpdates,
             }}
         >
             {children}

@@ -9,6 +9,7 @@ import React, { ReactNode } from "react";
 import { NewUserOnboarding } from "@/components/onboarding/NewUserOnboarding";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { UpdatesNotice, useUpdateStatus } from "@/components/updates/UpdatesNotice";
 import { AssistantLauncher } from "@/components/workflow-builder/AssistantLauncher";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useAccess } from "@/context/AccessContext";
@@ -103,10 +104,12 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   // Hide sidebar for root (/), /handler routes (Stack Auth routes), and /auth routes
   const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth") && !pathname.startsWith("/invite/") && !pathname.startsWith("/get-service-key") && pathname !== "/connect";
 
+  const updateStatus = useUpdateStatus(shouldShowSidebar);
+
   // Someone removed from their last workspace can sign in but has nothing to
   // open: every page would only show errors.
   const { access, ready } = useAccess();
-  const needsWorkspace = pathname !== "/workspace" && pathname !== "/account-settings";
+  const needsWorkspace = !["/workspace", "/account-settings", "/updates"].includes(pathname);
   const hasNoWorkspace = ready && access !== null && access.workspace === null;
 
   // Only match the exact editor page /workflow/<id>, not sub-routes like /workflow/<id>/runs
@@ -121,8 +124,9 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       {shouldShowSidebar ? (
         <LeadFormsProvider>
           <NewUserOnboarding />
+          <UpdatesNotice status={updateStatus} />
           <div className="flex min-h-screen w-full">
-            <AppSidebar />
+            <AppSidebar updateStatus={updateStatus} />
             <SidebarInset className="flex-1">
               <BackendStatusBanner />
               {!isWorkflowEditor && <AppHeader />}

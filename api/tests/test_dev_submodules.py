@@ -145,11 +145,13 @@ def test_cloud_is_skipped_without_access(repos, dev_cli):
     assert not (worktree / "cloud").exists()
 
 
-def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
+def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli, monkeypatch):
     _, main, worktree = repos
     upstream = main.parent / "cloud-upstream"
     (upstream / "dograh_cloud").mkdir(parents=True)
     (upstream / "dograh_cloud/__init__.py").write_text("")
+    (upstream / "ui").mkdir()
+    (upstream / "ui/page.tsx").write_text("hosted")
     git(upstream, "init", "-q", "-b", "main")
     git(upstream, "add", ".")
     git(upstream, "commit", "-qm", "one")
@@ -162,9 +164,15 @@ def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
         git(worktree, "config", "-f", ".gitmodules", f"submodule.cloud.{key}", value)
     git(worktree, "update-index", "--add", "--cacheinfo", f"160000,{pin},cloud")
     dev = dev_cli(worktree)
-
+    monkeypatch.setattr(dev, "API_ENV", worktree / "api/.env")
+    monkeypatch.setenv("DEPLOYMENT_MODE", "oss")
+    dev.ensure_cloud("auto")
+    page = worktree / "ui/src/app/(cloud)/page.tsx"
+    assert not page.exists()
+    monkeypatch.setenv("DEPLOYMENT_MODE", "saas")
     dev.ensure_cloud("auto")
     dev.ensure_cloud("auto")  # setup is rerun on every folder open
+    assert page.read_text() == "hosted"
 
     assert git(worktree / "cloud", "rev-parse", "HEAD") == pin
     subprocess.run(
@@ -172,6 +180,49 @@ def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
     )
 
     dev.ensure_cloud("community")
+    assert not page.exists()
 
     assert not (worktree / "dograh_cloud").is_symlink()
     assert (worktree / "cloud/dograh_cloud/__init__.py").exists()
+
+
+@pytest.mark.parametrize("failure", ["copy", "marker", "rename"])
+def test_interrupted_cloud_staging_keeps_last_good_ui_and_retries(
+    tmp_path, dev_cli, monkeypatch, failure
+):
+    dev = dev_cli(tmp_path)
+    source = tmp_path / "cloud/ui/page.tsx"
+    source.parent.mkdir(parents=True)
+    source.write_text("original")
+    dev.stage_cloud_ui(True)
+    staged = tmp_path / "ui/src/app/(cloud)/page.tsx"
+    source.write_text("updated")
+
+    def interrupt_copy(src, dst):
+        dst.mkdir(parents=True)
+        (dst / "page.tsx").write_text("partial")
+        raise KeyboardInterrupt
+
+    def fail_marker(path):
+        raise OSError("disk full")
+
+    rename = Path.rename
+
+    def fail_install(path, destination):
+        if path.name == "incoming":
+            raise OSError("cannot install new UI")
+        return rename(path, destination)
+
+    with monkeypatch.context() as patch:
+        if failure == "copy":
+            patch.setattr(dev.shutil, "copytree", interrupt_copy)
+        elif failure == "marker":
+            patch.setattr(Path, "touch", fail_marker)
+        else:
+            patch.setattr(Path, "rename", fail_install)
+        with pytest.raises(KeyboardInterrupt if failure == "copy" else OSError):
+            dev.stage_cloud_ui(True)
+
+    assert staged.read_text() == "original"
+    dev.stage_cloud_ui(True)
+    assert staged.read_text() == "updated"

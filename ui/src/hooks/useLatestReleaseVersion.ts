@@ -2,100 +2,84 @@
 
 import { useEffect, useState } from "react";
 
+import { compareVersions, isVersion, type ReleaseEdition } from "@/lib/releaseVersion";
+
 interface Options {
     enabled: boolean;
+    apiVersion?: string;
+    edition?: ReleaseEdition;
 }
 
-interface Result {
-    latest: string | null;
-    isBehind: boolean;
-    isLatest: boolean;
-}
-
-const CACHE_KEY = "dograh-latest-release";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
+const RETRY_MS = 15 * 60 * 1000;
+type CachedRelease = { tag: string; fetchedAt: number };
 
-function parseSemver(tag: string): [number, number, number] | null {
-    const m = tag.match(SEMVER_RE);
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-
-function isOlder(current: string, latest: string): boolean {
-    const c = parseSemver(current);
-    const l = parseSemver(latest);
-    if (!c || !l) return false;
-    for (let i = 0; i < 3; i++) {
-        if (c[i] < l[i]) return true;
-        if (c[i] > l[i]) return false;
+function readCache(key: string): CachedRelease | null {
+    try {
+        const cached = JSON.parse(localStorage.getItem(key) ?? "null");
+        const age = Date.now() - cached?.fetchedAt;
+        if (isVersion(cached?.tag) && age >= 0 && age < CACHE_TTL_MS) return cached;
+    } catch {
+        // Storage may be disabled or malformed.
     }
-    return false;
+    return null;
 }
 
 export function useLatestReleaseVersion(
     currentVersion: string | undefined,
-    { enabled }: Options,
-): Result {
-    const [latest, setLatest] = useState<string | null>(null);
+    { enabled, apiVersion, edition }: Options,
+) {
+    const [release, setRelease] = useState<{ edition: ReleaseEdition; tag: string }>();
+    const ui = currentVersion?.replace(/^v/, "");
+    const api = apiVersion?.replace(/^v/, "");
+    const check = enabled && isVersion(ui) && isVersion(api);
 
     useEffect(() => {
-        if (!enabled || !currentVersion) return;
-
-        try {
-            const raw = localStorage.getItem(CACHE_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw) as { tag: string; fetchedAt: number };
-                if (Date.now() - parsed.fetchedAt < CACHE_TTL_MS) {
-                    setLatest(parsed.tag);
-                    return;
+        if (!check || !edition) return;
+        const key = `dograh-latest-release-v2-${edition}`;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        let inFlight = false;
+        const refresh = async () => {
+            if (inFlight) return;
+            clearTimeout(timer);
+            let cached = readCache(key);
+            if (!cached) {
+                inFlight = true;
+                try {
+                    const response = await fetch("/api/config/latest-version", { signal: controller.signal });
+                    const data = response.ok ? await response.json() : null;
+                    const tag = edition === "enterprise" ? data?.enterprise : data?.latest;
+                    if (isVersion(tag) && !controller.signal.aborted) {
+                        cached = { tag, fetchedAt: Date.now() };
+                        localStorage.setItem(key, JSON.stringify(cached));
+                    }
+                } catch {
+                    // Offline, interrupted, or storage is unavailable.
+                } finally {
+                    inFlight = false;
                 }
             }
-        } catch {
-            // ignore malformed cache
-        }
-
-        let cancelled = false;
-        fetch("/api/config/latest-version")
-            .then((res) => (res.ok ? res.json() : null))
-            .then((data) => {
-                if (cancelled || !data?.latest) return;
-                const tag = data.latest as string;
-                try {
-                    localStorage.setItem(
-                        CACHE_KEY,
-                        JSON.stringify({ tag, fetchedAt: Date.now() }),
-                    );
-                } catch {
-                    // storage may be full or disabled
-                }
-                setLatest(tag);
-            })
-            .catch(() => {
-                // silent — don't break the sidebar if the lookup fails
-            });
-
-        return () => {
-            cancelled = true;
+            if (controller.signal.aborted) return;
+            setRelease(cached ? { edition, tag: cached.tag } : undefined);
+            timer = setTimeout(refresh, cached ? cached.fetchedAt + CACHE_TTL_MS - Date.now() : RETRY_MS);
         };
-    }, [enabled, currentVersion]);
+        void refresh();
+        window.addEventListener("focus", refresh);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+            window.removeEventListener("focus", refresh);
+        };
+    }, [check, edition]);
 
-    const currentParsed = currentVersion ? parseSemver(currentVersion) : null;
-    const latestParsed = latest ? parseSemver(latest) : null;
-
-    const isBehind = !!(
-        currentVersion &&
-        latest &&
-        isOlder(currentVersion, latest)
-    );
-
-    const isLatest = !!(
-        currentParsed &&
-        latestParsed &&
-        currentParsed[0] === latestParsed[0] &&
-        currentParsed[1] === latestParsed[1] &&
-        currentParsed[2] === latestParsed[2]
-    );
-
-    return { latest, isBehind, isLatest };
+    const latest = check && release && release.edition === edition ? release.tag : null;
+    if (!latest || !ui || !api) return { latest: null, isLatest: false, isBehind: false };
+    const components = [compareVersions(ui, latest), compareVersions(api, latest)];
+    return {
+        latest,
+        isLatest: components.every(diff => diff === 0),
+        // Never recommend a downgrade if one component is ahead of the feed.
+        isBehind: components.every(diff => diff <= 0) && components.some(diff => diff < 0),
+    };
 }

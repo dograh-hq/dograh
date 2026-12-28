@@ -16,6 +16,7 @@ from api.routes.model_connections import router as model_connections_router
 from api.routes.node_types import router as node_types_router
 from api.routes.organization import router as organization_router
 from api.routes.organization_usage import router as organization_usage_router
+from api.routes.product_updates import router as product_updates_router
 from api.routes.public_agent import router as public_agent_router
 from api.routes.public_download import router as public_download_router
 from api.routes.public_embed import router as public_embed_router
@@ -39,6 +40,7 @@ from api.routes.workflow_text_chat import router as workflow_text_chat_router
 from api.routes.workspace import router as workspace_router
 from api.services.enterprise import enterprise
 from api.services.integrations import all_routers
+from api.services.product_updates import cloud_publisher, updates_mode
 
 router = APIRouter(
     tags=["main"],
@@ -47,6 +49,9 @@ router = APIRouter(
 
 router.include_router(telephony_router)
 router.include_router(superuser_router)
+router.include_router(product_updates_router)
+if _publisher := cloud_publisher():
+    router.include_router(_publisher.router)
 router.include_router(workflow_builder_router)
 router.include_router(workflow_router)
 router.include_router(workflow_text_chat_router)
@@ -101,6 +106,7 @@ class HealthResponse(BaseModel):
     # Says nothing about the licence: an Enterprise install without a valid one
     # still reports "enterprise" and simply has its paid features off.
     edition: str
+    updates_mode: str
     auth_provider: str
     turn_enabled: bool
     force_turn_relay: bool
@@ -146,6 +152,7 @@ async def health() -> HealthResponse:
         backend_api_endpoint=BACKEND_API_ENDPOINT,
         tunnel_url=tunnel_url,
         deployment_mode=DEPLOYMENT_MODE,
+        updates_mode=updates_mode(),
         edition="enterprise" if enterprise().installed else "community",
         auth_provider=AUTH_PROVIDER,
         turn_enabled=ENABLE_COTURN,

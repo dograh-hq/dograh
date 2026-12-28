@@ -3286,6 +3286,10 @@ export type HealthResponse = {
      */
     edition: string;
     /**
+     * Updates Mode
+     */
+    updates_mode: string;
+    /**
      * Auth Provider
      */
     auth_provider: string;
@@ -4312,6 +4316,14 @@ export type OnboardingState = {
      * Completed Actions
      */
     completed_actions?: Array<string>;
+    /**
+     * Updates Dismissed Through
+     */
+    updates_dismissed_through?: number;
+    /**
+     * Updates Seen Through
+     */
+    updates_seen_through?: number;
 };
 
 /**
@@ -4829,6 +4841,124 @@ export type ProcessDocumentRequestSchema = {
      * Retrieval mode: 'chunked' for vector search or 'full_document' for full text retrieval
      */
     retrieval_mode?: string;
+};
+
+/**
+ * ProductUpdate
+ */
+export type ProductUpdate = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Body
+     */
+    body: string;
+    /**
+     * Category
+     */
+    category: 'Feature' | 'Improvement' | 'Fix';
+    /**
+     * Docs Url
+     */
+    docs_url?: string | null;
+    /**
+     * Youtube Id
+     */
+    youtube_id?: string | null;
+    /**
+     * Audience
+     */
+    audience?: 'all' | 'cloud' | 'self_hosted';
+    /**
+     * Min Version
+     */
+    min_version?: string | null;
+    /**
+     * Required Feature
+     */
+    required_feature?: string | null;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Published At
+     */
+    published_at: string;
+    /**
+     * Is New
+     */
+    is_new?: boolean;
+    /**
+     * Locked
+     */
+    locked?: boolean;
+};
+
+/**
+ * ProductUpdateAcknowledgement
+ */
+export type ProductUpdateAcknowledgement = {
+    /**
+     * Through Id
+     */
+    through_id: number;
+    /**
+     * Action
+     */
+    action: 'seen' | 'dismiss';
+};
+
+/**
+ * ProductUpdateFeed
+ */
+export type ProductUpdateFeed = {
+    /**
+     * Items
+     */
+    items: Array<ProductUpdate>;
+    /**
+     * Has More
+     */
+    has_more: boolean;
+    /**
+     * New Count
+     */
+    new_count: number;
+    /**
+     * Latest Unread Id
+     *
+     * Newest eligible unread post across all pages at the time of this response.
+     */
+    latest_unread_id?: number | null;
+};
+
+/**
+ * ProductUpdateStatus
+ */
+export type ProductUpdateStatus = {
+    /**
+     * New Count
+     */
+    new_count?: number;
+    /**
+     * Latest Id
+     */
+    latest_id?: number | null;
+    /**
+     * Latest Title
+     */
+    latest_title?: string | null;
+    /**
+     * Notice Count
+     */
+    notice_count?: number;
 };
 
 /**
@@ -9895,6 +10025,128 @@ export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses = {
 };
 
 export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponse = GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses[keyof GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses];
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/status';
+};
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetError = ProductUpdateStatusApiV1UpdatesStatusGetErrors[keyof ProductUpdateStatusApiV1UpdatesStatusGetErrors];
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdateStatus;
+};
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetResponse = ProductUpdateStatusApiV1UpdatesStatusGetResponses[keyof ProductUpdateStatusApiV1UpdatesStatusGetResponses];
+
+export type ListProductUpdatesApiV1UpdatesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Before Id
+         */
+        before_id?: number | null;
+    };
+    url: '/api/v1/updates';
+};
+
+export type ListProductUpdatesApiV1UpdatesGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListProductUpdatesApiV1UpdatesGetError = ListProductUpdatesApiV1UpdatesGetErrors[keyof ListProductUpdatesApiV1UpdatesGetErrors];
+
+export type ListProductUpdatesApiV1UpdatesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdateFeed;
+};
+
+export type ListProductUpdatesApiV1UpdatesGetResponse = ListProductUpdatesApiV1UpdatesGetResponses[keyof ListProductUpdatesApiV1UpdatesGetResponses];
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostData = {
+    body: ProductUpdateAcknowledgement;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/acknowledge';
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostError = AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors[keyof AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors];
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OnboardingState;
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponse = AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses[keyof AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses];
 
 export type OpenWorkflowBuilderSessionApiV1WorkflowBuilderWorkflowWorkflowIdSessionPostData = {
     body?: never;

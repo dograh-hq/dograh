@@ -68,10 +68,12 @@ REDIS_SETTINGS = RedisSettings(
 )
 
 from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
+from api.services.entitlements import is_hosted
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
 )
+from api.services.product_updates import sync_product_updates
 from api.services.worker_sync.manager import WorkerSyncManager
 from api.services.worker_sync.protocol import WorkerSyncEventType
 from api.tasks.campaign_tasks import (
@@ -211,6 +213,13 @@ class WorkerSettings:
         finalize_completed_text_chat,
     ]
     cron_jobs = [
+        cron(
+            sync_product_updates,
+            hour=None if is_hosted() else {0, 12},
+            minute=set(range(0, 60, 5)) if is_hosted() else 17,
+            run_at_startup=True,
+            timeout=30,
+        ),
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
         cron(sweep_builder_checkpoints, hour=3, minute=20),

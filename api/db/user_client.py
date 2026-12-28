@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import func, update
@@ -77,6 +78,32 @@ class UserClient(BaseDBClient):
         async with self.async_session() as session:
             row = await self._get_user_configuration_row(session, user_id, key)
             return row.configuration if row else None
+
+    async def merge_user_configuration_value(
+        self, user_id: int, key: str, merge: Callable[[dict], dict]
+    ) -> dict:
+        """Serialize read/modify/write, including when two tabs create the first row."""
+        async with self.async_session() as session:
+            await session.execute(
+                insert(UserConfigurationModel)
+                .values(user_id=user_id, key=key, configuration={})
+                .on_conflict_do_nothing(constraint="_user_configuration_key_uc")
+            )
+            row = (
+                await session.scalars(
+                    select(UserConfigurationModel)
+                    .where(
+                        UserConfigurationModel.user_id == user_id,
+                        UserConfigurationModel.key == key,
+                    )
+                    .execution_options(populate_existing=True)
+                    .with_for_update()
+                )
+            ).one()
+            current = merge(row.configuration)
+            row.configuration = current
+            await session.commit()
+            return current
 
     async def upsert_user_configuration_value(
         self, user_id: int, key: str, value: dict

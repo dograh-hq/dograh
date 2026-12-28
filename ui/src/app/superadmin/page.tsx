@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAppConfig } from '@/context/AppConfigContext';
 import { useAuth } from '@/lib/auth';
 import { impersonateAsSuperadmin } from "@/lib/auth/impersonate";
 
@@ -27,6 +28,7 @@ export default function SuperadminPage() {
     const [deployment, setDeployment] = useState("default");
     const [error, setError] = useState<{ target: ImpersonationTarget; message: string } | null>(null);
     const [loadingTarget, setLoadingTarget] = useState<ImpersonationTarget | null>(null);
+    const { config } = useAppConfig();
     const { user, getAccessToken } = useAuth();
 
     const handleImpersonate = async (target: ImpersonationTarget, value: string) => {
@@ -82,7 +84,8 @@ export default function SuperadminPage() {
     };
 
     return (
-        <PageLayout title="Superadmin Dashboard" description="Manage users and view system-wide data">
+        <PageLayout title="Superadmin Dashboard" description="Manage users and view system-wide data"
+            actions={config?.updatesMode === "publisher" && <Button asChild variant="outline"><Link href="/superadmin/updates">Manage product updates <ArrowRight /></Link></Button>}>
             <div className="space-y-2">
                 <Label htmlFor="deployment">Deployment</Label>
                 <Select value={deployment} onValueChange={setDeployment} disabled={loadingTarget !== null}>

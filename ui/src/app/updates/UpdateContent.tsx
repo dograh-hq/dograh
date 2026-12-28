@@ -1,7 +1,7 @@
 import { ArrowUpRight, Play } from "lucide-react";
 import { useId } from "react";
 
-import type { ProductUpdateContent } from "@/client/types.gen";
+import type { ProductUpdate } from "@/client/types.gen";
 import { BrandLogo } from "@/components/BrandLogo";
 import { cn } from "@/lib/utils";
 
@@ -53,7 +53,7 @@ function VideoPoster({ title, play }: { title: string; play: () => void }) {
 }
 
 export function UpdateContent({ post, playing, onPlay, isNew, actions }: {
-    post: ProductUpdateContent & { locked?: boolean };
+    post: Omit<ProductUpdate, "id" | "published_at">;
     playing: boolean;
     onPlay: () => void;
     isNew?: boolean;

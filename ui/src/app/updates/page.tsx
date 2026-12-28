@@ -1,6 +1,6 @@
 "use client";
 
-import { Ellipsis, Loader2, Newspaper, Pencil, Plus, Trash2 } from "lucide-react";
+import { Loader2, Newspaper } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -8,7 +8,6 @@ import { listProductUpdatesApiV1UpdatesGet } from "@/client/sdk.gen";
 import type { ProductUpdateFeed } from "@/client/types.gen";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useOnboarding } from "@/context/OnboardingContext";
 import { detailFromError } from "@/lib/apiError";
@@ -16,7 +15,6 @@ import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 import { UpdateContent } from "./UpdateContent";
-import { type EditorAction, UpdateEditor } from "./UpdateEditor";
 
 const dateFormat = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric" });
 
@@ -39,7 +37,6 @@ function UpdatesFeed() {
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(true);
     const [playingId, setPlayingId] = useState<number>();
-    const [editor, setEditor] = useState<EditorAction>();
 
     useEffect(() => {
         const controller = new AbortController();
@@ -95,11 +92,6 @@ function UpdatesFeed() {
         };
     }, [newest, recordProductUpdates]);
 
-    function openEditor(action: EditorAction) {
-        setPlayingId(undefined);
-        setEditor(action);
-    }
-
     return (
         <PageShell className="max-w-[58rem] px-5 pb-20 pt-7 sm:px-8 sm:pt-14">
             <div className="mb-7 flex flex-wrap items-center justify-between gap-4 border-b pb-6 sm:mb-9 sm:pb-8">
@@ -107,7 +99,6 @@ function UpdatesFeed() {
                     <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">What’s new<span className="hidden sm:inline"> in Dograh</span></h1>
                     <p className="mt-2 text-sm text-muted-foreground sm:text-base">Product launches, improvements, and fixes.</p>
                 </div>
-                {feed?.can_publish && <Button onClick={() => openEditor({ mode: "new" })}><Plus /> New update</Button>}
             </div>
             {!feed && loading && <div role="status" className="space-y-4 sm:ml-44">
                 <span className="sr-only">Loading updates</span>
@@ -129,17 +120,6 @@ function UpdatesFeed() {
                             index === 0 ? "bg-cta ring-4 ring-cta/15" : "bg-neutral-400 dark:bg-neutral-600")} />
                         <UpdateContent post={post} isNew={!!post.is_new}
                             playing={playingId === post.id} onPlay={() => setPlayingId(post.id)}
-                            actions={feed.can_publish && (
-                                <DropdownMenu modal={false}>
-                                    <DropdownMenuTrigger asChild>
-                                        <Button variant="ghost" size="icon" className="size-7" aria-label={`Manage ${post.title}`}><Ellipsis /></Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end">
-                                        <DropdownMenuItem onSelect={() => openEditor({ mode: "edit", post })}><Pencil /> Edit</DropdownMenuItem>
-                                        <DropdownMenuItem variant="destructive" onSelect={() => openEditor({ mode: "withdraw", post })}><Trash2 /> Withdraw</DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                </DropdownMenu>
-                            )}
                         />
                     </div>
                 </article>
@@ -151,13 +131,6 @@ function UpdatesFeed() {
                     {loading && <Loader2 className="animate-spin" />} Load older updates
                 </Button>
             </div>}
-            {editor && <UpdateEditor action={editor} close={() => setEditor(undefined)} onSaved={() => {
-                setEditor(undefined);
-                setFeed(undefined);
-                setBeforeId(undefined);
-                setReload(value => value + 1);
-                window.scrollTo({ top: 0 });
-            }} />}
         </PageShell>
     );
 }

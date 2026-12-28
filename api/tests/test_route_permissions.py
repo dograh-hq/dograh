@@ -24,6 +24,7 @@ from api.routes.superuser import require_impersonation_server
 from api.services.auth import depends as auth
 from api.services.authz.context import REQUIRED_PERMISSIONS_ATTR, require
 from api.services.enterprise import enterprise
+from api.services.product_updates import cloud_publisher
 
 API = "/api/v1"
 
@@ -58,7 +59,6 @@ SELF_ROUTES = {
 }
 
 PUBLIC_ROUTES = {
-    ("GET", f"{API}/updates/catalog"),  # Publisher-only public posts, no account state
     ("GET", f"{API}/health"),
     ("GET", f"{API}/health/active-calls"),
     ("GET", f"{API}/health/autoscale-metric"),
@@ -69,6 +69,10 @@ PUBLIC_ROUTES = {
     ("GET", f"{API}/workflow/templates"),
 }
 
+
+if cloud_publisher():
+    # Public announcements only, independent of personal read history.
+    PUBLIC_ROUTES.add(("GET", f"{API}/updates/catalog"))
 
 if enterprise().installed:
     SELF_ROUTES.update(

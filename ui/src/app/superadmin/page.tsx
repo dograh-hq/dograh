@@ -85,7 +85,7 @@ export default function SuperadminPage() {
 
     return (
         <PageLayout title="Superadmin Dashboard" description="Manage users and view system-wide data"
-            actions={config?.updatesMode === "publisher" && <Button asChild variant="outline"><Link href="/updates">Manage product updates <ArrowRight /></Link></Button>}>
+            actions={config?.updatesMode === "publisher" && <Button asChild variant="outline"><Link href="/superadmin/updates">Manage product updates <ArrowRight /></Link></Button>}>
             <div className="space-y-2">
                 <Label htmlFor="deployment">Deployment</Label>
                 <Select value={deployment} onValueChange={setDeployment} disabled={loadingTarget !== null}>

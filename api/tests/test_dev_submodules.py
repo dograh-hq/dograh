@@ -145,11 +145,13 @@ def test_cloud_is_skipped_without_access(repos, dev_cli):
     assert not (worktree / "cloud").exists()
 
 
-def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
+def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli, monkeypatch):
     _, main, worktree = repos
     upstream = main.parent / "cloud-upstream"
     (upstream / "dograh_cloud").mkdir(parents=True)
     (upstream / "dograh_cloud/__init__.py").write_text("")
+    (upstream / "ui").mkdir()
+    (upstream / "ui/page.tsx").write_text("hosted")
     git(upstream, "init", "-q", "-b", "main")
     git(upstream, "add", ".")
     git(upstream, "commit", "-qm", "one")
@@ -162,9 +164,15 @@ def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
         git(worktree, "config", "-f", ".gitmodules", f"submodule.cloud.{key}", value)
     git(worktree, "update-index", "--add", "--cacheinfo", f"160000,{pin},cloud")
     dev = dev_cli(worktree)
-
+    monkeypatch.setattr(dev, "API_ENV", worktree / "api/.env")
+    monkeypatch.setenv("DEPLOYMENT_MODE", "oss")
+    dev.ensure_cloud("auto")
+    page = worktree / "ui/src/app/(cloud)/page.tsx"
+    assert not page.exists()
+    monkeypatch.setenv("DEPLOYMENT_MODE", "saas")
     dev.ensure_cloud("auto")
     dev.ensure_cloud("auto")  # setup is rerun on every folder open
+    assert page.read_text() == "hosted"
 
     assert git(worktree / "cloud", "rev-parse", "HEAD") == pin
     subprocess.run(
@@ -172,6 +180,7 @@ def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli):
     )
 
     dev.ensure_cloud("community")
+    assert not page.exists()
 
     assert not (worktree / "dograh_cloud").is_symlink()
     assert (worktree / "cloud/dograh_cloud/__init__.py").exists()

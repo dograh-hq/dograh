@@ -967,11 +967,14 @@ def fetch_private_submodule(name: str) -> bool:
 
 
 def ensure_cloud(edition: str) -> None:
-    """Link the private `cloud/` submodule's package into the checkout root,
-    where DEPLOYMENT_MODE=saas imports it from, for developers who can read it.
-    The Cloud image has the same layout."""
+    """Link the hosted Python package and stage private routes for SaaS only."""
     link = ROOT / "dograh_cloud"
     package = ROOT / "cloud" / "dograh_cloud"
+    staged = ROOT / "ui" / "src" / "app" / "(cloud)"
+    if staged.exists():
+        if not (staged / ".staged-by-dev").is_file():
+            die(f"Refusing to overwrite {staged}. Keep Cloud UI sources in cloud/ui.")
+        shutil.rmtree(staged)
     if edition == "community" or not (
         package.exists() or fetch_private_submodule("cloud")
     ):
@@ -986,6 +989,9 @@ def ensure_cloud(edition: str) -> None:
     if link.is_symlink():
         link.unlink()
     link.symlink_to(Path("cloud") / "dograh_cloud", target_is_directory=True)
+    if load_api_env().get("DEPLOYMENT_MODE") == "saas":
+        shutil.copytree(ROOT / "cloud" / "ui", staged)
+        (staged / ".staged-by-dev").touch()
 
 
 def ensure_enterprise(edition: str) -> None:

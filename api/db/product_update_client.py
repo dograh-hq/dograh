@@ -2,12 +2,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import Integer, func, select
-from sqlalchemy.dialects.postgresql import ARRAY, insert
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from api.db.base_client import BaseDBClient
 from api.db.models import ProductUpdateModel as Post
 from api.db.models import UserModel
-from api.schemas.product_update_catalog import CatalogItem, ProductUpdateCatalog
+from api.schemas.product_update_catalog import ProductUpdateCatalog
 
 
 @dataclass(frozen=True)
@@ -80,8 +80,7 @@ class ProductUpdateClient(BaseDBClient):
     ) -> tuple[list[tuple[Post, bool, bool]], int, int | None]:
         visible = audience.visible()
         unread = visible & audience.unread(user, seen_through)
-        # Count and acknowledge across the eligible feed, independent of the
-        # page boundary or extra posts an editor can manage.
+        # Count and acknowledge across the eligible feed, independent of the page boundary.
         summary = (
             select(
                 func.count().label("new_count"),
@@ -90,9 +89,7 @@ class ProductUpdateClient(BaseDBClient):
             .where(audience.active(), unread)
             .subquery()
         )
-        page = audience.active()
-        if not (audience.publisher and user.is_superuser):
-            page &= visible
+        page = audience.active() & visible
         if before_id is not None:
             page &= Post.id < before_id
         # Read the page and summary in one snapshot. Starting from the single
@@ -118,35 +115,6 @@ class ProductUpdateClient(BaseDBClient):
                 if post is not None
             ]
             return items, rows[0].new_count, rows[0].latest_unread_id
-
-    async def product_update_catalog(self) -> ProductUpdateCatalog:
-        async with self.async_session() as session:
-            posts = (
-                await session.scalars(
-                    select(Post).where(Post.source_id.is_(None)).order_by(Post.id)
-                )
-            ).all()
-            return ProductUpdateCatalog(
-                schema_version=1,
-                items=[
-                    CatalogItem.model_validate(p) for p in posts if not p.withdrawn_at
-                ],
-                withdrawn_ids=[p.id for p in posts if p.withdrawn_at],
-            )
-
-    async def initialize_product_update_publisher(
-        self, catalog: ProductUpdateCatalog
-    ) -> None:
-        """Seed missing reserved IDs, preserving all edits and withdrawals."""
-        async with self.async_session() as session:
-            # A manual post can arrive before the first worker starts. Check
-            # each reserved ID atomically, even if the publisher is non-empty.
-            await session.execute(
-                insert(Post)
-                .values([item.model_dump() for item in catalog.items])
-                .on_conflict_do_nothing(index_elements=[Post.id])
-            )
-            await session.commit()
 
     async def import_product_updates(self, catalog: ProductUpdateCatalog) -> None:
         """Apply a validated snapshot atomically without changing local read cursors."""
@@ -185,7 +153,6 @@ class ProductUpdateClient(BaseDBClient):
     async def can_acknowledge_product_update(
         self, user: UserModel, post_id: int, audience: UpdateAudience
     ) -> bool:
-        # Use the same eligibility as the badge, even for catalog editors.
         # Ignore the current cursor so retries from another tab are idempotent.
         query = select(Post.id).where(
             Post.id == post_id,
@@ -195,31 +162,3 @@ class ProductUpdateClient(BaseDBClient):
         )
         async with self.async_session() as session:
             return await session.scalar(query) is not None
-
-    async def publish_product_update(self, **fields) -> Post:
-        async with self.async_session() as session:
-            post = Post(**fields)
-            session.add(post)
-            await session.commit()
-            await session.refresh(post)
-            return post
-
-    async def edit_product_update(self, post_id: int, **fields) -> Post | None:
-        async with self.async_session() as session:
-            post = await session.scalar(
-                select(Post)
-                .where(
-                    Post.id == post_id,
-                    Post.source_id.is_(None),
-                    Post.withdrawn_at.is_(None),
-                )
-                .with_for_update()
-            )
-            if post is None:
-                return None
-            for name, value in fields.items():
-                setattr(post, name, value)
-            post.revision += 1
-            await session.commit()
-            await session.refresh(post)
-            return post

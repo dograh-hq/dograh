@@ -28,6 +28,7 @@ dograh_cloud
 api/tests/_enterprise
 ui/src/ee.ts
 ui/src/enterprise
+ui/src/app/(cloud)
 
 # Local runtime output; never needed in an image.
 logs

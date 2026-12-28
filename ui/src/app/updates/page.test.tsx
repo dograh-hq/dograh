@@ -14,8 +14,6 @@ const mocks = vi.hoisted(() => ({
     list: vi.fn(),
     acknowledge: vi.fn(),
     status: vi.fn(),
-    preview: vi.fn(),
-    publish: vi.fn(),
     loading: false,
     userId: "member",
     mobile: false,
@@ -34,15 +32,13 @@ vi.mock("@/client/sdk.gen", () => ({
     listProductUpdatesApiV1UpdatesGet: mocks.list,
     acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost: mocks.acknowledge,
     productUpdateStatusApiV1UpdatesStatusGet: mocks.status,
-    previewProductUpdateApiV1UpdatesPreviewPost: mocks.preview,
-    publishProductUpdateApiV1UpdatesPost: mocks.publish,
 }));
 
 const item = {
     id: 27, is_new: true, title: "Use live data", body: "Connect your API.", category: "Feature",
     youtube_id: "gJCBmsHW8_A", published_at: "2026-12-15T12:00:00Z",
 };
-const feed = { items: [item], has_more: false, can_publish: false, new_count: 1, latest_unread_id: item.id };
+const feed = { items: [item], has_more: false, new_count: 1, latest_unread_id: item.id };
 
 function Navigation({ expanded = true }: { expanded?: boolean }) {
     return <OnboardingProvider><NavigationContent expanded={expanded} /></OnboardingProvider>;
@@ -281,15 +277,15 @@ describe("Product updates", () => {
         expect(mocks.acknowledge).toHaveBeenCalledTimes(2);
     });
 
-    it("clears the visit through an eligible post beyond the first page, even for editors", async () => {
+    it("clears the visit through an eligible post beyond the first page", async () => {
         const firstPage = Array.from({ length: 10 }, (_, index) => ({
             ...item, id: 37 - index, title: `Post ${index}`, is_new: false,
             locked: index % 2 === 0, notify: index % 2 === 0,
         }));
         mocks.list.mockResolvedValueOnce({ data: {
-            ...feed, can_publish: true, has_more: true, items: firstPage,
+            ...feed, has_more: true, items: firstPage,
         } }).mockResolvedValueOnce({ data: {
-            ...feed, can_publish: true, latest_unread_id: 38, items: [{ ...item, is_new: false }],
+            ...feed, latest_unread_id: 38, items: [{ ...item, is_new: false }],
         } });
         render(<UpdatesPage />, { wrapper: OnboardingProvider });
         const loadOlder = await screen.findByText("Load older updates");
@@ -362,30 +358,5 @@ describe("Product updates", () => {
         expect(badge.closest("article")?.textContent).toContain("Audit log");
         expect(screen.getByText("New").closest("article")?.textContent).toContain(item.title);
         expect(screen.getByText("Learn about Enterprise").getAttribute("href")).toBe("https://docs.dograh.com/deployment/enterprise");
-    });
-
-    it("requires a preview and keeps the draft when publishing fails", async () => {
-        mocks.list.mockResolvedValue({ data: { ...feed, items: [], can_publish: true, new_count: 0, latest_unread_id: null } });
-        mocks.preview.mockResolvedValue({ data: item });
-        mocks.publish.mockResolvedValue({ error: { detail: "Permission denied" } });
-        render(<UpdatesPage />, { wrapper: OnboardingProvider });
-        fireEvent.click(await screen.findByText("New update"));
-        fireEvent.change(screen.getByLabelText("Title"), { target: { value: item.title } });
-        fireEvent.change(screen.getByLabelText("Description"), { target: { value: item.body } });
-        fireEvent.change(screen.getByLabelText("Show in"), { target: { value: "self_hosted" } });
-        fireEvent.change(screen.getByLabelText("Required feature"), { target: { value: "audit_log" } });
-        fireEvent.change(screen.getByLabelText("Minimum version (optional)"), { target: { value: "1.52.0" } });
-        fireEvent.click(screen.getByLabelText("Show a pop-up and unread badge to eligible users"));
-        fireEvent.click(screen.getByText("Preview"));
-        await screen.findByText("Preview update");
-        expect(mocks.publish).not.toHaveBeenCalled();
-        expect(mocks.preview).toHaveBeenCalledWith({ body: expect.objectContaining({
-            audience: "self_hosted", required_feature: "audit_log", min_version: "1.52.0", notify: false,
-        }) });
-        fireEvent.click(screen.getByText("Publish update"));
-        await screen.findByText("Permission denied");
-        expect(mocks.publish).toHaveBeenCalledWith(mocks.preview.mock.calls[0][0]);
-        fireEvent.click(screen.getByText("Back to editor"));
-        expect(screen.getByDisplayValue(item.title)).toBeTruthy();
     });
 });

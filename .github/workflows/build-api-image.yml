@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
           path: cloud
 
-      - name: Install and check the hosted policy
+      - name: Install and check the hosted package
         env:
           CLOUD_REVISION: ${{ steps.source.outputs.cloud }}
         run: |
@@ -89,15 +89,21 @@ jobs:
           COPY --chown=dograh:dograh *.py /app/dograh_cloud/
           DOCKER
           docker run --rm --platform linux/amd64 --network none -e DEPLOYMENT_MODE=saas \
+            -e DOGRAH_UPDATES_MODE=publisher \
             -e REDIS_URL=redis://localhost:6379/0 -e DATABASE_URL=postgresql+asyncpg://localhost/dograh \
             -e EXPECTED_EE="$(git rev-parse HEAD:ee)" \
             "local/dograh-api-ee:$TAG" python -c '
           import asyncio, os
+          from importlib.util import find_spec
           from pathlib import Path
           from api.constants import APP_VERSION
           from api.ee import _build
           from api.services.account_policy import _provider
           assert type(_provider()).__module__ == "dograh_cloud.adapter"
+          # This workflow can also rebuild a release from before announcements.
+          if find_spec("api.services.product_updates"):
+              from api.services.product_updates import cloud_publisher
+              assert cloud_publisher().router.routes
           from api.services.enterprise import enterprise
           from api.services.entitlements import Feature, enabled_features
           assert _build.EE_COMMIT == os.environ["EXPECTED_EE"]

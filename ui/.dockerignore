@@ -95,3 +95,6 @@ storybook-static/
 yarn.lock
 pnpm-lock.yaml
 bun.lockb
+
+# Private Cloud routes staged for Vercel.
+src/app/(cloud)

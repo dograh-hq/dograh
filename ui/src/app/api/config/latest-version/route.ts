@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { registryReleases } from "@/app/api/updates/v1/releases/registry";
+import { registryReleases } from "@/lib/releaseRegistry";
 import { compareVersions, isVersion, type Releases } from "@/lib/releaseVersion";
 
 async function getReleases(): Promise<Releases> {

@@ -40,7 +40,7 @@ from api.routes.workflow_text_chat import router as workflow_text_chat_router
 from api.routes.workspace import router as workspace_router
 from api.services.enterprise import enterprise
 from api.services.integrations import all_routers
-from api.services.product_updates import updates_mode
+from api.services.product_updates import cloud_publisher, updates_mode
 
 router = APIRouter(
     tags=["main"],
@@ -50,6 +50,8 @@ router = APIRouter(
 router.include_router(telephony_router)
 router.include_router(superuser_router)
 router.include_router(product_updates_router)
+if _publisher := cloud_publisher():
+    router.include_router(_publisher.router)
 router.include_router(workflow_builder_router)
 router.include_router(workflow_router)
 router.include_router(workflow_text_chat_router)

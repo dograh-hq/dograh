@@ -26,15 +26,14 @@ OUTPUT = REPO_ROOT / "docs" / "api-reference" / "openapi.json"
 def community_spec() -> dict:
     """The OpenAPI spec of the Community API.
 
-    Routes registered by the Enterprise package are left out even when a
-    developer has it staged, so the result is the same on every machine. Their
-    spec and client are generated in the private repository.
+    Exclude Enterprise and Cloud routes even when staged locally. Their
+    clients are generated in the corresponding private repositories.
     """
     routes = [
         route
         for route in app.routes
         if not getattr(route, "endpoint", None)
-        or not route.endpoint.__module__.startswith("api.ee.")
+        or not route.endpoint.__module__.startswith(("api.ee.", "dograh_cloud."))
     ]
     return get_openapi(
         title=app.title,

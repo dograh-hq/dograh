@@ -38,3 +38,6 @@ docs/superpowers/
 /api/tests/_enterprise
 /ui/src/ee.ts
 /ui/src/enterprise/
+
+# Staged exclusively for Cloud UI builds.
+/ui/src/app/(cloud)/

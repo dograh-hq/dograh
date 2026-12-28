@@ -2,12 +2,14 @@
 
 import os
 import re
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 
 import httpx
 from loguru import logger
 
-from api.constants import APP_VERSION
+from api.constants import APP_VERSION, DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.models import UserModel
 from api.db.product_update_client import UpdateAudience
@@ -22,7 +24,16 @@ SNAPSHOT = ASSETS / "product-updates.json"
 
 def updates_mode() -> str:
     mode = os.getenv("DOGRAH_UPDATES_MODE", "online")
-    return mode if mode in {"online", "bundled", "publisher"} else "disabled"
+    if mode == "publisher" and DEPLOYMENT_MODE == "saas":
+        return mode
+    return mode if mode in {"online", "bundled"} else "disabled"
+
+
+def cloud_publisher() -> ModuleType | None:
+    """Only the primary hosted API and worker load the pinned private package."""
+    if updates_mode() == "publisher":
+        return import_module("dograh_cloud.product_updates")
+    return None
 
 
 async def update_audience(user: UserModel) -> UpdateAudience:
@@ -56,11 +67,8 @@ async def fetch_catalog() -> ProductUpdateCatalog:
 
 async def sync_product_updates(ctx: dict) -> None:
     mode = updates_mode()
-    if mode == "publisher":
-        # Only the two approved launch posts can initialize the publisher.
-        # Release builds may carry a separate, newer subscriber snapshot.
-        launch = ProductUpdateCatalog.model_validate_json(LAUNCH_CATALOG.read_bytes())
-        await db_client.initialize_product_update_publisher(launch)
+    if publisher := cloud_publisher():
+        await publisher.initialize()
         return
     if mode == "disabled":
         return

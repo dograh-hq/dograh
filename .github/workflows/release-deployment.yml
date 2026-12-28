@@ -48,6 +48,9 @@ jobs:
           test "$(git -C cloud rev-parse HEAD)" = "$(git rev-parse HEAD:cloud)"
           mkdir 'ui/src/app/(cloud)'
           git -C cloud archive HEAD:ui | tar -x -C 'ui/src/app/(cloud)'
+          test -f 'ui/src/app/(cloud)/superadmin/updates/page.tsx'
+          test -f 'ui/src/app/(cloud)/api/updates/v1/feed/route.ts'
+          test -f 'ui/src/app/(cloud)/api/updates/v1/releases/route.ts'
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

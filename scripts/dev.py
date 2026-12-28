@@ -38,6 +38,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -966,18 +967,42 @@ def fetch_private_submodule(name: str) -> bool:
     return True
 
 
+def stage_cloud_ui(enabled: bool) -> None:
+    """Keep partial copies outside Next.js and preserve the last complete copy."""
+    staged = ROOT / "ui" / "src" / "app" / "(cloud)"
+    if staged.exists() and not (staged / ".staged-by-dev").is_file():
+        die(f"Refusing to overwrite {staged}. Keep Cloud UI sources in cloud/ui.")
+    if not enabled and not staged.exists():
+        return
+
+    scratch = ROOT / "run"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="cloud-ui-") as tmp:
+        incoming = Path(tmp) / "incoming"
+        if enabled:
+            shutil.copytree(ROOT / "cloud" / "ui", incoming)
+            (incoming / ".staged-by-dev").touch()
+            staged.parent.mkdir(parents=True, exist_ok=True)
+        # Move the old tree out intact so even interrupted cleanup is retryable.
+        previous = Path(tmp) / "previous"
+        try:
+            if staged.exists():
+                staged.rename(previous)
+            if enabled:
+                incoming.rename(staged)
+        finally:
+            if enabled and previous.exists() and not staged.exists():
+                previous.rename(staged)
+
+
 def ensure_cloud(edition: str) -> None:
     """Link the hosted Python package and stage private routes for SaaS only."""
     link = ROOT / "dograh_cloud"
     package = ROOT / "cloud" / "dograh_cloud"
-    staged = ROOT / "ui" / "src" / "app" / "(cloud)"
-    if staged.exists():
-        if not (staged / ".staged-by-dev").is_file():
-            die(f"Refusing to overwrite {staged}. Keep Cloud UI sources in cloud/ui.")
-        shutil.rmtree(staged)
     if edition == "community" or not (
         package.exists() or fetch_private_submodule("cloud")
     ):
+        stage_cloud_ui(False)
         if link.is_symlink():
             link.unlink()
         return
@@ -989,9 +1014,7 @@ def ensure_cloud(edition: str) -> None:
     if link.is_symlink():
         link.unlink()
     link.symlink_to(Path("cloud") / "dograh_cloud", target_is_directory=True)
-    if load_api_env().get("DEPLOYMENT_MODE") == "saas":
-        shutil.copytree(ROOT / "cloud" / "ui", staged)
-        (staged / ".staged-by-dev").touch()
+    stage_cloud_ui(load_api_env().get("DEPLOYMENT_MODE") == "saas")
 
 
 def ensure_enterprise(edition: str) -> None:

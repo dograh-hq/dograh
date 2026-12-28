@@ -24,6 +24,8 @@ bun dev
 
 ### Product updates and release checks
 
+Cloud operators can find the primary API and worker configuration, publishing steps and Vercel verification in the [private Cloud runbook](https://github.com/dograh-hq/dograh-cloud/blob/main/README.md#publishing-and-distribution). For the instructions matching a particular Dograh release, see `cloud/README.md` at its pinned revision.
+
 Community and self-hosted Enterprise installations read public announcements from `https://app.dograh.com/api/updates/v1/feed`. Each installation applies audience, version and feature rules locally. Users can watch a linked video on demand. Dismissing the notice keeps the sidebar badge until the user visits **What’s new** or marks the posts as seen. Read history stays in the installation's onboarding records. Sync sends no user or workspace details.
 
 For self-hosted Docker Compose, set `DOGRAH_UPDATES_MODE` in the deployment's `.env` and recreate the API and UI containers. For separate services, match the setting on the API, ARQ worker, and UI.

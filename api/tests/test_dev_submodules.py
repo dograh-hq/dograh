@@ -184,3 +184,45 @@ def test_cloud_is_fetched_and_linked_until_community(repos, dev_cli, monkeypatch
 
     assert not (worktree / "dograh_cloud").is_symlink()
     assert (worktree / "cloud/dograh_cloud/__init__.py").exists()
+
+
+@pytest.mark.parametrize("failure", ["copy", "marker", "rename"])
+def test_interrupted_cloud_staging_keeps_last_good_ui_and_retries(
+    tmp_path, dev_cli, monkeypatch, failure
+):
+    dev = dev_cli(tmp_path)
+    source = tmp_path / "cloud/ui/page.tsx"
+    source.parent.mkdir(parents=True)
+    source.write_text("original")
+    dev.stage_cloud_ui(True)
+    staged = tmp_path / "ui/src/app/(cloud)/page.tsx"
+    source.write_text("updated")
+
+    def interrupt_copy(src, dst):
+        dst.mkdir(parents=True)
+        (dst / "page.tsx").write_text("partial")
+        raise KeyboardInterrupt
+
+    def fail_marker(path):
+        raise OSError("disk full")
+
+    rename = Path.rename
+
+    def fail_install(path, destination):
+        if path.name == "incoming":
+            raise OSError("cannot install new UI")
+        return rename(path, destination)
+
+    with monkeypatch.context() as patch:
+        if failure == "copy":
+            patch.setattr(dev.shutil, "copytree", interrupt_copy)
+        elif failure == "marker":
+            patch.setattr(Path, "touch", fail_marker)
+        else:
+            patch.setattr(Path, "rename", fail_install)
+        with pytest.raises(KeyboardInterrupt if failure == "copy" else OSError):
+            dev.stage_cloud_ui(True)
+
+    assert staged.read_text() == "original"
+    dev.stage_cloud_ui(True)
+    assert staged.read_text() == "updated"

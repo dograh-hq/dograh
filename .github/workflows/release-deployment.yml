@@ -15,9 +15,13 @@ jobs:
     environment: production
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify the release source
+        run: git merge-base --is-ancestor HEAD origin/main
 
       - uses: ./.github/actions/checkout-ee
         with:
@@ -46,8 +50,10 @@ jobs:
         shell: bash
         run: |
           test "$(git -C cloud rev-parse HEAD)" = "$(git rev-parse HEAD:cloud)"
-          mkdir 'ui/src/app/(cloud)'
-          git -C cloud archive HEAD:ui | tar -x -C 'ui/src/app/(cloud)'
+          python3 -c 'from scripts.dev import stage_cloud_ui; stage_cloud_ui(True)'
+          test -f 'ui/src/hosted.ts'
+          test -f 'ui/src/app/(cloud)/superadmin/page.tsx'
+          test -f 'ui/src/app/(cloud)/impersonate/route.ts'
           test -f 'ui/src/app/(cloud)/superadmin/updates/page.tsx'
           test -f 'ui/src/app/(cloud)/api/updates/v1/feed/route.ts'
           test -f 'ui/src/app/(cloud)/api/updates/v1/releases/route.ts'

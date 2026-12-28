@@ -190,20 +190,6 @@ export const workflowFilterAttributes = createFilterAttributes([
   "tokenUsage",
 ]);
 
-// Superadmin filter attributes (includes additional fields)
-export const superadminFilterAttributes = createFilterAttributes([
-  "dateRange",
-  "runId",
-  "workflowId",
-  "callerNumber",
-  "calledNumber",
-  "dispositionCode",
-  "status",
-  "duration",
-  "tokenUsage",
-  "callTags",
-]);
-
 // Usage page filter attributes (simplified for regular users)
 export const usageFilterAttributes = createFilterAttributes(
   [

@@ -55,16 +55,16 @@ Treat this file as review policy and navigation, not as a frozen inventory.
 
 There is no global auth middleware. Each route declares its own auth behavior. Forgetting one creates a silently public endpoint.
 
-Common auth deps from `api.services.auth.depends`:
+Check the authentication dependency against the route's scope.
 
-- `get_user`
-- `get_user_ws`
-- `get_superuser`
+- Workspace routes use `get_user` or `get_user_ws` from `api.services.auth.depends`.
+- Workspace discovery and product updates use `get_workspace_user` from `api.services.auth.depends` so signed-in users without a selected workspace can access them.
+- Management routes use `get_management_user` from `api.services.auth.management` for direct sessions and check the relevant scope-specific grant.
 
 Checks:
 
 - A new `@router.<verb>(...)` handler with no auth dependency is public. Treat that as a finding unless the current file already establishes a deliberate public auth pattern such as public token auth, signed webhook auth, or an equivalent websocket token flow.
-- `get_user` on an impersonation, cross-org, or global reporting endpoint should usually be `get_superuser`.
+- Keep hosted support routes in the Cloud package. Management operations require a direct session and an explicit grant for the resource. Workspace roles and installation flags cannot authorize cross-organization support.
 - A route that reimplements bearer or API-key parsing instead of using the shared auth dependency is a finding.
 - A websocket handler without `Depends(get_user_ws)` and without a clear public token path is a finding.
 - A PR tightening `CORSMiddleware` to a fixed origin list needs strong justification. Dograh relies on cross-origin embedding; endpoint auth is the real control.
@@ -72,7 +72,7 @@ Checks:
 Useful commands:
 
 ```bash
-rg -n "Depends\\((get_user|get_user_ws|get_superuser)\\)" api/routes
+rg -n "Depends\\((get_user|get_user_ws|get_workspace_user|get_management_user)\\)" api/routes
 rg -n "@router\\.(get|post|put|delete|patch|websocket)" api/routes
 ```
 

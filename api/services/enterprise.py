@@ -90,3 +90,16 @@ def enterprise() -> EnterpriseRegistry:
             module.register(registry)
     _registry = registry
     return registry
+
+
+def hosted_routers() -> list[APIRouter]:
+    """Only the stamped Cloud build mounts the pinned hosted package.
+
+    A private checkout on disk or a deployment variable alone grants nothing.
+    A missing or broken hosted package in a Cloud image is a startup error.
+    """
+    from api.constants import DEPLOYMENT_MODE
+
+    if not enterprise().cloud_build or DEPLOYMENT_MODE != "saas":
+        return []
+    return importlib.import_module("dograh_cloud").routers()

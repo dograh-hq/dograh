@@ -86,9 +86,9 @@ jobs:
             --label "com.dograh.cloud.revision=$CLOUD_REVISION" \
             -t "local/dograh-api-ee:$TAG" -f - cloud/dograh_cloud <<DOCKER
           FROM local/dograh-api-ee:$TAG
-          COPY --chown=dograh:dograh *.py /app/dograh_cloud/
+          COPY --chown=dograh:dograh . /app/dograh_cloud/
           DOCKER
-          docker run --rm --platform linux/amd64 --network none -e DEPLOYMENT_MODE=saas \
+          docker run --rm --platform linux/amd64 --network none -e DEPLOYMENT_MODE=saas -e ENVIRONMENT=test \
             -e DOGRAH_UPDATES_MODE=publisher \
             -e REDIS_URL=redis://localhost:6379/0 -e DATABASE_URL=postgresql+asyncpg://localhost/dograh \
             -e EXPECTED_EE="$(git rev-parse HEAD:ee)" \
@@ -104,6 +104,7 @@ jobs:
           if find_spec("api.services.product_updates"):
               from api.services.product_updates import cloud_publisher
               assert cloud_publisher().router.routes
+          from api.services import enterprise as registry
           from api.services.enterprise import enterprise
           from api.services.entitlements import Feature, enabled_features
           assert _build.EE_COMMIT == os.environ["EXPECTED_EE"]
@@ -111,6 +112,9 @@ jobs:
           assert not any(b"__pyarmor__" in p.read_bytes() for p in Path(_build.__file__).parent.rglob("*.py"))
           assert enterprise().cloud_build and enterprise().routers
           assert enterprise().license_provider is None
+          # Historical tags predate the dedicated hosted router registry.
+          if hasattr(registry, "hosted_routers"):
+              assert registry.hosted_routers()
           assert asyncio.run(enabled_features()) == frozenset(Feature)
           '
 

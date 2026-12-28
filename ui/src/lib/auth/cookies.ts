@@ -9,8 +9,7 @@ export const OSS_USER_COOKIE = 'dograh_auth_user';
  * Behind a TLS-terminating proxy the request Next receives is plain HTTP, so
  * the proxy's X-Forwarded-Proto is the only signal that the browser leg was
  * secure. Testing the request's own protocol first keeps a direct HTTPS
- * request secure even if a client spoofs the header. Same derivation as
- * src/app/impersonate/route.ts, which this shares to stop the two drifting.
+ * request secure even if a client spoofs the header.
  */
 export function isSecureRequest(request: NextRequest): boolean {
   const forwardedProto = request.headers

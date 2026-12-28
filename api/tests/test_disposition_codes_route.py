@@ -48,7 +48,7 @@ def test_catalog_covers_every_disposition_the_pipeline_can_record():
     assert "call_transferred" in codes
 
 
-def test_catalog_exposes_end_task_reason_codes_for_superadmin_filters():
+def test_catalog_exposes_end_task_reason_codes_for_run_filters():
     catalog = _get_catalog(["XFER"])
 
     assert catalog["end_task_reason_codes"] == [

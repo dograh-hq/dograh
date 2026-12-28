@@ -3,9 +3,9 @@ import { twMerge } from "tailwind-merge"
 
 import {
   getAccessContextApiV1UserAccessGet,
-  getAuthUserApiV1UserAuthUserGet,
   getWorkflowCountApiV1WorkflowCountGet,
 } from "@/client/sdk.gen";
+import { hostedLandingPage } from "@/hosted";
 import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 
@@ -40,19 +40,14 @@ export function debounce<T extends (...args: unknown[]) => unknown>(func: T, wai
   };
 }
 
-/**
- * Where `/` and `/after-sign-in` send a signed-in user.
- *
- * Decided by Dograh alone (the superuser flag and the user's role in the
- * selected workspace), never by permissions the auth provider keeps on its
- * own teams.
- */
+/** Where / and /after-sign-in send a signed-in user. */
 export async function getRedirectUrl(token: string): Promise<string> {
   const headers = { Authorization: `Bearer ${token}` };
-
-  const authUser = await getAuthUserApiV1UserAuthUserGet({ headers });
-  if (authUser.data?.is_superuser) {
-    return "/superadmin";
+  try {
+    const hosted = await hostedLandingPage(headers);
+    if (hosted) return hosted;
+  } catch {
+    // The optional hosted lookup must not prevent workspace sign-in.
   }
 
   try {

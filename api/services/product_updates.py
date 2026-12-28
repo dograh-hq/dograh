@@ -14,6 +14,7 @@ from api.db import db_client
 from api.db.models import UserModel
 from api.db.product_update_client import UpdateAudience
 from api.schemas.product_update_catalog import MAX_CATALOG_BYTES, ProductUpdateCatalog
+from api.services.enterprise import enterprise
 from api.services.entitlements import enabled_features, is_hosted
 
 FEED_URL = "https://app.dograh.com/api/updates/v1/feed"
@@ -24,7 +25,7 @@ SNAPSHOT = ASSETS / "product-updates.json"
 
 def updates_mode() -> str:
     mode = os.getenv("DOGRAH_UPDATES_MODE", "online")
-    if mode == "publisher" and DEPLOYMENT_MODE == "saas":
+    if mode == "publisher" and DEPLOYMENT_MODE == "saas" and enterprise().cloud_build:
         return mode
     return mode if mode in {"online", "bundled"} else "disabled"
 

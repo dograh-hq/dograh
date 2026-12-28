@@ -29,6 +29,22 @@ def _context(role="analyst", *, superuser=False):
     return AuthContext(user, 7, role, permissions_for_role(role))
 
 
+@pytest.mark.parametrize(
+    "role,key", [("admin", "campaigns/8/list.csv"), ("viewer", "transcripts/42.txt")]
+)
+async def test_installation_admin_has_no_storage_override(monkeypatch, role, key):
+    context = _context(role, superuser=True)
+    lookup = AsyncMock()
+    sign = AsyncMock()
+    monkeypatch.setattr(s3_signed_url.db_client, "get_workflow_run", lookup)
+    monkeypatch.setattr(s3_signed_url.storage_fs, "aget_signed_url", sign)
+    with pytest.raises(HTTPException) as exc:
+        await s3_signed_url.get_signed_url(key, user=context.user, context=context)
+    assert exc.value.status_code == 403
+    lookup.assert_not_awaited()
+    sign.assert_not_awaited()
+
+
 @pytest.mark.parametrize("org", [None, 7])
 @pytest.mark.parametrize("name", LEGACY)
 async def test_call_artifacts_require_content_permission_and_run_lookup(
@@ -105,7 +121,7 @@ def test_invalid_paths_never_resolve_to_an_owner(key):
         (False, 7, False, 403),
         (False, 8, True, 403),
         (True, 8, True, 403),
-        (True, 7, False, 404),
+        (True, 7, False, 403),
     ],
 )
 async def test_forged_or_missing_run_denied_before_storage(
@@ -116,8 +132,8 @@ async def test_forged_or_missing_run_denied_before_storage(
     run = (
         SimpleNamespace(workflow=SimpleNamespace(organization_id=7)) if found else None
     )
-    method = "get_workflow_run_by_id" if superuser else "get_workflow_run"
-    monkeypatch.setattr(s3_signed_url.db_client, method, AsyncMock(return_value=run))
+    lookup = AsyncMock(return_value=run)
+    monkeypatch.setattr(s3_signed_url.db_client, "get_workflow_run", lookup)
     storage = Mock()
     monkeypatch.setattr(s3_signed_url, "get_storage_for_backend", storage)
     for call in (
@@ -127,6 +143,7 @@ async def test_forged_or_missing_run_denied_before_storage(
         with pytest.raises(HTTPException) as exc:
             await call
         assert exc.value.status_code == status
+    lookup.assert_awaited_with(42, organization_id=7)
     storage.assert_not_called()
 
 

@@ -25,7 +25,6 @@ export const Perm = {
     MEMBERS_MANAGE: "members.manage",
     BILLING_READ: "billing.read",
     API_KEYS_MANAGE: "api_keys.manage",
-    LICENSE_MANAGE: "license.manage",
     ORG_OWNERSHIP: "org.ownership",
 } as const;
 

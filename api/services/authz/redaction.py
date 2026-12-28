@@ -107,6 +107,20 @@ def _with_updates(run: T, updates: dict) -> T:
     return {**run, **updates}
 
 
+def redact_run_fields(
+    run: T, *, can_read_call_content: bool, trace_prefix: str | None = None
+) -> T:
+    """Apply the same field policy to a single run from its owning organization."""
+    if not can_read_call_content:
+        return _with_updates(run, _redacted_fields(run))
+    gathered = _field(run, "gathered_context")
+    if isinstance(gathered, dict) and "trace_url" in gathered:
+        filtered = filter_trace_url(gathered, trace_prefix)
+        if filtered is not gathered:
+            return _with_updates(run, {"gathered_context": filtered})
+    return run
+
+
 async def redact_run(run: T, context: AuthContext) -> T:
     """Return a dict or response model with only the links the caller can see."""
     return (await redact_runs([run], context))[0]
@@ -123,17 +137,20 @@ async def redact_runs(runs: list[T], context: AuthContext) -> list[T]:
         if not isinstance(run, (BaseModel, dict)):
             raise TypeError(f"Cannot redact call content from {type(run).__name__}")
 
-        if not context.can_read_call_content:
-            visible.append(_with_updates(run, _redacted_fields(run)))
-            continue
-
         gathered = _field(run, "gathered_context")
-        if isinstance(gathered, dict) and "trace_url" in gathered:
-            if prefix is None:
-                # Cache a missing destination for the rest of this response too.
-                prefix = await get_org_trace_prefix(context.organization_id) or ""
-            filtered = filter_trace_url(gathered, prefix)
-            if filtered is not gathered:
-                run = _with_updates(run, {"gathered_context": filtered})
-        visible.append(run)
+        if (
+            prefix is None
+            and context.can_read_call_content
+            and isinstance(gathered, dict)
+            and "trace_url" in gathered
+        ):
+            # Cache a missing destination for the rest of this response too.
+            prefix = await get_org_trace_prefix(context.organization_id) or ""
+        visible.append(
+            redact_run_fields(
+                run,
+                can_read_call_content=context.can_read_call_content,
+                trace_prefix=prefix,
+            )
+        )
     return visible

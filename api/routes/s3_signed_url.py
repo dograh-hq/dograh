@@ -87,18 +87,12 @@ async def _authorize_run_artifact(
     artifact: RunArtifactKey, user
 ) -> tuple[int, str | None]:
     """Resolve ownership from the run even for keys with an embedded org ID."""
-    if user.is_superuser:
-        run = await db_client.get_workflow_run_by_id(artifact.run_id)
-        if not run:
-            raise HTTPException(404, "Workflow run not found")
-        owner = run.workflow.organization_id
-    else:
-        owner = user.selected_organization_id
-        if not owner:
-            raise HTTPException(403, "Access denied")
-        run = await db_client.get_workflow_run(artifact.run_id, organization_id=owner)
-        if not run:
-            raise HTTPException(403, "Access denied for this workflow run")
+    owner = user.selected_organization_id
+    if not owner:
+        raise HTTPException(403, "Access denied")
+    run = await db_client.get_workflow_run(artifact.run_id, organization_id=owner)
+    if not run:
+        raise HTTPException(403, "Access denied for this workflow run")
     if artifact.organization_id is not None and artifact.organization_id != owner:
         raise HTTPException(403, "Access denied")
     backend = run.storage_backend
@@ -136,7 +130,6 @@ async def get_signed_url(
         actor_user_id=user.id,
         api_key_id=getattr(user, "api_key_id", None),
         organization_id=user.selected_organization_id,
-        superuser=user.is_superuser,
         object_digest=hashlib.sha256(key.encode()).hexdigest(),
     )
     upload = parse_upload_key(key)
@@ -150,12 +143,11 @@ async def get_signed_url(
     try:
         if not upload and not artifact:
             raise HTTPException(400, "Invalid key format")
-        if not user.is_superuser:
-            ensure_permission(context, _permission_for_key(key))
+        ensure_permission(context, _permission_for_key(key))
         if artifact:
             org_id, storage_backend = await _authorize_run_artifact(artifact, user)
         elif upload:
-            if not user.is_superuser and org_id != user.selected_organization_id:
+            if org_id != user.selected_organization_id:
                 raise HTTPException(403, "Access denied")
             if upload.prefix in (CAMPAIGNS_PREFIX, KNOWLEDGE_BASE_PREFIX):
                 # These uploads always use the configured bucket, including
@@ -181,8 +173,7 @@ async def get_signed_url(
         ).warning("Storage key refused")
         raise
 
-    if not user.is_superuser:
-        await account_policy.consume("signed_download", org_id, user=user)
+    await account_policy.consume("signed_download", org_id, user=user)
     expires_in = download_expiration(expires_in)
     try:
         storage = (

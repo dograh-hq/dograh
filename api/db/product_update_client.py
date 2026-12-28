@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import Integer, func, select
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from api.db.base_client import BaseDBClient
 from api.db.models import ProductUpdateModel as Post
@@ -112,6 +112,23 @@ class ProductUpdateClient(BaseDBClient):
                 ],
                 withdrawn_ids=[p.id for p in posts if p.withdrawn_at],
             )
+
+    async def initialize_product_update_publisher(
+        self, catalog: ProductUpdateCatalog
+    ) -> None:
+        """Seed a new publisher once. Never replace edits or revive withdrawn posts."""
+        async with self.async_session() as session:
+            if await session.scalar(
+                select(Post.id).where(Post.source_id.is_(None)).limit(1)
+            ):
+                return
+            # The migration reserves these IDs. A concurrent worker may win the insert.
+            await session.execute(
+                insert(Post)
+                .values([item.model_dump() for item in catalog.items])
+                .on_conflict_do_nothing(index_elements=[Post.id])
+            )
+            await session.commit()
 
     async def import_product_updates(self, catalog: ProductUpdateCatalog) -> None:
         """Apply a validated snapshot atomically without changing local read cursors."""

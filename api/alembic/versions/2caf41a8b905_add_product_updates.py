@@ -12,7 +12,8 @@ depends_on = None
 def upgrade():
     op.create_table(
         "product_updates",
-        sa.Column("id", sa.Integer(), primary_key=True),
+        # IDs 1 and 2 belong to the launch catalog, including offline copies.
+        sa.Column("id", sa.Integer(), sa.Identity(start=3), primary_key=True),
         sa.Column("title", sa.String(120), nullable=False),
         sa.Column("body", sa.Text(), nullable=False),
         sa.Column("category", sa.String(20), nullable=False),

@@ -470,3 +470,41 @@ async def test_feed_fetch_uses_fixed_url_and_bounds_size(monkeypatch):
     monkeypatch.setattr(distribution, "MAX_CATALOG_BYTES", 50)
     with pytest.raises(ValueError, match="size limit"):
         await distribution.fetch_catalog()
+
+
+async def test_launch_posts_survive_publisher_restarts_and_offline_sync(
+    client, monkeypatch, tmp_path
+):
+    # A packaged subscriber snapshot must never become the publisher's content.
+    snapshot = tmp_path / "product-updates.json"
+    snapshot.write_text(catalog(catalog_item(99)).model_dump_json())
+    monkeypatch.setattr(distribution, "SNAPSHOT", snapshot)
+    await distribution.sync_product_updates({})
+    initial = await db_client.product_update_catalog()
+    assert [item.id for item in initial.items] == [1, 2]
+    live, sharing = initial.items
+    assert live.required_feature == "live_calls" and live.notify
+    assert sharing.required_feature is None and sharing.notify
+    assert sharing.docs_url == "https://docs.dograh.com/voice-agent/share-agent"
+
+    # An offline install sees the same two public IDs as the fresh publisher.
+    snapshot.unlink()
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "bundled")
+    await distribution.sync_product_updates({})
+    offline = (await client.get("/updates")).json()
+    assert [p["title"] for p in offline["items"]] == [sharing.title, live.title]
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "publisher")
+    assert (await client.delete("/updates/1")).status_code == 204
+    assert (await client.put("/updates/2", json=DRAFT)).status_code == 200
+    await distribution.sync_product_updates({})
+    edited = await db_client.product_update_catalog()
+    assert edited.withdrawn_ids == [1]
+    assert [(p.id, p.title) for p in edited.items] == [(2, DRAFT["title"].strip())]
+    assert (await client.post("/updates", json=DRAFT)).json()["id"] > 2
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "online")
+    monkeypatch.setattr(distribution, "fetch_catalog", AsyncMock(return_value=edited))
+    await distribution.sync_product_updates({})
+    online = (await client.get("/updates")).json()
+    assert len(online["items"]) == 1
+    assert online["items"][0]["id"] == offline["items"][0]["id"]
+    assert online["items"][0]["title"] == DRAFT["title"].strip()

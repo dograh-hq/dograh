@@ -10,6 +10,7 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -289,7 +290,7 @@ class ProductUpdateModel(Base):
     min_version = Column(String(20))
     required_feature = Column(String(64))
     notify = Column(Boolean, nullable=False, server_default="true")
-    id = Column(Integer, primary_key=True)
+    id = Column(Integer, Identity(start=3), primary_key=True)
     title = Column(String(120), nullable=False)
     body = Column(Text, nullable=False)
     category = Column(String(20), nullable=False)

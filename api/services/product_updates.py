@@ -15,7 +15,9 @@ from api.schemas.product_updates import ProductUpdateCatalog
 from api.services.entitlements import enabled_features, is_hosted
 
 FEED_URL = "https://app.dograh.com/api/updates/v1/feed"
-SNAPSHOT = Path(__file__).resolve().parents[1] / "assets" / "product-updates.json"
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+LAUNCH_CATALOG = ASSETS / "product-updates-launch.json"
+SNAPSHOT = ASSETS / "product-updates.json"
 MAX_CATALOG_BYTES = 3_000_000
 
 
@@ -55,7 +57,13 @@ async def fetch_catalog() -> ProductUpdateCatalog:
 
 async def sync_product_updates(ctx: dict) -> None:
     mode = updates_mode()
-    if mode not in {"online", "bundled"}:
+    if mode == "publisher":
+        # Only the two approved launch posts can initialize the publisher.
+        # Release builds may carry a separate, newer subscriber snapshot.
+        launch = ProductUpdateCatalog.model_validate_json(LAUNCH_CATALOG.read_bytes())
+        await db_client.initialize_product_update_publisher(launch)
+        return
+    if mode == "disabled":
         return
     if mode == "online":
         try:
@@ -69,7 +77,8 @@ async def sync_product_updates(ctx: dict) -> None:
     # A snapshot can add missing posts on a fresh offline install. Revisions
     # and withdrawals prevent it from rolling a previously online install back.
     try:
-        catalog = ProductUpdateCatalog.model_validate_json(SNAPSHOT.read_bytes())
+        snapshot = SNAPSHOT if SNAPSHOT.exists() else LAUNCH_CATALOG
+        catalog = ProductUpdateCatalog.model_validate_json(snapshot.read_bytes())
     except (OSError, ValueError) as exc:
         logger.warning("Unable to read bundled updates ({})", type(exc).__name__)
         return

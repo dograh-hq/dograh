@@ -231,13 +231,17 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
     },
   );
 
+  // Community lists Enterprise pages too; opening one explains how to upgrade.
+  const isCommunity = config?.deploymentMode === "oss" && config.edition === "community";
+  const isLocked = (item: SidebarNavItem) => !!item.feature && !hasFeature(item.feature);
+
   const isActive = (path: string) => pathname.startsWith(path);
 
   const navSections = NAV_SECTIONS.map((section) => ({
     ...section,
     items: section.items.filter((item) =>
       (item.url !== "/updates" || updateStatus?.latest_id || pathname === "/updates") &&
-      (!item.permission || can(item.permission)) && (!item.feature || hasFeature(item.feature))
+      (!item.permission || can(item.permission)) && (!isLocked(item) || isCommunity)
     ),
   })).filter((section) => section.items.length > 0);
 
@@ -250,6 +254,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
   const renderSidebarLink = (item: SidebarNavItem) => {
     const isItemActive = isActive(item.url);
     const Icon = item.icon;
+    const locked = isLocked(item);
     const showWarningDot = item.showsTelephonyWarning && hasTelephonyWarning;
     const count = item.url === "/updates" ? updateStatus?.new_count ?? 0 : 0;
     const countLabel = count === 1 ? "1 new update" : `${count} new updates`;
@@ -258,6 +263,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
         <div className="notranslate" translate="no">
           <p>{item.title}</p>
           {count > 0 && <p>{countLabel}</p>}
+          {locked && <p>Available in Dograh Enterprise</p>}
           {showWarningDot && (
             <p className="text-amber-600 dark:text-amber-400">{TELEPHONY_WARNING_COPY}</p>
           )}
@@ -310,6 +316,11 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
           >
             {item.title}
           </span>
+          {locked && !isCollapsed && (
+            <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+              Enterprise
+            </span>
+          )}
           {count > 0 && (
             <span
               aria-hidden

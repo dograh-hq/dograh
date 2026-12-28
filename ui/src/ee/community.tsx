@@ -3,7 +3,7 @@
 import type { FC, ReactNode } from "react";
 
 import type { RoleInfo } from "@/client/types.gen";
-import { PageSection } from "@/components/layout/PageLayout";
+import { PageLayout, PageSection } from "@/components/layout/PageLayout";
 import { ENTERPRISE_UPGRADE_DOC_URL } from "@/constants/documentation";
 import { useAccess } from "@/context/AccessContext";
 import { roleLabel } from "@/lib/access/permissions";
@@ -75,5 +75,9 @@ export function LicenseSection() {
 export const LiveCallsLayout: FC<{ children: ReactNode }> = ({ children }) => <>{children}</>;
 
 export const LiveCalls: FC<{ runId?: number }> = () => (
-    <EnterpriseNotice>Live call monitoring is included in Dograh Enterprise.</EnterpriseNotice>
+    <PageLayout title="Live Calls" description="Listen to calls in progress, take over from the agent, or end a call.">
+        <PageSection title="Available in Dograh Enterprise">
+            <EnterpriseNotice>Live call monitoring is only available on the Enterprise plan.</EnterpriseNotice>
+        </PageSection>
+    </PageLayout>
 );

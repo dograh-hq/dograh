@@ -138,7 +138,7 @@ export const OnboardingProvider = ({ children }: { children: React.ReactNode }) 
     const persist = useCallback((update: OnboardingStateUpdate) => {
         if (!authRef.current.isAuthenticated) return;
         const signal = accountRequests.current?.signal;
-        void updateUserOnboardingStateApiV1UserOnboardingStatePut({ body: update })
+        void updateUserOnboardingStateApiV1UserOnboardingStatePut({ body: update, signal })
             .then((res) => {
                 if (signal?.aborted) return;
                 if (res.error) {
@@ -149,6 +149,7 @@ export const OnboardingProvider = ({ children }: { children: React.ReactNode }) 
                 }
             })
             .catch(() => {
+                if (signal?.aborted) return;
                 console.error('[onboarding] failed to persist onboarding state');
             });
     }, []);

@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { toast } from "sonner";
 
 import { signupApiV1AuthSignupPost } from "@/client/sdk.gen";
 import { AuthEnterpriseCTA } from "@/components/auth/AuthEnterpriseCTA";
@@ -10,23 +9,28 @@ import { AuthShell } from "@/components/auth/AuthShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { detailFromError } from "@/lib/apiError";
 
 export default function SignupPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [emailTaken, setEmailTaken] = useState(false);
+  const [error, setError] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setEmailTaken(false);
+    setError("");
 
     if (password.length < 8) {
-      toast.error("Password must be at least 8 characters");
+      setError("Password must be at least 8 characters");
       return;
     }
 
     if (password !== confirmPassword) {
-      toast.error("Passwords do not match");
+      setError("Passwords do not match");
       return;
     }
 
@@ -38,8 +42,8 @@ export default function SignupPage() {
       });
 
       if (res.error || !res.data) {
-        const detail = (res.error as { detail?: string })?.detail;
-        toast.error(detail || "Signup failed");
+        if (res.response?.status === 409) setEmailTaken(true);
+        else setError(detailFromError(res.error, "Signup failed"));
         return;
       }
 
@@ -52,7 +56,7 @@ export default function SignupPage() {
 
       window.location.href = "/after-sign-in";
     } catch {
-      toast.error("An error occurred. Please try again.");
+      setError("An error occurred. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -73,9 +77,22 @@ export default function SignupPage() {
             type="email"
             placeholder="you@example.com"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              setEmailTaken(false);
+            }}
+            aria-invalid={emailTaken}
+            aria-describedby={emailTaken ? "email-error" : undefined}
             required
           />
+          {emailTaken && (
+            <p id="email-error" role="alert" className="text-sm text-destructive">
+              An account with this email already exists.{" "}
+              <Link href="/auth/login" className="font-medium underline underline-offset-4">
+                Sign in instead
+              </Link>
+            </p>
+          )}
         </div>
         <div className="space-y-2">
           <Label htmlFor="password">Password</Label>
@@ -101,6 +118,7 @@ export default function SignupPage() {
             minLength={8}
           />
         </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" className="w-full" disabled={loading}>
           {loading ? "Creating account..." : "Create account"}
         </Button>

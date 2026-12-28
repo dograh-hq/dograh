@@ -33,6 +33,7 @@ import {
     type CallDispositionOption,
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
+    DEFAULT_VOICEMAIL_MODEL,
     type ExternalPBXFieldMapping,
     resolveWorkflowConfigurations,
     TURN_START_STRATEGY_OPTIONS,
@@ -1178,7 +1179,7 @@ function VoicemailSection({
     const [enabled, setEnabled] = useState(getConfig().enabled);
     const [useWorkflowLlm, setUseWorkflowLlm] = useState(getConfig().use_workflow_llm);
     const [provider, setProvider] = useState(getConfig().provider || "openai");
-    const [model, setModel] = useState(getConfig().model || "gpt-4.1");
+    const [model, setModel] = useState(getConfig().model || DEFAULT_VOICEMAIL_MODEL);
     const [apiKey, setApiKey] = useState(getConfig().api_key || "");
     const savedPrompt = getConfig().system_prompt;
     const [systemPrompt, setSystemPrompt] = useState(savedPrompt || "");
@@ -1203,7 +1204,7 @@ function VoicemailSection({
             enabled !== init.enabled ||
             useWorkflowLlm !== init.use_workflow_llm ||
             provider !== (init.provider || "openai") ||
-            model !== (init.model || "gpt-4.1") ||
+            model !== (init.model || DEFAULT_VOICEMAIL_MODEL) ||
             apiKey !== (init.api_key || "") ||
             // Showing the built-in text is not a change; editing it is. Match the
             // prefill's truthiness test, or a stored "" reads as dirty on load.

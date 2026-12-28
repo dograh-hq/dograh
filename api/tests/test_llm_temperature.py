@@ -14,6 +14,7 @@ from api.schemas.ai_model_configuration import (
 )
 from api.services.configuration.registry import (
     AWS_BEDROCK_MODELS,
+    OPENAI_DEFAULT_MODEL,
     REGISTRY,
     ServiceType,
 )
@@ -137,7 +138,7 @@ def test_temperature_serialization_respects_explicit_field_filters():
         exclude_none=True, exclude={"temperature"}
     )
     assert config.model_dump(exclude_none=True, include={"model"}) == {
-        "model": "gpt-4.1"
+        "model": OPENAI_DEFAULT_MODEL
     }
 
 

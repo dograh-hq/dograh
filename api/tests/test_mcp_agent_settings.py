@@ -24,6 +24,7 @@ from api.mcp_server.tools.agent_settings import (
     update_agent_settings,
 )
 from api.schemas.voices import VoiceInfo, VoicesResponse
+from api.services.configuration.registry import OPENAI_DEFAULT_MODEL
 from api.services.workflow import agent_settings as service
 
 GRAPH = {
@@ -772,7 +773,7 @@ async def test_listing_covers_only_connected_providers(world, as_user):
     assert providers[("llm", "openai")]["connections"] == [
         {"uuid": world.openai.uuid, "name": "OpenAI main"}
     ]
-    assert providers[("llm", "openai")]["default_model"] == "gpt-4.1"
+    assert providers[("llm", "openai")]["default_model"] == OPENAI_DEFAULT_MODEL
     assert providers[("stt", "openai")]["languages"]
     models = {
         (item["kind"], item["provider"], item["model"]) for item in result["models"]

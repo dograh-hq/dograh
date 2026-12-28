@@ -24,7 +24,10 @@ from api.schemas.workflow_configurations import (
 )
 from api.services.call_concurrency import call_concurrency
 from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
-from api.services.configuration.registry import ServiceProviders
+from api.services.configuration.registry import (
+    OPENAI_DEFAULT_MODEL,
+    ServiceProviders,
+)
 from api.services.enterprise import enterprise
 from api.services.integrations import (
     IntegrationRuntimeContext,
@@ -175,7 +178,7 @@ def _create_answer_supervisor(
     else:
         classifier_llm = create_llm_service_from_provider(
             provider=voicemail_config.get("provider", "openai"),
-            model=voicemail_config.get("model", "gpt-4.1"),
+            model=voicemail_config.get("model", OPENAI_DEFAULT_MODEL),
             api_key=voicemail_config.get("api_key", ""),
             usage_context="voicemail_detection",
         )

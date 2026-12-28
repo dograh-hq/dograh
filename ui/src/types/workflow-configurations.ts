@@ -77,6 +77,9 @@ export interface VoicemailDetectionConfiguration extends AnswerSupervisorSetting
     system_prompt?: string;  // Overrides the built-in classifier instructions
 }
 
+// Keep in step with OPENAI_DEFAULT_MODEL in the API.
+export const DEFAULT_VOICEMAIL_MODEL = "gpt-6-luna";
+
 export const DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION: VoicemailDetectionConfiguration = {
     enabled: false,
     use_workflow_llm: true,

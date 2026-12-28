@@ -3,14 +3,15 @@
   "items": [
     {
       "id": 1,
-      "revision": 1,
+      "revision": 2,
       "published_at": "2026-12-28T09:07:58Z",
-      "title": "Follow live calls and listen in",
+      "title": "Monitor live calls, take over or end them",
       "category": "Feature",
-      "body": "Open Manage → Live Calls to see which calls are in progress. Select a call to follow its transcript, or switch to Transcript grid to follow up to 10 conversations at once.\n\nWant to hear how your agent handled a question? Select Listen to hear both sides with your microphone off. Choose Stop listening whenever you’re done. The call continues uninterrupted.",
+      "body": "Open Manage → Live Calls to see which calls are in progress. Select a call to follow its transcript, or switch to Transcript grid to follow up to 10 conversations at once.\n\n• Listen: hear both sides with your microphone off. The call continues uninterrupted, and you can stop listening at any time.\n• Take over: turn your microphone on and speak to the caller yourself. The agent stops for the rest of the call, and leaving Live Calls ends it.\n• End call: hang up for everyone, without taking over first.\n\nOnly workspace Owners and Admins can monitor calls.\n\nLive Calls is an Enterprise feature. It’s included with Dograh Cloud, and self-hosted deployments need an Enterprise licence.",
       "audience": "all",
       "required_feature": "live_calls",
-      "notify": true
+      "notify": true,
+      "docs_url": "https://docs.dograh.com/deployment/enterprise"
     },
     {
       "id": 2,

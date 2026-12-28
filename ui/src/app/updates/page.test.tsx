@@ -42,7 +42,7 @@ const item = {
     id: 27, is_new: true, title: "Use live data", body: "Connect your API.", category: "Feature",
     youtube_id: "gJCBmsHW8_A", published_at: "2026-12-15T12:00:00Z",
 };
-const feed = { items: [item], has_more: false, can_publish: false, new_count: 1 };
+const feed = { items: [item], has_more: false, can_publish: false, new_count: 1, latest_unread_id: item.id };
 
 function Navigation({ expanded = true }: { expanded?: boolean }) {
     return <OnboardingProvider><NavigationContent expanded={expanded} /></OnboardingProvider>;
@@ -281,25 +281,40 @@ describe("Product updates", () => {
         expect(mocks.acknowledge).toHaveBeenCalledTimes(2);
     });
 
-    it("waits for a rendered eligible item before advancing a publisher’s read cursor", async () => {
-        mocks.list.mockResolvedValueOnce({ data: { ...feed, can_publish: true, has_more: true, items: [
-            { ...item, id: 29, title: "Future version", is_new: false, min_version: "9.0.0" },
-            { ...item, id: 28, title: "Other audience", is_new: false, audience: "cloud" },
-        ] } }).mockResolvedValueOnce({ data: { ...feed, can_publish: true } });
+    it("clears the visit through an eligible post beyond the first page, even for editors", async () => {
+        const firstPage = Array.from({ length: 10 }, (_, index) => ({
+            ...item, id: 37 - index, title: `Post ${index}`, is_new: false,
+            locked: index % 2 === 0, notify: index % 2 === 0,
+        }));
+        mocks.list.mockResolvedValueOnce({ data: {
+            ...feed, can_publish: true, has_more: true, items: firstPage,
+        } }).mockResolvedValueOnce({ data: {
+            ...feed, can_publish: true, latest_unread_id: 38, items: [{ ...item, is_new: false }],
+        } });
         render(<UpdatesPage />, { wrapper: OnboardingProvider });
         const loadOlder = await screen.findByText("Load older updates");
-        expect(mocks.acknowledge).not.toHaveBeenCalled();
-        fireEvent.click(loadOlder);
-        await screen.findByText(item.title);
         await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith(
             expect.objectContaining({ body: { action: "seen", through_id: item.id } }),
         ));
+        expect(screen.queryByText(item.title)).toBeNull();
+        // A post published during pagination belongs to the next visit.
+        fireEvent.click(loadOlder);
+        await screen.findByText(item.title);
         expect(mocks.acknowledge).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the cursor untouched when the entire feed is ineligible", async () => {
+        mocks.list.mockResolvedValue({ data: {
+            ...feed, items: [{ ...item, is_new: false, locked: true }], new_count: 0, latest_unread_id: null,
+        } });
+        render(<UpdatesPage />, { wrapper: OnboardingProvider });
+        await screen.findByText(item.title);
+        expect(mocks.acknowledge).not.toHaveBeenCalled();
     });
 
     it("keeps the original new boundary when loading older posts and loads one player only on demand", async () => {
         mocks.list.mockResolvedValueOnce({ data: { ...feed, has_more: true } }).mockResolvedValueOnce({
-            data: { ...feed, items: [{ ...item, id: 26, is_new: false, title: "An older update" }], new_count: 0 },
+            data: { ...feed, items: [{ ...item, id: 26, is_new: false, title: "An older update" }], new_count: 0, latest_unread_id: null },
         });
         const { container } = render(<UpdatesPage />, { wrapper: OnboardingProvider });
         fireEvent.click(await screen.findByText("Load older updates"));
@@ -350,7 +365,7 @@ describe("Product updates", () => {
     });
 
     it("requires a preview and keeps the draft when publishing fails", async () => {
-        mocks.list.mockResolvedValue({ data: { ...feed, items: [], can_publish: true, new_count: 0 } });
+        mocks.list.mockResolvedValue({ data: { ...feed, items: [], can_publish: true, new_count: 0, latest_unread_id: null } });
         mocks.preview.mockResolvedValue({ data: item });
         mocks.publish.mockResolvedValue({ error: { detail: "Permission denied" } });
         render(<UpdatesPage />, { wrapper: OnboardingProvider });

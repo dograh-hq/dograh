@@ -5093,6 +5093,12 @@ export type ProductUpdateFeed = {
      * New Count
      */
     new_count: number;
+    /**
+     * Latest Unread Id
+     *
+     * Newest eligible unread post across all pages at the time of this response.
+     */
+    latest_unread_id?: number | null;
 };
 
 /**

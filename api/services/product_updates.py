@@ -85,3 +85,8 @@ async def sync_product_updates(ctx: dict) -> None:
             continue
         await db_client.import_product_updates(catalog)
         return
+    logger.warning(
+        "No usable bundled product updates catalog found. Check {} and {} in the API image.",
+        SNAPSHOT.name,
+        LAUNCH_CATALOG.name,
+    )

@@ -56,6 +56,10 @@ class ProductUpdateFeed(BaseModel):
     has_more: bool
     can_publish: bool
     new_count: int
+    latest_unread_id: int | None = Field(
+        default=None,
+        description="Newest eligible unread post across all pages at the time of this response.",
+    )
 
 
 class ProductUpdateStatus(BaseModel):

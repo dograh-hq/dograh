@@ -67,10 +67,9 @@ function UpdatesFeed() {
         return () => controller.abort();
     }, [beforeId, reload]);
 
-    // A visit counts only after the feed renders in a visible tab. Keep the
-    // original boundary for the "New" labels throughout this visit.
-    // The descending list can start with locked, silent or editor-only posts.
-    const newest = feed?.items.find(post => post.is_new)?.id;
+    // Only the initial response sets the visit boundary. The newest eligible
+    // post may be on a later page, and pagination must not consume newer posts.
+    const newest = feed?.latest_unread_id;
     useEffect(() => {
         if (!newest) return;
         let saving = false;

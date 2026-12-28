@@ -77,23 +77,47 @@ class ProductUpdateClient(BaseDBClient):
         before_id: int | None,
         limit: int,
         audience: UpdateAudience,
-    ) -> tuple[list[tuple[Post, bool, bool]], int]:
+    ) -> tuple[list[tuple[Post, bool, bool]], int, int | None]:
         visible = audience.visible()
         unread = visible & audience.unread(user, seen_through)
-        # The count describes the whole eligible feed, including on an empty page.
-        total = select(func.count()).select_from(Post).where(audience.active(), unread)
-        query = select(Post, unread, audience.locked()).where(audience.active())
-        # Editors also need to manage posts targeting other installations.
+        # Count and acknowledge across the eligible feed, independent of the
+        # page boundary or extra posts an editor can manage.
+        summary = (
+            select(
+                func.count().label("new_count"),
+                func.max(Post.id).label("latest_unread_id"),
+            )
+            .where(audience.active(), unread)
+            .subquery()
+        )
+        page = audience.active()
         if not (audience.publisher and user.is_superuser):
-            query = query.where(visible)
+            page &= visible
         if before_id is not None:
-            query = query.where(Post.id < before_id)
+            page &= Post.id < before_id
+        # Read the page and summary in one snapshot. Starting from the single
+        # aggregate row keeps the summary available even on an empty page.
+        query = (
+            select(
+                Post,
+                unread,
+                audience.locked(),
+                summary.c.new_count,
+                summary.c.latest_unread_id,
+            )
+            .select_from(summary)
+            .outerjoin(Post, page)
+            .order_by(Post.id.desc())
+            .limit(limit)
+        )
         async with self.async_session() as session:
-            rows = (
-                await session.execute(query.order_by(Post.id.desc()).limit(limit))
-            ).all()
-            count = await session.scalar(total)
-            return [(post, new, locked) for post, new, locked in rows], count
+            rows = (await session.execute(query)).all()
+            items = [
+                (post, new, locked)
+                for post, new, locked, _, _ in rows
+                if post is not None
+            ]
+            return items, rows[0].new_count, rows[0].latest_unread_id
 
     async def product_update_catalog(self) -> ProductUpdateCatalog:
         async with self.async_session() as session:

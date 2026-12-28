@@ -86,7 +86,7 @@ async def list_product_updates(
         )
     audience = await update_audience(user)
     state = await get_onboarding_state(user.id)
-    posts, new_count = await db_client.list_product_updates(
+    posts, new_count, latest_unread_id = await db_client.list_product_updates(
         user, state.updates_seen_through, before_id, PAGE_SIZE + 1, audience
     )
     return ProductUpdateFeed(
@@ -99,6 +99,7 @@ async def list_product_updates(
         has_more=len(posts) > PAGE_SIZE,
         can_publish=audience.publisher and bool(user.is_superuser),
         new_count=new_count,
+        latest_unread_id=latest_unread_id,
     )
 
 

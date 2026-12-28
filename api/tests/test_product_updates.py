@@ -1,7 +1,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -237,6 +237,7 @@ async def test_paging_while_publishing_and_withdrawing(client):
     empty = (await client.get("/updates", params={"before_id": ids[0]})).json()
     assert empty["items"] == []
     assert empty["new_count"] == len(ids)
+    assert empty["latest_unread_id"] == more["latest_unread_id"] > ids[-1]
     assert not more["has_more"]
     assert [item["id"] for item in more["items"]] == ids[:1]
 
@@ -608,3 +609,56 @@ def test_release_snapshot_allows_deliberate_withdrawals():
         ProductUpdateCatalog.from_snapshot(snapshot.model_dump_json().encode())
         == snapshot
     )
+
+
+async def test_visit_acknowledges_the_latest_eligible_post_across_pages(
+    client, monkeypatch
+):
+    monkeypatch.setattr(
+        distribution, "enabled_features", AsyncMock(return_value=frozenset())
+    )
+    monkeypatch.setattr(distribution, "is_hosted", lambda: False)
+    monkeypatch.setattr(distribution, "APP_VERSION", "1.55.0")
+    await client.post("/updates", json=DRAFT)
+    eligible = (await client.post("/updates", json=DRAFT)).json()["id"]
+    hidden = [
+        {"required_feature": "live_calls"},
+        {"notify": False},
+        {"audience": "cloud"},
+        {"min_version": "2.0.0"},
+    ]
+    for i in range(PAGE_SIZE):
+        await client.post("/updates", json={**DRAFT, **hidden[i % len(hidden)]})
+    page = (await client.get("/updates")).json()
+    assert page["has_more"] and page["new_count"] == 2
+    assert all(not p["is_new"] and p["id"] > eligible for p in page["items"])
+    assert page["latest_unread_id"] == eligible
+
+    response = await client.post(
+        "/updates/acknowledge",
+        json={"action": "seen", "through_id": page["latest_unread_id"]},
+    )
+    assert response.status_code == 200
+    status = (await client.get("/updates/status")).json()
+    assert status["new_count"] == status["notice_count"] == 0
+    assert (await client.get("/updates")).json()["latest_unread_id"] is None
+    # The visit must not consume announcements for a later stack version.
+    monkeypatch.setattr(distribution, "APP_VERSION", "2.0.0")
+    assert (await client.get("/updates/status")).json()["notice_count"] > 0
+
+
+async def test_missing_bundled_catalogs_warn_and_keep_imported_posts(
+    client, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("DOGRAH_UPDATES_MODE", "bundled")
+    monkeypatch.setattr(distribution, "SNAPSHOT", tmp_path / "missing.json")
+    monkeypatch.setattr(
+        distribution, "LAUNCH_CATALOG", tmp_path / "missing-launch.json"
+    )
+    log = Mock()
+    monkeypatch.setattr(distribution, "logger", log)
+    await db_client.import_product_updates(catalog(catalog_item(99)))
+    await distribution.sync_product_updates({})
+    log.warning.assert_called_once()
+    assert "bundled" in log.warning.call_args.args[0]
+    assert (await client.get("/updates/status")).json()["latest_title"] == "Update 99"

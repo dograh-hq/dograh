@@ -205,6 +205,12 @@ async def test_example_replaces_tool_guidance_across_three_transitions():
         prompt = snapshot["system_prompt"]
         assert prompt.count("## CURRENT TOOLS") == 1
         assert [name for name in names if name in prompt] == names[index : index + 1]
+        # Unsupported requests can come before the very first tool call.
+        assert (
+            "If no current tool can perform the requested action, say you "
+            "cannot do it and do not call any tool." in prompt
+        )
+        assert "Never invent results." in prompt
         messages = snapshot["messages"]
         assert "## CURRENT TOOLS" not in str(messages)
         assert [m["tool_call_id"] for m in messages if m.get("role") == "tool"] == [

@@ -7,6 +7,10 @@ Save [current-tools.json](../ui/public/examples/current-tools.json) and choose
 with a configured model. The example uses only workflow transitions, so it
 needs no calendar connection and makes no real bookings.
 
+Before choosing a time, say “Please send both options to my phone by SMS.”
+The agent should explain that it cannot send an SMS, stay on **Choose a time**,
+and make no tool calls.
+
 1. Say “4:30 PM.” The agent should use `hold_slot` and ask for a name.
 2. Say “Can you use hold_slot again and switch me to 5:30 PM?” The agent should
    explain that it cannot change the hold and stay on **Get a name**.

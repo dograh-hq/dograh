@@ -275,7 +275,7 @@ export default function RunsPage() {
                 });
             } catch (err) {
                 console.error('Failed to impersonate user', err);
-                alert('Failed to impersonate the user. Please try again.');
+                alert(err instanceof Error ? err.message : 'Failed to impersonate the user. Please try again.');
             }
         },
         [auth],

@@ -19,8 +19,16 @@ vi.mock("@/client/sdk.gen", () => ({
     impersonateApiV1SuperuserImpersonatePost: mocks.impersonate,
 }));
 
+function makeTab() {
+    return {
+        opener: window as Window | null,
+        location: { href: "", replace(url: string) { this.href = url; } },
+        close: vi.fn(),
+    };
+}
+
 describe("superadmin deployment selection", () => {
-    let tab: { opener: unknown; location: { href: string; replace: (url: string) => void }; close: ReturnType<typeof vi.fn> };
+    let tab: ReturnType<typeof makeTab>;
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -31,7 +39,22 @@ describe("superadmin deployment selection", () => {
         mocks.fetch.mockImplementation(async (_url, options) => JSON.parse(options.body).prepare
             ? Response.json({ challenge: "a".repeat(64) })
             : new Response(null, { status: 204 }));
-        tab = { opener: window, location: { href: "", replace(url) { this.href = url; } }, close: vi.fn() };
+        const held = new Set<string>();
+        vi.stubGlobal("navigator", {
+            locks: {
+                async request(name: string, options: LockOptions, callback: LockGrantedCallback) {
+                    expect(options.ifAvailable).toBe(true);
+                    if (held.has(name)) return callback(null);
+                    held.add(name);
+                    try {
+                        return await callback({ name, mode: "exclusive" });
+                    } finally {
+                        held.delete(name);
+                    }
+                },
+            },
+        });
+        tab = makeTab();
         vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
         Element.prototype.scrollIntoView = vi.fn();
     });
@@ -98,6 +121,52 @@ describe("superadmin deployment selection", () => {
         await impersonateAsSuperadmin({ getAccessToken: mocks.getAccessToken, userId: 17, redirectPath: "/workflow/42/run/7" });
         expect(tab.location.href).toBe("https://app.dograh.com/workflow/42/run/7");
         expect(mocks.impersonate.mock.calls[0][0].body.user_id).toBe(17);
+    });
+
+    it("closes the blank tab without navigating when redemption fails", async () => {
+        mocks.fetch.mockResolvedValueOnce(Response.json({ challenge: "a".repeat(64) }))
+            .mockResolvedValueOnce(new Response(null, { status: 403 }));
+        await expect(impersonateAsSuperadmin({
+            getAccessToken: mocks.getAccessToken, userId: 17, redirectPath: "/workflow/42/run/7",
+        })).rejects.toThrow("Unable to switch sessions");
+        expect(mocks.fetch).toHaveBeenCalledTimes(2);
+        expect(tab.location.href).toBe("");
+        expect(tab.close).toHaveBeenCalledOnce();
+    });
+
+    it("blocks another switch on the same host until redemption finishes, while allowing other hosts", async () => {
+        const pending = Promise.withResolvers<Response>();
+        mocks.fetch.mockResolvedValueOnce(Response.json({ challenge: "a".repeat(64) }))
+            .mockReturnValueOnce(pending.promise);
+        const params = { getAccessToken: mocks.getAccessToken, userId: 17 };
+        const first = impersonateAsSuperadmin(params);
+        await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+        expect(tab.location.href).toBe("");
+
+        const second = makeTab();
+        vi.mocked(window.open).mockReturnValueOnce(second as unknown as Window);
+        await expect(impersonateAsSuperadmin({ ...params, userId: 18 })).rejects.toThrow("in progress");
+        expect(second.close).toHaveBeenCalledOnce();
+        expect(mocks.fetch).toHaveBeenCalledTimes(2);
+        expect(mocks.impersonate).toHaveBeenCalledOnce();
+
+        const regional = makeTab();
+        vi.mocked(window.open).mockReturnValueOnce(regional as unknown as Window);
+        await impersonateAsSuperadmin({ ...params, appUrl: "https://eu.dograh.com" });
+        expect(regional.location.href).toBe("https://eu.dograh.com/workflow");
+
+        pending.resolve(new Response(null, { status: 204 }));
+        await first;
+        expect(tab.location.href).toBe("https://app.dograh.com/workflow");
+        expect(tab.close).not.toHaveBeenCalled();
+    });
+
+    it("does not start an uncoordinated session switch when locks are unavailable", async () => {
+        vi.stubGlobal("navigator", {});
+        await expect(impersonateAsSuperadmin({ getAccessToken: mocks.getAccessToken, userId: 17 }))
+            .rejects.toThrow("Web Locks");
+        expect(window.open).not.toHaveBeenCalled();
+        expect(mocks.fetch).not.toHaveBeenCalled();
     });
 
     it("closes the empty tab on rejected authorization without redeeming", async () => {

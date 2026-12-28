@@ -167,6 +167,8 @@ services:
       # (localhost or a private/reserved IP), the API resolves a running Cloudflare
       # tunnel's URL at runtime instead (see api/utils/common.py).
       BACKEND_API_ENDPOINT: "${BACKEND_API_ENDPOINT:-}"
+      # The bundled UI listens on 3010, while a standalone Next dev server uses 3000.
+      UI_APP_URL: "${UI_APP_URL:-http://localhost:3010}"
 
       # Database configuration (using containerized postgres)
       DATABASE_URL: "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres"

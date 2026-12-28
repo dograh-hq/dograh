@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -64,23 +65,6 @@ async def handoff(monkeypatch):
         "IMPERSONATION_ALLOWED_ORIGINS",
         {_ORIGIN, "https://in.example.com"},
     )
-    store = {}
-
-    class Store:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def set(self, key, value, *, ex):
-            assert ex == 30
-            store[key] = value
-
-        async def getdel(self, key):
-            return store.pop(key, None)
-
-    monkeypatch.setattr(impersonation, "_store", Store)
     session = AsyncMock(
         return_value={
             "refresh_token": "private-refresh",
@@ -95,10 +79,19 @@ async def handoff(monkeypatch):
     )
     app = FastAPI()
     app.include_router(superuser.router)
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        yield SimpleNamespace(client=client, session=session, store=store, actor=actor)
+    # Exercise the real Redis commands, cleaning up only grants issued in this test.
+    keys: list[str] = []
+    async with (
+        impersonation._store() as redis,
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        try:
+            yield SimpleNamespace(
+                client=client, session=session, redis=redis, keys=keys, actor=actor
+            )
+        finally:
+            if keys:
+                await redis.delete(*keys)
 
 
 def _request():
@@ -118,8 +111,13 @@ async def _authorize(handoff, body):
     assert set(response.json()) == {"code"}
     assert not handoff.session.called
     code = response.json()["code"]
-    assert code not in str(handoff.store)
-    assert _VERIFIER not in str(handoff.store)
+    key = impersonation._key(code, body["destination"], body["challenge"])
+    handoff.keys.append(key)
+    assert 0 < await handoff.redis.ttl(key) <= 30
+    stored = await handoff.redis.get(key)
+    assert stored is not None
+    assert code not in key + stored
+    assert _VERIFIER not in key + stored
     return {
         "code": code,
         "verifier": _VERIFIER,
@@ -132,6 +130,16 @@ async def _redeem(handoff, grant, headers=_SERVER_HEADERS):
     return await handoff.client.post(
         "/superuser/impersonate/redeem", json=grant, headers=headers
     )
+
+
+async def test_concurrent_impersonation_redemptions_create_one_session(handoff):
+    body = _request()
+    grant = await _authorize(handoff, body)
+    async with asyncio.timeout(10):
+        responses = await asyncio.gather(*(_redeem(handoff, grant) for _ in range(8)))
+    assert sorted(response.status_code for response in responses) == [200] + [403] * 7
+    handoff.session.assert_awaited_once_with(body["provider_user_id"])
+    assert not await handoff.redis.exists(handoff.keys[0])
 
 
 @pytest.mark.parametrize("success", [True, False])
@@ -182,7 +190,7 @@ async def test_impersonation_requires_browser_destination_project_and_server(han
 
 async def test_impersonation_rejects_expiry_and_revoked_admin(handoff):
     grant = await _authorize(handoff, _request())
-    handoff.store.clear()
+    await handoff.redis.expire(handoff.keys[-1], 0)
     assert (await _redeem(handoff, grant)).status_code == 403
     grant = await _authorize(handoff, _request())
     handoff.actor.is_superuser = False

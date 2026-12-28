@@ -16,12 +16,13 @@ A new route that does none of these fails here. That is the point: nobody
 should be able to add an endpoint that silently skips access control.
 """
 
+from fastapi import Depends
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from api.app import app
 from api.routes.superuser import require_impersonation_server
 from api.services.auth import depends as auth
-from api.services.authz.context import REQUIRED_PERMISSIONS_ATTR
+from api.services.authz.context import REQUIRED_PERMISSIONS_ATTR, require
 from api.services.enterprise import enterprise
 
 API = "/api/v1"
@@ -118,13 +119,13 @@ def _routes():
 
 def _classify(method: str, path: str, route) -> str:
     calls = _dependency_calls(route.dependant)
+    if (method, path) == ("POST", f"{API}/superuser/impersonate/redeem"):
+        # A user permission or even a superadmin session cannot replace server auth.
+        return "server" if require_impersonation_server in calls else "undeclared"
     if any(hasattr(call, REQUIRED_PERMISSIONS_ATTR) for call in calls):
         return "permission"
     if auth.get_superuser in calls:
         return "superuser"
-    if (method, path) == ("POST", f"{API}/superuser/impersonate/redeem"):
-        # This exchange authenticates the UI server and a browser-bound grant.
-        return "server" if require_impersonation_server in calls else "undeclared"
     authenticated = bool(calls & AUTH_DEPENDENCIES)
     if (method, path) in SELF_ROUTES:
         return "self" if authenticated else "self-but-unauthenticated"
@@ -133,6 +134,18 @@ def _classify(method: str, path: str, route) -> str:
     if (method, path) in PUBLIC_ROUTES or path.startswith(PUBLIC_PREFIXES):
         return "public"
     return "undeclared"
+
+
+def test_redeem_cannot_substitute_user_auth_for_server_auth():
+    path = f"{API}/superuser/impersonate/redeem"
+    for dependency in (auth.get_superuser, require()):
+        route = APIRoute(
+            path,
+            endpoint=lambda: None,
+            dependencies=[Depends(dependency)],
+            methods=["POST"],
+        )
+        assert _classify("POST", path, route) == "undeclared"
 
 
 def test_every_route_declares_its_access():

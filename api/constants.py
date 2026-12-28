@@ -63,7 +63,7 @@ BACKEND_API_ENDPOINT = (
 CLOUDFLARED_METRICS_URL = os.getenv(
     "CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/metrics"
 )
-UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3010")
+UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3000")
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 REDIS_URL = os.environ["REDIS_URL"]

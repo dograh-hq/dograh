@@ -39,9 +39,10 @@ function makeRequest(
     { cookie, forwardedProto, origin = ADMIN, body = { code: CODE }, verifier = VERIFIER }:
     { cookie?: string; forwardedProto?: string; origin?: string; body?: unknown; verifier?: string } = {},
 ) {
-    const headers = new Headers({ "Content-Type": "application/json" });
+    const { host, protocol } = new URL(url);
+    const headers = new Headers({ "Content-Type": "application/json", Host: host });
     if (origin) headers.set("Origin", origin);
-    const secure = url.startsWith("https:") || forwardedProto === "HTTPS";
+    const secure = protocol === "https:" || forwardedProto?.split(",")[0]?.trim().toLowerCase() === "https";
     const name = secure ? COOKIE : "dograh-impersonation";
     headers.set("Cookie", [verifier && `${name}=${verifier}`, cookie].filter(Boolean).join("; "));
     if (forwardedProto) headers.set("x-forwarded-proto", forwardedProto);
@@ -276,12 +277,12 @@ describe("POST /impersonate", () => {
         expect(firstFreshIdx).toBeGreaterThan(lastDeletionIdx);
     });
 
-    it("honors x-forwarded-proto case-insensitively when the request is http", async () => {
+    it.each(["HTTPS", "https", "  Https , http"])("honors the first x-forwarded-proto value in %s", async (forwardedProto) => {
         const response = await POST(
-            makeRequest("http://app.dograh.com/impersonate", {
-                forwardedProto: "HTTPS",
-            }),
+            makeRequest("http://app.dograh.com/impersonate", { forwardedProto }),
         );
+        expect(response.status).toBe(204);
+        expect(redeem.mock.calls[0][0].body.destination).toBe(APP);
         const cookies = response.headers.getSetCookie().map(parseSetCookie);
         const freshSets = cookies.filter(
             (c) =>
@@ -292,9 +293,18 @@ describe("POST /impersonate", () => {
         expect(freshSets[0].partitioned).toBe(true);
     });
 
+    it("rejects remote HTTP even if a later proxy reports HTTPS", async () => {
+        const response = await POST(
+            makeRequest("http://app.dograh.com/impersonate", { forwardedProto: "http, https" }),
+        );
+        expect(response.status).toBe(403);
+        expect(response.headers.getSetCookie()).toEqual([]);
+        expect(redeem).not.toHaveBeenCalled();
+    });
+
     it("uses no __Host- prefix and no partitioned attribute on plain http", async () => {
         const response = await POST(
-            makeRequest("http://localhost:3010/impersonate", {
+            makeRequest("http://localhost:3000/impersonate", {
                 cookie: `hexclave-refresh-${PROJECT_ID}--default=old`,
             }),
         );

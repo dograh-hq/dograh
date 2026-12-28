@@ -35,12 +35,15 @@ export async function impersonateAsSuperadmin(params: {
     if ((!local && app.protocol !== "https:") || redirect.origin !== destination || redirect.protocol !== app.protocol) {
         throw new Error("Invalid impersonation destination.");
     }
+    if (!navigator.locks) {
+        throw new Error("Use a browser with Web Locks support to switch sessions safely across tabs.");
+    }
 
     // Open synchronously while we still have the user's click, including on mobile.
     const tab = window.open("", "_blank");
     if (!tab) throw new Error("Please allow pop-ups to open the impersonated session.");
     tab.opener = null;
-    try {
+    const exchange = async () => {
         const token = await params.getAccessToken();
         if (!token) throw new Error("Missing admin access token");
         const prepared = await postToDestination(destination, { prepare: true });
@@ -65,6 +68,16 @@ export async function impersonateAsSuperadmin(params: {
         const completed = await postToDestination(destination, { code: data.code });
         if (completed.status !== 204) throw new Error("Unable to confirm the impersonated session.");
         tab.location.replace(redirect.href);
+    };
+
+    try {
+        // Tabs on the trusted admin origin share a lock for each cookie host.
+        // Reject a second switch instead of queuing it behind the first and
+        // replacing the session the admin just opened.
+        await navigator.locks.request(`dograh:impersonate:${app.hostname}`, { ifAvailable: true }, (lock) => {
+            if (!lock) throw new Error("Another session switch is in progress for this deployment. Please try again shortly.");
+            return exchange();
+        });
     } catch (error) {
         tab.close();
         throw error;

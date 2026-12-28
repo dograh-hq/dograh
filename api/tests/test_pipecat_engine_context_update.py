@@ -226,12 +226,18 @@ async def test_example_replaces_tool_guidance_across_three_transitions():
         assert sum(m["role"] == "system" for m in messages) == 1
         assert all(m["role"] != "tool" and "tool_calls" not in m for m in messages)
         records = [
-            json.loads(m["content"].split("\n", 1)[1])
+            m["content"].split("\n", 1)
             for m in messages
             if str(m.get("content")).startswith("[Past action]")
         ]
-        assert [r["action"] for r in records] == [n.replace("_", " ") for n in names]
-        assert all(r["result"] == {"status": "done"} for r in records)
+        assert [label for label, _ in records] == [
+            '[Past action] You cannot use "hold slot" again.',
+            '[Past action] You cannot use "review booking" again.',
+            '[Past action] You cannot use "confirm booking" again.',
+        ]
+        assert all(
+            json.loads(body)["result"] == {"status": "done"} for _, body in records
+        )
     assert sum(m.get("role") == "tool" for m in context.messages) == 3
 
 

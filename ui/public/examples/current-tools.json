@@ -22,7 +22,7 @@
         "data": {
           "name": "Get a name",
           "allow_interrupt": true,
-          "prompt": "Repeat the time on hold for this practice booking and ask for a first name. A change of time requires another successful hold. If a request cannot be completed, explain briefly and continue with the existing hold. Proceed to review once the caller gives a name."
+          "prompt": "Repeat the appointment time on hold for this practice booking and ask for a first name. The hold has no time limit. A change of time requires another successful hold. If a request cannot be completed, explain briefly and continue with the existing hold. Wait for the caller's first name before starting review."
         }
       },
       {
@@ -32,7 +32,7 @@
         "data": {
           "name": "Check the details",
           "allow_interrupt": true,
-          "prompt": "Read back the first name and the time on hold for this practice booking. Ask whether to confirm and wait for a new reply. A change of time requires another successful hold. If a request cannot be completed, explain briefly and keep the existing details."
+          "prompt": "If the caller has just confirmed the name and time you read back, finish the practice booking without asking again. Otherwise, read back the name and time on hold and ask whether to confirm. A change of time requires another successful hold. If a request cannot be completed, explain briefly and keep the existing details."
         }
       },
       {
@@ -64,7 +64,7 @@
         "target": "300",
         "data": {
           "label": "Review booking",
-          "condition": "Review the simulated booking once the caller has given a first name."
+          "condition": "Review the simulated booking only after the caller has explicitly provided a first name."
         }
       },
       {

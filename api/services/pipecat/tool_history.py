@@ -27,8 +27,10 @@ def _action_record(function: dict | None, result: Any) -> dict:
     label = "[Past action]"
     record = {}
     if function:
-        label += " Tool no longer available."
-        record["action"] = function["name"].replace("_", " ").replace("-", " ")
+        # Name the unavailable action in the warning. A generic warning let
+        # some models claim they repeated the action without a new call.
+        action = function["name"].replace("_", " ").replace("-", " ")
+        label += f" You cannot use {json.dumps(action, ensure_ascii=False)} again."
         record["input"] = _decode(function.get("arguments"))
     record["result"] = _decode(result)
     return {

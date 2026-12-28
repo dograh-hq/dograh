@@ -2,7 +2,6 @@
 
 import json
 from copy import deepcopy
-from functools import partial
 
 import httpx
 import httpx2
@@ -46,10 +45,13 @@ def _history():
     ]
 
 
-def _record(message):
+def _record(message, action=None):
     assert message["role"] == "user"
     label, body = message["content"].split("\n", 1)
-    assert label.startswith("[Past action]")
+    if action:
+        assert label == f'[Past action] You cannot use "{action}" again.'
+    else:
+        assert label == "[Past action]"
     return json.loads(body)
 
 
@@ -69,8 +71,7 @@ def test_parallel_results_remain_paired_when_the_available_tools_change():
         messages[1],
         messages[3],
     ]
-    assert _record(projected[3]) == {
-        "action": "hold slot",
+    assert _record(projected[3], "hold slot") == {
         "input": {},
         "result": {"error": "slot unavailable"},
     }
@@ -100,19 +101,24 @@ def test_results_are_data_and_only_completed_actions_appear_in_history():
     messages[1]["content"] = text
     messages.insert(2, _result("unknown-id", "CANCELLED"))
     projected = project_tool_history(messages, set())
-    assert _record(projected[1]) == {
-        "action": "old tool",
+    assert _record(projected[1], "old tool") == {
         "input": "unparseable input",
         "result": text,
     }
     assert _record(projected[2]) == {"result": "CANCELLED"}
-    assert projected[2]["content"].splitlines()[0] == "[Past action]"
     assert projected[3:] == [messages[-1]]
 
 
 @pytest.mark.parametrize(
     ("provider", "model"),
-    [("sarvam", "sarvam-105b-conversations"), ("openai", "gpt-4.1")],
+    [
+        ("sarvam", "sarvam-105b-conversations"),
+        ("openai", "gpt-4.1"),
+        ("azure", "gpt-4.1-mini"),
+        ("openrouter", "anthropic/claude-haiku-4.5"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("dograh", "default"),
+    ],
 )
 async def test_actual_chat_request_across_nodes_and_reentry(
     monkeypatch, provider, model
@@ -121,18 +127,21 @@ async def test_actual_chat_request_across_nodes_and_reentry(
     http = httpx if issubclass(DefaultAsyncHttpxClient, httpx.AsyncClient) else httpx2
     requests = []
 
-    def respond(request):
+    async def respond(_transport, request):
         requests.append(json.loads(request.content))
         return http.Response(
             200,
             json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]},
         )
 
-    monkeypatch.setattr(
-        "pipecat.services.openai.base_llm.DefaultAsyncHttpxClient",
-        partial(DefaultAsyncHttpxClient, transport=http.MockTransport(respond)),
+    # Azure constructs its own SDK client, so intercept the shared HTTP layer.
+    monkeypatch.setattr(http.AsyncHTTPTransport, "handle_async_request", respond)
+    service = create_llm_service_from_provider(
+        provider,
+        model,
+        "offline-key",
+        endpoint="https://example.openai.azure.com" if provider == "azure" else None,
     )
-    service = create_llm_service_from_provider(provider, model, "offline-key")
     ctx = LLMContext(messages=_history(), tool_choice="auto")
     async with service._client:
         for names in (["review_booking"], [], ["hold_slot"]):
@@ -149,12 +158,10 @@ async def test_actual_chat_request_across_nodes_and_reentry(
     system, caller, past = end["messages"]
     assert system == {"role": "system", "content": "Current node"}
     assert caller == _history()[0]
-    assert _record(past) == {
-        "action": "hold slot",
+    assert _record(past, "hold slot") == {
         "input": {"time": "16:30"},
         "result": {"status": "done"},
     }
-    assert past["content"].splitlines()[0] == "[Past action] Tool no longer available."
     assert reentry["messages"][1:] == _history()
     assert ctx.messages == _history()
     assert ctx.tool_choice == "auto"
@@ -177,7 +184,7 @@ async def test_responses_and_bedrock_do_not_send_unavailable_calls():
         params = await service._workflow_params(ctx)
     assert "tools" not in params and "tool_choice" not in params
     assert [m["role"] for m in params["input"]] == ["user", "user"]
-    assert _record(params["input"][1])["input"] == {"time": "16:30"}
+    assert _record(params["input"][1], "hold slot")["input"] == {"time": "16:30"}
 
     bedrock = await AWSBedrockLLMService.adapter_class().get_llm_invocation_params(ctx)
     assert not bedrock["tools"]

@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from '@/lib/auth';
-import { impersonateAsSuperadmin } from "@/lib/utils";
+import { impersonateAsSuperadmin } from "@/lib/auth/impersonate";
 
 type ImpersonationTarget = "provider" | "email";
 
@@ -52,19 +52,13 @@ export default function SuperadminPage() {
                 return;
             }
 
-            const accessToken = await getAccessToken();
-            if (!accessToken) {
-                throw new Error('Missing admin access token');
-            }
-
             await impersonateAsSuperadmin({
-                accessToken: accessToken,
+                getAccessToken,
                 ...(target === "provider"
                     ? { providerUserId: trimmedValue }
                     : { email: trimmedValue }),
                 redirectPath: '/workflow',
                 appUrl: DEPLOYMENTS.find(({ value }) => value === deployment)?.appUrl,
-                openInNewTab: true,
             });
         } catch (err) {
             setError({
@@ -102,7 +96,7 @@ export default function SuperadminPage() {
                     </SelectContent>
                 </Select>
                 <p id="deployment-description" className="text-sm text-muted-foreground">
-                    Choose where to open the user&apos;s session. Applies to both impersonation methods below.
+                    The user&apos;s session opens in a new tab and replaces the session in all tabs on the selected host.
                 </p>
             </div>
             <div className="grid gap-6 md:grid-cols-2">

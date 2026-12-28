@@ -1,14 +1,16 @@
+import hashlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 from loguru import logger
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.routes import public_download, s3_signed_url, superuser
-from api.services.auth import depends
+from api.services.auth import depends, impersonation, stack_auth
 from api.services.auth.stack_auth import StackAuthSessionError
 from api.services.authz.context import resolve_auth_context
 from api.utils import storage_keys
@@ -47,36 +49,220 @@ async def test_only_superuser_sessions_have_platform_privileges(monkeypatch):
     assert exc.value.status_code == 403
 
 
-@pytest.mark.parametrize("success", [True, False])
-async def test_impersonation_records_actor_and_target_without_tokens(
-    monkeypatch, audit_log, success
-):
-    target = str(uuid4())
-    impersonate = AsyncMock(
+_ORIGIN = "https://eu.example.com"
+_VERIFIER = "v" * 43
+_SERVER_HEADERS = {"Authorization": "Bearer " + "s" * 32}
+
+
+@pytest.fixture
+async def handoff(monkeypatch):
+    monkeypatch.setattr(impersonation, "AUTH_PROVIDER", "stack")
+    monkeypatch.setattr(impersonation, "STACK_AUTH_PROJECT_ID", "project")
+    monkeypatch.setattr(impersonation, "IMPERSONATION_EXCHANGE_SECRET", "s" * 32)
+    monkeypatch.setattr(
+        impersonation,
+        "IMPERSONATION_ALLOWED_ORIGINS",
+        {_ORIGIN, "https://in.example.com"},
+    )
+    store = {}
+
+    class Store:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def set(self, key, value, *, ex):
+            assert ex == 30
+            store[key] = value
+
+        async def getdel(self, key):
+            return store.pop(key, None)
+
+    monkeypatch.setattr(impersonation, "_store", Store)
+    session = AsyncMock(
         return_value={
-            "access_token": "private-access",
             "refresh_token": "private-refresh",
+            "access_token": "private-access",
         }
     )
-    monkeypatch.setattr(superuser.stackauth, "impersonate", impersonate)
-    request = superuser.ImpersonateRequest(provider_user_id=target)
-    actor = SimpleNamespace(id=27)
+    monkeypatch.setattr(impersonation.stackauth, "impersonate", session)
+    actor = SimpleNamespace(id=27, is_superuser=True)
+    monkeypatch.setattr(depends, "get_user", AsyncMock(return_value=actor))
+    monkeypatch.setattr(
+        impersonation.db_client, "get_user_by_id", AsyncMock(return_value=actor)
+    )
+    app = FastAPI()
+    app.include_router(superuser.router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        yield SimpleNamespace(client=client, session=session, store=store, actor=actor)
+
+
+def _request():
+    return {
+        "destination": _ORIGIN,
+        "challenge": hashlib.sha256(_VERIFIER.encode()).hexdigest(),
+        "provider_user_id": str(uuid4()),
+    }
+
+
+async def _authorize(handoff, body):
+    response = await handoff.client.post(
+        "/superuser/impersonate", json=body, headers={"Authorization": "Bearer admin"}
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert set(response.json()) == {"code"}
+    assert not handoff.session.called
+    code = response.json()["code"]
+    assert code not in str(handoff.store)
+    assert _VERIFIER not in str(handoff.store)
+    return {
+        "code": code,
+        "verifier": _VERIFIER,
+        "destination": _ORIGIN,
+        "project_id": "project",
+    }
+
+
+async def _redeem(handoff, grant, headers=_SERVER_HEADERS):
+    return await handoff.client.post(
+        "/superuser/impersonate/redeem", json=grant, headers=headers
+    )
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_impersonation_records_actor_and_target_without_tokens(
+    handoff, audit_log, success
+):
+    body = _request()
+    grant = await _authorize(handoff, body)
+    if not success:
+        handoff.session.side_effect = StackAuthSessionError("private-error")
+    result = await _redeem(handoff, grant)
     if success:
-        assert (
-            await superuser.impersonate(request, actor)
-        ).access_token == "private-access"
+        assert result.json() == {"refresh_token": "private-refresh"}
+        assert result.headers["cache-control"] == "no-store"
     else:
-        impersonate.side_effect = StackAuthSessionError("private-error")
-        with pytest.raises(HTTPException) as exc:
-            await superuser.impersonate(request, actor)
-        assert exc.value.status_code == 502
-    assert len(audit_log) == 1
-    event = audit_log[0]
-    assert event["security_event"] == "superuser_impersonation"
-    assert event["actor_user_id"] == 27
-    assert event["target_provider_id"] == target
-    assert event["outcome"] == ("issued" if success else "failed")
+        assert result.status_code == 502
+        assert "private-error" not in result.text
+    assert (await _redeem(handoff, grant)).status_code == 403
+    handoff.session.assert_awaited_once_with(body["provider_user_id"])
+    assert [event["outcome"] for event in audit_log] == [
+        "authorized",
+        "issued" if success else "failed",
+    ]
+    for event in audit_log:
+        assert event["security_event"] == "superuser_impersonation"
+        assert event["actor_user_id"] == 27
+        assert event["target_provider_id"] == body["provider_user_id"]
     assert "private-" not in str(audit_log)
+    assert grant["code"] not in str(audit_log)
+    assert _VERIFIER not in str(audit_log)
+
+
+async def test_impersonation_requires_browser_destination_project_and_server(handoff):
+    grant = await _authorize(handoff, _request())
+    for headers in [{}, {"Authorization": "Bearer admin"}]:
+        assert (await _redeem(handoff, grant, headers)).status_code == 403
+    for invalid in [
+        {"code": "x" * 43},
+        {"verifier": "x" * 43},
+        {"destination": "https://in.example.com"},
+        {"destination": "https://eu.example.com.evil.test"},
+        {"project_id": "other"},
+    ]:
+        assert (await _redeem(handoff, grant | invalid)).status_code == 403
+    assert not handoff.session.called
+    assert (await _redeem(handoff, grant)).status_code == 200
+
+
+async def test_impersonation_rejects_expiry_and_revoked_admin(handoff):
+    grant = await _authorize(handoff, _request())
+    handoff.store.clear()
+    assert (await _redeem(handoff, grant)).status_code == 403
+    grant = await _authorize(handoff, _request())
+    handoff.actor.is_superuser = False
+    assert (await _redeem(handoff, grant)).status_code == 403
+    assert (
+        await handoff.client.post("/superuser/impersonate", json=_request())
+    ).status_code == 403
+    assert not handoff.session.called
+
+
+async def test_impersonation_redacts_validation_errors(handoff):
+    grant = await _authorize(handoff, _request())
+    result = await _redeem(handoff, grant | {"verifier": "private-malformed"})
+    assert result.status_code == 422
+    assert "private-malformed" not in result.text
+    url = "/superuser/impersonate"
+    invalid = _request() | {"destination": "https://evil.test"}
+    assert (await handoff.client.post(url, json=invalid)).status_code == 403
+    assert not handoff.session.called
+
+
+@pytest.mark.parametrize(
+    "setting, value",
+    [
+        ("IMPERSONATION_EXCHANGE_SECRET", ""),
+        ("IMPERSONATION_EXCHANGE_SECRET", "s" * 31),
+        ("AUTH_PROVIDER", "local"),
+        ("STACK_AUTH_PROJECT_ID", None),
+    ],
+)
+async def test_impersonation_requires_stack_and_server_key(
+    handoff, monkeypatch, setting, value
+):
+    grant = await _authorize(handoff, _request())
+    monkeypatch.setattr(impersonation, setting, value)
+    assert (await _redeem(handoff, grant)).status_code == 503
+    url = "/superuser/impersonate"
+    assert (await handoff.client.post(url, json=_request())).status_code == 503
+    assert not handoff.session.called
+
+
+@pytest.mark.parametrize(
+    "session", [None, {"access_token": "private"}, {"refresh_token": ""}]
+)
+async def test_bad_stack_response_consumes_grant_without_returning_credentials(
+    handoff, session
+):
+    grant = await _authorize(handoff, _request())
+    handoff.session.return_value = session
+    result = await _redeem(handoff, grant)
+    assert result.status_code == 502
+    assert "private" not in result.text
+    assert (await _redeem(handoff, grant)).status_code == 403
+    handoff.session.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "method, operation, error",
+    [
+        ("post", "impersonate", StackAuthSessionError),
+        ("get", "find_users_by_email", stack_auth.StackAuthUserSearchError),
+    ],
+)
+async def test_stack_handoff_requests_reject_redirects_and_timeouts(
+    monkeypatch, method, operation, error
+):
+    monkeypatch.setenv("STACK_AUTH_API_URL", "https://auth.example")
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    monkeypatch.setattr(stack_auth.aiohttp, "ClientSession", lambda: session)
+    request = getattr(session, method)
+    request.return_value.__aenter__.return_value.status = 307
+    call = getattr(stack_auth.StackAuth(), operation)
+    with pytest.raises(error):
+        await call("test")
+    assert request.call_args.kwargs["allow_redirects"] is False
+    assert request.call_args.kwargs["timeout"].total == 10
+    request.return_value.__aenter__.side_effect = TimeoutError
+    with pytest.raises(error):
+        await call("test")
 
 
 async def test_key_keeps_its_own_workspace_even_for_platform_admin(

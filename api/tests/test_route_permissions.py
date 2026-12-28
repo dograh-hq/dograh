@@ -5,6 +5,7 @@ A route is acceptable when it does one of these:
 * declares ``require(...)`` (or ``require_ws``), so a workspace permission is
   checked;
 * is restricted to platform superusers;
+* authenticates the destination UI server for an impersonation exchange;
 * is listed in ``SELF_ROUTES``: it needs a signed-in user but acts on the
   user themselves, so it must work even for someone with no workspace;
 * is listed in ``PUBLIC_ROUTES`` / ``PUBLIC_PREFIXES``: it is reachable
@@ -18,6 +19,7 @@ should be able to add an endpoint that silently skips access control.
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from api.app import app
+from api.routes.superuser import require_impersonation_server
 from api.services.auth import depends as auth
 from api.services.authz.context import REQUIRED_PERMISSIONS_ATTR
 from api.services.enterprise import enterprise
@@ -120,6 +122,9 @@ def _classify(method: str, path: str, route) -> str:
         return "permission"
     if auth.get_superuser in calls:
         return "superuser"
+    if (method, path) == ("POST", f"{API}/superuser/impersonate/redeem"):
+        # This exchange authenticates the UI server and a browser-bound grant.
+        return "server" if require_impersonation_server in calls else "undeclared"
     authenticated = bool(calls & AUTH_DEPENDENCIES)
     if (method, path) in SELF_ROUTES:
         return "self" if authenticated else "self-but-unauthenticated"
@@ -135,7 +140,7 @@ def test_every_route_declares_its_access():
         f"{method} {path}: {kind}"
         for method, path, route in _routes()
         if (kind := _classify(method, path, route))
-        not in {"permission", "superuser", "self", "public"}
+        not in {"permission", "superuser", "server", "self", "public"}
     ]
     assert not problems, (
         "Routes without declared access control. Add Depends(require(Perm.X)), "

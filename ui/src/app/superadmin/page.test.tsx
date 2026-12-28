@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { impersonateAsSuperadmin } from "@/lib/auth/impersonate";
+
 import SuperadminPage from "./page";
 
 const mocks = vi.hoisted(() => ({
+    fetch: vi.fn(),
     getAccessToken: vi.fn(),
     impersonate: vi.fn(),
 }));
@@ -17,14 +20,18 @@ vi.mock("@/client/sdk.gen", () => ({
 }));
 
 describe("superadmin deployment selection", () => {
-    let tab: { opener: unknown; location: { href: string }; close: ReturnType<typeof vi.fn> };
+    let tab: { opener: unknown; location: { href: string; replace: (url: string) => void }; close: ReturnType<typeof vi.fn> };
 
     beforeEach(() => {
         vi.clearAllMocks();
         vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.dograh.com");
         mocks.getAccessToken.mockResolvedValue("admin-access-token");
-        mocks.impersonate.mockResolvedValue({ data: { refresh_token: "user-refresh-token" } });
-        tab = { opener: window, location: { href: "" }, close: vi.fn() };
+        mocks.impersonate.mockResolvedValue({ data: { code: "one-time-code" } });
+        vi.stubGlobal("fetch", mocks.fetch);
+        mocks.fetch.mockImplementation(async (_url, options) => JSON.parse(options.body).prepare
+            ? Response.json({ challenge: "a".repeat(64) })
+            : new Response(null, { status: 204 }));
+        tab = { opener: window, location: { href: "", replace(url) { this.href = url; } }, close: vi.fn() };
         vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
         Element.prototype.scrollIntoView = vi.fn();
     });
@@ -32,6 +39,7 @@ describe("superadmin deployment selection", () => {
     afterEach(() => {
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
     });
 
     describe.each([
@@ -51,14 +59,23 @@ describe("superadmin deployment selection", () => {
             await waitFor(() => expect(tab.location.href).not.toBe(""));
             const destination = new URL(tab.location.href);
             expect(destination.origin).toBe(origin);
-            expect(destination.pathname).toBe("/impersonate");
-            expect(destination.searchParams.get("refresh_token")).toBe("user-refresh-token");
-            expect(destination.searchParams.get("redirect_path")).toBe("/workflow");
-            expect(destination.searchParams.has("access_token")).toBe(false);
+            expect(destination.pathname).toBe("/workflow");
+            expect(destination.search).toBe("");
+            expect(mocks.fetch).toHaveBeenCalledTimes(2);
+            for (const [url, options] of mocks.fetch.mock.calls) {
+                expect(url.href).toBe(origin + "/impersonate");
+                expect(options.method).toBe("POST");
+                expect(options.credentials).toBe("include");
+                expect(options.redirect).toBe("error");
+                expect(JSON.stringify(options)).not.toContain("admin-access-token");
+            }
+            expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ prepare: true });
+            expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ code: "one-time-code" });
             expect(tab.opener).toBeNull();
             expect(window.open).toHaveBeenCalledWith("", "_blank");
             expect(mocks.impersonate).toHaveBeenCalledWith({
-                body,
+                body: { ...body, destination: origin, challenge: "a".repeat(64) },
+                redirect: "error",
                 headers: { Authorization: "Bearer admin-access-token" },
             });
         });
@@ -76,4 +93,30 @@ describe("superadmin deployment selection", () => {
             expect(new URL(tab.location.href).origin).toBe(appUrl || window.location.origin);
         },
     );
+
+    it("opens run details only after redemption succeeds", async () => {
+        await impersonateAsSuperadmin({ getAccessToken: mocks.getAccessToken, userId: 17, redirectPath: "/workflow/42/run/7" });
+        expect(tab.location.href).toBe("https://app.dograh.com/workflow/42/run/7");
+        expect(mocks.impersonate.mock.calls[0][0].body.user_id).toBe(17);
+    });
+
+    it("closes the empty tab on rejected authorization without redeeming", async () => {
+        mocks.impersonate.mockResolvedValueOnce({ error: { detail: "Restricted" } });
+        await expect(impersonateAsSuperadmin({ getAccessToken: mocks.getAccessToken, userId: 17 })).rejects.toThrow("Restricted");
+        expect(mocks.fetch).toHaveBeenCalledTimes(1);
+        expect(tab.close).toHaveBeenCalledOnce();
+        expect(tab.location.href).toBe("");
+    });
+
+    it.each([
+        { redirectPath: "//evil.test/" },
+        { redirectPath: "blob:https://app.dograh.com/some-id" },
+        { appUrl: "http://app.dograh.com" },
+    ])("rejects unsafe destinations before starting the exchange (%o)", async (params) => {
+        await expect(impersonateAsSuperadmin({
+            getAccessToken: mocks.getAccessToken, userId: 17, ...params,
+        })).rejects.toThrow("Invalid impersonation destination");
+        expect(window.open).not.toHaveBeenCalled();
+        expect(mocks.fetch).not.toHaveBeenCalled();
+    });
 });

@@ -3476,6 +3476,14 @@ export type HttpTransferResolverConfig = {
  */
 export type ImpersonateRequest = {
     /**
+     * Destination
+     */
+    destination: string;
+    /**
+     * Challenge
+     */
+    challenge: string;
+    /**
      * Provider User Id
      */
     provider_user_id?: string | null;
@@ -3494,13 +3502,9 @@ export type ImpersonateRequest = {
  */
 export type ImpersonateResponse = {
     /**
-     * Refresh Token
+     * Code
      */
-    refresh_token: string;
-    /**
-     * Access Token
-     */
-    access_token: string;
+    code: string;
 };
 
 /**
@@ -5580,6 +5584,38 @@ export type RecordingUploadResponseSchema = {
      * Storage key where file will be uploaded
      */
     storage_key: string;
+};
+
+/**
+ * RedeemImpersonationRequest
+ */
+export type RedeemImpersonationRequest = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Verifier
+     */
+    verifier: string;
+    /**
+     * Destination
+     */
+    destination: string;
+    /**
+     * Project Id
+     */
+    project_id: string;
+};
+
+/**
+ * RedeemImpersonationResponse
+ */
+export type RedeemImpersonationResponse = {
+    /**
+     * Refresh Token
+     */
+    refresh_token: string;
 };
 
 /**
@@ -9754,6 +9790,41 @@ export type ImpersonateApiV1SuperuserImpersonatePostResponses = {
 };
 
 export type ImpersonateApiV1SuperuserImpersonatePostResponse = ImpersonateApiV1SuperuserImpersonatePostResponses[keyof ImpersonateApiV1SuperuserImpersonatePostResponses];
+
+export type RedeemImpersonationApiV1SuperuserImpersonateRedeemPostData = {
+    body: RedeemImpersonationRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/superuser/impersonate/redeem';
+};
+
+export type RedeemImpersonationApiV1SuperuserImpersonateRedeemPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RedeemImpersonationApiV1SuperuserImpersonateRedeemPostError = RedeemImpersonationApiV1SuperuserImpersonateRedeemPostErrors[keyof RedeemImpersonationApiV1SuperuserImpersonateRedeemPostErrors];
+
+export type RedeemImpersonationApiV1SuperuserImpersonateRedeemPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: RedeemImpersonationResponse;
+};
+
+export type RedeemImpersonationApiV1SuperuserImpersonateRedeemPostResponse = RedeemImpersonationApiV1SuperuserImpersonateRedeemPostResponses[keyof RedeemImpersonationApiV1SuperuserImpersonateRedeemPostResponses];
 
 export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetData = {
     body?: never;

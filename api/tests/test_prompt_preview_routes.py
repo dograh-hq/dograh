@@ -104,12 +104,17 @@ async def test_preview_uses_runtime_google_schema_and_cache_identity(monkeypatch
     assert result.nodes[0].cache_status == "ready"
     assert result.nodes[0].static_tokens_estimate == 6000
     assert set(result.nodes[0].tools[0]) == {"name", "description", "parameters"}
-    assert result.nodes[0].tools[0]["name"]
+    name = result.nodes[0].tools[0]["name"]
+    assert (
+        f"Only these tools are available now: {name}." in result.nodes[0].system_prompt
+    )
     assert all(
         call.args[0].organization_id == 7 and call.args[0].workflow_id == 12
         for call in registry.status.call_args_list
     )
-    assert result.nodes[1].system_prompt == "Priority"
+    assert result.nodes[1].system_prompt.startswith(
+        "Priority\n\n## CURRENT TOOLS\nNo tools are available now."
+    )
     assert result.nodes[1].cache_status is None
     assert result.nodes[1].static_tokens_estimate == 0
     registry.status.assert_awaited_once()
@@ -244,9 +249,11 @@ async def test_preview_checks_repeated_jinja_reference_once(monkeypatch):
         organization_id=7,
         config=PromptVariablesConfiguration(mode="inline"),
     )
-    assert result.nodes[0].system_prompt == "Hello Ada"
+    assert result.nodes[0].system_prompt.split("\n\n## CURRENT TOOLS")[0] == "Hello Ada"
     assert result.nodes[0].unresolved_variables == []
-    assert result.nodes[1].system_prompt == "Bye Ada Ada"
+    assert (
+        result.nodes[1].system_prompt.split("\n\n## CURRENT TOOLS")[0] == "Bye Ada Ada"
+    )
     assert result.nodes[1].unresolved_variables == []
     assert seen == ["{{ items[0] }}"]
 

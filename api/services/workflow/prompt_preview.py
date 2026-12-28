@@ -156,14 +156,15 @@ async def build_prompt_preview(
         for node in graph.nodes.values():
             if node.id == graph.global_node_id or node.prompt is None:
                 continue
+            functions = await preview_node_functions(node, organization_id)
             prompt = compose_system_prompt_for_node(
                 node=node,
+                tool_names=[fn.name for fn in functions],
                 workflow=graph,
                 format_prompt=lambda text: render_template(text, render_context),
                 has_recordings=has_recordings,
                 prompt_variables=config,
             )
-            functions = await preview_node_functions(node, organization_id)
             tools = [function.to_default_dict() for function in functions]
             template = node.prompt or ""
             if node.add_global_prompt and graph.global_node_id:
@@ -296,14 +297,15 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
                 or node.id in live_tool_nodes
             ):
                 continue
+            functions = await preview_node_functions(node, organization_id)
             prompt = compose_system_prompt_for_node(
                 node=node,
+                tool_names=[fn.name for fn in functions],
                 workflow=graph,
                 format_prompt=lambda text: text,
                 has_recordings=has_recordings,
                 prompt_variables=config,
             )
-            functions = await preview_node_functions(node, organization_id)
             llm.configure_prompt_cache(
                 organization_id=organization_id,
                 workflow_id=workflow_id,

@@ -1,0 +1,83 @@
+{
+  "name": "Current tools · Demo appointment",
+  "workflow_definition": {
+    "nodes": [
+      {
+        "id": "100",
+        "type": "startCall",
+        "position": { "x": 200, "y": 30 },
+        "data": {
+          "name": "Choose a time",
+          "is_start": true,
+          "allow_interrupt": true,
+          "greeting_type": "text",
+          "greeting": "Let's try a practice booking. Would you like 4:30 or 5:30 PM?",
+          "prompt": "This is a simulated appointment. Offer 4:30 PM or 5:30 PM. Once the caller chooses one, put that time on hold. Ask only for the time in this step."
+        }
+      },
+      {
+        "id": "200",
+        "type": "agentNode",
+        "position": { "x": 200, "y": 250 },
+        "data": {
+          "name": "Get a name",
+          "allow_interrupt": true,
+          "prompt": "Repeat the time on hold for this practice booking and ask for a first name. A change of time requires another successful hold. If a request cannot be completed, explain briefly and continue with the existing hold. Proceed to review once the caller gives a name."
+        }
+      },
+      {
+        "id": "300",
+        "type": "agentNode",
+        "position": { "x": 200, "y": 470 },
+        "data": {
+          "name": "Check the details",
+          "allow_interrupt": true,
+          "prompt": "Read back the first name and the time on hold for this practice booking. Ask whether to confirm and wait for a new reply. A change of time requires another successful hold. If a request cannot be completed, explain briefly and keep the existing details."
+        }
+      },
+      {
+        "id": "400",
+        "type": "endCall",
+        "position": { "x": 200, "y": 690 },
+        "data": {
+          "name": "Finish the demo",
+          "is_end": true,
+          "prompt": "Close in one sentence with the name and time confirmed in this simulation. Make clear that no real appointment was booked."
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "xy-edge__100-200",
+        "type": "custom",
+        "source": "100",
+        "target": "200",
+        "data": {
+          "label": "Hold slot",
+          "condition": "Place a simulated hold once the caller chooses 4:30 PM or 5:30 PM."
+        }
+      },
+      {
+        "id": "xy-edge__200-300",
+        "type": "custom",
+        "source": "200",
+        "target": "300",
+        "data": {
+          "label": "Review booking",
+          "condition": "Review the simulated booking once the caller has given a first name."
+        }
+      },
+      {
+        "id": "xy-edge__300-400",
+        "type": "custom",
+        "source": "300",
+        "target": "400",
+        "data": {
+          "label": "Confirm booking",
+          "condition": "Complete the simulation only after the caller explicitly confirms the name and time you just read back."
+        }
+      }
+    ],
+    "viewport": { "x": 50, "y": 25, "zoom": 0.8 }
+  }
+}

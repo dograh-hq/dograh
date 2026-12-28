@@ -282,7 +282,10 @@ async def test_realtime_agent_keeps_inline_variables(monkeypatch, three_node_wor
     engine._get_organization_id = AsyncMock(return_value=7)
     await engine._setup_llm_context(node)
     assert engine.active_agent.prompt_variables.mode == "inline"
-    assert engine.active_agent.system_prompt == "Hello Ada"
+    assert (
+        engine.active_agent.system_prompt.split("\n\n## CURRENT TOOLS")[0]
+        == "Hello Ada"
+    )
     assert not any(
         isinstance(message, CallContextMessage) for message in engine.context.messages
     )
@@ -312,7 +315,11 @@ async def test_neighbor_prewarm_continues_after_failure_and_reuses_success(monke
     engine = SimpleNamespace(_format_prompt=lambda value: value, _has_recordings=False)
     await PipecatEngine._prewarm_reachable_prompts(engine, agent, node, None)
     await PipecatEngine._prewarm_reachable_prompts(engine, agent, node, None)
-    load_tools.assert_awaited_once()
+    assert [call.kwargs["node"].id for call in load_tools.await_args_list] == [
+        "bad",
+        "good",
+        "bad",
+    ]
     assert agent.prompt_prewarm_nodes == {"good"}
     assert agent.llm.prewarm_prompt_cache.call_args.kwargs["node_id"] == "good"
 
@@ -369,7 +376,7 @@ async def test_jinja_call_context_node_renders_for_caller_without_prewarming(
         if not times_out:
             release.set()
         await asyncio.wait_for(prepare, 5)
-        assert engine.active_agent.system_prompt == (
+        assert engine.active_agent.system_prompt.split("\n\n## CURRENT TOOLS")[0] == (
             "Standard" if times_out else "Priority"
         )
         if times_out:

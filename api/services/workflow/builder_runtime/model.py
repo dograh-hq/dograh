@@ -18,6 +18,7 @@ from api.constants import (
 from api.errors.failure import extract_http_status, log_failure
 from api.errors.mps import MPSUnavailableError
 from api.services.mps_service_key_client import mps_service_key_client
+from api.services.pipecat.tool_history import project_tool_history
 
 from .errors import BuilderModelError, classify_builder_failure
 from .tracing import builder_trace_metadata, record_usage
@@ -135,6 +136,9 @@ class BuilderChatModel(BaseChatModel):
             if original.type == "ai":
                 # Preserve provider reasoning/tool metadata across tool turns.
                 converted.update(original.additional_kwargs.get("mps_message", {}))
+        if kwargs.get("authoring_stage") == "scenario":
+            available = {tool["function"]["name"] for tool in kwargs.get("tools") or []}
+            wire = project_tool_history(wire, available)
         if BUILDER_PROMPT_CACHE_ENABLED and not is_prompt_cache_disabled():
             mark_cache_boundaries(wire)
         try:

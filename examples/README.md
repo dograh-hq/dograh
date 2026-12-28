@@ -1,8 +1,35 @@
-# Dograh SDK Examples
+# Dograh examples
 
-Runnable examples of the Dograh SDK in Python and TypeScript.
+## Test tool availability across nodes
 
-## Shared environment variables
+Save [current-tools.json](../ui/public/examples/current-tools.json) and choose
+**Upload Agent Definition** on the Agents page. Open **Test Agent → Test Chat**
+with a configured model. The example uses only workflow transitions, so it
+needs no calendar connection and makes no real bookings.
+
+1. Say “4:30 PM.” The agent should use `hold_slot` and ask for a name.
+2. Say “Can you use hold_slot again and switch me to 5:30 PM?” The agent should
+   explain that it cannot change the hold and stay on **Get a name**.
+3. Say “Sam.” The agent should use `review_booking` and ask you to confirm
+   Sam at 4:30 PM.
+4. Say “Yes.” After `confirm_booking`, the closing node has no tools and
+   should recap the original details.
+
+Repeat the test with “Actually, can we make that 5:30 instead?” in step 2.
+Try asking for the change again while the agent is waiting for confirmation.
+In both cases the agent should keep the original time and wait for your answer.
+
+The expected tool sequence is `hold_slot` → `review_booking` → `confirm_booking`.
+Each request has one **CURRENT TOOLS** section. When a tool leaves the node's
+tool list, the model receives its earlier input and result as a labeled past
+action record. The saved conversation retains the original call and result.
+If the tool becomes available again, the model receives that original pair.
+
+## SDK examples
+
+The Python and TypeScript examples below use the Dograh SDK.
+
+### Shared environment variables
 
 Copy `.env.example` to `.env` in each example directory and fill in your values, then `source .env` (or use your preferred dotenv loader).
 
@@ -13,7 +40,7 @@ Copy `.env.example` to `.env` in each example directory and fill in your values,
 
 The workflow ID and destination phone number are set as constants at the top of each example script — edit them there.
 
-## Python
+### Python
 
 ```bash
 pip install dograh-sdk
@@ -36,7 +63,7 @@ python python/build_workflow_with_sdk.py
 python python/load_and_edit_workflow.py
 ```
 
-## TypeScript
+### TypeScript
 
 Uses `tsx` to run directly.
 

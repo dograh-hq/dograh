@@ -124,8 +124,50 @@ class AgentRuntime:
         FunctionCallHandler,
         tuple[
             FunctionCallHandler, float | None, Callable[[], bool], ToolMessages | None
-        ],
+        ]
+        | None,
     ] = field(default_factory=dict, init=False, repr=False)
+
+    _node_functions: dict[str, FunctionCallHandler] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    # Ordinary calls already accepted by the owner, keyed by tool_call_id.
+    # Pipecat can dispatch them after a sibling has changed the node.
+    _awaiting_dispatch: dict[str, str] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def register_node_function(
+        self, name: str, handler: FunctionCallHandler, **options
+    ) -> None:
+        """Track only workflow handlers. Pipecat manages its own built-ins."""
+        self.llm.register_function(name, handler, **options)
+        previous = self._node_functions.get(name)
+        if previous is not None and previous is not handler:
+            self._tool_handlers.pop(previous, None)
+        self._node_functions[name] = handler
+
+    def clear_node_functions(self) -> None:
+        """Explicit registrations outlive context.set_tools() in Pipecat."""
+        for name, handler in self._node_functions.items():
+            self._tool_handlers.pop(handler, None)
+            # Pipecat looks up the name again when running each sibling of
+            # a transition. Keep a callback only to deliver accepted results.
+            if name not in self._awaiting_dispatch.values():
+                self.llm.unregister_function(name)
+        self._node_functions.clear()
+
+    def _claim_prepared_call(self, call_id: str) -> bool:
+        """Release a retired handler when its last accepted call reaches Pipecat."""
+        name = self._awaiting_dispatch.pop(call_id, None)
+        if name is None:
+            return False
+        if (
+            name not in self._node_functions
+            and name not in self._awaiting_dispatch.values()
+        ):
+            self.llm.unregister_function(name)
+        return True
 
     def bind_tool(
         self,
@@ -145,14 +187,17 @@ class AgentRuntime:
                 )
 
         def can_accept() -> bool:
-            return engine.agent_can_act(self)
+            # A runner can hold the old callback even after unregistration.
+            return engine.agent_can_act(self) and bound in self._tool_handlers
 
         @wraps(handler)
         async def bound(params: FunctionCallParams) -> None:
-            if not is_node_transition:
-                execution = self._tool_execution_owner.get(
-                    getattr(params, "tool_call_id", "")
-                )
+            call_id = getattr(params, "tool_call_id", "")
+            # The new node may reuse an accepted ordinary tool's name for a
+            # transition. Deliver the original result in that case too.
+            prepared = self._claim_prepared_call(call_id)
+            if prepared or not is_node_transition:
+                execution = self._tool_execution_owner.get(call_id)
                 if execution is None and can_accept():
                     execution = self._tool_execution_owner.start(
                         handler, params, timeout_secs, messages
@@ -181,6 +226,13 @@ class AgentRuntime:
                         properties=FunctionCallResultProperties(run_llm=False),
                     )
                 return
+            if not can_accept():
+                await params.result_callback(
+                    LLMService.MISSING_FUNCTION_CALL_MESSAGE_TEMPLATE.format(
+                        function_name=params.function_name
+                    )
+                )
+                return
             task = asyncio.current_task()
             self.tool_tasks.add(task)
             try:
@@ -188,8 +240,13 @@ class AgentRuntime:
             finally:
                 self.tool_tasks.discard(task)
 
-        if not is_node_transition:
-            self._tool_handlers[bound] = (handler, timeout_secs, can_accept, messages)
+        # Transitions participate in invalidation but are never started in
+        # advance by _prepare_tool_calls.
+        self._tool_handlers[bound] = (
+            None
+            if is_node_transition
+            else (handler, timeout_secs, can_accept, messages)
+        )
         return bound
 
     async def _prepare_tool_calls(
@@ -215,6 +272,11 @@ class AgentRuntime:
                 app_resources=llm.pipeline_worker.app_resources,
                 worker_runner=llm.pipeline_worker.worker_runner,
             )
+            if (
+                self._node_functions.get(item.function_name)
+                is item.registry_item.handler
+            ):
+                self._awaiting_dispatch[item.tool_call_id] = item.function_name
             self._tool_execution_owner.start(
                 handler,
                 params,

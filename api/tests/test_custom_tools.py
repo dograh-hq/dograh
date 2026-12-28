@@ -1864,7 +1864,7 @@ class TestCustomToolManagerUnit:
 
         mock_engine = Mock()
         mock_engine._get_organization_id = AsyncMock(return_value=1)
-        mock_engine.active_agent.llm.register_function = Mock()
+        mock_engine.active_agent.register_node_function = Mock()
         manager = CustomToolManager(mock_engine)
         tool = MockToolModel(
             tool_uuid=f"{category}-uuid",
@@ -1884,9 +1884,9 @@ class TestCustomToolManagerUnit:
         ):
             await manager.register_handlers([tool.tool_uuid])
 
-        mock_engine.active_agent.llm.register_function.assert_called_once()
+        mock_engine.active_agent.register_node_function.assert_called_once()
         assert (
-            mock_engine.active_agent.llm.register_function.call_args.kwargs[
+            mock_engine.active_agent.register_node_function.call_args.kwargs[
                 "is_node_transition"
             ]
             is True

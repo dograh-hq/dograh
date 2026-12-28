@@ -60,8 +60,10 @@ from api.services.pipecat.murf_tts import MurfTTSService
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
+from api.services.pipecat.tool_history import ToolHistoryAdapterMixin
 from api.services.pipecat.tts_cache.runtime import get_speech_cache
 from api.utils.url_security import validate_user_configured_service_url
+from pipecat.adapters.llm.services.bedrock_adapter import AWSBedrockLLMAdapter
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.services.assemblyai.stt import (
@@ -69,7 +71,8 @@ from pipecat.services.assemblyai.stt import (
     AssemblyAISTTSettings,
     is_u3_pro_model,
 )
-from pipecat.services.aws.llm import AWSBedrockLLMService, AWSBedrockLLMSettings
+from pipecat.services.aws.llm import AWSBedrockLLMService as BaseAWSBedrockLLMService
+from pipecat.services.aws.llm import AWSBedrockLLMSettings
 from pipecat.services.azure.llm import AzureLLMService as BaseAzureLLMService
 from pipecat.services.azure.llm import AzureLLMSettings
 from pipecat.services.azure.stt import AzureSTTService, AzureSTTSettings
@@ -373,6 +376,14 @@ def stt_uses_external_turns(user_config) -> bool:
     if user_config.stt.provider == ServiceProviders.CARTESIA.value:
         return user_config.stt.model == "ink-2"
     return False
+
+
+class DograhBedrockLLMAdapter(ToolHistoryAdapterMixin, AWSBedrockLLMAdapter):
+    """Project tool history before Bedrock builds its toolUse/toolResult blocks."""
+
+
+class AWSBedrockLLMService(BaseAWSBedrockLLMService):
+    adapter_class = DograhBedrockLLMAdapter
 
 
 class AzureLLMService(OpenAISpokenToolCallMixin, BaseAzureLLMService):

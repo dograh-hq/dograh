@@ -17,7 +17,7 @@ from api.services.workflow import pipecat_engine
 def agent(configuration):
     return SimpleNamespace(
         user_config=configuration,
-        llm=Mock(),
+        register_node_function=Mock(),
         bind_tool=lambda engine, callback: callback,
     )
 
@@ -55,7 +55,7 @@ async def test_registered_kb_callback_uses_captured_visit_not_active_agent(monke
             embeddings=OpenAIEmbeddingsConfiguration(api_key="new-active-key")
         )
     )
-    callback = destination.llm.register_function.call_args.args[1]
+    callback = destination.register_node_function.call_args.args[1]
     result = AsyncMock()
     await callback(
         SimpleNamespace(arguments={"query": "Question"}, result_callback=result)
@@ -85,7 +85,7 @@ async def test_only_missing_legacy_visit_configuration_inherits_engine_embedding
     await pipecat_engine.PipecatEngine._register_knowledge_base_function(
         engine, ["document"], agent=destination
     )
-    callback = destination.llm.register_function.call_args.args[1]
+    callback = destination.register_node_function.call_args.args[1]
     await callback(
         SimpleNamespace(arguments={"query": "Question"}, result_callback=AsyncMock())
     )

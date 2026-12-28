@@ -171,6 +171,7 @@ async def run_workflow_scenario(
             }
             prompt = await asyncio.to_thread(
                 compose_system_prompt_for_node,
+                tool_names=by_name,
                 node=node,
                 workflow=graph,
                 format_prompt=lambda value: render_template(

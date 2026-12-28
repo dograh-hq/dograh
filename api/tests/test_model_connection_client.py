@@ -398,8 +398,10 @@ async def test_restore_is_org_scoped_and_rechecks_provider_references(db_session
         )
     restored = await db_session.restore_named_model_configuration(org, named.uuid)
     assert restored.is_active
-    with pytest.raises(ModelCatalogConflict):
-        await db_session.archive_provider_connection(org, connection.uuid)
+    # No workflows or default reference this preset. The migration sweep will
+    # never create a ledger here, so the unused provider can be archived.
+    await db_session.archive_provider_connection(org, connection.uuid)
+    assert await db_session.get_provider_connection(org, connection.uuid) is None
 
 
 @pytest.mark.asyncio
@@ -523,10 +525,11 @@ async def test_fallback_reference_guard_checks_tenant_and_prevents_archive(db_se
     config["llm_fallback"]["rules"][0]["target"]["provider_connection_uuid"] = (
         backup.uuid
     )
-    await db_session.create_named_model_configuration(
+    named = await db_session.create_named_model_configuration(
         org, name="Fallback", configuration=config
     )
-    with pytest.raises(ModelCatalogConflict):
+    await db_session.set_default_named_model_configuration(org, named.uuid)
+    with pytest.raises(ModelCatalogConflict, match="workspace services"):
         await db_session.archive_provider_connection(org, backup.uuid)
 
 

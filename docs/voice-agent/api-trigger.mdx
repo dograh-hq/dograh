@@ -204,9 +204,13 @@ To select another connection for one service, provide that service's `provider_c
 
 This example assumes the selected LLM connection uses OpenAI. Keep credentials, endpoints, cloud project IDs, and regions in the provider connection; they cannot be supplied through `settings`.
 
-The order of precedence is **agent version → API override → pre-call data fetch override**.
+Settings apply in this order, with later values taking precedence.
 
-- Existing integrations can still send `model_configuration_uuid` to select an active legacy setup in this organization. It replaces the agent settings for that call before any explicit fields in the same override apply.
+**Workspace default → agent version → API override → pre-call data fetch override**
+
+The workspace default supplies the base for agents without saved model settings and older agents with partial settings. A version with complete inline settings uses its own providers and models. Your partial API override inherits the remaining settings from that version.
+
+- Existing integrations can still send `model_configuration_uuid` to select a legacy setup in this organization. The setup and every provider connection it references must be active. An archived setup or connection can cause a `404`. The selected setup replaces the agent settings for that call before any explicit fields in the same override apply.
 - Selecting another connection for the same provider preserves that service's parameters. Selecting a different provider starts that service from the new provider's defaults and your explicit settings.
 - Settings-only overrides change individual fields. Omitted fields inherit; `temperature: null` requests the provider default. `embeddings: null` disables embeddings only when the workflow does not require indexed-document retrieval.
 - Overrides affect this run. They do not edit saved configurations or workflows.

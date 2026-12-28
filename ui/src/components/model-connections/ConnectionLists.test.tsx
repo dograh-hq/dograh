@@ -153,6 +153,8 @@ describe("provider connections", () => {
         render(<ProviderConnectionsManager />);
         fireEvent.click(screen.getAllByRole("button", { name: "Archive" })[1]);
         expect(push).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog").textContent).toContain("draft and published versions");
+        expect(screen.getByRole("dialog").textContent).toContain("campaign is pinned");
         fireEvent.click(screen.getAllByRole("button", { name: "Archive" }).at(-1)!);
         await waitFor(() => expect(refreshConfig).toHaveBeenCalledOnce());
         expect(archiveItem).toHaveBeenCalledWith({ path: { connection_uuid: item.uuid } });

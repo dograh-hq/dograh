@@ -33,6 +33,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from api.db import db_client
+from api.schemas.model_connections import has_unresolved_legacy_settings
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.configuration.ai_model_configuration import (
     WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY,
@@ -602,7 +603,10 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
     known = before.by_path()
 
     configurations = deepcopy(state.configurations)
-    override = deepcopy(get_workflow_model_override(configurations) or {})
+    # An unresolved upgrade has no runnable binding. Only an explicit account
+    # selection may repair it, and retired credentials are never a source.
+    repairing = has_unresolved_legacy_settings(configurations)
+    override = _override(configurations)
     warnings: list[str] = []
     requested = [str(path) for path in changes]
 
@@ -641,14 +645,25 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
     connection_changes = [
         (role, value) for role, key, value in service_changes if key == "connection"
     ]
+    if repairing:
+        if not connection_changes:
+            raise _unprocessable(
+                "Choose a provider connection in this agent's model settings before saving."
+            )
+        roles = {role for role, _ in connection_changes}
+        if "realtime" in roles:
+            override["mode"] = "realtime"
+        elif roles & {"tts", "stt"}:
+            override["mode"] = "pipeline"
     for role, value in connection_changes:
-        _require_active_role(current, role, f"{role}.connection")
+        if not repairing:
+            _require_active_role(current, role, f"{role}.connection")
         connection = _match_connection(state, role, value)
         selection = dict(override.get(role) or {})
         same_provider = connection_provider(
             connection.provider
         ) == current.providers.get(role)
-        if not same_provider:
+        if not same_provider and not repairing:
             selection["settings"] = {}
             warnings.append(
                 f"Changing {role}.connection to another provider resets the other "
@@ -669,6 +684,10 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
         current = await _resolve_or_explain(
             organization_id, state, configurations, requested, current.providers
         )
+        if repairing:
+            for role, _ in connection_changes:
+                _require_active_role(current, role, f"{role}.connection")
+            configurations.pop("model_configuration_review_required")
 
     # 4. Service settings, checked against the provider the agent ends up on.
     for role, key, value in service_changes:

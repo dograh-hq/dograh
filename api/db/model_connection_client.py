@@ -7,7 +7,7 @@ client through an unscoped lookup. Only current credentials are retained.
 from copy import deepcopy
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import (
@@ -567,7 +567,15 @@ class ModelConnectionClient(BaseDBClient):
                             InlineModelMigrationModel.organization_id == organization_id
                         )
                     )
-                    if state != "complete":
+                    # Empty workspaces are skipped by the migration sweep.
+                    # The catalog lock also serializes the first agent creation.
+                    if state != "complete" and await session.scalar(
+                        select(
+                            exists().where(
+                                WorkflowModel.organization_id == organization_id
+                            )
+                        )
+                    ):
                         raise ModelCatalogConflict(
                             "Provider connection is used by a model configuration"
                         )

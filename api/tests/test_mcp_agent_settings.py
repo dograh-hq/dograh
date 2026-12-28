@@ -561,6 +561,87 @@ async def test_switching_provider_resets_that_services_settings(
     assert fields["llm.model"]["source"] == "agent"
 
 
+async def test_unresolved_upgrade_requires_an_explicit_valid_provider_to_repair(
+    world, as_user, db_session, async_session
+):
+    as_user(world.user)
+    workflow_id = world.workflow.id
+    draft = await db_session.save_workflow_draft(workflow_id)
+    unresolved = {
+        "model_configuration_review_required": True,
+        "model_configuration_v2_override": {"dograh": {"api_key": "retired-key"}},
+        "model_overrides": {"tts": {"voice": "retired-voice"}},
+        "dictionary": "Dograh",
+    }
+    draft.workflow_configurations = unresolved
+    await async_session.flush()
+
+    before = await get_agent_settings(workflow_id=workflow_id)
+    assert "tts.connection" not in by_field(before)
+    assert "retired-key" not in str(before)
+    for invalid in (
+        {"max_call_duration": 600},
+        {"tts.voice": "nova"},
+        {"tts.connection": world.foreign_connection.uuid},
+        {"tts.connection": world.openai.uuid, "tts.speed": -1},
+    ):
+        with pytest.raises(HTTPException) as error:
+            await update_agent_settings(workflow_id=workflow_id, changes=invalid)
+        assert error.value.status_code == 422
+        assert await stored_configurations(db_session, workflow_id) == unresolved
+
+    changes = {"tts.connection": world.eleven.uuid, "tts.voice": ELEVEN_VOICE}
+    preview = await update_agent_settings(
+        workflow_id=workflow_id, changes=changes, dry_run=True
+    )
+    assert await stored_configurations(db_session, workflow_id) == unresolved
+    assert "retired-key" not in str(preview)
+    result = await update_agent_settings(
+        workflow_id=workflow_id, changes=changes, expected_changes=preview["changes"]
+    )
+    assert result["updated"] is True
+    saved = await stored_configurations(db_session, workflow_id)
+    assert set(saved) == {"dictionary", "model_configuration_override"}
+    assert saved["dictionary"] == "Dograh"
+    assert saved["model_configuration_override"]["tts"] == selection(
+        world.eleven, voice=ELEVEN_VOICE
+    )
+    assert saved["model_configuration_override"]["llm"] == selection(
+        world.openai, model="gpt-4.1"
+    )
+
+
+async def test_repair_without_workspace_defaults_requires_a_complete_mode(
+    world, as_user, db_session, async_session
+):
+    as_user(world.other_user)
+    workflow_id = world.foreign_workflow.id
+    draft = await db_session.save_workflow_draft(workflow_id)
+    draft.workflow_configurations = {"model_configuration_review_required": True}
+    await async_session.flush()
+    account = world.foreign_connection.uuid
+    changes = {"realtime.connection": account, "llm.connection": account}
+    for invalid in (
+        {"realtime.connection": account},
+        {**changes, "stt.connection": account},
+    ):
+        with pytest.raises(HTTPException) as error:
+            await update_agent_settings(workflow_id=workflow_id, changes=invalid)
+        assert error.value.status_code == 422
+        assert await stored_configurations(db_session, workflow_id) == {
+            "model_configuration_review_required": True
+        }
+    await update_agent_settings(workflow_id=workflow_id, changes=changes)
+    saved = await stored_configurations(db_session, workflow_id)
+    assert saved["model_configuration_override"] == {
+        "mode": "realtime",
+        "realtime": selection(world.foreign_connection),
+        "llm": selection(world.foreign_connection),
+        "embeddings": None,
+        "llm_fallback": {"rules": []},
+    }
+
+
 async def test_settings_cannot_reintroduce_a_shared_binding(world, as_user, db_session):
     as_user(world.user)
     for name in ("Eleven voice", "default"):
@@ -916,7 +997,13 @@ async def test_tools_are_registered_and_callable_through_the_mcp_client(
             assert update.annotations.read_only_hint is False
             # FastMCP drops a docstring from its first "Heading:" block on,
             # so pin that the parts a model needs survive in the description.
-            assert "`source` says where" in tools["get_agent_settings"].description
+            for source in (
+                service.SOURCE_AGENT,
+                service.SOURCE_ORGANISATION,
+                service.SOURCE_SHARED,
+                service.SOURCE_PLATFORM,
+            ):
+                assert f"`{source}`" in tools["get_agent_settings"].description
             assert '"valid": true' in update.description
             assert '"updated": bool' in update.description
             assert "voice_id" in tools["list_voices_and_models"].description

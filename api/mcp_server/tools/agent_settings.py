@@ -27,9 +27,13 @@ async def get_agent_settings(workflow_id: int) -> dict:
 
     `field` is the path to pass to update_agent_settings, for example
     `tts.voice`, `tts.connection`, `llm.model`, `stt.language`,
-    or `max_call_duration`. `source` says where a value comes from, including an agent setting, a platform
-    default or an older shared setting awaiting conversion. `editable` is false for
-    fields that can only be changed in the UI. `options`, `min` and `max`
+    or `max_call_duration`. The `source` value identifies where the setting comes from.
+    `agent` means a value or provider saved on this agent. `organisation default`
+    means a model setting inherited from the workspace. `shared model configuration`
+    means a value inherited from a legacy preset selected by this agent.
+    `platform default` means a built-in default for a call setting.
+    `editable` is false for fields that can only be changed in the UI.
+    `options`, `min` and `max`
     appear when the field has a short list of values or a numeric range.
 
     Args:

@@ -559,6 +559,16 @@ async def test_direct_upgrade_dry_run_concurrent_sweep_and_atomic_retry(
         assert inline == archived.workflow_configurations[inline_models.BINDING]
         assert inline["tts"]["settings"]["voice"] == "aura-2-thalia-en"
         record = await check.get(InlineModelMigrationModel, org)
-        assert "api_key" not in json.dumps(record.journal)
+        journal = json.dumps(record.journal)
+        for forbidden in (
+            "api_key",
+            "credentials",
+            "svc-key",
+            "{service-account}",
+            "dg-key",
+            "g-key",
+            "oa-key",
+        ):
+            assert forbidden not in journal
     assert await db_client.migrate_inline_models(org, action="undo") == {"restored": 5}
     assert await db_client.migrate_inline_models(org) == expected

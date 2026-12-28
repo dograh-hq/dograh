@@ -367,6 +367,8 @@ async def test_archiving_unused_legacy_provider_still_protects_live_agents(
     )
     settings = {BINDING: {"model_configuration_uuid": current.uuid}}
     await legacy_rows(async_session, org, settings, [("published", settings)])
+    with pytest.raises(ModelCatalogConflict, match="model configuration"):
+        await db_session.archive_provider_connection(org, old.uuid)
     await db_session.migrate_inline_models(org, action="apply")
     with pytest.raises(ModelCatalogConflict):
         await db_session.archive_provider_connection(org, provider.uuid)

@@ -169,7 +169,7 @@ class MPSServiceKeyClient:
         raise HTTPException(
             status_code=400,
             detail=(
-                "Connect your Dograh account on the Models page, or add a Dograh "
+                "Connect your Dograh account in Billing, or add a Dograh "
                 "provider with a service key, to use this feature"
             ),
         )

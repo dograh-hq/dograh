@@ -69,8 +69,8 @@ describe("plans page", () => {
         mocks.getRates.mockResolvedValue({ data: { platform_fee: null, dograh_models: null, ai_message: null } });
         render(<PlansPage />);
 
-        expect((await screen.findByRole("link", { name: "Model Configurations" })).getAttribute("href"))
-            .toBe("/model-configurations");
+        expect((await screen.findByRole("link", { name: "Billing" })).getAttribute("href"))
+            .toBe("/billing");
     });
 
     it("shows why prices could not be loaded", async () => {

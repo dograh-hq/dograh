@@ -8,6 +8,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import StorageBackend
+from api.schemas.model_connections import has_unresolved_legacy_settings
 from api.services import account_policy
 from api.services.storage import get_storage_for_backend, storage_fs
 from api.services.workflow.destinations import (
@@ -75,6 +76,8 @@ async def duplicate_workflow(
     # 2. Prefer draft over released definition (duplicate latest state)
     draft = await db_client.get_draft_version(workflow_id)
     source_def = draft if draft else source.released_definition
+    if has_unresolved_legacy_settings(source_def.workflow_configurations or {}):
+        raise ValueError("Choose model settings for this agent before duplicating it.")
 
     workflow_definition = copy.deepcopy(source_def.workflow_json)
 
@@ -90,6 +93,9 @@ async def duplicate_workflow(
     await account_policy.consume("workflow.create", organization_id, user=actor)
     new_workflow = await db_client.create_workflow(
         name=new_name,
+        initial_model_override=(source_def.workflow_configurations or {}).get(
+            "model_configuration_override"
+        ),
         workflow_definition=workflow_definition,
         user_id=user_id,
         organization_id=organization_id,
@@ -105,6 +111,9 @@ async def duplicate_workflow(
 
     # 5a. Copy custom ambient noise file if present
     if source_wc:
+        # A previous migration can leave credentials in retired audit fields.
+        source_wc.pop("model_configuration_v2_override", None)
+        source_wc.pop("model_overrides", None)
         ambient_cfg = source_wc.get("ambient_noise_configuration")
         if ambient_cfg and ambient_cfg.get("storage_key"):
             old_key = ambient_cfg["storage_key"]

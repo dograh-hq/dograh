@@ -437,7 +437,7 @@ async def test_model_adapter_requires_a_dograh_key(
         await model.ainvoke([HumanMessage(content="Hello")])
     assert error.value.status_code == 400
     assert "Agent builder runs on Dograh models" in error.value.detail
-    assert "Models page" in error.value.detail
+    assert "Providers page" in error.value.detail or "Billing" in error.value.detail
     managed_builder_config[1].assert_not_awaited()
     client.assert_not_called()
 

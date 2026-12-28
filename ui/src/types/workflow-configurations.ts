@@ -135,7 +135,8 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     text_chat_inactivity_timeout_seconds?: number;  // End inactive text chats after this many seconds
     external_pbx_field_mappings: ExternalPBXFieldMapping[];
     external_pbx_lead_headers: string[];  // Extra lead fields to capture from the inbound INVITE
-    model_configuration_override?: ModelConfigurationOverride | null;  // Catalog binding; absent means inherit the organization default
+    model_configuration_override?: ModelConfigurationOverride | null;  // Agent settings and provider IDs. Older versions may contain a catalog reference.
+    model_configuration_review_required?: boolean;  // Unresolved account on direct upgrades from V2.
     [key: string]: unknown;  // Allow additional properties for future configurations
 };
 

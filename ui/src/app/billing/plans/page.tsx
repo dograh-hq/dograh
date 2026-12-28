@@ -121,7 +121,7 @@ export default function PlansPage() {
             ) : !platformFee && !dograhModels && !aiMessage ? (
                 <p className="rounded-lg border p-4 text-sm text-muted-foreground">
                     {isOssMode
-                        ? <>Connect a Dograh account in <Link href="/model-configurations" className="font-medium underline underline-offset-2">Model Configurations</Link> to see its prices.</>
+                        ? <>Connect a Dograh account in <Link href="/billing" className="font-medium underline underline-offset-2">Billing</Link> to see its prices.</>
                         : "Prices are not available right now."}
                 </p>
             ) : (

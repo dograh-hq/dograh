@@ -35,6 +35,7 @@ function renderSetup(view: EditorView, overrides: Partial<Parameters<typeof Edit
     const onViewChange = vi.fn();
     const onSavingChange = vi.fn();
     const element = (activeView: EditorView) => <UnsavedChangesProvider>{dirtyCanvas && <DirtyCanvas />}<EditorSetup
+        modelConnections={{ catalog: null, connections: [], configurations: [], defaultUuid: null, loading: true, error: null, reload: vi.fn(), addConnection: vi.fn() }}
         view={activeView} onViewChange={onViewChange} onSavingChange={onSavingChange} workflowId={12} workflowName="Agent" workflowUuid="agent-uuid" nodes={nodes}
         workflowConfigurations={resolveWorkflowConfigurations(null)} templateContextVariables={{ customer_name: "Ada" }} dictionary=""
         defaultCallDispositions={[]} defaultAnswerClassifierPrompt="" textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
@@ -191,7 +192,7 @@ describe("editor setup", () => {
         renderSetup("model");
         const region = screen.getByRole("region", { name: "Model configuration" });
         expect(region.textContent).toContain("Model picker");
-        expect(within(region).getByRole("link", { name: "model configuration" }).getAttribute("href")).toBe("/model-configurations");
+        expect(within(region).queryByRole("link", { name: "model configuration" })).toBeNull();
     });
 
     it("flags referenced variables that have no value", () => {

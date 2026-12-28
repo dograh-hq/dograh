@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import type { ConfigurationSpec, NamedModelConfiguration, ProviderConnection } from "./types";
-import { applyModelPatch, customOverride, describeWorkflowModel, followOverride, isComplete, specFromPatch, splitOverride, summarizeConfiguration, withOverride } from "./workflowModelOverride";
+import { applyModelPatch, customOverride, describeWorkflowModel, isComplete, specFromPatch, splitOverride, summarizeConfiguration, withOverride } from "./workflowModelOverride";
 
 const connection = (uuid: string, name: string, provider: string): ProviderConnection =>
     ({ uuid, name, provider, connection_settings: {}, configured_credentials: ["api_key"], is_active: true, revision: 1 });
@@ -42,8 +42,9 @@ describe("describeWorkflowModel", () => {
     it("reports unavailable, missing and legacy bindings", () => {
         expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "gone" } }), context)).toEqual({ kind: "unavailable", uuid: "gone" });
         expect(describeWorkflowModel(resolveWorkflowConfigurations(), { ...context, defaultUuid: null })).toEqual({ kind: "none" });
-        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_overrides: { llm: { temperature: 0.4 } } }), context)).toEqual({ kind: "legacy" });
-        // A present override, even empty, supersedes retired inline keys.
+        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_review_required: true }), context)).toEqual({ kind: "legacy" });
+        // Pre-existing V3 audit data was already ignored at runtime.
+        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_overrides: { llm: { temperature: 0.4 } } }), context)).toMatchObject({ kind: "existing", isDefault: true });
         expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_overrides: { llm: { temperature: 0.4 } }, model_configuration_override: {} }), context)).toMatchObject({ kind: "existing", isDefault: true });
     });
 });
@@ -85,11 +86,18 @@ describe("custom overrides", () => {
         expect(override).toEqual({ mode: "pipeline", llm: cascade.llm, stt: cascade.stt, tts: cascade.tts, embeddings: cascade.embeddings, llm_fallback: { rules: [] } });
         expect(specFromPatch(splitOverride(override).patch)).toEqual(cascade);
         const realtime: ConfigurationSpec = { ...cascade, mode: "realtime", realtime: { provider_connection_uuid: "openai-a", settings: { model: "gpt-realtime" } }, embeddings: null };
-        expect(customOverride(realtime)).toEqual({ mode: "realtime", llm: cascade.llm, realtime: realtime.realtime, embeddings: null, llm_fallback: { rules: [] } });
-        expect(customOverride(realtime)).not.toHaveProperty("stt");
+        expect(customOverride(realtime)).toEqual({ mode: "realtime", llm: cascade.llm, stt: cascade.stt, tts: cascade.tts, realtime: realtime.realtime, embeddings: null, llm_fallback: { rules: [] } });
+        expect(specFromPatch(customOverride(realtime)).stt).toEqual(cascade.stt);
         const withPolicy = { ...cascade, llm_fallback: { version: 1 as const, rules: [{ condition: { type: "error" as const }, target: { provider_connection_uuid: "openai-b", settings: {} } }] } };
         expect(customOverride(withPolicy).llm_fallback).toEqual(withPolicy.llm_fallback);
         expect(specFromPatch(splitOverride(customOverride(withPolicy)).patch).llm_fallback).toEqual(withPolicy.llm_fallback);
+    });
+
+    it("fills omitted fallback defaults for both inline and partial settings", () => {
+        const llm_fallback = { rules: [{ condition: { type: "no_output" as const }, target: { provider_connection_uuid: "openai-b" } }] };
+        const expected = { version: 1, rules: [{ condition: { type: "no_output", after_ms: 1500 }, target: { provider_connection_uuid: "openai-b", settings: {} } }] };
+        expect(specFromPatch({ ...customOverride(cascade), llm_fallback }).llm_fallback).toEqual(expected);
+        expect(applyModelPatch(cascade, { llm_fallback }, connections).llm_fallback).toEqual(expected);
     });
 
     it("knows when every service has an account", () => {
@@ -100,15 +108,14 @@ describe("custom overrides", () => {
         expect(isComplete(specFromPatch({ mode: "realtime", llm: { provider_connection_uuid: "openai-a" } }))).toBe(false);
     });
 
-    it("builds follow overrides and applies them without touching other settings", () => {
-        expect(followOverride(null)).toEqual({});
-        expect(followOverride("cheap")).toEqual({ model_configuration_uuid: "cheap" });
-        const base = resolveWorkflowConfigurations({ dictionary: "net metering", model_overrides: { llm: { temperature: 0.4 } }, model_configuration_v2_override: { llm: {} } });
-        const next = withOverride(base, followOverride("cheap"));
-        expect(next.model_configuration_override).toEqual({ model_configuration_uuid: "cheap" });
+    it("saves inline settings without touching other settings", () => {
+        const base = resolveWorkflowConfigurations({ dictionary: "net metering", model_configuration_review_required: true, model_overrides: { llm: { temperature: 0.4 } }, model_configuration_v2_override: { llm: {} } });
+        const next = withOverride(base, customOverride(cascade));
+        expect(next.model_configuration_override).toEqual(customOverride(cascade));
         expect(next.dictionary).toBe("net metering");
         expect(next).not.toHaveProperty("model_overrides");
         expect(next).not.toHaveProperty("model_configuration_v2_override");
+        expect(next).not.toHaveProperty("model_configuration_review_required");
         expect(base).toHaveProperty("model_overrides");
     });
 

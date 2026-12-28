@@ -29,7 +29,7 @@ CHECKLIST_LINKS = {
     "credential": "/credentials",
     "knowledge": "/files",
     "telephony": "/telephony-configurations",
-    "voice_model": "/model-configurations",
+    "voice_model": "/provider-connections",
 }
 
 

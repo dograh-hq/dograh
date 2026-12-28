@@ -143,6 +143,21 @@ def by_field(result):
     return {item["field"]: item for item in result["settings"]}
 
 
+def initial_settings(world):
+    spec = {
+        key: value
+        for key, value in world.house.configuration.items()
+        if key != "version"
+    }
+    return {
+        "model_configuration_override": {
+            **spec,
+            "embeddings": None,
+            "llm_fallback": {"rules": []},
+        }
+    }
+
+
 async def stored_configurations(db_session, workflow_id):
     draft = await db_session.get_draft_version(workflow_id)
     return draft.workflow_configurations if draft else None
@@ -165,19 +180,12 @@ async def test_settings_are_flat_fields_with_source_and_editability(world, as_us
     for item in result["settings"]:
         assert {"field", "label", "value", "source", "editable"} <= set(item)
 
-    assert fields["model_configuration"] == {
-        "field": "model_configuration",
-        "label": "Model configuration the agent follows",
-        "value": "default",
-        "source": "organisation default",
-        "editable": True,
-        "options": ["default", "House stack", "Eleven voice"],
-    }
+    assert "model_configuration" not in fields
     assert fields["mode"]["value"] == "pipeline"
     assert fields["mode"]["editable"] is False
     assert fields["llm.model"]["value"] == "gpt-4.1"
     assert fields["llm.model"]["label"] == "LLM: Model"
-    assert fields["llm.model"]["source"] == "organisation default"
+    assert fields["llm.model"]["source"] == "agent"
     assert fields["tts.voice"]["value"] == "alloy"
     assert fields["tts.voice"]["editable"] is True
     assert fields["tts.connection"]["value"] == {
@@ -198,7 +206,7 @@ async def test_settings_are_flat_fields_with_source_and_editability(world, as_us
     }
     assert fields["turn_stop_strategy"]["options"] == ["transcription", "turn_analyzer"]
     assert fields["ambient_noise_configuration.enabled"]["value"] is False
-    assert any("organisation default" in note for note in result["notes"])
+    assert not any("organisation default" in note for note in result["notes"])
 
 
 async def test_settings_never_expose_credentials_or_connection_endpoints(
@@ -231,7 +239,7 @@ async def test_unconfigured_organisation_still_reports_call_settings(world, as_u
 
     fields = by_field(result)
     assert "llm.model" not in fields
-    assert fields["model_configuration"]["options"] == ["default"]
+    assert "model_configuration" not in fields
     assert fields["max_call_duration"]["value"] == 300
     assert any("No usable model configuration" in note for note in result["notes"])
 
@@ -267,7 +275,7 @@ async def test_dry_run_reports_changes_and_saves_nothing(world, as_user, db_sess
         },
     }
     assert service.DRAFT_NOTICE in result["warnings"]
-    assert any("as its own" in warning for warning in result["warnings"])
+    assert not any("shared model" in warning for warning in result["warnings"])
     assert await stored_configurations(db_session, world.workflow.id) is None
     fields = by_field(await get_agent_settings(workflow_id=world.workflow.id))
     assert fields["tts.voice"]["value"] == "alloy"
@@ -287,22 +295,26 @@ async def test_apply_saves_a_draft_through_the_existing_path(
 
     assert result["updated"] is True
     assert result["changes"] == preview["changes"]
-    assert await stored_configurations(db_session, world.workflow.id) == {
-        "max_call_duration": 600,
-        "model_configuration_override": {"tts": {"settings": {"voice": "nova"}}},
-    }
+    saved = await stored_configurations(db_session, world.workflow.id)
+    assert saved["max_call_duration"] == 600
+    assert saved["model_configuration_override"]["tts"] == selection(
+        world.openai, voice="nova"
+    )
+    assert "model_configuration_uuid" not in saved["model_configuration_override"]
     workflow = await db_session.get_workflow(
         world.workflow.id, organization_id=world.org.id
     )
     # The published version live calls run on is untouched.
-    assert workflow.released_definition.workflow_configurations == {}
+    assert workflow.released_definition.workflow_configurations[
+        "model_configuration_override"
+    ]["tts"] == selection(world.openai, voice="alloy")
 
     after = await get_agent_settings(workflow_id=world.workflow.id)
     fields = by_field(after)
     assert after["version"] == "draft"
     assert fields["tts.voice"]["value"] == "nova"
     assert fields["tts.voice"]["source"] == "agent"
-    assert fields["tts.model"]["source"] == "organisation default"
+    assert fields["tts.model"]["source"] == "agent"
     assert fields["max_call_duration"] == {
         "field": "max_call_duration",
         "label": "Maximum call duration (seconds)",
@@ -312,10 +324,7 @@ async def test_apply_saves_a_draft_through_the_existing_path(
         "greater_than": 0,
         "max": 1200,
     }
-    # The agent still follows the default; only the patched setting is its own.
-    assert fields["model_configuration"]["value"] == "default"
-    assert fields["model_configuration"]["source"] == "organisation default"
-    assert any("its own settings for: tts" in note for note in after["notes"])
+    assert "model_configuration" not in fields
 
 
 async def test_service_functions_match_the_tool_for_the_builder(world, db_session):
@@ -334,7 +343,8 @@ async def test_service_functions_match_the_tool_for_the_builder(world, db_sessio
     assert applied["updated"] is True
     assert applied["changes"] == preview["changes"]
     assert await stored_configurations(db_session, world.workflow.id) == {
-        "dictionary": "Dograh, Acme"
+        **initial_settings(world),
+        "dictionary": "Dograh, Acme",
     }
 
 
@@ -355,6 +365,7 @@ async def test_updates_keep_settings_the_form_owns(world, as_user, db_session):
     )
 
     assert await stored_configurations(db_session, world.workflow.id) == {
+        **initial_settings(world),
         "voicemail_detection": {"enabled": True, "use_workflow_llm": True},
         "call_dispositions": [{"code": "sold", "description": "Bought it."}],
         "max_user_idle_timeout": 15.0,
@@ -393,7 +404,8 @@ async def test_a_change_is_refused_when_the_settings_were_saved_meanwhile(
     assert "changed since they were read" in refused.value.detail
     # The teammate's save is what is stored, untouched.
     assert await stored_configurations(db_session, world.workflow.id) == {
-        "max_user_idle_timeout": 40.0
+        **initial_settings(world),
+        "max_user_idle_timeout": 40.0,
     }
 
 
@@ -429,7 +441,8 @@ async def test_a_change_is_refused_when_other_settings_were_published_meanwhile(
         world.workflow.id, organization_id=world.org.id
     )
     assert workflow.released_definition.workflow_configurations == {
-        "max_user_idle_timeout": 40.0
+        **initial_settings(world),
+        "max_user_idle_timeout": 40.0,
     }
 
 
@@ -534,54 +547,29 @@ async def test_switching_provider_resets_that_services_settings(
     assert any("resets the other tts settings" in w for w in preview["warnings"])
     assert result["updated"] is True
     assert await stored_configurations(db_session, world.workflow.id) == {
+        **initial_settings(world),
         "model_configuration_override": {
+            **initial_settings(world)["model_configuration_override"],
             "tts": {
                 "provider_connection_uuid": world.eleven.uuid,
                 "settings": {"voice": ELEVEN_VOICE, "speed": 1.1},
-            }
-        }
+            },
+        },
     }
     fields = by_field(await get_agent_settings(workflow_id=world.workflow.id))
     assert fields["tts.connection"]["source"] == "agent"
-    assert fields["llm.model"]["source"] == "organisation default"
+    assert fields["llm.model"]["source"] == "agent"
 
 
-async def test_following_a_named_configuration_and_returning_to_the_default(
-    world, as_user, db_session
-):
+async def test_settings_cannot_reintroduce_a_shared_binding(world, as_user, db_session):
     as_user(world.user)
-
-    result = await update_agent_settings(
-        workflow_id=world.workflow.id,
-        changes={"model_configuration": "Eleven voice"},
-    )
-
-    changed = {item["field"]: item for item in result["changes"]}
-    assert changed["model_configuration"]["from"] == "default"
-    assert changed["model_configuration"]["to"] == "Eleven voice"
-    assert changed["llm.model"]["to"] == "gpt-4.1-mini"
-    assert changed["tts.voice"]["to"] == ELEVEN_VOICE
-    assert await stored_configurations(db_session, world.workflow.id) == {
-        "model_configuration_override": {
-            "model_configuration_uuid": world.eleven_voice.uuid
-        }
-    }
-    fields = by_field(await get_agent_settings(workflow_id=world.workflow.id))
-    assert fields["model_configuration"]["value"] == "Eleven voice"
-    assert fields["model_configuration"]["source"] == "agent"
-    assert fields["tts.voice"]["source"] == "shared model configuration"
-
-    back = await update_agent_settings(
-        workflow_id=world.workflow.id, changes={"model_configuration": "default"}
-    )
-
-    assert back["updated"] is True
-    assert await stored_configurations(db_session, world.workflow.id) == {
-        "model_configuration_override": {}
-    }
-    fields = by_field(await get_agent_settings(workflow_id=world.workflow.id))
-    assert fields["tts.voice"]["value"] == "alloy"
-    assert fields["tts.voice"]["source"] == "organisation default"
+    for name in ("Eleven voice", "default"):
+        with pytest.raises(HTTPException) as exc:
+            await update_agent_settings(
+                workflow_id=world.workflow.id, changes={"model_configuration": name}
+            )
+        assert exc.value.status_code == 422
+    assert await stored_configurations(db_session, world.workflow.id) is None
 
 
 async def test_an_unchanged_value_is_reported_and_not_saved(world, as_user, db_session):
@@ -641,8 +629,7 @@ async def test_an_unchanged_value_is_reported_and_not_saved(world, as_user, db_s
         (
             {"model_configuration": "Nope"},
             [
-                "Unknown value 'Nope' for model_configuration",
-                "Allowed values: 'default', 'House stack', 'Eleven voice'",
+                "Unknown field 'model_configuration'",
             ],
         ),
         (

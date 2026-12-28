@@ -27,11 +27,8 @@ async def get_agent_settings(workflow_id: int) -> dict:
 
     `field` is the path to pass to update_agent_settings, for example
     `tts.voice`, `tts.connection`, `llm.model`, `stt.language`,
-    `max_call_duration` or `model_configuration`. `source` says where the
-    value comes from: `agent` (set on this agent), `organisation default`
-    (the organisation's default model configuration), `shared model
-    configuration` (a named configuration the agent follows) or `platform
-    default` (a call setting nobody has changed). `editable` is false for
+    or `max_call_duration`. `source` says where a value comes from, including an agent setting, a platform
+    default or an older shared setting awaiting conversion. `editable` is false for
     fields that can only be changed in the UI. `options`, `min` and `max`
     appear when the field has a short list of values or a numeric range.
 
@@ -114,7 +111,6 @@ async def update_agent_settings(
         workflow_id: The agent (workflow) ID.
         changes: Field paths from get_agent_settings mapped to new values,
             e.g. {"tts.voice": "21m00Tcm4TlvDq8ikWAM", "max_call_duration": 600}.
-            `model_configuration` takes "default" or a configuration name;
             `<kind>.connection` takes a connection uuid or name from
             list_voices_and_models.
         dry_run: When true, validate and report the changes without saving.

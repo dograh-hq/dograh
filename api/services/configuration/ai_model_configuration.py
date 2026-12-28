@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from api.constants import MPS_API_URL
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.schemas.model_connections import has_unresolved_legacy_settings
 from api.services.configuration.registry import ServiceProviders
 
 AIModelConfigurationSource = Literal["organization_v3", "empty"]
@@ -27,7 +28,7 @@ async def get_resolved_ai_model_configuration(
     *,
     organization_id: int | None,
 ) -> ResolvedAIModelConfiguration:
-    """Resolve the organization's default configuration, or an empty one."""
+    """Read the frozen workspace setup used by indexing and managed services."""
     if organization_id is not None:
         from api.services.configuration.model_connections import (
             get_default_model_configuration,
@@ -47,14 +48,24 @@ async def get_resolved_ai_model_configuration(
     )
 
 
+def get_workflow_model_override(configurations: dict) -> dict | None:
+    """Retired credential fields are audit data. Never read them at run time."""
+    if has_unresolved_legacy_settings(configurations):
+        raise HTTPException(
+            status_code=422,
+            detail="Choose providers in this agent's model settings before using it.",
+        )
+    return configurations.get("model_configuration_override")
+
+
 async def get_effective_ai_model_configuration_for_workflow(
     *,
     organization_id: int | None,
     workflow_configurations: dict | None,
 ) -> EffectiveAIModelConfiguration:
-    """The definition's catalog binding layered on the organization default."""
-    workflow_configurations = workflow_configurations or {}
-    if workflow_configurations.get("model_configuration_override") is not None:
+    """Read agent-owned settings, with a compatibility path for older definitions."""
+    override = get_workflow_model_override(workflow_configurations or {})
+    if override is not None:
         from api.services.configuration.model_connections import (
             resolve_model_configuration,
         )
@@ -66,7 +77,7 @@ async def get_effective_ai_model_configuration_for_workflow(
             )
         resolved = await resolve_model_configuration(
             organization_id,
-            workflow_override=workflow_configurations["model_configuration_override"],
+            workflow_override=override,
         )
         return resolved.effective
     resolved_config = await get_resolved_ai_model_configuration(

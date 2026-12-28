@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DograhAccountState } from "@/context/DograhAccountContext";
@@ -6,10 +6,12 @@ import type { DograhAccountState } from "@/context/DograhAccountContext";
 import BillingPage from "./page";
 
 const mocks = vi.hoisted(() => ({
-    getCredits: vi.fn(), push: vi.fn(), error: vi.fn(),
+    getCredits: vi.fn(), push: vi.fn(), error: vi.fn(), success: vi.fn(),
+    start: vi.fn(), verify: vi.fn(), confirm: vi.fn(), refreshConfig: vi.fn(),
+    canManage: true,
     orgContext: { organization_id: 42 } as null | { organization_id: number },
     params: new URLSearchParams(),
-    auth: { isAuthenticated: true, loading: false },
+    auth: { isAuthenticated: true, loading: false, user: { id: "user", primaryEmail: "alice@example.com" } },
     config: { deploymentMode: "saas", backendStatus: "reachable" },
     dograh: { status: "connected" as DograhAccountState, isChecking: false, refresh: vi.fn() },
     useDograhAccount: vi.fn(),
@@ -20,6 +22,9 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/client/sdk.gen", () => ({
     getBillingCreditsApiV1OrganizationsBillingCreditsGet: mocks.getCredits,
+    startDograhEmailConnect: mocks.start,
+    verifyDograhEmailConnect: mocks.verify,
+    confirmDograhEmailConnect: mocks.confirm,
     createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => mocks.auth }));
@@ -27,9 +32,9 @@ vi.mock("@/context/AppConfigContext", () => ({
     useAppConfig: () => ({ config: mocks.config, loading: false }),
 }));
 vi.mock("@/context/OrgConfigContext", () => ({
-    useOrgConfig: () => ({ orgContext: mocks.orgContext, loading: false }),
+    useOrgConfig: () => ({ orgContext: mocks.orgContext, loading: false, refreshConfig: mocks.refreshConfig }),
 }));
-vi.mock("@/context/AccessContext", () => ({ useAccess: () => ({ access: mocks.access }) }));
+vi.mock("@/context/AccessContext", () => ({ useAccess: () => ({ access: mocks.access, can: () => mocks.canManage }) }));
 vi.mock("@/context/DograhAccountContext", () => ({
     useDograhAccount: mocks.useDograhAccount,
 }));
@@ -37,7 +42,7 @@ vi.mock("@/hooks/useOrganizationTimezone", () => ({
     useOrganizationTimezone: () => "America/Los_Angeles",
 }));
 vi.mock("@/lib/metaPixel", () => ({ trackMetaInitiateCheckout: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { error: mocks.error } }));
+vi.mock("sonner", () => ({ toast: { error: mocks.error, success: mocks.success } }));
 
 const response = {
     data: { remaining_credits: 1000, total_credits_used: 25, ledger_entries: [],
@@ -57,6 +62,10 @@ beforeEach(() => {
     mocks.getCredits.mockResolvedValue(response);
     mocks.orgContext = { organization_id: 42 };
     mocks.access = null;
+    mocks.canManage = true;
+    mocks.start.mockResolvedValue({ data: { device_code: "device", expires_in: 600 } });
+    mocks.verify.mockResolvedValue({ data: { selected_team: { id: "team" } } });
+    mocks.confirm.mockResolvedValue({ data: { status: "connected" } });
 });
 
 describe("self-hosted billing connection", () => {
@@ -66,13 +75,68 @@ describe("self-hosted billing connection", () => {
         mocks.dograh.status = status;
         mocks.getCredits.mockResolvedValue({ data: {} });
         render(<BillingPage />);
-        expect((await screen.findByRole("link", { name: status === "invalid" ? "Reconnect Dograh account" : "Connect Dograh account" })).getAttribute("href"))
-            .toBe("/model-configurations");
-        expect(screen.getByRole("link", { name: "Manage provider keys" }).getAttribute("href"))
+        const setup = await screen.findByRole("region", { name: status === "invalid" ? "Reconnect your Dograh account" : "Connect your Dograh account" });
+        expect(screen.getAllByRole("heading")).toHaveLength(2);
+        expect(within(setup).getByDisplayValue("alice@example.com")).toBeDefined();
+        expect(within(setup).getByRole("button", { name: "Send verification code" })).toBeDefined();
+        expect(mocks.start).not.toHaveBeenCalled();
+        expect(within(setup).getByRole("link", { name: "Manage provider keys" }).getAttribute("href"))
             .toBe("/provider-connections");
         expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
         expect(screen.queryByText("Credits remaining")).toBeNull();
         expect(screen.queryByText("Credit Usage")).toBeNull();
+    });
+
+    it("verifies in place and loads the connected balance without a manual refresh", async () => {
+        mocks.dograh.status = "missing";
+        let showBalance!: () => void;
+        mocks.dograh.refresh.mockImplementationOnce(async () => {
+            mocks.dograh.status = "connected";
+            mocks.getCredits.mockReturnValue(new Promise(resolve => {
+                showBalance = () => resolve({ data: { ...response.data, connected_account: true, connected_account_name: "Acme" } });
+            }));
+        });
+        render(<BillingPage />);
+        const setup = await screen.findByRole("region", { name: "Connect your Dograh account" });
+        fireEvent.click(within(setup).getByRole("button", { name: "Send verification code" }));
+        const code = await within(setup).findByLabelText("Verification code");
+        expect(within(setup).getByText("alice@example.com")).toBeDefined();
+        expect(screen.getByRole("button", { name: "Refresh" }).hasAttribute("disabled")).toBe(true);
+        expect(screen.queryByRole("link", { name: "Manage provider keys" })).toBeNull();
+        fireEvent.change(code, { target: { value: "123 456" } });
+        fireEvent.click(within(setup).getByRole("button", { name: "Verify email" }));
+        await waitFor(() => expect(mocks.getCredits).toHaveBeenCalledTimes(2));
+        expect(screen.queryByText("Credits remaining")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
+        await act(async () => showBalance());
+        await screen.findByText("Balance of your connected Dograh account (Acme)");
+        expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ body: { device_code: "device", code: "123456" } }));
+        expect(mocks.confirm).toHaveBeenCalledOnce();
+        expect(mocks.refreshConfig).toHaveBeenCalledOnce();
+        expect(mocks.dograh.refresh).toHaveBeenCalledOnce();
+        expect(screen.getByRole("button", { name: "Refresh" }).hasAttribute("disabled")).toBe(false);
+        expect(screen.queryByLabelText("Email address")).toBeNull();
+    });
+
+    it("lets a user correct the email without losing access to other billing actions", async () => {
+        mocks.dograh.status = "invalid";
+        render(<BillingPage />);
+        fireEvent.click(await screen.findByRole("button", { name: "Send verification code" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Change email" }));
+        expect(screen.getByLabelText("Email address")).toBeDefined();
+        expect(screen.getByRole("button", { name: "Refresh" }).hasAttribute("disabled")).toBe(false);
+        expect(screen.getByRole("link", { name: "Manage provider keys" })).toBeDefined();
+        expect(mocks.verify).not.toHaveBeenCalled();
+    });
+
+    it("directs billing viewers to a workspace admin instead of offering inaccessible actions", async () => {
+        mocks.dograh.status = "missing";
+        mocks.canManage = false;
+        render(<BillingPage />);
+        await screen.findByText(/Ask a workspace admin/);
+        expect(screen.queryByLabelText("Email address")).toBeNull();
+        expect(screen.queryByRole("link", { name: "Manage provider keys" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Refresh" })).toBeDefined();
     });
 
     it.each(["missing", "invalid"] as const)("keeps the connected account's balance and checkout when the provider key is %s", async status => {
@@ -82,7 +146,11 @@ describe("self-hosted billing connection", () => {
         await screen.findByText("Credits remaining");
         expect(screen.getByText(/Balance of your connected Dograh account \(Acme\)/)).toBeDefined();
         expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
-        expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
+        const toggle = screen.getByText(status === "invalid" ? "Reconnect Dograh models" : "Set up Dograh models");
+        expect(toggle.closest("details")?.open).toBe(false);
+        fireEvent.click(toggle);
+        expect(toggle.closest("details")?.open).toBe(true);
+        expect(screen.getByRole("button", { name: "Send verification code" })).toBeDefined();
     });
 
     it.each(["missing", "invalid"] as const)("shows a failed balance request as an error, not as setup, when the key is %s", async status => {
@@ -90,7 +158,7 @@ describe("self-hosted billing connection", () => {
         mocks.getCredits.mockResolvedValue({ error: { detail: "Could not reach Dograh" } });
         render(<BillingPage />);
         expect((await screen.findByRole("alert")).textContent).toBe("Could not reach Dograh");
-        expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
+        expect(screen.queryByLabelText("Email address")).toBeNull();
         expect(screen.getByRole("button", { name: "Refresh" })).toBeDefined();
     });
 
@@ -102,7 +170,7 @@ describe("self-hosted billing connection", () => {
         mocks.getCredits.mockResolvedValue({ error: { detail: "Could not reach Dograh" } });
         fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
         expect((await screen.findByRole("alert")).textContent).toBe("Could not reach Dograh");
-        expect(screen.queryByRole("link", { name: /Dograh account$/ })).toBeNull();
+        expect(screen.queryByLabelText("Email address")).toBeNull();
     });
 
     it("waits for the connection check before requesting a balance or offering checkout", async () => {
@@ -123,7 +191,7 @@ describe("self-hosted billing connection", () => {
         expect(await screen.findByRole("button", { name: "Add Credits" })).toBeDefined();
         expect(mocks.dograh.refresh).toHaveBeenCalledOnce();
         expect(mocks.getCredits).toHaveBeenCalled();
-        expect(screen.queryByRole("link", { name: "Connect Dograh account" })).toBeNull();
+        expect(screen.queryByLabelText("Email address")).toBeNull();
     });
 
     it("withholds balance requests and checkout while a cached connection is revalidated", async () => {
@@ -142,7 +210,7 @@ describe("self-hosted billing connection", () => {
         mocks.dograh.isChecking = false;
         view.rerender(<BillingPage />);
         expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
-        expect(screen.getByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
+        expect(screen.getByRole("heading", { name: "Reconnect your Dograh account" })).toBeDefined();
     });
 
     it("discards an in-flight balance when the connection becomes invalid", async () => {
@@ -155,7 +223,7 @@ describe("self-hosted billing connection", () => {
         await act(async () => resolveCredits(response));
         expect(screen.queryByText("Credits remaining")).toBeNull();
         expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
-        expect(screen.getByRole("link", { name: "Reconnect Dograh account" })).toBeDefined();
+        expect(screen.getByRole("heading", { name: "Reconnect your Dograh account" })).toBeDefined();
     });
 
     it("keeps balance viewing available but asks to retry verification before checkout when status is unknown", async () => {
@@ -164,7 +232,7 @@ describe("self-hosted billing connection", () => {
         await screen.findByText("Credits remaining");
         expect(screen.getByRole("status").textContent).toContain("couldn't verify");
         expect(screen.queryByRole("button", { name: "Add Credits" })).toBeNull();
-        expect(screen.queryByRole("link", { name: "Connect Dograh account" })).toBeNull();
+        expect(screen.queryByLabelText("Email address")).toBeNull();
     });
 
     it("offers checkout for a connected account with no remaining credits", async () => {
@@ -191,6 +259,7 @@ describe("self-hosted billing connection", () => {
         render(<BillingPage />);
         await screen.findByText("Credit Ledger");
         expect(mocks.useDograhAccount).toHaveBeenCalledWith(false);
+        expect(screen.queryByLabelText("Email address")).toBeNull();
         expect(screen.getByRole("button", { name: "Add Credits" })).toBeDefined();
     });
 });

@@ -79,6 +79,9 @@ const EDGE_VISUAL_FIELDS = new Set([
 ]);
 
 const NODE_DATA_RUNTIME_FIELDS = new Set([
+    // Older blank agents also put these React Flow flags inside startCall.data.
+    "dragging",
+    "selected",
     "hovered_through_edge",
     "invalid",
     "runtime_active",
@@ -97,7 +100,7 @@ const EDGE_DATA_RUNTIME_FIELDS = new Set([
  * stays untouched; workflow nodes and edges are separately sorted by ID because
  * their persisted array order is React Flow presentation state.
  */
-const sortJsonKeys = (value: unknown): unknown => {
+export const sortJsonKeys = (value: unknown): unknown => {
     if (Array.isArray(value)) {
         return value.map(sortJsonKeys);
     }
@@ -146,7 +149,7 @@ const normalizeEdge = (value: unknown): unknown => {
     return edge;
 };
 
-const normalizeWorkflowJson = (value: unknown): unknown => {
+export const normalizeWorkflowJson = (value: unknown): unknown => {
     if (!isRecord(value)) return sortJsonKeys(value);
 
     const workflowJson = omitFields(value, WORKFLOW_VISUAL_FIELDS);
@@ -359,7 +362,7 @@ const appendSegment = (
     segments.push({ kind, text });
 };
 
-const buildInlineDiff = (
+export const buildInlineDiff = (
     previous: string,
     selected: string,
 ): { left: DiffSegment[]; right: DiffSegment[] } => {

@@ -38,7 +38,7 @@ export const ApiKeyErrorDialog = ({
         ? "Go to Billing"
         : isServiceKeyOrgMismatch
             ? "Go to Developers"
-            : "Go to Model Configurations";
+            : "Go to Providers";
     const onNavigate = isBillingCreditsError
         ? onNavigateToBilling
         : isServiceKeyOrgMismatch

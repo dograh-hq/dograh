@@ -170,7 +170,7 @@ it.each(['allowed', 'refused', 'not loaded'])('handles a credit denial with bill
         expect(alert.textContent).toContain('This workspace needs more credits. Ask a workspace admin to add credits.');
         expect(screen.queryByRole('link', { name: 'Open Billing page' })).toBeNull();
     }
-    expect(screen.queryByRole('link', { name: 'Open Models page' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open Providers page' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(mocks.refreshDograh).not.toHaveBeenCalled();
     expect(mocks.send).toHaveBeenCalledOnce();
@@ -372,13 +372,13 @@ it('retains an edit request when setup is skipped and asks again on resubmission
     expect(await screen.findByRole('dialog', { name: 'Set up AI models' })).toBeTruthy();
 });
 
-it('asks hosted organizations to fix their Dograh connection on the Models page', async () => {
+it('asks hosted organizations to fix their Dograh connection on the Providers page', async () => {
     mocks.dograhStatus = 'invalid';
     mocks.deploymentMode = 'saas';
     render(<WorkflowBuilder workflowId={41} />);
     const gate = await screen.findByRole('region', { name: 'Agent builder setup' });
     expect(gate.textContent).toContain('no longer accepts');
-    expect(screen.getByRole('link', { name: 'Open Models page' }).getAttribute('href')).toBe('/model-configurations');
+    expect(screen.getByRole('link', { name: 'Open Providers page' }).getAttribute('href')).toBe('/provider-connections');
     expect(screen.queryByRole('button', { name: 'Connect Dograh account' })).toBeNull();
     // Editing an agent already has a canvas.
     expect(screen.queryByRole('button', { name: 'Start from a blank canvas' })).toBeNull();

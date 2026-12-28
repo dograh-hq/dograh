@@ -1,6 +1,5 @@
-import { ModelConfigurationPage } from "@/components/model-connections/ModelConfigurationPage";
+import { redirect } from "next/navigation";
 
-export default async function EditModelConfigurationPage({ params }: { params: Promise<{ configurationUuid: string }> }) {
-    const { configurationUuid } = await params;
-    return <ModelConfigurationPage configurationUuid={configurationUuid} />;
+export default function LegacyModelsPage() {
+    redirect("/provider-connections");
 }

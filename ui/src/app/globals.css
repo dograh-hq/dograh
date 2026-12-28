@@ -298,6 +298,27 @@
     }
   }
 
+  /* Two short rings, then a steady button. The separate layer keeps the
+     label, icon and keyboard focus ring at full contrast throughout. */
+  @media (prefers-reduced-motion: no-preference) {
+    .cta-pulse {
+      position: relative;
+    }
+
+    .cta-pulse::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      animation: signal-pulse 2s ease-out 2;
+    }
+
+    .cta-pulse:is(:hover, :focus-visible, [data-state="open"])::after {
+      visibility: hidden;
+    }
+  }
+
 }
 
 /* ---------------------------------------------------------------------------

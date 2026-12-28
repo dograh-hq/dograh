@@ -71,13 +71,7 @@ export function BuyCreditsControl({ className }: { className?: string }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          type="button"
-          className={cn(
-            "bg-cta text-cta-foreground shadow-xs hover:bg-cta/90 focus-visible:ring-cta/50",
-            className,
-          )}
-        >
+        <Button type="button" variant="cta" className={className}>
           Buy Credits
         </Button>
       </PopoverTrigger>
@@ -124,7 +118,8 @@ export function BuyCreditsControl({ className }: { className?: string }) {
           type="button"
           onClick={onBuy}
           disabled={!valid || busy}
-          className="w-full bg-cta text-cta-foreground shadow-xs hover:bg-cta/90 focus-visible:ring-cta/50"
+          variant="cta"
+          className="w-full"
         >
           {busy ? "Starting…" : valid && amount != null ? `Buy $${amount}` : "Buy Credits"}
         </Button>

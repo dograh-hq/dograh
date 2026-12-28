@@ -447,6 +447,55 @@ class TestUpdateVersionMetadata:
 
 
 class TestPublishDraft:
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            {"workflow_definition": GRAPH_V2},
+            {"workflow_configurations": {"max_call_duration": 600}},
+            {"template_context_variables": TEMPLATE_VARS_V2},
+        ],
+    )
+    async def test_only_the_reviewed_draft_can_be_published(
+        self, db_session, workflow_with_v1, test_client_factory, monkeypatch, edit
+    ):
+        workflow, user = workflow_with_v1
+        draft = await db_session.save_workflow_draft(workflow.id)
+        url = f"/api/v1/workflow/{workflow.id}"
+        monkeypatch.setattr("api.routes.workflow.capture_tenant_event", AsyncMock())
+        monkeypatch.setattr(
+            "api.routes.workflow._validate_workflow_definition",
+            AsyncMock(return_value=[]),
+        )
+        monkeypatch.setattr(
+            "api.routes.workflow.prewarm_published_prompts", AsyncMock()
+        )
+        async with test_client_factory(user) as client:
+            before = (await client.get(f"/api/v1/workflow/fetch/{workflow.id}")).json()
+            revision = before["draft_revision"]
+            assert revision
+            await db_session.save_workflow_draft(workflow.id, **edit)
+            stale = await client.post(
+                f"{url}/publish", json={"expected_draft_revision": revision}
+            )
+            assert stale.status_code == 409
+            assert (await db_session.get_draft_version(workflow.id)).id == draft.id
+            current, live = (await client.get(f"{url}/versions?limit=2")).json()
+            assert live["status"] == "published"
+            assert live["draft_revision"] is None
+            assert current["draft_revision"] != revision
+            published = await client.post(
+                f"{url}/publish",
+                json={"expected_draft_revision": current["draft_revision"]},
+            )
+            assert published.status_code == 200, published.text
+            assert published.json()["id"] == draft.id
+            assert (
+                await client.post(
+                    f"{url}/publish",
+                    json={"expected_draft_revision": current["draft_revision"]},
+                )
+            ).status_code == 409
+
     async def test_release_notes_persist_in_history_and_do_not_copy_to_next_draft(
         self,
         db_session,

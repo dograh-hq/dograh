@@ -1,43 +1,132 @@
 "use client";
 
-import { LoaderCircle, Rocket } from "lucide-react";
-import { useRef, useState } from "react";
+import { FileDiff, LoaderCircle, Rocket } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { publishWorkflowApiV1WorkflowWorkflowIdPublishPost } from "@/client/sdk.gen";
+import { getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet, publishWorkflowApiV1WorkflowWorkflowIdPublishPost } from "@/client/sdk.gen";
+import type { WorkflowVersionResponse } from "@/client/types.gen";
+import { useNodeSpecs } from "@/components/flow/renderer/useNodeSpecs";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { detailFromError } from "@/lib/apiError";
+import { useAuth } from "@/lib/auth";
+import type { WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
 
+import { buildPublishChanges, type PublishDraft, type ReviewModelConnections } from "../utils/publishReview";
+import { PublishChanges } from "./PublishChanges";
 import { VersionMetadataFields } from "./VersionMetadataFields";
 
 interface PublishWorkflowPopoverProps {
     workflowId: number;
+    draft: PublishDraft;
+    configurationDefaults?: WorkflowConfigurationDefaults | null;
+    defaultsLoading?: boolean;
+    modelConnections?: ReviewModelConnections;
+    onEditModels?: () => void;
     canPublish: boolean;
+    reviewOnly?: boolean;
     onPublished: () => void;
 }
 
-export function PublishWorkflowPopover({ workflowId, canPublish, onPublished }: PublishWorkflowPopoverProps) {
+// Remember only a revision that compared equal, so a reverted draft stays
+// neutral on refresh. This hint affects styling only, never the review or POST.
+function useUnchangedDraft(key: string, revision: PublishDraft["draft_revision"], unchanged: boolean | undefined) {
+    const previouslyUnchanged = useMemo(() => {
+        if (unchanged !== undefined || !revision) return false;
+        try { return window.sessionStorage.getItem(key) === revision; }
+        catch { return false; }
+    }, [key, revision, unchanged]);
+
+    useEffect(() => {
+        if (unchanged === undefined || !revision) return;
+        try {
+            if (unchanged) window.sessionStorage.setItem(key, revision);
+            else window.sessionStorage.removeItem(key);
+        } catch { /* Storage can be disabled. The live comparison still works. */ }
+    }, [key, revision, unchanged]);
+    return unchanged ?? previouslyUnchanged;
+}
+
+export function PublishWorkflowPopover({ workflowId, draft, configurationDefaults, defaultsLoading, modelConnections, onEditModels, canPublish, reviewOnly, onPublished }: PublishWorkflowPopoverProps) {
+    const { user, loading } = useAuth();
+    const userId = user?.id;
+    const { bySpecName, loading: specsLoading } = useNodeSpecs();
     const [open, setOpen] = useState(false);
     const [versionName, setVersionName] = useState("");
     const [description, setDescription] = useState("");
     const [publishing, setPublishing] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [staleRevision, setStaleRevision] = useState<string | null>(null);
+    const stale = !draft.draft_revision || draft.draft_revision === staleRevision;
+    const [live, setLive] = useState<WorkflowVersionResponse | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [retry, setRetry] = useState(0);
     const submitting = useRef(false);
+    const title = useRef<HTMLHeadingElement>(null);
+
+    // One released snapshot per draft. Subsequent saves already include the
+    // exact new draft, so model autosaves never re-fetch the version history.
+    useEffect(() => {
+        if (loading || !userId) return;
+        const controller = new AbortController();
+        setLoadError(null);
+        setLive(null);
+        const load = async () => {
+            try {
+                const response = await getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet({
+                    path: { workflow_id: workflowId },
+                    query: { status: "published", limit: 1 },
+                    signal: controller.signal,
+                });
+                if (controller.signal.aborted) return;
+                const version = response.data?.[0];
+                if (response.error || version?.status !== "published" || version.version_number >= draft.version_number) {
+                    setLoadError(detailFromError(response.error, "Could not find the live version for this draft."));
+                    return;
+                }
+                setLive(version);
+            } catch {
+                if (!controller.signal.aborted) setLoadError("Could not load the live version.");
+            }
+        };
+        void load();
+        return () => controller.abort();
+    }, [workflowId, draft.version_number, loading, userId, retry]);
+
+    // Don't flash a count based on raw settings while the model form loads.
+    const waitingForModels = modelConnections?.loading && !modelConnections.catalog
+        && draft.workflow_configurations?.model_configuration_override && live?.workflow_configurations?.model_configuration_override;
+    const baseline = defaultsLoading || specsLoading || waitingForModels ? null : live;
+    const changes = useMemo(() => baseline ? buildPublishChanges(baseline, draft, configurationDefaults, bySpecName, modelConnections) : [],
+        [draft, baseline, configurationDefaults, bySpecName, modelConnections]);
+    const unchanged = useUnchangedDraft(`dograh.unchangedDraft:${userId}:${workflowId}`, draft.draft_revision,
+        baseline ? changes.length === 0 : undefined);
+    // We already have the saved draft when the toolbar mounts. Only pulse and
+    // allow confirmation after the current comparison finishes.
+    const eligible = canPublish && !reviewOnly && !stale && !loading && !!userId && !loadError;
+    const ready = eligible && !!baseline;
+    const highlight = eligible && !publishing && !unchanged;
+    const count = `${changes.length} unpublished ${changes.length === 1 ? "change" : "changes"}`;
 
     const handlePublish = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (submitting.current || !canPublish) return;
+        if (submitting.current || !ready) return;
         submitting.current = true;
         setPublishing(true);
         setError(null);
         try {
             const response = await publishWorkflowApiV1WorkflowWorkflowIdPublishPost({
                 path: { workflow_id: workflowId },
-                body: { version_name: versionName.trim() || null, change_description: description.trim() || null },
+                body: {
+                    version_name: versionName.trim() || null,
+                    change_description: description.trim() || null,
+                    expected_draft_revision: draft.draft_revision,
+                },
             });
             if (response.error) {
-                setError(detailFromError(response.error, "Failed to publish workflow"));
+                if (response.response?.status === 409) setStaleRevision(draft.draft_revision ?? null);
+                else setError(detailFromError(response.error, "Failed to publish workflow"));
                 return;
             }
             toast.success("Workflow published successfully");
@@ -54,54 +143,69 @@ export function PublishWorkflowPopover({ workflowId, canPublish, onPublished }: 
     };
 
     return (
-        <Popover open={open} onOpenChange={(nextOpen) => {
+        <Dialog open={open} onOpenChange={(nextOpen) => {
             if (!submitting.current) {
                 setError(null);
                 setOpen(nextOpen);
             }
         }}>
-            <PopoverTrigger asChild>
-                <Button
-                    type="button"
-                    disabled={!canPublish || publishing}
-                    variant="outline"
-                    className="border-[#3a3a3a] bg-transparent hover:bg-[#2a2a2a] text-white px-4"
-                >
-                    <Rocket className="w-4 h-4 mr-2" />
-                    Publish
+            <DialogTrigger asChild>
+                <Button type="button" disabled={!canPublish || publishing} variant={highlight ? "cta" : "outline"}
+                    title={changes.length ? count : undefined}
+                    className={highlight && ready ? "cta-pulse" : undefined}>
+                    {reviewOnly ? <FileDiff aria-hidden /> : <Rocket aria-hidden />}
+                    {reviewOnly ? "Review" : "Publish"}
                 </Button>
-            </PopoverTrigger>
-            <PopoverContent
-                side="bottom"
-                align="end"
-                sideOffset={8}
-                aria-labelledby="publish-version-title"
-                aria-describedby="publish-version-hint"
-                className="w-80 max-w-[calc(100vw-2rem)] space-y-3 border-[#3a3a3a] bg-[#1a1a1a] text-white"
-            >
-                <div className="space-y-1">
-                    <h3 id="publish-version-title" className="text-sm font-medium">Publish version</h3>
-                    <p id="publish-version-hint" className="text-xs text-gray-400">Add optional notes for Version History.</p>
-                </div>
-                <form onSubmit={handlePublish} className="space-y-3">
-                    <VersionMetadataFields
-                        versionName={versionName}
-                        description={description}
-                        onVersionNameChange={setVersionName}
-                        onDescriptionChange={setDescription}
-                        disabled={publishing}
-                    />
-                    {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-                    {!canPublish && <p className="text-sm text-yellow-400">Save your draft and resolve validation errors before publishing.</p>}
-                    <div className="flex justify-end gap-2">
-                        <Button type="button" size="sm" variant="ghost" disabled={publishing} onClick={() => setOpen(false)}>Cancel</Button>
-                        <Button type="submit" size="sm" disabled={publishing || !canPublish} className="bg-teal-600 text-white hover:bg-teal-700">
-                            {publishing ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Rocket className="mr-2 h-4 w-4" />}
-                            {publishing ? "Publishing…" : "Publish version"}
-                        </Button>
+            </DialogTrigger>
+            <DialogContent className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden border-[#3a3a3a] bg-[#1a1a1a] p-0 text-white sm:max-w-xl"
+                onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus(); }}>
+                <DialogHeader className="border-b border-white/10 p-5 pr-10 text-left">
+                    <DialogTitle ref={title} tabIndex={-1} className="outline-none">{reviewOnly ? "Unpublished changes" : "Publish version"}</DialogTitle>
+                    <DialogDescription className="text-gray-400">
+                        {baseline && <>Live <strong className="text-gray-200">v{baseline.version_number}</strong> → Draft <strong className="text-yellow-400">v{draft.version_number}</strong> · {count}</>}
+                    </DialogDescription>
+                </DialogHeader>
+                <form onSubmit={handlePublish} className="flex min-h-0 flex-col">
+                    <div className="min-h-0 space-y-5 overflow-y-auto p-5">
+                        {loadError ? <div className="flex items-center justify-between gap-2">
+                            <p role="alert" className="text-sm text-red-400">{loadError}</p>
+                            <Button type="button" size="sm" variant="ghost" onClick={() => setRetry(value => value + 1)}>Retry</Button>
+                        </div> : baseline
+                            ? <PublishChanges key={draft.draft_revision} changes={changes}
+                                onEditModels={onEditModels && canPublish && !publishing ? () => {
+                                    setOpen(false);
+                                    onEditModels();
+                                } : undefined} />
+                            : <p role="status" className="text-sm text-gray-400">Comparing with the live version…</p>}
+                        {!reviewOnly && <div className="space-y-3 border-t border-white/10 pt-4">
+                            <VersionMetadataFields
+                                versionName={versionName}
+                                description={description}
+                                onVersionNameChange={setVersionName}
+                                onDescriptionChange={setDescription}
+                                disabled={publishing}
+                            />
+                        </div>}
+                    </div>
+                    <div className="space-y-3 border-t border-white/10 p-4">
+                        {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+                        {!canPublish && <p className="text-sm text-yellow-400">Save your draft and resolve validation errors before publishing.</p>}
+                        {stale && <p role="alert" className="text-sm text-yellow-400">
+                            This draft is out of date. Reload the editor to review the latest changes.
+                        </p>}
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                            <span className="mr-auto text-xs text-gray-400">
+                                {reviewOnly ? "Someone with publish access can make these changes live." : "New calls will use this version."}
+                            </span>
+                            <Button type="button" size="sm" variant="ghost" disabled={publishing} onClick={() => setOpen(false)}>{reviewOnly ? "Close" : "Cancel"}</Button>
+                            {!reviewOnly && <Button type="submit" size="sm" variant="cta" disabled={publishing || !ready}>
+                                {publishing ? <LoaderCircle className="animate-spin" /> : <Rocket />}
+                                {publishing ? "Publishing…" : "Publish"}
+                            </Button>}
+                        </div>
                     </div>
                 </form>
-            </PopoverContent>
-        </Popover>
+            </DialogContent>
+        </Dialog>
     );
 }

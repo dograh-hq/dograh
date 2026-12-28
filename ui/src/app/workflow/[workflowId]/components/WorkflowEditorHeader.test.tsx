@@ -29,7 +29,6 @@ function renderHeader(isDirty: boolean) {
                 onHistoryClick={vi.fn()}
                 isViewingHistoricalVersion={false}
                 onBackToDraft={vi.fn()}
-                hasDraft={false}
                 onPublished={vi.fn()}
                 renameWorkflow={vi.fn()}
             />
@@ -42,6 +41,14 @@ async function openSharing() {
     fireEvent.keyDown(screen.getByRole("button", { name: "More options" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Share Agent" }));
 }
+
+it.each([true, false])("emphasizes Save only when the canvas has edits (dirty=%s)", (isDirty) => {
+    renderHeader(isDirty);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(save.classList.contains("bg-cta")).toBe(isDirty);
+    expect(save.disabled).toBe(!isDirty);
+    expect(save.classList.contains("cta-pulse")).toBe(false);
+});
 
 it("opens sharing directly when the canvas is saved", async () => {
     renderHeader(false);

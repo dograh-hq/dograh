@@ -321,7 +321,6 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
     await create_connection(db_session, other, "other-org-secret")
     await db_session.archive_named_model_configuration(org, named.uuid)
     await db_session.archive_provider_connection(org, connection.uuid)
-    original_configuration = named.configuration
     monkeypatch.setattr(routes, "db_client", db_session)
     from api.services.configuration import model_connections as resolver
 
@@ -364,18 +363,13 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
             await db_session.get_provider_connection(org, connection.uuid)
         ).credentials == {"api_key": "original"}
 
-        restored_model = await client.post(model_path)
-        assert restored_model.status_code == 200
-        assert restored_model.json()["uuid"] == named.uuid
-        assert restored_model.json()["is_active"] is True
+        # The legacy catalog is read-only, even once the connection is active.
+        assert (await client.post(model_path)).status_code == 404
         assert (
-            restored_model.json()["configuration"]["llm"]
-            == original_configuration["llm"]
-        )
-        revision = restored_model.json()["revision"]
-        repeated = await client.post(model_path)
-        assert repeated.status_code == 200
-        assert repeated.json()["revision"] == revision
+            await client.post("/model-connections/model-configurations")
+        ).status_code == 405
+        assert (await client.put("/model-connections/default")).status_code == 405
+        assert await db_session.get_named_model_configuration(org, named.uuid) is None
         default = await client.get("/model-connections/default")
         assert default.json()["model_configuration_uuid"] is None
 

@@ -60,9 +60,9 @@ class BuilderModelError(HTTPException):
         elif upstream_status_code in {401, 403}:
             status_code = upstream_status_code
             message = "Dograh no longer accepts this organization's Dograh key. " + (
-                "Reconnect your Dograh account on the Models page, then try again."
+                "Reconnect your Dograh account in Billing, then try again."
                 if DEPLOYMENT_MODE == "oss"
-                else "Check the Dograh connection on the Models page, then try again."
+                else "Check the Dograh connection on the Providers page, then try again."
             )
         elif upstream_status_code == 429:
             status_code = 429

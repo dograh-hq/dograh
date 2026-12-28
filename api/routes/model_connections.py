@@ -8,13 +8,11 @@ from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNot
 from api.db.models import UserModel
 from api.routes.secret_safe import SecretSafeRoute
 from api.schemas.model_connections import (
-    DefaultModelConfigurationRequest,
     DefaultModelConfigurationResponse,
     ModelConfigurationOverride,
     ModelConfigurationPreview,
-    NamedModelConfigurationCreate,
+    ModelConfigurationSpec,
     NamedModelConfigurationResponse,
-    NamedModelConfigurationUpdate,
     ProviderConnectionCreate,
     ProviderConnectionResponse,
     ProviderConnectionUpdate,
@@ -245,6 +243,25 @@ async def restore_connection(connection_uuid: str, user: UserModel = ManageAuth)
     return _connection_response(row)
 
 
+@router.post(
+    "/workspace-services", status_code=204, operation_id="initialize_workspace_services"
+)
+async def initialize_workspace_services(
+    request: ModelConfigurationSpec, user: UserModel = ManageAuth
+):
+    """Initialize workspace services once on an installation without model setup."""
+    organization_id = user.selected_organization_id
+    resolved = await resolve_inline_model_configuration(organization_id, request)
+    await validate_embedding_compatibility(organization_id, resolved.effective)
+    await _write(
+        db_client.initialize_workspace_services(
+            organization_id, request.model_dump(mode="json", exclude_unset=True)
+        )
+    )
+    return Response(status_code=204)
+
+
+# Read-only compatibility for saved UUIDs, exports and older clients during upgrade.
 @router.get(
     "/model-configurations",
     response_model=list[NamedModelConfigurationResponse],
@@ -261,26 +278,6 @@ async def list_configurations(
     ]
 
 
-@router.post(
-    "/model-configurations",
-    response_model=NamedModelConfigurationResponse,
-    status_code=201,
-    operation_id="create_named_model_configuration",
-)
-async def create_configuration(
-    request: NamedModelConfigurationCreate, user: UserModel = ManageAuth
-):
-    await resolve_inline_model_configuration(
-        user.selected_organization_id, request.configuration
-    )
-    row = await _write(
-        db_client.create_named_model_configuration(
-            user.selected_organization_id, **request.model_dump(mode="json")
-        )
-    )
-    return _configuration_response(row)
-
-
 @router.get(
     "/model-configurations/{configuration_uuid}",
     response_model=NamedModelConfigurationResponse,
@@ -295,86 +292,6 @@ async def get_configuration(configuration_uuid: str, user: UserModel = ReadAuth)
     return _configuration_response(row)
 
 
-@router.patch(
-    "/model-configurations/{configuration_uuid}",
-    response_model=NamedModelConfigurationResponse,
-    operation_id="update_named_model_configuration",
-)
-async def update_configuration(
-    configuration_uuid: str,
-    request: NamedModelConfigurationUpdate,
-    user: UserModel = ManageAuth,
-):
-    existing = await db_client.get_named_model_configuration(
-        user.selected_organization_id, configuration_uuid
-    )
-    if existing is None:
-        raise HTTPException(status_code=404, detail="Model configuration not found")
-    changes = request.model_dump(mode="json", exclude_unset=True)
-    revision = changes.pop("revision", existing.revision)
-    if request.configuration is not None:
-        resolved = await resolve_inline_model_configuration(
-            user.selected_organization_id, request.configuration
-        )
-        default = await get_default(user.selected_organization_id)
-        if (
-            default is not None
-            and default.uuid == configuration_uuid
-            and existing.configuration.get("embeddings")
-            != changes["configuration"].get("embeddings")
-        ):
-            await validate_embedding_compatibility(
-                user.selected_organization_id, resolved.effective
-            )
-    row = await _write(
-        db_client.update_named_model_configuration(
-            user.selected_organization_id,
-            configuration_uuid,
-            changes=changes,
-            expected_revision=revision,
-        )
-    )
-    return _configuration_response(row)
-
-
-@router.delete(
-    "/model-configurations/{configuration_uuid}",
-    status_code=204,
-    operation_id="archive_named_model_configuration",
-)
-async def archive_configuration(configuration_uuid: str, user: UserModel = ManageAuth):
-    await _write(
-        db_client.archive_named_model_configuration(
-            user.selected_organization_id, configuration_uuid
-        )
-    )
-    return Response(status_code=204)
-
-
-@router.post(
-    "/model-configurations/{configuration_uuid}/restore",
-    response_model=NamedModelConfigurationResponse,
-    operation_id="restore_named_model_configuration",
-)
-async def restore_configuration(configuration_uuid: str, user: UserModel = ManageAuth):
-    row = await db_client.get_named_model_configuration(
-        user.selected_organization_id, configuration_uuid, active_only=False
-    )
-    if row is None:
-        raise HTTPException(status_code=404, detail="Model configuration not found")
-    await resolve_inline_model_configuration(
-        user.selected_organization_id, row.configuration
-    )
-    restored = await _write(
-        db_client.restore_named_model_configuration(
-            user.selected_organization_id,
-            configuration_uuid,
-            expected_revision=row.revision,
-        )
-    )
-    return _configuration_response(restored)
-
-
 @router.get(
     "/default",
     response_model=DefaultModelConfigurationResponse,
@@ -385,35 +302,6 @@ async def get_default_configuration(user: UserModel = ReadAuth):
     return DefaultModelConfigurationResponse(
         model_configuration_uuid=row.uuid if row else None
     )
-
-
-@router.put(
-    "/default",
-    response_model=DefaultModelConfigurationResponse,
-    operation_id="set_default_model_configuration",
-)
-async def set_default_configuration(
-    request: DefaultModelConfigurationRequest, user: UserModel = ManageAuth
-):
-    row = await db_client.get_named_model_configuration(
-        user.selected_organization_id, str(request.model_configuration_uuid)
-    )
-    if row is None:
-        raise HTTPException(status_code=404, detail="Model configuration not found")
-    resolved = await resolve_inline_model_configuration(
-        user.selected_organization_id, row.configuration
-    )
-    await validate_embedding_compatibility(
-        user.selected_organization_id, resolved.effective
-    )
-    await _write(
-        db_client.set_default_named_model_configuration(
-            user.selected_organization_id,
-            str(request.model_configuration_uuid),
-            expected_revision=row.revision,
-        )
-    )
-    return request
 
 
 @router.post(

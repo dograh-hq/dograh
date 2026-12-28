@@ -90,6 +90,16 @@ describe("serializeWorkflowVersionJson", () => {
             }],
         });
     });
+
+    it("removes interaction flags from node data without filtering user-defined request bodies", () => {
+        const body = { selected: true, dragging: false };
+        const serialized = serializeWorkflowVersionJson({
+            workflow_json: { nodes: [{ id: "start", type: "startCall", data: {
+                selected: false, dragging: false, pre_call_fetch_body: body,
+            } }] },
+        });
+        expect(JSON.parse(serialized).workflow_json.nodes[0].data).toEqual({ pre_call_fetch_body: body });
+    });
 });
 
 describe("buildSideBySideDiffRows", () => {

@@ -8,6 +8,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import load_only, selectinload
 
 from api.db.base_client import BaseDBClient
+from api.db.inline_models import BINDING, inline_workflow_settings
 from api.db.model_connection_client import ModelCatalogNotFound, ModelConnectionClient
 from api.db.models import (
     BuilderConversationModel,
@@ -19,7 +20,12 @@ from api.db.models import (
     WorkflowRunModel,
 )
 from api.db.tenant_session import tenant_read
-from api.utils.workflow_revision import workflow_revision
+from api.schemas.model_connections import has_unresolved_legacy_settings
+from api.utils.workflow_revision import (
+    DraftChangedError,
+    draft_revision,
+    workflow_revision,
+)
 
 
 class WorkflowClient(BaseDBClient):
@@ -57,7 +63,9 @@ class WorkflowClient(BaseDBClient):
                         "This conversation already created a different agent. Continue in the agent editor or start a new conversation."
                     )
                 return workflow
+            initial = await self._initial_model_settings(session, organization_id)
             workflow = WorkflowModel(
+                workflow_configurations=initial,
                 workflow_uuid=workflow_uuid,
                 name=name,
                 user_id=user_id,
@@ -75,7 +83,7 @@ class WorkflowClient(BaseDBClient):
                     version_number=1,
                     is_current=True,
                     published_at=datetime.now(UTC),
-                    workflow_configurations={},
+                    workflow_configurations=initial,
                     template_context_variables={},
                     extra_metadata={
                         "builder_sessions": {str(user_id): builder_session_id}
@@ -261,6 +269,16 @@ class WorkflowClient(BaseDBClient):
         current_max = result.scalar()
         return (current_max or 0) + 1
 
+    async def _initial_model_settings(self, session, organization_id, override=None):
+        if organization_id is None:
+            return {}
+        await ModelConnectionClient._lock_catalog(self, session, organization_id)
+        settings = await inline_workflow_settings(
+            session, organization_id, {BINDING: override} if override else {}
+        )
+        await self._check_workflow_model_references(session, organization_id, settings)
+        return settings
+
     async def create_workflow(
         self,
         name: str,
@@ -269,10 +287,15 @@ class WorkflowClient(BaseDBClient):
         organization_id: int = None,
         *,
         created_via: str = "blank",
+        initial_model_override: dict | None = None,
     ) -> WorkflowModel:
         async with self.async_session() as session:
             try:
+                initial = await self._initial_model_settings(
+                    session, organization_id, initial_model_override
+                )
                 new_workflow = WorkflowModel(
+                    workflow_configurations=initial,
                     name=name,
                     workflow_definition=workflow_definition,  # Keep for backwards compatibility
                     user_id=user_id,
@@ -423,6 +446,23 @@ class WorkflowClient(BaseDBClient):
                         "Read them again and retry."
                     )
 
+            # Older clients may omit this field when saving unrelated settings.
+            # Never reset a previously independent agent to the workspace seed.
+            if workflow_configurations is not None and not workflow_configurations.get(
+                BINDING
+            ):
+                base = draft or published
+                saved = (base.workflow_configurations or {}) if base else {}
+                if has_unresolved_legacy_settings(saved):
+                    raise ValueError(
+                        "Choose model settings for this agent before saving."
+                    )
+                if BINDING in saved:
+                    workflow_configurations = {
+                        **workflow_configurations,
+                        BINDING: saved[BINDING],
+                    }
+
             if draft:
                 # Update existing draft in place
                 if workflow_definition is not None:
@@ -451,6 +491,9 @@ class WorkflowClient(BaseDBClient):
                 )
                 session.add(draft)
 
+            draft.workflow_configurations = await inline_workflow_settings(
+                session, organization_id, draft.workflow_configurations or {}
+            )
             await self._check_workflow_model_references(
                 session, organization_id, draft.workflow_configurations
             )
@@ -481,6 +524,7 @@ class WorkflowClient(BaseDBClient):
         *,
         version_name: str | None = None,
         change_description: str | None = None,
+        expected_draft_revision: str | None = None,
     ) -> WorkflowDefinitionModel:
         """Promote the current draft to published.
 
@@ -493,17 +537,33 @@ class WorkflowClient(BaseDBClient):
             organization_id = await self._lock_workflow_model_catalog(
                 session, workflow_id
             )
-            # Find the draft
+            # Check the reviewed snapshot under the same lock that promotes it.
             result = await session.execute(
-                select(WorkflowDefinitionModel).where(
+                select(WorkflowDefinitionModel)
+                .where(
                     WorkflowDefinitionModel.workflow_id == workflow_id,
                     WorkflowDefinitionModel.status == "draft",
                 )
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
             draft = result.scalars().first()
+            if expected_draft_revision is not None and (
+                draft is None or draft_revision(draft) != expected_draft_revision
+            ):
+                raise DraftChangedError(
+                    "This draft changed since you reviewed it. Reload the editor to review the latest changes."
+                )
             if not draft:
                 raise ValueError(f"No draft exists for workflow {workflow_id}")
 
+            if has_unresolved_legacy_settings(draft.workflow_configurations or {}):
+                raise ValueError(
+                    "Choose model settings for this agent before publishing."
+                )
+            draft.workflow_configurations = await inline_workflow_settings(
+                session, organization_id, draft.workflow_configurations or {}
+            )
             await self._check_workflow_model_references(
                 session, organization_id, draft.workflow_configurations
             )
@@ -615,8 +675,16 @@ class WorkflowClient(BaseDBClient):
                     f"Version {definition_id} not found for workflow {workflow_id}"
                 )
 
+            restored = await inline_workflow_settings(
+                session, organization_id, source.workflow_configurations or {}
+            )
+            if has_unresolved_legacy_settings(restored):
+                # Keep the review marker, leave retired secrets on the original.
+                restored = dict(restored)
+                restored.pop("model_configuration_v2_override", None)
+                restored.pop("model_overrides", None)
             await self._check_workflow_model_references(
-                session, organization_id, source.workflow_configurations
+                session, organization_id, restored
             )
             next_version = await self._next_version_number(session, workflow_id)
 
@@ -624,7 +692,7 @@ class WorkflowClient(BaseDBClient):
             draft = WorkflowDefinitionModel(
                 workflow_id=workflow_id,
                 workflow_json=source.workflow_json,
-                workflow_configurations=source.workflow_configurations,
+                workflow_configurations=restored,
                 template_context_variables=source.template_context_variables,
                 status="draft",
                 version_number=next_version,

@@ -267,7 +267,7 @@ async def get_service_key_user(
     if DEPLOYMENT_MODE == "oss":
         raise HTTPException(
             status_code=403,
-            detail="Connect your Dograh account on the Models page to use Dograh models",
+            detail="Connect your Dograh account in Billing to use Dograh models",
         )
     return await get_verified_stack_user(user, authorization)
 

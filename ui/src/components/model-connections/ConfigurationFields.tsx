@@ -1,7 +1,7 @@
 "use client";
 
 import * as RadioGroupPrimitive from "@radix-ui/react-radio-group";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Label } from "@/components/ui/label";
@@ -11,8 +11,9 @@ import { cn } from "@/lib/utils";
 import { compatibleConnections, configurationForMode, configurationMode, dograhConfiguration, resetDependentFields, selectionForConnection } from "./configuration";
 import { AddProviderDialog, type ProviderOption, ProviderSelect } from "./ProviderSelect";
 import { SchemaFields } from "./SchemaFields";
-import type { ConfigurationEditorMode, ConfigurationSpec, FieldSchema, ModelConnectionCatalog, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
+import type { ConfigurationEditorMode, ConfigurationSpec, FieldSchema, ModeDrafts, ModelConnectionCatalog, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
 import { MODE_LABELS, ROLE_LABELS } from "./types";
+import { isComplete } from "./workflowModelOverride";
 
 export type ConfigurationFieldsDensity = "full" | "compact";
 
@@ -70,13 +71,13 @@ function ModeChoice({ value, onChange }: { value: ConfigurationEditorMode; onCha
  * with the provider and its settings inside. Every provider list ends with
  * a way to add a provider in place.
  *
- * "full" is the Models page: every setting, embeddings and fallbacks.
- * "compact" is the agent editor's Model view: the settings named in
- * `fields` (all of them when omitted), and no embeddings or fallback
- * actions. Both produce the same ConfigurationSpec.
+ * "full" is the agent settings page: every setting, embeddings and fallbacks.
+ * The compact editor shows the same services unless the caller requests
+ * a subset of fields for a quick edit.
  */
-export function ConfigurationFields({ configuration, catalog, connections, onChange, onConnectionAdded, llmActions, density = "full", fields }: {
+export function ConfigurationFields({ configuration, catalog, connections, modeDrafts, onChange, onConnectionAdded, llmActions, density = "full", fields }: {
     configuration: ConfigurationSpec;
+    modeDrafts?: RefObject<ModeDrafts>;
     catalog: ModelConnectionCatalog;
     connections: ProviderConnection[];
     onChange: (configuration: ConfigurationSpec) => void;
@@ -88,6 +89,7 @@ export function ConfigurationFields({ configuration, catalog, connections, onCha
     fields?: string[];
 }) {
     const compact = density === "compact";
+    const localDrafts = useRef<ModeDrafts>({});
     const [unconfiguredMode, setUnconfiguredMode] = useState<ConfigurationEditorMode>("cascade");
     // The tab the user opened; until then, the mode's first service.
     const [activeRole, setActiveRole] = useState<ServiceRole | null>(null);
@@ -98,7 +100,7 @@ export function ConfigurationFields({ configuration, catalog, connections, onCha
         ? configurationMode(configuration, connections) : unconfiguredMode;
     const dograhConnections = connections.filter(connection => connection.is_active && connection.provider === "dograh");
     const roles = (mode === "realtime" ? ["realtime", "llm", "embeddings"] as ServiceRole[] : ["llm", "stt", "tts", "embeddings"] as ServiceRole[])
-        .filter(role => !compact || role !== "embeddings");
+        .filter(role => !compact || !fields || role !== "embeddings");
     const currentRole = activeRole && roles.includes(activeRole) ? activeRole : roles[0];
 
     // Every service tab stays mounted so the form still validates the hidden
@@ -140,9 +142,13 @@ export function ConfigurationFields({ configuration, catalog, connections, onCha
     };
     const changeMode = (value: string) => {
         const nextMode = value as ConfigurationEditorMode;
+        const drafts = (modeDrafts ?? localDrafts).current;
+        // Edits replace selections immutably. Remember the exact settings,
+        // including optional services and any edits still waiting to autosave.
+        if (isComplete(configuration)) drafts[mode] = configuration;
         setUnconfiguredMode(nextMode);
         setActiveRole(null);
-        onChange(configurationForMode(nextMode, configuration, catalog, connections));
+        onChange(drafts[nextMode] ?? configurationForMode(nextMode, configuration, catalog, connections));
     };
     const changeDograhConnection = (value: string) => {
         const connection = dograhConnections.find(item => item.uuid === value);

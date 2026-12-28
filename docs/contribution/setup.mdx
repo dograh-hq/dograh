@@ -71,7 +71,7 @@ The commands never prompt, so agents can run them as-is. The repo's `AGENTS.md` 
 
 ## Test calls
 
-- **Models:** a call needs AI models. Open **Models** in the app and add your own provider keys, or connect a Dograh account.
+- **Models:** a call needs AI models. Add keys under **Providers** or connect a Dograh account under **Billing**. Choose the models on the agent’s **Model** tab.
 - **On a remote machine:** browsers only allow the microphone on `https://` or `localhost`. Either forward the app and API ports with the **same** port numbers (for example `ssh -L 3000:localhost:3000 -L 8000:localhost:8000`), or run `up --public` for public HTTPS URLs. The call audio itself also needs inbound UDP 32768–60999 to the machine, or a TURN server (`TURN_*` in `api/.env`).
 - **Telephony:** carriers need a public HTTPS and WSS URL for the API. `up --tunnel` creates one, but it changes on every run. For a number with inbound calls, point your own stable tunnel (for example an ngrok static domain) at the API port and set `BACKEND_API_ENDPOINT` in `api/.env` to it.
 

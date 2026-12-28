@@ -1,3 +1,5 @@
+import type { ModelConfigurationOverride } from "@/client/types.gen";
+
 import type { ConfigurationEditorMode, ConfigurationSpec, FallbackPolicy, FieldSchema, ModelConnectionCatalog, ProviderCatalogEntry, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
 import { ROLES } from "./types";
 
@@ -81,9 +83,12 @@ export function compatibleConnections(catalog: ModelConnectionCatalog, connectio
     });
 }
 
-export function configurationMode(configuration: ConfigurationSpec, connections: ProviderConnection[]): ConfigurationEditorMode {
+export function configurationMode(
+    configuration: Pick<ModelConfigurationOverride, "mode" | "llm" | "stt" | "tts" | "embeddings">,
+    connections: readonly Pick<ProviderConnection, "uuid" | "provider">[],
+): ConfigurationEditorMode {
     if (configuration.mode === "realtime") return "realtime";
-    const uuid = configuration.llm.provider_connection_uuid;
+    const uuid = configuration.llm?.provider_connection_uuid;
     const managed = connections.find(connection => connection.uuid === uuid)?.provider === "dograh"
         && (["stt", "tts"] as const).every(role => configuration[role]?.provider_connection_uuid === uuid)
         && (!configuration.embeddings || configuration.embeddings.provider_connection_uuid === uuid);
@@ -169,17 +174,19 @@ export function cleanFallbackPolicy(policy: FallbackPolicy, catalog: ModelConnec
     }) };
 }
 
-export function cleanConfiguration(configuration: ConfigurationSpec, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): ConfigurationSpec {
+export function cleanConfiguration(configuration: ConfigurationSpec, catalog: ModelConnectionCatalog, connections: ProviderConnection[], saved?: ConfigurationSpec | null): ConfigurationSpec {
     const mode = configurationMode(configuration, connections);
     const result = { ...configuration };
     if (mode === "dograh") {
         delete result.llm_fallback;
-    } else if (result.llm_fallback) {
+    } else if (result.llm_fallback && saved?.llm_fallback !== result.llm_fallback) {
         result.llm_fallback = cleanFallbackPolicy(result.llm_fallback, catalog, connections);
     }
-    // Do not send inactive mode roles; stale settings must never authorize or execute.
+    // Preserve untouched services, including dormant choices used by a later
+    // per-call mode change. An explicit mode switch starts with active roles only.
     const roles: ServiceRole[] = configuration.mode === "pipeline" ? ["llm", "stt", "tts", "embeddings"] : ["llm", "realtime", "embeddings"];
     for (const role of ROLES) {
+        if (saved?.mode === result.mode && (!roles.includes(role) || saved[role] === result[role])) continue;
         if (!roles.includes(role)) { delete result[role]; continue; }
         const selection = result[role];
         if (!selection) continue;

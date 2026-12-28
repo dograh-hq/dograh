@@ -26,7 +26,7 @@ const DograhAccountContext = createContext<DograhAccountContextValue | null>(nul
 /**
  * Whether the selected organization has a Dograh key that Dograh accepts:
  * the key the agent builder and Dograh's other features run on. Shared so a
- * connection made in one place (the setup step, the builder, the Models page)
+ * connection made in one place (the setup step, the builder, Billing)
  * updates the others.
  *
  * Each caller that mounts reads the status again, because a key can be added

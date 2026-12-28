@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   AudioLines,
-  Brain,
   ChevronLeft,
   ChevronRight,
   CircleDollarSign,
@@ -120,12 +119,6 @@ const NAV_SECTIONS: SidebarNavSection[] = [
         url: "/provider-connections",
         permission: Perm.CREDENTIALS_MANAGE,
         icon: Plug,
-      },
-      {
-        title: "Models",
-        url: "/model-configurations",
-        permission: Perm.CREDENTIALS_MANAGE,
-        icon: Brain,
       },
       {
         title: "Telephony",

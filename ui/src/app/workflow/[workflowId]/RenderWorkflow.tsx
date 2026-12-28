@@ -12,10 +12,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner';
 
 import { createWorkflowDraftApiV1WorkflowWorkflowIdCreateDraftPost, getWorkflowApiV1WorkflowFetchWorkflowIdGet, getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet, listDocumentsApiV1KnowledgeBaseDocumentsGet, listRecordingsApiV1WorkflowRecordingsGet, listToolsApiV1ToolsGet } from '@/client';
-import type { DocumentResponseSchema, RecordingResponseSchema, ToolResponse, WorkflowVersionResponse } from '@/client/types.gen';
+import type { DocumentResponseSchema, RecordingResponseSchema, ToolResponse, WorkflowResponse, WorkflowVersionResponse } from '@/client/types.gen';
 import { useNodeSpecs } from "@/components/flow/renderer";
 import { FlowEdge, FlowNode, NodeType } from "@/components/flow/types";
 import { HireExpertNudge } from "@/components/lead-forms/HireExpertNudge";
+import { useWorkflowModelConnections } from "@/components/model-connections/useWorkflowModelOverride";
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -37,9 +38,10 @@ import { WorkflowEditorHeader } from "./components/WorkflowEditorHeader";
 import { WorkflowTesterPanel } from './components/WorkflowTesterPanel';
 import { WorkflowVersionDiffDialog } from './components/WorkflowVersionDiffDialog';
 import { WorkflowProvider } from "./contexts/WorkflowContext";
-import { type SavedVersion, useWorkflowState } from "./hooks/useWorkflowState";
+import { useWorkflowState } from "./hooks/useWorkflowState";
 import { useWorkflowStore } from './stores/workflowStore';
 import { applyLayoutPositions, layoutNodes } from './utils/layoutNodes';
+import { draftForReview, type PublishDraft } from './utils/publishReview';
 
 const edgeTypes = {
     custom: CustomEdge,
@@ -64,6 +66,7 @@ interface RenderWorkflowProps {
     };
     initialTemplateContextVariables?: Record<string, string>;
     initialWorkflowConfigurations?: WorkflowConfigurations;
+    initialDraft?: PublishDraft;
     initialVersionNumber?: number | null;
     initialVersionStatus?: string | null;
     initialSelectedVersion?: WorkflowVersionResponse;
@@ -94,6 +97,7 @@ function WorkflowEditor({
     initialTemplateContextVariables,
     initialWorkflowConfigurations,
     initialVersionNumber,
+    initialDraft,
     initialVersionStatus,
     initialSelectedVersion,
     initialCreatedVia,
@@ -121,6 +125,7 @@ function WorkflowEditor({
     } | null>(null);
     const hasAutoOpenedTester = useRef(false);
     // Version info that updates immediately from the GET/save/publish responses.
+    const [savedDraft, setSavedDraft] = useState(initialDraft);
     const [currentVersionNumber, setCurrentVersionNumber] = useState<number | null>(initialVersionNumber ?? null);
     const [currentVersionStatus, setCurrentVersionStatus] = useState<string | null>(initialVersionStatus ?? null);
     // What the editor body shows. It lives in the URL (`?view=`) so a refresh
@@ -138,10 +143,11 @@ function WorkflowEditor({
         if (!isEditorView(viewParam)) setEditorView('canvas');
     }, [viewParam, setEditorView]);
     const versionsFetched = useRef(false);
+    const historyRequest = useRef(0);
     // The version bookkeeping for settings saves lives below, after the
     // version fetcher it needs; the state hook reaches it through this ref.
-    const applySavedVersionRef = useRef<(version: SavedVersion) => void>(() => undefined);
-    const onVersionSaved = useCallback((version: SavedVersion) => applySavedVersionRef.current(version), []);
+    const applySavedVersionRef = useRef<(version: WorkflowResponse) => void>(() => undefined);
+    const onVersionSaved = useCallback((version: WorkflowResponse) => applySavedVersionRef.current(version), []);
     // A model edit waiting to save or still saving: publishing or testing now
     // would use the previous settings.
     const [settingsSaving, setSettingsSaving] = useState(false);
@@ -173,6 +179,8 @@ function WorkflowEditor({
         handleNodeSelect,
         saveWorkflow,
         workflowConfigurations,
+        workflowConfigurationDefaults,
+        workflowConfigurationDefaultsLoaded,
         saveWorkflowConfigurations,
         saveTemplateContextVariables,
         defaultCallDispositions,
@@ -226,6 +234,7 @@ function WorkflowEditor({
         preserveActiveVersion = false,
     ) => {
         if (versionsFetched.current && !force) return;
+        const request = ++historyRequest.current;
         setVersionsLoading(true);
         try {
             const response = await getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet({
@@ -234,6 +243,7 @@ function WorkflowEditor({
                 // history panel reliably hide Compare on v1.
                 query: { limit: VERSIONS_PAGE_SIZE + 1, offset: 0 },
             });
+            if (request !== historyRequest.current) return;
             if (response.error) {
                 toast.error(detailFromError(response.error, "Failed to load version history"));
                 return;
@@ -252,24 +262,29 @@ function WorkflowEditor({
                             ? existingActiveVersionId
                             : current.id
                     ));
+                    setSavedDraft(current.status === "draft" ? current : undefined);
                     setCurrentVersionNumber(current.version_number);
                     setCurrentVersionStatus(current.status);
                 }
                 versionsFetched.current = true;
             }
+        } catch {
+            if (request === historyRequest.current) toast.error("Failed to load version history");
         } finally {
-            setVersionsLoading(false);
+            if (request === historyRequest.current) setVersionsLoading(false);
         }
     }, [workflowId]);
 
     const handleLoadMoreVersions = useCallback(async () => {
         if (versionsLoadingMore || !versionsHasMore) return;
+        const request = historyRequest.current;
         setVersionsLoadingMore(true);
         try {
             const response = await getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet({
                 path: { workflow_id: workflowId },
                 query: { limit: VERSIONS_PAGE_SIZE + 1, offset: versions.length },
             });
+            if (request !== historyRequest.current) return;
             if (response.error) {
                 toast.error(detailFromError(response.error, "Failed to load more versions"));
                 return;
@@ -381,6 +396,13 @@ function WorkflowEditor({
         return true;
     }, [activeVersionId, versions, hasDraft, initialSelectedVersion]);
 
+    const modelConnections = useWorkflowModelConnections(
+        workflowConfigurations,
+        !isViewingHistoricalVersion && (canEdit || (hasDraft && can(Perm.WORKFLOWS_PUBLISH))),
+    );
+    const { catalog, connections, loading: loadingModels } = modelConnections;
+    const reviewModels = useMemo(() => ({ catalog, connections, loading: loadingModels }), [catalog, connections, loadingModels]);
+
     useEffect(() => {
         if (!isViewingHistoricalVersion) {
             return;
@@ -406,6 +428,7 @@ function WorkflowEditor({
         });
         const draft = response.data;
         if (draft) {
+            setSavedDraft(draft);
             setCurrentVersionNumber(draft.version_number);
             setCurrentVersionStatus(draft.status);
             // Load draft nodes/edges via the Zustand store (same approach as handleSelectVersion)
@@ -420,26 +443,30 @@ function WorkflowEditor({
         }
     }, [versions, handleSelectVersion, workflowId, setNodes, setEdges, setIsDirty, fetchVersions, initialSelectedVersion, navigateToVersion]);
 
-    // After a successful publish, refresh the version list and update status
-    const handlePublished = useCallback(() => {
-        setCurrentVersionStatus("published");
-        fetchVersions(true);
-    }, [fetchVersions]);
+    // The save/publish response supersedes any in-flight history read. Drop
+    // the old selection so the newly-created draft stays editable. Reload the
+    // full list only if it's visible, never on every model autosave.
+    const invalidateHistory = useCallback(() => {
+        ++historyRequest.current;
+        versionsFetched.current = false;
+        setActiveVersionId(null);
+        setVersionsLoading(false);
+        if (isVersionPanelOpen) void fetchVersions(true);
+    }, [fetchVersions, isVersionPanelOpen]);
 
-    // A save can turn a published workflow into a draft. If the versions list
-    // has been fetched (user interacted with versioning or published), refresh
-    // it so that activeVersionId points to the correct version: otherwise it
-    // would still point to the old published version, making
-    // isViewingHistoricalVersion true and locking the editor read-only.
-    const applySavedVersion = useCallback(async (version: SavedVersion) => {
-        if (versionsFetched.current) {
-            await fetchVersions(true);
-            return;
-        }
-        if (version.versionNumber != null) setCurrentVersionNumber(version.versionNumber);
-        if (version.versionStatus) setCurrentVersionStatus(version.versionStatus);
-    }, [fetchVersions]);
-    applySavedVersionRef.current = (version) => { void applySavedVersion(version); };
+    const handlePublished = useCallback(() => {
+        setSavedDraft(undefined);
+        setCurrentVersionStatus("published");
+        invalidateHistory();
+    }, [invalidateHistory]);
+
+    const applySavedVersion = useCallback((version: WorkflowResponse) => {
+        setSavedDraft(draftForReview(version));
+        if (version.version_number != null) setCurrentVersionNumber(version.version_number);
+        if (version.version_status) setCurrentVersionStatus(version.version_status);
+        invalidateHistory();
+    }, [invalidateHistory]);
+    applySavedVersionRef.current = applySavedVersion;
 
     const refreshTools = useCallback(async () => {
         try {
@@ -464,7 +491,7 @@ function WorkflowEditor({
         setEdges((response.data.workflow_definition.edges ?? []) as FlowEdge[]);
         loadSaved(response.data);
         setIsDirty(false);
-        await applySavedVersion({ versionNumber: response.data.version_number ?? undefined, versionStatus: response.data.version_status ?? undefined });
+        applySavedVersion(response.data);
         toast.success('Agent updated');
     }, [workflowId, setNodes, setEdges, loadSaved, setIsDirty, applySavedVersion, refreshTools]);
 
@@ -628,9 +655,8 @@ function WorkflowEditor({
     // Uses the save response to immediately update version label and hasDraft.
     const guardedSaveWorkflow = useCallback(async (updateWorkflowDefinition?: boolean) => {
         if (isViewingHistoricalVersion || builderBusy || !canEdit) return;
-        const result = await saveWorkflow(updateWorkflowDefinition);
-        if (result) await applySavedVersion(result);
-    }, [saveWorkflow, isViewingHistoricalVersion, builderBusy, canEdit, applySavedVersion]);
+        await saveWorkflow(updateWorkflowDefinition);
+    }, [saveWorkflow, isViewingHistoricalVersion, builderBusy, canEdit]);
 
     const renameWorkflow = useCallback(async (newName: string) => {
         // The header doesn't render the pencil until the page has mounted with
@@ -675,7 +701,7 @@ function WorkflowEditor({
 
     return (
         <WorkflowProvider value={workflowContextValue}>
-            <div className="flex flex-col h-screen min-w-fit">
+            <div className="flex h-screen min-w-0 flex-col">
                 <HireExpertNudge workflowId={workflowId} />
                 {/* New Workflow Editor Header */}
                 <WorkflowEditorHeader
@@ -693,7 +719,11 @@ function WorkflowEditor({
                     activeVersionLabel={activeVersionLabel}
                     isViewingHistoricalVersion={isViewingHistoricalVersion}
                     onBackToDraft={handleBackToDraft}
-                    hasDraft={hasDraft}
+                    draft={hasDraft ? savedDraft : undefined}
+                    configurationDefaults={workflowConfigurationDefaults}
+                    defaultsLoading={!workflowConfigurationDefaultsLoaded}
+                    modelConnections={reviewModels}
+                    onEditModels={() => setEditorView("model")}
                     savingSettings={settingsSaving || builderBusy}
                     showSave={editorView !== 'builder' || isDirty}
                     onPublished={handlePublished}
@@ -850,6 +880,7 @@ function WorkflowEditor({
                             {/* Editor views cover the canvas while keeping it mounted. */}
                             {!isViewingHistoricalVersion && canEdit && (
                                 <EditorSetup
+                                    modelConnections={modelConnections}
                                     view={editorView}
                                     onViewChange={setEditorView}
                                     onSavingChange={setSettingsSaving}

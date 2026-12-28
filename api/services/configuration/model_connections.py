@@ -310,7 +310,110 @@ async def resolve_model_configuration(
     preferred_dograh_key=None,
     default_row=None,
 ):
-    default = default_row or await get_default_model_configuration(organization_id)
+    connections = {}
+    config, provenance = await _compose_model_configuration(
+        organization_id,
+        workflow_override,
+        api_override,
+        pre_call_override,
+        connections=connections,
+        default_row=default_row,
+    )
+    return await _resolve_spec(
+        organization_id,
+        config,
+        provenance,
+        connections,
+        preferred_dograh_key=preferred_dograh_key,
+    )
+
+
+def is_inline_model_configuration(value) -> bool:
+    """A self-contained workflow specifies every inheritable choice, including off."""
+    if isinstance(value, ModelConfigurationOverride):
+        value = value.model_dump(mode="json", exclude_unset=True)
+    if (
+        not isinstance(value, dict)
+        or not {"mode", "embeddings", "llm_fallback"} <= value.keys()
+    ):
+        return False
+    if "model_configuration_uuid" in value or not value.get("llm_fallback"):
+        return False
+    try:
+        ModelConfigurationSpec.model_validate(value)
+    except ValidationError:
+        return False
+    return True
+
+
+@dataclass
+class ModelCatalog:
+    """Active rows from one locked workspace. Never persist the hydrated services."""
+
+    organization_id: int
+    default_uuid: str | None
+    named: dict
+    connections: dict
+
+    def named_row(self, uuid):
+        if not isinstance(uuid, str) or uuid not in self.named:
+            raise HTTPException(status_code=404, detail="Model configuration not found")
+        return self.named[uuid]
+
+    async def inline(self, override):
+        """Use exactly the run-time merge, before resolving keys or service defaults."""
+        if not self.default_uuid and not override:
+            return None
+        config, _ = await _compose_model_configuration(
+            self.organization_id,
+            override,
+            None,
+            None,
+            connections=self.connections,
+            catalog=self,
+        )
+        spec = ModelConfigurationSpec.model_validate(config)
+        result = {"mode": spec.mode, "embeddings": None, "llm_fallback": {"rules": []}}
+        for role in ROLES:
+            selection = getattr(spec, role)
+            if selection is not None:
+                result[role] = selection.model_dump(mode="json")
+        if spec.llm_fallback and spec.llm_fallback.rules:
+            result["llm_fallback"] = spec.llm_fallback.model_dump(
+                mode="json", exclude_unset=True
+            )
+        # Validate the exact payload being written against local provider schemas,
+        # active accounts, billing key pools, fallback targets and destination policy.
+        inline = ModelConfigurationOverride.model_validate(result).model_dump(
+            mode="json", exclude_unset=True
+        )
+        await _resolve_spec(
+            self.organization_id, inline, [], self.connections, allow_lookup=False
+        )
+        # Keep an already self-contained document byte-for-byte, including
+        # omitted service defaults and the optional fallback version.
+        return override if is_inline_model_configuration(override) else inline
+
+
+async def _compose_model_configuration(
+    organization_id,
+    workflow_override,
+    api_override,
+    pre_call_override,
+    *,
+    connections,
+    default_row=None,
+    catalog=None,
+):
+    default = None
+    if not is_inline_model_configuration(workflow_override):
+        if catalog is not None:
+            if catalog.default_uuid:
+                default = catalog.named_row(catalog.default_uuid)
+        else:
+            default = default_row or await get_default_model_configuration(
+                organization_id
+            )
     config = deepcopy(default.configuration) if default else {}
     provenance = (
         [
@@ -323,11 +426,14 @@ async def resolve_model_configuration(
         if default
         else []
     )
-    connections = {}
 
     async def get_connection(uuid):
         uuid = str(uuid)
         if uuid not in connections:
+            if catalog is not None:
+                raise HTTPException(
+                    status_code=404, detail="Provider connection not found"
+                )
             connections[uuid] = await _connection(organization_id, uuid)
         return connections[uuid]
 
@@ -349,7 +455,11 @@ async def resolve_model_configuration(
         patch = patch.model_dump(mode="json", exclude_unset=True)
         named_uuid = patch.pop("model_configuration_uuid", None)
         if named_uuid:
-            row = await _named(organization_id, named_uuid)
+            row = (
+                catalog.named_row(named_uuid)
+                if catalog
+                else await _named(organization_id, named_uuid)
+            )
             config = deepcopy(row.configuration)
             provenance.append(
                 {
@@ -361,13 +471,7 @@ async def resolve_model_configuration(
         else:
             provenance.append({"source": source})
         await _apply_model_patch(config, patch, get_connection)
-    return await _resolve_spec(
-        organization_id,
-        config,
-        provenance,
-        connections,
-        preferred_dograh_key=preferred_dograh_key,
-    )
+    return config, provenance
 
 
 def _active_roles(mode):
@@ -515,6 +619,7 @@ async def _resolve_spec(
     connections,
     *,
     preferred_dograh_key=None,
+    allow_lookup=True,
 ):
     try:
         spec = (
@@ -537,6 +642,10 @@ async def _resolve_spec(
             continue
         uuid = str(selection.provider_connection_uuid)
         if uuid not in connections:
+            if not allow_lookup:
+                raise HTTPException(
+                    status_code=404, detail="Provider connection not found"
+                )
             connections[uuid] = await _connection(organization_id, uuid)
         row = connections[uuid]
         if (

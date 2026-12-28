@@ -82,6 +82,7 @@ export type ConfigurationSpec = Omit<ApiConfigurationSpec, ServiceRole | "llm_fa
 
 
 export type ConfigurationEditorMode = "dograh" | "cascade" | "realtime";
+export type ModeDrafts = Partial<Record<ConfigurationEditorMode, ConfigurationSpec>>;
 export const MODE_LABELS: Record<ConfigurationEditorMode, string> = {
     dograh: "Dograh", cascade: "BYOK", realtime: "Realtime",
 };

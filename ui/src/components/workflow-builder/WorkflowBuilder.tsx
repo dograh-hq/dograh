@@ -175,13 +175,13 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [authLoading, user?.id, organization, workflowId, restoreAttempt]);
 
-    // A refusal that points at the Models page means the key changed since the
+    // A refusal that points at account setup means the key changed since the
     // status was read; refresh it so the next submission can offer setup.
-    useEffect(() => { if (error?.message.includes('Models page')) void refreshDograh(); }, [error, refreshDograh]);
+    useEffect(() => { if (error?.message.match(/Providers page|account in Billing/)) void refreshDograh(); }, [error, refreshDograh]);
     // Once reconnected here, that refusal no longer applies.
     const onDograhConnected = async () => {
         await refreshDograh();
-        setError(current => current?.message.includes('Models page') ? null : current);
+        setError(current => current?.message.match(/Providers page|account in Billing/) ? null : current);
     };
 
     useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [session?.messages?.length, session?.pending?.length, status]);
@@ -416,7 +416,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                         {!sessionId && !restoring && <Button variant="outline" size="sm" onClick={() => setRestoreAttempt(value => value + 1)}>Retry restoring conversation</Button>}
                         {error.message.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>Start a new conversation</Button>}
                         {needsCredits && canViewBilling && <Link href="/billing" target="_blank" rel="noopener noreferrer" className="mt-2 block font-medium underline">Open Billing page</Link>}
-                        {error.message.includes('Models page') && <Link href="/model-configurations" className="mt-2 block font-medium underline">Open Models page</Link>}
+                        {error.message.match(/Providers page|account in Billing/) && <Link href={error.message.includes("Billing") ? "/billing" : "/provider-connections"} className="mt-2 block font-medium underline">Manage connection</Link>}
                     </div>}
                     {!busy && !awaitingUser && !readOnly && !showDograhGate && session?.can_continue && <Button variant="outline" disabled={disabled || saving || checkingDograh} onClick={() => void send()}>Resume building</Button>}
                     <div ref={bottom} />

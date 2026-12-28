@@ -7,11 +7,8 @@ when one exists, else the published version):
 * call behaviour — call length, turn taking, the transcriber's dictionary,
   background noise — lives there directly and falls back to the platform
   defaults of ``WorkflowConfigurationDefaults``;
-* models live in the organization's catalog (provider connections and named
-  model configurations). The document only carries
-  ``model_configuration_override``: empty to follow the organization default,
-  a ``model_configuration_uuid`` to follow a named configuration, or a patch
-  of services and settings layered on top of either.
+* each agent stores its own model settings and provider connection IDs
+  under ``model_configuration_override``.
 
 Reads resolve that binding with the same resolver a call uses, and writes go
 through the same steps as ``PUT /workflow/{id}``: validate against
@@ -19,7 +16,7 @@ through the same steps as ``PUT /workflow/{id}``: validate against
 model binding, then save a draft with ``db_client.update_workflow``.
 
 Fields are addressed by flat paths: ``max_call_duration``,
-``ambient_noise_configuration.volume``, ``model_configuration``,
+``ambient_noise_configuration.volume``,
 ``tts.connection``, ``tts.voice``, ``llm.model`` and so on.
 """
 
@@ -39,9 +36,9 @@ from api.db import db_client
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.configuration.ai_model_configuration import (
     WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY,
+    get_workflow_model_override,
 )
 from api.services.configuration.model_connections import (
-    DEFAULT_KEY,
     connection_provider,
     model_connection_catalog,
     resolve_model_configuration,
@@ -55,10 +52,6 @@ from api.services.workflow.configuration_policy import (
 )
 
 OVERRIDE_KEY = "model_configuration_override"
-BINDING_FIELD = "model_configuration"
-FOLLOW_DEFAULT = "default"
-CUSTOM_BINDING = "custom"
-
 SOURCE_AGENT = "agent"
 SOURCE_ORGANISATION = "organisation default"
 SOURCE_SHARED = "shared model configuration"
@@ -75,7 +68,7 @@ ROLE_LABELS = {
 # Embeddings are tied to the knowledge-base indexes already built, so they are
 # shown but changed only in the UI, where that compatibility is explained.
 EDITABLE_ROLES = ("llm", "tts", "stt", "realtime")
-_PATCH_KEYS = ("mode", "llm", "llm_fallback", "stt", "tts", "realtime", "embeddings")
+
 
 # Call-behaviour settings exposed to the builder: flat path -> label.
 CALL_SETTINGS: dict[str, str] = {
@@ -118,8 +111,6 @@ class _AgentState:
     version_number: int | None
     configurations: dict
     connections: dict[str, Any]
-    named: dict[str, Any]
-    default_uuid: str | None
 
 
 @dataclass
@@ -160,18 +151,12 @@ async def _load_state(organization_id: int, workflow_id: int) -> _AgentState:
         version, source = "legacy", workflow
 
     connections = await db_client.list_provider_connections(organization_id)
-    named = await db_client.list_named_model_configurations(organization_id)
-    default_row = await db_client.get_configuration(organization_id, DEFAULT_KEY)
     return _AgentState(
         workflow=workflow,
         version=version,
         version_number=getattr(source, "version_number", None),
         configurations=deepcopy(source.workflow_configurations or {}),
         connections={row.uuid: row for row in connections},
-        named={row.uuid: row for row in named},
-        default_uuid=(
-            str(default_row.value) if default_row and default_row.value else None
-        ),
     )
 
 
@@ -349,27 +334,6 @@ def _override(configurations: dict) -> dict:
     return override if isinstance(override, dict) else {}
 
 
-def _binding_value(override: dict, state: _AgentState) -> str:
-    """Which configuration the agent's models come from.
-
-    A patch that sets the mode is a whole configuration of the agent's own
-    (what the settings form stores for "custom"). A patch without it only
-    adjusts some settings of the configuration the agent still follows; those
-    show up as fields whose source is the agent.
-    """
-    if "mode" in override:
-        return CUSTOM_BINDING
-    uuid = override.get("model_configuration_uuid")
-    if uuid:
-        row = state.named.get(str(uuid))
-        return row.name if row else str(uuid)
-    return FOLLOW_DEFAULT
-
-
-def _binding_options(state: _AgentState) -> list[str]:
-    return [FOLLOW_DEFAULT, *[row.name for row in state.named.values()]]
-
-
 def _inherited_source(override: dict) -> str:
     return (
         SOURCE_SHARED
@@ -407,67 +371,22 @@ async def _describe(
     """
     override = _override(configurations)
     described = _Described(fields=[])
-    default_row = state.named.get(state.default_uuid or "")
-
-    binding = _binding_value(override, state)
-    described.fields.append(
-        {
-            "field": BINDING_FIELD,
-            "label": "Model configuration the agent follows",
-            "value": binding,
-            "source": (
-                SOURCE_ORGANISATION if binding == FOLLOW_DEFAULT else SOURCE_AGENT
-            ),
-            "editable": True,
-            "options": _binding_options(state),
-        }
-    )
-    patched = [key for key in _PATCH_KEYS if key in override and key != "mode"]
-    if binding == CUSTOM_BINDING:
-        described.notes.append("The agent has its own model configuration.")
-    else:
-        followed = (
-            f"the organisation default model configuration"
-            f"{f' ({default_row.name!r})' if default_row else ''}"
-            if binding == FOLLOW_DEFAULT
-            else f"the model configuration {binding!r}"
-        )
-        described.notes.append(
-            f"The agent follows {followed}"
-            + (
-                f", with its own settings for: {', '.join(patched)}."
-                if patched
-                else "."
-            )
-        )
-    if override.get("model_configuration_uuid") and (
-        str(override["model_configuration_uuid"]) not in state.named
-    ):
-        described.notes.append(
-            "The model configuration this agent follows is archived or missing."
-        )
-    if not override and (
-        configurations.get("model_overrides")
-        or configurations.get(WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY)
-    ):
-        described.notes.append(
-            "This agent carries retired inline model settings that are no longer "
-            "read; it runs on the organisation default until a model "
-            "configuration is chosen."
-        )
-
     try:
         resolved = await resolve_model_configuration(
-            organization_id, workflow_override=override or None
+            organization_id,
+            workflow_override=get_workflow_model_override(configurations) or None,
         )
     except HTTPException as exc:
         if strict:
             raise
-        detail = exc.detail if isinstance(exc.detail, str) else "see the Models page"
+        detail = (
+            exc.detail
+            if isinstance(exc.detail, str)
+            else "review the agent's model settings"
+        )
         described.notes.append(
             f"No usable model configuration resolves for this agent ({detail}). "
-            f"Set `{BINDING_FIELD}` to one of {_binding_options(state)}, or "
-            f"finish model setup on the Models page."
+            "Choose providers in the agent's model settings."
         )
         described.fields.extend(_call_setting_fields(configurations))
         return described
@@ -579,28 +498,6 @@ class _Plan:
     warnings: list[str]
 
 
-def _match_named(state: _AgentState, value: Any) -> str | None:
-    """The override that follows the configuration `value` names."""
-    text = str(value).strip() if value is not None else ""
-    if text.casefold() in ("", FOLLOW_DEFAULT):
-        return None
-    matches = [row for row in state.named.values() if text == row.uuid] or [
-        row for row in state.named.values() if text.casefold() == row.name.casefold()
-    ]
-    if len(matches) == 1:
-        return matches[0].uuid
-    if matches:
-        raise _unprocessable(
-            f"Invalid value for {BINDING_FIELD}: {value!r} names more than one "
-            f"model configuration. Pass its uuid instead: "
-            f"{', '.join(row.uuid for row in matches)}"
-        )
-    raise _unprocessable(
-        f"Unknown value {value!r} for {BINDING_FIELD}. Allowed values: "
-        f"{', '.join(repr(option) for option in _binding_options(state))}"
-    )
-
-
 def _supports_role(connection: Any, role: str) -> bool:
     return connection_provider(connection.provider) in _catalog().get(role, {})
 
@@ -687,7 +584,7 @@ def _validate_document(configurations: dict) -> dict:
     # exclude_unset keeps the stored document sparse: keys nobody set stay
     # absent so the runtime defaults keep applying to them.
     document = validated.model_dump(mode="json", exclude_unset=True)
-    # Model settings live in the catalog. Retired inline keys are dropped
+    # Retired inline keys are dropped
     # rather than re-imported, as the API's save does.
     document.pop(WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY, None)
     document.pop("model_overrides", None)
@@ -705,7 +602,7 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
     known = before.by_path()
 
     configurations = deepcopy(state.configurations)
-    override = deepcopy(_override(configurations))
+    override = deepcopy(get_workflow_model_override(configurations) or {})
     warnings: list[str] = []
     requested = [str(path) for path in changes]
 
@@ -713,7 +610,7 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
     for path, value in changes.items():
         path = str(path)
         role, _, key = path.partition(".")
-        if path == BINDING_FIELD or path in CALL_SETTINGS:
+        if path in CALL_SETTINGS:
             continue
         if role in ROLE_LABELS and key:
             if role not in EDITABLE_ROLES:
@@ -738,28 +635,12 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
         if path in changes:
             _set_path(configurations, path, changes[path])
 
-    # 2. Which configuration the agent follows. Choosing one replaces any
-    #    custom settings: the agent then runs exactly what it names.
+    # Set accounts before the settings that depend on their provider.
     override_touched = False
-    if BINDING_FIELD in changes:
-        uuid = _match_named(state, changes[BINDING_FIELD])
-        if any(key in override for key in _PATCH_KEYS):
-            warnings.append(
-                f"Setting {BINDING_FIELD} replaces the agent's custom model settings."
-            )
-        override = {"model_configuration_uuid": uuid} if uuid else {}
-        override_touched = True
-
-    # 3. Provider accounts, before the settings that depend on the provider.
     current = before
     connection_changes = [
         (role, value) for role, key, value in service_changes if key == "connection"
     ]
-    if override_touched and (service_changes or connection_changes):
-        configurations[OVERRIDE_KEY] = override
-        current = await _resolve_or_explain(
-            organization_id, state, configurations, requested, before.providers
-        )
     for role, value in connection_changes:
         _require_active_role(current, role, f"{role}.connection")
         connection = _match_connection(state, role, value)
@@ -844,15 +725,6 @@ async def _plan_update(organization_id: int, workflow_id: int, changes: Any) -> 
     for path in requested:
         if path not in changed_paths:
             warnings.append(f"{path} is already {changes[path]!r}; nothing to change.")
-    if (
-        any(path.partition(".")[0] in ROLE_LABELS for path in changed_paths)
-        and BINDING_FIELD not in changes
-        and not any(key in _override(state.configurations) for key in _PATCH_KEYS)
-    ):
-        warnings.append(
-            "The agent will keep these model settings as its own; later edits to "
-            "the shared model configuration will not change them."
-        )
     return _Plan(state=state, configurations=document, changes=diff, warnings=warnings)
 
 
@@ -860,8 +732,7 @@ def _require_active_role(described: _Described, role: str, path: str) -> None:
     if not described.providers:
         raise _unprocessable(
             f"Field {path!r} cannot be changed yet: no model configuration "
-            f"resolves for this agent. Set `{BINDING_FIELD}` first, or finish "
-            f"model setup on the Models page."
+            "resolves for this agent. Choose providers in its model settings first."
         )
     if role not in described.providers:
         active = [item["field"] for item in described.fields if item["editable"]]
@@ -1003,7 +874,7 @@ async def list_voices_and_models(
         if not connected:
             notes.append(
                 f"No connected provider offers {ROLE_LABELS[role]}. Add a provider "
-                f"connection on the Models page."
+                f"connection on the Providers page."
             )
             continue
         selected = {

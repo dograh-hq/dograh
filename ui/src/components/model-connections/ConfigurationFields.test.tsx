@@ -56,6 +56,33 @@ describe("configuration modes", () => {
         expect(screen.queryByRole("tab")).toBeNull();
     });
 
+    it("restores each mode's last choices without writing inactive services into the selected mode", () => {
+        render(<Editor />);
+        selectOption("Dograh account", "Dograh secondary");
+        selectOption("LLM model", "zen");
+        fireEvent.click(screen.getByRole("checkbox", { name: "Spanish" }));
+        chooseMode("Realtime");
+        fireEvent.change(within(servicePanel("Realtime")).getByLabelText("Model"), { target: { value: "live-audio" } });
+        chooseMode("BYOK");
+        selectOption(providerSelect("LLM"), "google");
+        chooseMode("Dograh");
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(onSubmit.mock.lastCall?.[0]).toMatchObject({
+            llm: { provider_connection_uuid: "Dograh secondary", settings: { model: "zen" } },
+            stt: { settings: { language_hints: ["es"] } },
+        });
+        expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("realtime");
+        chooseMode("BYOK");
+        expect(providerSelect("LLM").textContent).toContain("google");
+        chooseMode("Realtime");
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(onSubmit.mock.lastCall?.[0]).toMatchObject({
+            llm: { provider_connection_uuid: "OpenAI" }, realtime: { settings: { model: "live-audio" } },
+        });
+        expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("stt");
+        expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("tts");
+    });
+
     it("fills required BYOK roles when a saved realtime setup has explicit nulls", () => {
         const onChange = vi.fn();
         render(<ConfigurationFields catalog={catalog} connections={connections} onChange={onChange} configuration={{ version: 3, mode: "realtime", llm: { provider_connection_uuid: "OpenAI", settings: { model: "existing-llm" } }, realtime: { provider_connection_uuid: "OpenAI", settings: {} }, stt: null, tts: null, embeddings: null }} />);

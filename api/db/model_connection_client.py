@@ -12,6 +12,7 @@ from sqlalchemy import select
 from api.db.base_client import BaseDBClient
 from api.db.models import (
     CampaignModel,
+    InlineModelMigrationModel,
     KnowledgeBaseChunkModel,
     KnowledgeBaseDocumentModel,
     NamedModelConfigurationModel,
@@ -280,6 +281,35 @@ class ModelConnectionClient(BaseDBClient):
             config.value = str(configuration_uuid)
             config.updated_at = datetime.now(UTC)
 
+    async def initialize_workspace_services(self, organization_id, configuration):
+        """One-time BYOK setup for fresh installs, serialized with account connect.
+
+        Keep using the private bootstrap row so indexing, billing and managed key
+        rotation share one source. Agents receive a copy on creation.
+        """
+        async with self.async_session() as session:
+            await self._lock_catalog(session, organization_id)
+            existing = await session.scalar(
+                select(OrganizationConfigurationModel.value).where(
+                    OrganizationConfigurationModel.organization_id == organization_id,
+                    OrganizationConfigurationModel.key == DEFAULT_KEY,
+                )
+            )
+            if existing:
+                raise ModelCatalogConflict("Workspace services are already configured.")
+            await self._check_connection_references(
+                session, organization_id, configuration
+            )
+            initial = NamedModelConfigurationModel(
+                organization_id=organization_id,
+                name="Workspace services",
+                configuration=deepcopy(configuration),
+            )
+            session.add(initial)
+            await session.flush()
+            await self._write_default_pointer(session, organization_id, initial.uuid)
+            await session.commit()
+
     async def bootstrap_default_model_configuration(
         self,
         organization_id,
@@ -511,17 +541,37 @@ class ModelConnectionClient(BaseDBClient):
                 raise ModelCatalogConflict(
                     "Select another organization default before archiving"
                 )
+            dependencies = {uuid}
             if model is ProviderConnectionModel:
-                named = await session.scalars(
-                    select(NamedModelConfigurationModel.configuration).where(
+                named = await session.execute(
+                    select(
+                        NamedModelConfigurationModel.uuid,
+                        NamedModelConfigurationModel.configuration,
+                    ).where(
                         NamedModelConfigurationModel.organization_id == organization_id,
                         NamedModelConfigurationModel.is_active.is_(True),
                     )
                 )
-                if any(_contains_reference(config, uuid) for config in named):
+                # A hidden, unused preset must not block an account forever.
+                # Protect indirect references in pending workflows and campaigns.
+                dependents = {
+                    key for key, config in named if _contains_reference(config, uuid)
+                }
+                if default in dependents:
                     raise ModelCatalogConflict(
-                        "Provider connection is used by a model configuration"
+                        "Provider connection is used by workspace services"
                     )
+                if dependents:
+                    state = await session.scalar(
+                        select(InlineModelMigrationModel.state).where(
+                            InlineModelMigrationModel.organization_id == organization_id
+                        )
+                    )
+                    if state != "complete":
+                        raise ModelCatalogConflict(
+                            "Provider connection is used by a model configuration"
+                        )
+                    dependencies.update(dependents)
             workflows = await session.scalars(
                 select(WorkflowModel.workflow_configurations).where(
                     WorkflowModel.organization_id == organization_id,
@@ -541,8 +591,9 @@ class ModelConnectionClient(BaseDBClient):
                 )
             )
             if any(
-                _contains_reference(config, uuid)
+                _contains_reference(config, key)
                 for config in [*workflows, *definitions]
+                for key in dependencies
             ):
                 raise ModelCatalogConflict(
                     "Configuration is used by an active workflow"
@@ -573,7 +624,11 @@ class ModelConnectionClient(BaseDBClient):
                         WorkflowDefinitionModel.id.in_(pinned_definition_ids),
                     )
                 )
-                if any(_contains_reference(config, uuid) for config in pinned):
+                if any(
+                    _contains_reference(config, key)
+                    for config in pinned
+                    for key in dependencies
+                ):
                     raise ModelCatalogConflict(
                         "Configuration is used by a campaign's pinned workflow version"
                     )

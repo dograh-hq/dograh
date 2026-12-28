@@ -81,10 +81,11 @@ async def test_goodbye_accepts_saves_before_deferring_result_delivery(
             {"ended": True}, properties=FunctionCallResultProperties(run_llm=False)
         )
 
-    service.register_function("save", engine.active_agent.bind_tool(engine, save))
-    service.register_function(
+    agent = engine.active_agent
+    agent.register_node_function("save", agent.bind_tool(engine, save))
+    agent.register_node_function(
         "end_call",
-        engine.active_agent.bind_tool(engine, end, is_node_transition=True),
+        agent.bind_tool(engine, end, is_node_transition=True),
         is_node_transition=True,
     )
     text = "Goodbye! "
@@ -129,6 +130,12 @@ async def test_goodbye_accepts_saves_before_deferring_result_delivery(
             await service.cleanup()
         elif ending == "new_response":
             service._begin_tool_response()
+        if ending != "playback":
+            # There is no dispatcher to claim the save. Even while its work
+            # is still running, the old node's registration can go away.
+            agent.clear_node_functions()
+            assert "save" not in service._functions
+            assert not agent._awaiting_dispatch
         release.set()
         await asyncio.wait_for(engine.finish_tool_calls(), 1)
         assert invocations == [("save", {"reason": "tomorrow"})]
@@ -161,6 +168,7 @@ async def test_goodbye_accepts_saves_before_deferring_result_delivery(
         else:
             assert invocations == [("save", {"reason": "tomorrow"})]
             assert not results_delivered.is_set()
+        assert not agent._awaiting_dispatch
     finally:
         release.set()
         await service.cleanup()
@@ -196,10 +204,11 @@ async def test_only_fallback_winner_owns_save_before_goodbye(
             {"ended": True}, properties=FunctionCallResultProperties(run_llm=False)
         )
 
-    harness.llm.register_function("save", engine.active_agent.bind_tool(engine, save))
-    harness.llm.register_function(
+    agent = engine.active_agent
+    agent.register_node_function("save", agent.bind_tool(engine, save))
+    agent.register_node_function(
         "end_call",
-        engine.active_agent.bind_tool(engine, end, is_node_transition=True),
+        agent.bind_tool(engine, end, is_node_transition=True),
         is_node_transition=True,
     )
     streams = []
@@ -229,6 +238,7 @@ async def test_only_fallback_winner_owns_save_before_goodbye(
         assert "".join(speech).strip() == "Goodbye!"
         assert all(stream.closed.is_set() for stream in streams)
         assert harness.llm.fallback_metrics == {"started": 1, "won": 1}
+        assert not agent._awaiting_dispatch
         if interrupted:
             await fallback.control(harness, InterruptionFrame())
         await asyncio.wait_for(engine.finish_tool_calls(), 1)

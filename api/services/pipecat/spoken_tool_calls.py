@@ -11,6 +11,10 @@ from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.services.llm_service import FunctionCallFromLLM, FunctionCallRunnerItem
 
 
+class PendingPlaybackCall(FunctionCallRunnerItem):
+    """Accept the work now. Pipecat creates a dispatcher only after playback."""
+
+
 class SpokenToolCallMixin:
     """Validate recovery against the current response and preserve tool timing."""
 
@@ -138,7 +142,7 @@ class SpokenToolCallMixin:
                     registry_item = self._functions.get(None)
                 if registry_item is not None:
                     runner_items.append(
-                        FunctionCallRunnerItem(
+                        PendingPlaybackCall(
                             registry_item=registry_item,
                             function_name=call.function_name,
                             tool_call_id=call.tool_call_id,

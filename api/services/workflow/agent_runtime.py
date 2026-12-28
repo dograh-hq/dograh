@@ -49,6 +49,7 @@ from pipecat.services.llm_service import (
 
 from api.schemas.tool import ToolMessages
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.pipecat.spoken_tool_calls import PendingPlaybackCall
 from api.services.workflow.tool_execution import ToolExecutionOwner
 
 if TYPE_CHECKING:
@@ -157,17 +158,16 @@ class AgentRuntime:
                 self.llm.unregister_function(name)
         self._node_functions.clear()
 
-    def _claim_prepared_call(self, call_id: str) -> bool:
-        """Release a retired handler when its last accepted call reaches Pipecat."""
+    def _release_dispatch(self, call_id: str) -> None:
+        """Release a retired handler once no accepted calls need it for dispatch."""
         name = self._awaiting_dispatch.pop(call_id, None)
         if name is None:
-            return False
+            return
         if (
             name not in self._node_functions
             and name not in self._awaiting_dispatch.values()
         ):
             self.llm.unregister_function(name)
-        return True
 
     def bind_tool(
         self,
@@ -195,24 +195,23 @@ class AgentRuntime:
             call_id = getattr(params, "tool_call_id", "")
             # The new node may reuse an accepted ordinary tool's name for a
             # transition. Deliver the original result in that case too.
-            prepared = self._claim_prepared_call(call_id)
-            if prepared or not is_node_transition:
-                execution = self._tool_execution_owner.get(call_id)
-                if execution is None and can_accept():
-                    execution = self._tool_execution_owner.start(
-                        handler, params, timeout_secs, messages
-                    )
-                if execution is not None:
-                    await asyncio.shield(execution.task)
-                    if not execution.delivered and engine.agent_can_act(self):
-                        execution.delivered = True
-                        if execution.properties is None:
-                            await params.result_callback(execution.result)
-                        else:
-                            await params.result_callback(
-                                execution.result, properties=execution.properties
-                            )
-                    return
+            self._release_dispatch(call_id)
+            execution = self._tool_execution_owner.get(call_id)
+            if execution is None and not is_node_transition and can_accept():
+                execution = self._tool_execution_owner.start(
+                    handler, params, timeout_secs, messages
+                )
+            if execution is not None:
+                await asyncio.shield(execution.task)
+                if not execution.delivered and engine.agent_can_act(self):
+                    execution.delivered = True
+                    if execution.properties is None:
+                        await params.result_callback(execution.result)
+                    else:
+                        await params.result_callback(
+                            execution.result, properties=execution.properties
+                        )
+                return
             if not engine.agent_can_act(self):
                 logger.info(
                     "Skipping inactive tool {} [{}] (visit={})",
@@ -272,12 +271,7 @@ class AgentRuntime:
                 app_resources=llm.pipeline_worker.app_resources,
                 worker_runner=llm.pipeline_worker.worker_runner,
             )
-            if (
-                self._node_functions.get(item.function_name)
-                is item.registry_item.handler
-            ):
-                self._awaiting_dispatch[item.tool_call_id] = item.function_name
-            self._tool_execution_owner.start(
+            execution = self._tool_execution_owner.start(
                 handler,
                 params,
                 item.registry_item.timeout_secs
@@ -285,6 +279,20 @@ class AgentRuntime:
                 or llm._function_call_timeout_secs,
                 messages,
             )
+            # An interrupted spoken batch never gets a dispatcher. Normal
+            # playback prepares it again with actual runner items.
+            if (
+                not isinstance(item, PendingPlaybackCall)
+                and self._node_functions.get(item.function_name)
+                is item.registry_item.handler
+                and execution.task is not None
+            ):
+                self._awaiting_dispatch[item.tool_call_id] = item.function_name
+                # Pipecat can cancel its dispatcher before bound() runs. The
+                # independent execution still completes, even during teardown.
+                execution.task.add_done_callback(
+                    lambda _, call_id=item.tool_call_id: self._release_dispatch(call_id)
+                )
 
     async def finish_tool_calls(self) -> None:
         if self._tool_execution_owner is not None:

@@ -74,13 +74,6 @@ const absorb = (prev: OnboardingState, server: Partial<OnboardingState>): Onboar
 const OnboardingContext = createContext<OnboardingContextType | undefined>(undefined);
 
 export const OnboardingProvider = ({ children }: { children: React.ReactNode }) => {
-    const { user } = useAuth();
-    // An account change must discard both the local history and any pending
-    // requests for the previous account, even without a full page reload.
-    return <AccountOnboarding key={user?.id}>{children}</AccountOnboarding>;
-};
-
-const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
     const [state, setState] = useState<OnboardingState>(defaultState);
     const [loaded, setLoaded] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
@@ -89,13 +82,28 @@ const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
     const authRef = useRef(auth);
     authRef.current = auth;
     const hasFetched = useRef(false);
-    const acknowledgements = useRef<AbortController | null>(null);
+    const accountRequests = useRef<AbortController | null>(null);
+
+    // An account change must discard both the local history and any pending
+    // requests for the previous account, even without a full page reload.
+    // Reset in place, never with a `key`: this provider wraps every page, and
+    // the user loads after the first render. Remounting the pages then crashes
+    // the Next.js router if one of them is in the middle of a redirect.
+    const userId = auth.user?.id;
+    const [stateUserId, setStateUserId] = useState(userId);
+    if (stateUserId !== userId) {
+        setStateUserId(userId);
+        setState(defaultState);
+        setLoaded(false);
+        setLoadFailed(false);
+    }
 
     useEffect(() => {
         const controller = new AbortController();
-        acknowledgements.current = controller;
+        accountRequests.current = controller;
+        hasFetched.current = false;
         return () => controller.abort();
-    }, []);
+    }, [userId]);
 
     useEffect(() => {
         if (auth.loading || hasFetched.current) return;
@@ -106,9 +114,11 @@ const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
             return;
         }
         hasFetched.current = true;
+        const signal = accountRequests.current?.signal;
 
         (async () => {
-            const res = await getUserOnboardingStateApiV1UserOnboardingStateGet().catch(() => null);
+            const res = await getUserOnboardingStateApiV1UserOnboardingStateGet({ signal }).catch(() => null);
+            if (signal?.aborted) return;
             if (res?.data) {
                 const data = res.data as Partial<OnboardingState>;
                 setState((prev) => absorb(prev, data));
@@ -120,15 +130,17 @@ const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
                 setLoadFailed(true);
             }
         })();
-    }, [auth.loading, auth.isAuthenticated]);
+    }, [auth.loading, auth.isAuthenticated, userId]);
 
     // Best-effort server write. Only the delta is sent; the server unions list
     // fields into the stored state, so concurrent tabs don't drop each other's
     // updates. The response is the merged state — use it to reconcile.
     const persist = useCallback((update: OnboardingStateUpdate) => {
         if (!authRef.current.isAuthenticated) return;
+        const signal = accountRequests.current?.signal;
         void updateUserOnboardingStateApiV1UserOnboardingStatePut({ body: update })
             .then((res) => {
+                if (signal?.aborted) return;
                 if (res.error) {
                     console.error('[onboarding] failed to persist onboarding state', res.error);
                 } else if (res.data) {
@@ -144,7 +156,7 @@ const AccountOnboarding = ({ children }: { children: React.ReactNode }) => {
     // Only explicit dismissals and seen actions advance the publication IDs.
     // Loading a tab or rendering the popup must never consume a reminder.
     const recordProductUpdates = useCallback(async (body: ProductUpdateAcknowledgement) => {
-        const signal = acknowledgements.current?.signal;
+        const signal = accountRequests.current?.signal;
         if (!signal || signal.aborted || !authRef.current.isAuthenticated || authRef.current.loading) return;
         try {
             const { data, error } = await acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost({ body, signal });

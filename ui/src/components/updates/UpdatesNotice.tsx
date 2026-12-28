@@ -57,6 +57,8 @@ export function useUpdateStatus(enabled: boolean) {
         window.addEventListener("pageshow", refresh);
         return () => {
             request?.abort();
+            // Never show one account's updates to the next.
+            setStatus(undefined);
             document.removeEventListener("visibilitychange", refresh);
             window.removeEventListener("focus", refresh);
             window.removeEventListener("blur", pause);

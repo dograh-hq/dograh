@@ -45,6 +45,7 @@ def test_inline_is_unchanged_and_call_context_is_static():
 
     def compose(name, config=None):
         return compose_system_prompt_for_node(
+            tool_names=[],
             node=node,
             workflow=workflow,
             has_recordings=False,
@@ -52,7 +53,10 @@ def test_inline_is_unchanged_and_call_context_is_static():
             prompt_variables=config,
         ).text
 
-    assert compose("Ada") == "Global Ada\n\nHello Ada\nUnknown"
+    assert (
+        compose("Ada").split("\n\n## CURRENT TOOLS")[0]
+        == "Global Ada\n\nHello Ada\nUnknown"
+    )
     config = PromptVariablesConfiguration(mode="call_context")
     assert compose("Ada", config) == compose("Bob", config)
     assert "{{missing}}" in compose("Ada", config)
@@ -97,6 +101,7 @@ def test_defaults_are_resolved_in_context_and_removed_from_prompt(
     workflow = SimpleNamespace(global_node_id=None, nodes={"n": node})
     context = {"first_name": "Ada", "last_name": "Jones", "middle_name": value}
     prompt = compose_system_prompt_for_node(
+        tool_names=[],
         node=node,
         workflow=workflow,
         format_prompt=lambda text: render_template(text, context),
@@ -140,6 +145,7 @@ def test_conflicting_defaults_keep_distinct_names_across_global_and_node_prompts
         "name__fallback_3": "Bob",
     }
     prompt = compose_system_prompt_for_node(
+        tool_names=[],
         node=node,
         workflow=SimpleNamespace(global_node_id="global", nodes=nodes),
         format_prompt=lambda text: text,
@@ -309,6 +315,7 @@ def test_conflicting_bare_timezones_have_static_source_labels():
     workflow = SimpleNamespace(global_node_id=None, nodes={"a": a, "b": b})
     config = PromptVariablesConfiguration(mode="call_context")
     prompt = compose_system_prompt_for_node(
+        tool_names=[],
         node=a,
         workflow=workflow,
         format_prompt=lambda text: text,
@@ -373,6 +380,7 @@ def test_call_context_renders_jinja_in_global_or_node_prompt(global_jinja):
     workflow = SimpleNamespace(global_node_id="g", nodes={"g": global_node, "n": node})
     for vip, expected in [(True, "Priority"), (False, "Standard")]:
         prompt = compose_system_prompt_for_node(
+            tool_names=[],
             node=node,
             workflow=workflow,
             format_prompt=lambda text: render_template(
@@ -381,4 +389,7 @@ def test_call_context_renders_jinja_in_global_or_node_prompt(global_jinja):
             has_recordings=False,
             prompt_variables=PromptVariablesConfiguration(mode="call_context"),
         )
-        assert set(prompt.text.split("\n\n")) == {"Hi Ada", expected}
+        assert set(prompt.text.split("\n\n## CURRENT TOOLS")[0].split("\n\n")) == {
+            "Hi Ada",
+            expected,
+        }

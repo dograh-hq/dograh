@@ -14,6 +14,9 @@ result in the context when generating the next response.
 """
 
 import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import List
 from unittest.mock import AsyncMock, patch
 
@@ -28,7 +31,11 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
 
+from api.services.pipecat.service_factory import DograhLLMService
+from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.pipecat_engine import PipecatEngine
+from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
+from api.services.workflow.tools.calculator import safe_calculator
 from api.services.workflow.workflow_graph import WorkflowGraph
 from api.tests.conftest import (
     AGENT_SYSTEM_PROMPT,
@@ -130,6 +137,157 @@ async def run_pipeline_and_capture_context(
         await run_engine_test_pipeline(task, engine, mock_transport)
 
     return llm, context
+
+
+@pytest.mark.asyncio
+async def test_reentering_a_node_rebinds_only_its_current_tools(three_node_workflow):
+    llm = MockLLMService(mock_chunks=[])
+    llm.register_function("external", AsyncMock())
+    engine = PipecatEngine(
+        llm=llm,
+        context=LLMContext(),
+        workflow=three_node_workflow,
+        call_context_vars={},
+        workflow_run_id=1,
+    )
+    engine._custom_tool_manager = CustomToolManager(engine)
+    engine._get_organization_id = AsyncMock(return_value=7)
+    tool = SimpleNamespace(category="calculator", tool_uuid="test-calculator")
+    three_node_workflow.nodes["start"].tool_uuids = [tool.tool_uuid]
+    with patch("api.db:db_client.get_tools_by_uuids", return_value=[tool]) as lookup:
+        await engine.set_node("start")
+        lookup.assert_awaited_once_with([tool.tool_uuid], 7)
+        original = {
+            name: llm._functions[name].handler
+            for name in ("safe_calculator", "collect_info")
+        }
+        await engine.set_node("agent")
+        assert original.keys().isdisjoint(llm._functions)
+        await engine.set_node("start")
+
+    assert "external" in llm._functions
+    assert "end_call" not in llm._functions
+    assert {
+        schema.name for schema in engine.context.tools.standard_tools
+    } == original.keys()
+    for name, handler in original.items():
+        # Simulate a runner that retained an old callback before the switch.
+        assert llm._functions[name].handler is not handler
+        callback = AsyncMock()
+        await handler(
+            SimpleNamespace(
+                function_name=name,
+                tool_call_id=f"stale_{name}",
+                result_callback=callback,
+            )
+        )
+        callback.assert_awaited_once()
+        assert "not currently available" in callback.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_example_replaces_tool_guidance_across_three_transitions():
+    example = (
+        Path(__file__).resolve().parents[2] / "ui/public/examples/current-tools.json"
+    )
+    definition = json.loads(example.read_text())["workflow_definition"]
+    workflow = WorkflowGraph(ReactFlowDTO.model_validate(definition))
+    names = ["hold_slot", "review_booking", "confirm_booking"]
+    steps = [
+        MockLLMService.create_function_call_chunks(name, {}, f"call_{name}")
+        for name in names
+    ]
+    steps.append(MockLLMService.create_text_chunks("Practice booking complete."))
+    llm, context = await run_pipeline_and_capture_context(workflow, steps)
+
+    assert len(llm.captured_contexts) == 4
+    for index, snapshot in enumerate(llm.captured_contexts):
+        prompt = snapshot["system_prompt"]
+        assert prompt.count("## CURRENT TOOLS") == 1
+        assert [name for name in names if name in prompt] == names[index : index + 1]
+        # Unsupported requests can come before the very first tool call.
+        assert (
+            "If no current tool can perform the requested action, say you "
+            "cannot do it and do not call any tool." in prompt
+        )
+        assert "Never invent results." in prompt
+        messages = snapshot["messages"]
+        assert "## CURRENT TOOLS" not in str(messages)
+        assert [m["tool_call_id"] for m in messages if m.get("role") == "tool"] == [
+            f"call_{name}" for name in names[:index]
+        ]
+    assert "No tools are available now" in llm.get_system_prompt_at_step(3)
+
+    # The mock captures stored messages. Check how the production adapter
+    # renders that same conversation on the last node and on a retry.
+    adapter = DograhLLMService.adapter_class()
+    for _ in range(2):
+        request = await adapter.get_llm_invocation_params(
+            context,
+            system_instruction=llm.get_system_prompt_at_step(3),
+            convert_developer_to_user=True,
+        )
+        assert not request["tools"]
+        messages = request["messages"]
+        assert sum(m["role"] == "system" for m in messages) == 1
+        assert all(m["role"] != "tool" and "tool_calls" not in m for m in messages)
+        records = [
+            m["content"].split("\n", 1)
+            for m in messages
+            if str(m.get("content")).startswith("[Past action]")
+        ]
+        assert [label for label, _ in records] == [
+            '[Past action] You cannot use "hold slot" again.',
+            '[Past action] You cannot use "review booking" again.',
+            '[Past action] You cannot use "confirm booking" again.',
+        ]
+        assert all(
+            json.loads(body)["result"] == {"status": "done"} for _, body in records
+        )
+    assert sum(m.get("role") == "tool" for m in context.messages) == 3
+
+
+@pytest.mark.asyncio
+async def test_historical_tools_cannot_run_from_another_node(three_node_workflow):
+    calculator = SimpleNamespace(category="calculator", tool_uuid="test-calculator")
+    three_node_workflow.nodes["start"].tool_uuids = [calculator.tool_uuid]
+    for node in three_node_workflow.nodes.values():
+        node.extraction_enabled = False
+
+    call = MockLLMService.create_function_call_chunks
+    steps = [
+        call("safe_calculator", {"expression": "2 * 3"}, "original"),
+        call("collect_info", {}, "move"),
+        call("safe_calculator", {"expression": "4 * 5"}, "stale_tool"),
+        call("collect_info", {}, "stale_transition"),
+        call("end_call", {}, "finish"),
+        call("safe_calculator", {"expression": "6 * 7"}, "stale_at_end"),
+        MockLLMService.create_text_chunks("Goodbye!"),
+    ]
+    with (
+        patch("api.db:db_client.get_tools_by_uuids", return_value=[calculator]),
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.safe_calculator",
+            wraps=safe_calculator,
+        ) as calculate,
+    ):
+        llm, context = await run_pipeline_and_capture_context(
+            three_node_workflow, steps
+        )
+
+    calculate.assert_called_once_with("2 * 3")
+    assert "collect_info, safe_calculator" in llm.get_system_prompt_at_step(0)
+    assert "safe_calculator" not in llm.get_system_prompt_at_step(2)
+    assert "end_call" in llm.get_system_prompt_at_step(4)
+    assert "No tools are available now" in llm.get_system_prompt_at_step(5)
+    results = {
+        m["tool_call_id"]: m["content"]
+        for m in context.messages
+        if m.get("role") == "tool"
+    }
+    assert json.loads(results["original"]) == {"expression": "2 * 3", "result": 6}
+    for call_id in ("stale_tool", "stale_transition", "stale_at_end"):
+        assert "not currently available" in results[call_id]
 
 
 class TestContextUpdateBeforeNextCompletion:

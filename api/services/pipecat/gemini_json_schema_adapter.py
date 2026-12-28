@@ -2,13 +2,14 @@
 
 from typing import Any
 
+from api.services.pipecat.tool_history import ToolHistoryAdapterMixin
 from pipecat.adapters.llm.schemas.tools_schema import AdapterType, ToolsSchema
 from pipecat.adapters.llm.services.gemini_adapter import GeminiLLMAdapter
 from pipecat.adapters.llm.services.gemini_live_adapter import GeminiLiveLLMAdapter
 from pipecat.services.settings import LLMSettings
 
 
-class DograhGeminiJSONSchemaAdapter(GeminiLLMAdapter):
+class DograhGeminiJSONSchemaAdapter(ToolHistoryAdapterMixin, GeminiLLMAdapter):
     """Use Gemini's full JSON Schema tool parameter field.
 
     Pipecat's default Gemini adapter maps ``FunctionSchema.parameters`` into

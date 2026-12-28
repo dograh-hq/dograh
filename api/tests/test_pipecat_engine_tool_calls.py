@@ -141,6 +141,13 @@ async def run_pipeline_with_tool_calls(
     return llm, context
 
 
+def assert_end_node_context(llm: MockLLMService) -> None:
+    assert llm._settings.system_instruction.startswith(
+        END_CALL_SYSTEM_PROMPT + "\n\n## CURRENT TOOLS\nNo tools are available now."
+    )
+    assert {"end_call", "safe_calculator"}.isdisjoint(llm._functions)
+
+
 class TestPipecatEngineToolCalls:
     """Test tool calls through PipecatEngine."""
 
@@ -187,9 +194,7 @@ class TestPipecatEngineToolCalls:
             "LLM generation should have happened 2 times"
         )
 
-        # Assert that the context was updated with END_CALL_SYSTEM_PROMPT
-        assert llm._settings.system_instruction == END_CALL_SYSTEM_PROMPT
-        assert llm._functions["end_call"].is_node_transition is True
+        assert_end_node_context(llm)
 
     @pytest.mark.asyncio
     async def test_parallel_builtin_and_transition_calls_through_engine_1(
@@ -235,8 +240,7 @@ class TestPipecatEngineToolCalls:
             "LLM generation should have happened 2 times"
         )
 
-        # Assert that the context was updated with END_CALL_SYSTEM_PROMPT
-        assert llm._settings.system_instruction == END_CALL_SYSTEM_PROMPT
+        assert_end_node_context(llm)
 
     @pytest.mark.asyncio
     async def test_parallel_builtin_and_transition_calls_through_engine_with_text(
@@ -283,8 +287,7 @@ class TestPipecatEngineToolCalls:
             "LLM generation should have happened 2 times"
         )
 
-        # Assert that the context was updated with END_CALL_SYSTEM_PROMPT
-        assert llm._settings.system_instruction == END_CALL_SYSTEM_PROMPT
+        assert_end_node_context(llm)
 
     @pytest.mark.asyncio
     async def test_single_transition_call_through_engine(
@@ -317,5 +320,4 @@ class TestPipecatEngineToolCalls:
             "LLM generation should have happened 2 times"
         )
 
-        # Assert that the context was updated with END_CALL_SYSTEM_PROMPT
-        assert llm._settings.system_instruction == END_CALL_SYSTEM_PROMPT
+        assert_end_node_context(llm)

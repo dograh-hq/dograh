@@ -361,6 +361,42 @@ async def test_model_adapter_preserves_reasoning_and_provider_tool_metadata(
 
 
 @pytest.mark.asyncio
+async def test_scenario_uses_current_tools_when_replaying_provider_history(
+    managed_builder_config, monkeypatch
+):
+    from api.services.workflow.builder_runtime import model as adapter
+
+    monkeypatch.setattr(adapter, "BUILDER_PROMPT_CACHE_ENABLED", False)
+    completion = AsyncMock(return_value={"choices": [{"message": {"content": "OK"}}]})
+    monkeypatch.setattr(adapter, "_completion_with_retry", completion)
+    model = BuilderChatModel(organization_id=2, user_id="3")
+    previous = tool_call("hold_slot", {"time": "16:30"}, "old")
+    previous.additional_kwargs["mps_message"] = {
+        "tool_calls": [
+            {
+                "id": "old",
+                "type": "function",
+                "function": {"name": "hold_slot", "arguments": '{"time":"16:30"}'},
+            }
+        ]
+    }
+    await model.bind_tools([]).ainvoke(
+        [
+            HumanMessage(content="Book it"),
+            previous,
+            ToolMessage(content='{"status":"done"}', tool_call_id="old"),
+        ],
+        authoring_stage="scenario",
+    )
+    payload = completion.await_args.kwargs
+    assert [m["role"] for m in payload["messages"]] == ["user", "user"]
+    record = payload["messages"][1]["content"]
+    assert "16:30" in record and "done" in record
+    assert "hold_slot" not in record
+    assert previous.tool_calls[0]["name"] == "hold_slot"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "llm",
     [

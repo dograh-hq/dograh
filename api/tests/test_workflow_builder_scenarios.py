@@ -62,7 +62,12 @@ async def test_scenario_regression_set(case, calculator):
     assert result["metrics"]["model_calls"] == len(case["replies"])
     assert result["metrics"]["input_characters"] > 0
     calculator.assert_awaited_once_with(["calculator"], 7)
-    assert all(message[0].content == "Greet the caller." for message in model.seen)
+    assert all(
+        message[0].content.startswith(
+            "Greet the caller.\n\n## CURRENT TOOLS\nOnly these tools are available now: continue, safe_calculator."
+        )
+        for message in model.seen
+    )
     if case["name"] == "tool_failure":
         assert "Service unavailable" in model.seen[-1][-1].content
 
@@ -87,7 +92,9 @@ async def test_transition_uses_production_function_names_and_target_prompt(calcu
         model=model,
     )
     assert result["passed"], result
-    assert model.seen[-1][0].content == "Ask for the caller's name."
+    assert model.seen[-1][0].content.startswith(
+        "Ask for the caller's name.\n\n## CURRENT TOOLS\nOnly these tools are available now: done."
+    )
 
 
 @pytest.mark.asyncio

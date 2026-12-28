@@ -14,6 +14,10 @@ from openai.types.responses import (
 
 from api.services.pipecat.spoken_tool_call_guard import SpokenToolCallGuard
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
+from api.services.pipecat.tool_history import ToolHistoryAdapterMixin
+from pipecat.adapters.llm.services.open_ai_responses_adapter import (
+    OpenAIResponsesLLMAdapter,
+)
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     Frame,
@@ -30,6 +34,12 @@ from pipecat.utils.tracing.service_decorators import traced_llm
 from pipecat.utils.types import assert_given, is_given
 
 
+class DograhOpenAIResponsesLLMAdapter(
+    ToolHistoryAdapterMixin, OpenAIResponsesLLMAdapter
+):
+    """Render prior actions before converting messages into Responses input items."""
+
+
 class DograhOpenAIResponsesLLMService(
     SpokenToolCallMixin, OpenAIResponsesHttpLLMService
 ):
@@ -39,6 +49,7 @@ class DograhOpenAIResponsesLLMService(
     need to filter spoken tool syntax and defer transitions until playback.
     """
 
+    adapter_class = DograhOpenAIResponsesLLMAdapter
     _settings: OpenAIResponsesLLMSettings
 
     async def cleanup(self) -> None:
@@ -59,6 +70,8 @@ class DograhOpenAIResponsesLLMService(
             context, system_instruction=assert_given(self._settings.system_instruction)
         )
         params = self._build_response_params(invocation)
+        if not params.get("tools"):
+            return params
         # Preserve optional workflow arguments. Responses otherwise promotes
         # compatible schemas to strict mode, making every field required.
         for tool in params.get("tools", []):

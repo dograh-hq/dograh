@@ -10,6 +10,7 @@ from typing import (
 )
 
 from opentelemetry import trace as otel_trace
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -433,7 +434,9 @@ class PipecatEngine:
             logger.error(f"Error initializing {self.__class__.__name__}: {e}")
             raise
 
-    async def _update_llm_context(self, system_prompt: str, functions: list[dict]):
+    async def _update_llm_context(
+        self, system_prompt: str, functions: list[FunctionSchema]
+    ):
         """Update LLM settings with the composed system prompt and tool list."""
 
         # An empty node tool list must clear the previous node's tools before
@@ -591,7 +594,7 @@ class PipecatEngine:
         )
 
         # Register function with LLM
-        agent.llm.register_function(
+        agent.register_node_function(
             name,
             transition_func,
             is_node_transition=True,
@@ -675,7 +678,7 @@ class PipecatEngine:
                 )
 
         # Register the function with the LLM
-        agent.llm.register_function(
+        agent.register_node_function(
             "retrieve_from_knowledge_base", agent.bind_tool(self, retrieve_kb_func)
         )
 
@@ -1026,8 +1029,9 @@ class PipecatEngine:
                     edge.data.transition_speech_recording_id,
                     agent=agent,
                 )
+        custom_schemas = []
         if node.tool_uuids and manager:
-            await manager.register_handlers(
+            custom_schemas = await manager.register_handlers(
                 node.tool_uuids,
                 mcp_tool_filters=getattr(node, "mcp_tool_filters", None),
             )
@@ -1055,15 +1059,16 @@ class PipecatEngine:
                 self._call_context_vars, self._gathered_context
             )
             format_prompt = partial(render_template, context=context)
+        functions = await compose_functions_for_node(
+            node=node, custom_tool_schemas=custom_schemas
+        )
         prompt = compose_system_prompt_for_node(
             node=node,
+            tool_names=[fn.name for fn in functions],
             workflow=agent.workflow,
             format_prompt=format_prompt,
             has_recordings=self._has_recordings,
             prompt_variables=agent.prompt_variables,
-        )
-        functions = await compose_functions_for_node(
-            node=node, custom_tool_manager=manager
         )
         agent.tools = ToolsSchema(standard_tools=functions)
         agent.system_prompt = prompt.text
@@ -1114,15 +1119,16 @@ class PipecatEngine:
                 continue
             agent.prompt_prewarm_nodes.add(target.id)
             try:
+                functions = await compose_functions_for_node(
+                    node=target, custom_tool_manager=manager
+                )
                 prompt = compose_system_prompt_for_node(
                     node=target,
+                    tool_names=[fn.name for fn in functions],
                     workflow=agent.workflow,
                     format_prompt=self._format_prompt,
                     has_recordings=self._has_recordings,
                     prompt_variables=agent.prompt_variables,
-                )
-                functions = await compose_functions_for_node(
-                    node=target, custom_tool_manager=manager
                 )
                 agent.llm.prewarm_prompt_cache(
                     node_id=target.id,
@@ -1191,8 +1197,9 @@ class PipecatEngine:
             else None
         )
 
-        # Set current node for all nodes (including static ones) so STT mute filter works
-        self.active_agent.current_node = node
+        agent.clear_node_functions()
+        # The STT mute filter also needs the current node on static nodes.
+        agent.current_node = node
 
         # Track visited nodes in gathered context for call tags
         nodes_visited = self._gathered_context.setdefault("nodes_visited", [])

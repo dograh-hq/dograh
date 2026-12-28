@@ -189,8 +189,8 @@ class CustomToolManager:
         self,
         tool_uuids: list[str],
         mcp_tool_filters: Optional[dict[str, list[str]]] = None,
-    ) -> None:
-        """Register custom tool execution handlers with the LLM.
+    ) -> list[FunctionSchema]:
+        """Register handlers and return the schemas for those exact tool definitions.
 
         Args:
             tool_uuids: List of tool UUIDs to register handlers for
@@ -203,36 +203,27 @@ class CustomToolManager:
             logger.warning(
                 "Cannot register custom tool handlers: organization_id not available"
             )
-            return
+            return []
 
+        registered: list[FunctionSchema] = []
         try:
             tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
 
             for tool in tools:
+                schemas = _schemas_for_tool(
+                    tool, self._agent.mcp_sessions, mcp_tool_filters
+                )
+                if not schemas:
+                    continue
                 if tool.category == ToolCategory.CALCULATOR.value:
                     self._register_calculator_handler()
-                    logger.debug(
-                        f"Registered calculator tool handler "
-                        f"(tool_uuid: {tool.tool_uuid})"
-                    )
+                    registered.extend(schemas)
                     continue
 
                 if tool.category == ToolCategory.MCP.value:
-                    session = self._agent.mcp_sessions.get(tool.tool_uuid)
-                    if session is None or not session.available:
-                        logger.warning(
-                            f"MCP tool '{tool.name}' ({tool.tool_uuid}) "
-                            f"unavailable; skipping handler registration"
-                        )
-                        continue
-                    allowed = (
-                        None
-                        if mcp_tool_filters is None
-                        else set(mcp_tool_filters.get(tool.tool_uuid, []))
-                    )
-                    mcp_schemas = session.function_schemas(allowed)
-                    for fs in mcp_schemas:
-                        self._agent.llm.register_function(
+                    session = self._agent.mcp_sessions[tool.tool_uuid]
+                    for fs in schemas:
+                        self._agent.register_node_function(
                             fs.name,
                             self._agent.bind_tool(
                                 self._engine,
@@ -242,15 +233,10 @@ class CustomToolManager:
                             ),
                             timeout_secs=session.call_timeout_secs,
                         )
-                    logger.debug(
-                        f"Registered {len(mcp_schemas)} MCP "
-                        f"handlers for tool '{tool.name}' ({tool.tool_uuid})"
-                    )
+                        registered.append(fs)
                     continue
 
-                schema = tool_to_function_schema(tool)
-                function_name = schema["function"]["name"]
-
+                function_name = schemas[0].name
                 # Create and register the handler
                 handler, timeout_secs = self._create_handler(tool, function_name)
                 # End-call and transfer-call tools are workflow-control
@@ -262,7 +248,7 @@ class CustomToolManager:
                     ToolCategory.TRANSFER_CALL.value,
                     ToolCategory.TRANSFER_AGENT.value,
                 }
-                self._agent.llm.register_function(
+                self._agent.register_node_function(
                     function_name,
                     self._agent.bind_tool(
                         self._engine,
@@ -277,13 +263,10 @@ class CustomToolManager:
                     is_node_transition=is_node_transition,
                 )
 
-                logger.debug(
-                    f"Registered custom tool handler: {function_name} "
-                    f"(tool_uuid: {tool.tool_uuid})"
-                )
-
+                registered.extend(schemas)
         except Exception as e:
             logger.error(f"Failed to register custom tool handlers: {e}")
+        return registered
 
     def _create_handler(self, tool: Any, function_name: str):
         """Create a handler function for a tool based on its category.
@@ -364,7 +347,7 @@ class CustomToolManager:
                 {"expression": expr, "result": result}
             )
 
-        self._agent.llm.register_function(
+        self._agent.register_node_function(
             "safe_calculator", self._agent.bind_tool(self._engine, calculate_func)
         )
 
@@ -1223,6 +1206,41 @@ class CustomToolManager:
             await function_call_params.result_callback(result)
 
 
+def _schemas_for_tool(tool, mcp_sessions, mcp_tool_filters) -> list[FunctionSchema]:
+    """Apply the same name, schema and MCP filters in calls and prompt previews."""
+    if tool.category == ToolCategory.MCP.value:
+        session = (mcp_sessions or {}).get(tool.tool_uuid)
+        if session is None or not session.available:
+            logger.warning(
+                f"MCP tool '{tool.name}' ({tool.tool_uuid}) unavailable; skipping"
+            )
+            return []
+        allowed = (
+            None
+            if mcp_tool_filters is None
+            else set(mcp_tool_filters.get(tool.tool_uuid, []))
+        )
+        return session.function_schemas(allowed)
+
+    definitions = (
+        get_calculator_tools()
+        if tool.category == ToolCategory.CALCULATOR.value
+        else [tool_to_function_schema(tool)]
+    )
+    schemas = []
+    for definition in definitions:
+        function = definition["function"]
+        schemas.append(
+            get_function_schema(
+                function["name"],
+                function["description"],
+                properties=function["parameters"].get("properties", {}),
+                required=function["parameters"].get("required", []),
+            )
+        )
+    return schemas
+
+
 async def load_tool_schemas(
     organization_id: int,
     tool_uuids: list[str],
@@ -1234,50 +1252,11 @@ async def load_tool_schemas(
     try:
         tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
 
-        schemas: list[FunctionSchema] = []
-        for tool in tools:
-            if tool.category == ToolCategory.CALCULATOR.value:
-                # Built-in calculator: return pre-defined schemas
-                for tool_def in get_calculator_tools():
-                    func = tool_def["function"]
-                    schemas.append(
-                        get_function_schema(
-                            func["name"],
-                            func["description"],
-                            properties=func["parameters"]["properties"],
-                            required=func["parameters"]["required"],
-                        )
-                    )
-                continue
-
-            if tool.category == ToolCategory.MCP.value:
-                session = (mcp_sessions or {}).get(tool.tool_uuid)
-                if session is None or not session.available:
-                    logger.warning(
-                        f"MCP tool '{tool.name}' ({tool.tool_uuid}) "
-                        f"unavailable; skipping"
-                    )
-                    continue
-                allowed = (
-                    None
-                    if mcp_tool_filters is None
-                    else set(mcp_tool_filters.get(tool.tool_uuid, []))
-                )
-                schemas.extend(session.function_schemas(allowed))
-                continue
-
-            raw_schema = tool_to_function_schema(tool)
-            function_name = raw_schema["function"]["name"]
-
-            # Convert to FunctionSchema object for compatibility with update_llm_context
-            func_schema = get_function_schema(
-                function_name,
-                raw_schema["function"]["description"],
-                properties=raw_schema["function"]["parameters"].get("properties", {}),
-                required=raw_schema["function"]["parameters"].get("required", []),
-            )
-            schemas.append(func_schema)
-
+        schemas = [
+            schema
+            for tool in tools
+            for schema in _schemas_for_tool(tool, mcp_sessions, mcp_tool_filters)
+        ]
         logger.debug(
             f"Loaded {len(schemas)} custom tools for node: {[s.name for s in schemas]}"
         )

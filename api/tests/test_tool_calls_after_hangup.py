@@ -186,6 +186,43 @@ async def test_accepted_batch_survives_cleanup_before_runner_tasks_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reuse_name", [False, True])
+async def test_cancelled_dispatch_releases_retired_registration(
+    running_engine, reuse_name
+):
+    engine, llm = running_engine
+    agent = engine.active_agent
+    release = asyncio.Event()
+
+    async def save(p):
+        await release.wait()
+        await p.result_callback({"saved": True})
+
+    agent.register_node_function("save_booking", agent.bind_tool(engine, save))
+    await llm.run_function_calls([call(engine, "save_booking")])
+    # Cancel Pipecat's waiter before it enters the bound handler. The owner
+    # has already accepted the save and must still finish it exactly once.
+    await llm.cancel_function_call("booking-1")
+    agent.clear_node_functions()
+    if reuse_name:
+        replacement = agent.bind_tool(engine, AsyncMock(), is_node_transition=True)
+        agent.register_node_function(
+            "save_booking", replacement, is_node_transition=True
+        )
+    release.set()
+    await asyncio.wait_for(agent.finish_tool_calls(), 1)
+
+    assert [r["result"] for r in engine._gathered_context["tool_results"]] == [
+        {"saved": True}
+    ]
+    assert not agent._awaiting_dispatch
+    if reuse_name:
+        assert llm._functions["save_booking"].handler is replacement
+    else:
+        assert "save_booking" not in llm._functions
+
+
+@pytest.mark.asyncio
 async def test_transition_after_hangup_is_not_executed(running_engine):
     engine, _llm = running_engine
     handler = AsyncMock()

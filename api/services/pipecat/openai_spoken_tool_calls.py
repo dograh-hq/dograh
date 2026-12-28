@@ -6,6 +6,12 @@ from openai.types.chat import ChatCompletionChunk
 from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCallFunction
 
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
+from api.services.pipecat.tool_history import ToolHistoryAdapterMixin
+from pipecat.adapters.llm.services.open_ai_adapter import OpenAILLMAdapter
+
+
+class DograhOpenAILLMAdapter(ToolHistoryAdapterMixin, OpenAILLMAdapter):
+    """Shared request adapter for OpenAI-compatible chat completions."""
 
 
 class OpenAISpokenToolCallMixin(SpokenToolCallMixin):
@@ -15,6 +21,8 @@ class OpenAISpokenToolCallMixin(SpokenToolCallMixin):
     handling and any thinking filter still run. The shared parser and recovery
     policy are also used by Gemini; only the wire format differs here.
     """
+
+    adapter_class = DograhOpenAILLMAdapter
 
     async def get_chat_completions(self, context):
         advertised = context.tools

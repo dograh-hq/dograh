@@ -372,6 +372,7 @@ async def compare_recent_prompts(
                 with template_clock(item["clock"]):
                     prompt = await asyncio.to_thread(
                         compose_system_prompt_for_node,
+                        tool_names=[fn.name for fn in functions[node.id]],
                         node=node,
                         workflow=graph,
                         format_prompt=lambda text: render_template(

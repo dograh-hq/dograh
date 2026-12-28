@@ -178,7 +178,7 @@ async def test_utilities_require_an_existing_usable_key(
     with pytest.raises(HTTPException) as error:
         await MPSServiceKeyClient()._runtime_service_key(42)
     assert error.value.status_code == 400
-    assert ("Billing" in error.value.detail) == (deployment == "oss")
+    assert ("account in Billing" in error.value.detail) == (deployment == "oss")
     assert ("Providers page" in error.value.detail) == (deployment == "saas")
     assert "default" not in error.value.detail
 

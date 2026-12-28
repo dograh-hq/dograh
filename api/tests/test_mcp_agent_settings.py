@@ -600,9 +600,13 @@ async def test_unresolved_upgrade_requires_an_explicit_valid_provider_to_repair(
         workflow_id=workflow_id, changes=changes, expected_changes=preview["changes"]
     )
     assert result["updated"] is True
-    saved = await stored_configurations(db_session, workflow_id)
+    # The planner only changes TTS. The draft writer also copies inherited
+    # services inline, so verify the persisted row independently of the plan.
+    await async_session.refresh(draft, ["workflow_configurations"])
+    saved = draft.workflow_configurations
     assert set(saved) == {"dictionary", "model_configuration_override"}
     assert saved["dictionary"] == "Dograh"
+    assert saved["model_configuration_override"]["mode"] == "pipeline"
     assert saved["model_configuration_override"]["tts"] == selection(
         world.eleven, voice=ELEVEN_VOICE
     )
@@ -632,8 +636,11 @@ async def test_repair_without_workspace_defaults_requires_a_complete_mode(
             "model_configuration_review_required": True
         }
     await update_agent_settings(workflow_id=workflow_id, changes=changes)
-    saved = await stored_configurations(db_session, workflow_id)
-    assert saved["model_configuration_override"] == {
+    # Saving expands the sparse repair into a self-contained inline document,
+    # including empty service settings and explicit opt-outs.
+    await async_session.refresh(draft, ["workflow_configurations"])
+    assert set(draft.workflow_configurations) == {"model_configuration_override"}
+    assert draft.workflow_configurations["model_configuration_override"] == {
         "mode": "realtime",
         "realtime": selection(world.foreign_connection),
         "llm": selection(world.foreign_connection),

@@ -39,6 +39,7 @@ from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
     ELEVENLABS_DIALOGUE_TTS_MODEL_PATTERN,
     HOPPER_API_BASE_URL,
+    OPENAI_TTS_DEFAULT_MODEL,
     REGISTRY,
     BaseSTTConfiguration,
     ServiceProviders,
@@ -141,6 +142,8 @@ from pipecat.services.openai.tts import (
     VALID_VOICES as OPENAI_TTS_VALID_VOICES,
 )
 from pipecat.services.openai.tts import (
+    OpenAIRealtimeTTSService,
+    OpenAIRealtimeTTSSettings,
     OpenAITTSService,
     OpenAITTSSettings,
 )
@@ -958,6 +961,23 @@ def create_stt_service(
         )
 
 
+# Speech API voices with no Realtime API equivalent.
+_OPENAI_SPEECH_API_ONLY_VOICES = {"fable", "nova", "onyx"}
+
+
+def _openai_realtime_tts_url(base_url: str | None) -> str | None:
+    """Return the Realtime API URL for OpenAI's own endpoint, else None.
+
+    OpenAI shuts down its Speech API models on 2027-01-06, so speech from OpenAI
+    itself uses the Realtime API. Other base URLs are OpenAI-compatible servers,
+    which implement the Speech API.
+    """
+    host = urlparse(base_url).hostname if base_url else "api.openai.com"
+    if host and (host == "api.openai.com" or host.endswith(".api.openai.com")):
+        return f"wss://{host}/v1/realtime"
+    return None
+
+
 @_report_service_factory_failures(ErrorSource.TTS, config_section="tts")
 def create_tts_service(
     user_config,
@@ -1029,6 +1049,25 @@ def create_tts_service(
                 f"OpenAI TTS voice {voice!r} is not supported, using 'alloy'"
             )
             voice = "alloy"
+        realtime_url = _openai_realtime_tts_url(base_url)
+        if realtime_url:
+            if voice in _OPENAI_SPEECH_API_ONLY_VOICES:
+                logger.warning(
+                    f"OpenAI TTS voice {voice!r} is not available on the Realtime "
+                    "API, using 'alloy'"
+                )
+                voice = "alloy"
+            model = user_config.tts.model
+            if not (model or "").startswith("gpt-realtime"):
+                # Saved configurations still name a Speech API model.
+                model = OPENAI_TTS_DEFAULT_MODEL
+            return OpenAIRealtimeTTSService(
+                api_key=user_config.tts.api_key,
+                base_url=realtime_url,
+                settings=OpenAIRealtimeTTSSettings(model=model, voice=voice),
+                skip_text_types=["recording_router", "recording"],
+                silence_time_s=1.0,
+            )
         return guard_openai_service(
             OpenAITTSService(
                 api_key=user_config.tts.api_key,

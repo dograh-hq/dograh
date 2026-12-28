@@ -40,4 +40,5 @@ docs/superpowers/
 /ui/src/enterprise/
 
 # Staged exclusively for Cloud UI builds.
+/ui/src/hosted.ts
 /ui/src/app/(cloud)/

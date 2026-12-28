@@ -970,17 +970,24 @@ def fetch_private_submodule(name: str) -> bool:
 def stage_cloud_ui(enabled: bool) -> None:
     """Keep partial copies outside Next.js and preserve the last complete copy."""
     staged = ROOT / "ui" / "src" / "app" / "(cloud)"
+    stub = ROOT / "ui" / "src" / "hosted.ts"
     if staged.exists() and not (staged / ".staged-by-dev").is_file():
         die(f"Refusing to overwrite {staged}. Keep Cloud UI sources in cloud/ui.")
     if not enabled and not staged.exists():
+        stub.unlink(missing_ok=True)
         return
 
     scratch = ROOT / "run"
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch, prefix="cloud-ui-") as tmp:
         incoming = Path(tmp) / "incoming"
+        landing = Path(tmp) / "hosted.ts"
         if enabled:
             shutil.copytree(ROOT / "cloud" / "ui", incoming)
+            if (incoming / "_lib/landing.ts").is_file():
+                landing.write_text(
+                    'export { hostedLandingPage } from "./app/(cloud)/_lib/landing";\n'
+                )
             (incoming / ".staged-by-dev").touch()
             staged.parent.mkdir(parents=True, exist_ok=True)
         # Move the old tree out intact so even interrupted cleanup is retryable.
@@ -990,9 +997,16 @@ def stage_cloud_ui(enabled: bool) -> None:
                 staged.rename(previous)
             if enabled:
                 incoming.rename(staged)
-        finally:
-            if enabled and previous.exists() and not staged.exists():
+            if landing.exists():
+                landing.replace(stub)
+            else:
+                stub.unlink(missing_ok=True)
+        except BaseException:
+            if enabled and staged.exists() and not incoming.exists():
+                staged.rename(incoming)
+            if previous.exists():
                 previous.rename(staged)
+            raise
 
 
 def ensure_cloud(edition: str) -> None:
@@ -1014,7 +1028,10 @@ def ensure_cloud(edition: str) -> None:
     if link.is_symlink():
         link.unlink()
     link.symlink_to(Path("cloud") / "dograh_cloud", target_is_directory=True)
-    stage_cloud_ui(load_api_env().get("DEPLOYMENT_MODE") == "saas")
+    stage_cloud_ui(
+        (ROOT / "api" / "ee").is_symlink()
+        and load_api_env().get("DEPLOYMENT_MODE") == "saas"
+    )
 
 
 def ensure_enterprise(edition: str) -> None:
@@ -1032,6 +1049,7 @@ def ensure_enterprise(edition: str) -> None:
         (ROOT / "ee" / "tests", ROOT / "api" / "tests" / "_enterprise"),
     ]
     if edition == "community":
+        stage_cloud_ui(False)
         for p in (api_link, ui_stub):
             if p.is_symlink() or p.exists():
                 p.unlink()

@@ -42,7 +42,6 @@ class Perm(str, Enum):
 
     BILLING_READ = "billing.read"
     API_KEYS_MANAGE = "api_keys.manage"
-    LICENSE_MANAGE = "license.manage"
 
     # Held by owners only: transferring ownership and granting the owner role.
     ORG_OWNERSHIP = "org.ownership"

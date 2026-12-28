@@ -75,7 +75,7 @@ async def test_run_logs_with_nul_stay_queryable(setup_test_database):
             )
         assert (text_value, summary) == ("_hi", "ab")
     finally:
-        # Committed rows outlive the test; superadmin listings count every run.
+        # Committed rows outlive the test.
         async with new_session() as session:
             org_ids = select(OrganizationModel.id).where(
                 OrganizationModel.provider_id == marker

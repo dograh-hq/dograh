@@ -533,26 +533,6 @@ async def _handle_api_key_auth(api_key: str) -> UserModel:
     return user
 
 
-async def get_superuser(
-    authorization: Annotated[str | None, Header()] = None,
-    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
-) -> UserModel:
-    """
-    Dependency to check if the authenticated user is a superuser.
-    Raises HTTPException if user is not authenticated or not a superuser.
-    """
-    if x_api_key:
-        raise HTTPException(403, "A superuser session is required.")
-    user = await get_user(authorization)
-
-    if not user.is_superuser:
-        raise HTTPException(
-            status_code=403, detail="Access denied. Superuser privileges required."
-        )
-
-    return user
-
-
 async def get_user_ws(
     websocket: WebSocket,
     token: str = Query(None),

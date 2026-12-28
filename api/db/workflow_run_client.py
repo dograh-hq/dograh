@@ -30,7 +30,6 @@ from api.db.models import (
     EmbedSessionModel,
     EmbedTokenModel,
     OrganizationModel,
-    UserModel,
     WorkflowDefinitionModel,
     WorkflowModel,
     WorkflowRunModel,
@@ -604,96 +603,6 @@ class WorkflowRunClient(BaseDBClient):
             )
             row = result.first()
             return tuple(row) if row else None
-
-    async def get_all_workflow_runs(self) -> list[WorkflowRunModel]:
-        async with self.async_session() as session:
-            result = await session.execute(select(WorkflowRunModel))
-            return result.scalars().all()
-
-    async def get_workflow_runs_for_superadmin(
-        self,
-        limit: int = 50,
-        offset: int = 0,
-        filters: Optional[List[Dict[str, Any]]] = None,
-        sort_by: Optional[str] = None,
-        sort_order: str = "desc",
-    ) -> tuple[list[dict], int]:
-        """
-        Get paginated workflow runs for superadmin with organization information.
-        Returns tuple of (workflow_runs, total_count).
-
-        Args:
-            sort_by: Field to sort by ('duration', 'created_at', etc.)
-            sort_order: 'asc' or 'desc'
-        """
-        async with self.async_session() as session:
-            # Build base query with joins
-            base_query = (
-                select(WorkflowRunModel)
-                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
-                .outerjoin(UserModel, WorkflowModel.user_id == UserModel.id)
-                .outerjoin(
-                    OrganizationModel,
-                    WorkflowModel.organization_id == OrganizationModel.id,
-                )
-            )
-
-            # Apply filters
-            base_query = apply_workflow_run_filters(base_query, filters)
-
-            # Count total with filters
-            count_query = base_query.with_only_columns(func.count(WorkflowRunModel.id))
-            count_result = await session.execute(count_query)
-            total_count = count_result.scalar()
-
-            # Get paginated results with filters and sorting
-            order_clause = get_workflow_run_order_clause(sort_by, sort_order)
-            result = await session.execute(
-                base_query.options(
-                    contains_eager(WorkflowRunModel.workflow).contains_eager(
-                        WorkflowModel.organization
-                    ),
-                )
-                .order_by(order_clause, WorkflowRunModel.id.desc())
-                .limit(limit)
-                .offset(offset)
-            )
-            workflow_runs = result.scalars().all()
-
-            # Format the response
-            formatted_runs = []
-            for run in workflow_runs:
-                organization = run.workflow.organization
-                formatted_runs.append(
-                    {
-                        "id": run.id,
-                        "name": run.name,
-                        "workflow_id": run.workflow_id,
-                        "workflow_name": run.workflow.name if run.workflow else None,
-                        "user_id": run.workflow.user_id if run.workflow else None,
-                        "organization_id": organization.id if organization else None,
-                        "organization_name": (
-                            organization.provider_id if organization else None
-                        ),
-                        "mode": run.mode,
-                        "is_completed": run.is_completed,
-                        "recording_url": run.recording_url,
-                        "transcript_url": run.transcript_url,
-                        "user_recording_url": get_recording_storage_key(
-                            run.extra, "user"
-                        ),
-                        "bot_recording_url": get_recording_storage_key(
-                            run.extra, "bot"
-                        ),
-                        "usage_info": run.usage_info,
-                        "cost_info": run.cost_info,
-                        "initial_context": run.initial_context,
-                        "gathered_context": run.gathered_context,
-                        "created_at": run.created_at,
-                    }
-                )
-
-            return formatted_runs, total_count
 
     async def get_prompt_replay_runs(
         self, workflow_id: int, organization_id: int, limit: int = 10

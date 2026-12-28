@@ -117,6 +117,11 @@ def model_connection_catalog():
                 for key, value in properties.items()
                 if key not in CREDENTIAL_FIELDS | CONNECTION_FIELDS | {"provider"}
             }
+            # Pydantic omits factory defaults from JSON Schema. The editor
+            # must compare an omitted provider_order and [] identically.
+            for key, field in cls.model_fields.items():
+                if key in settings and field.default_factory is list:
+                    settings[key].setdefault("default", [])
             providers[provider.id] = {
                 "title": provider.title,
                 "credential_fields": {

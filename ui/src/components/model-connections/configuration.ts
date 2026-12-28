@@ -68,10 +68,18 @@ export function isFieldVisible(schema: FieldSchema, model?: unknown, language?: 
         && !schema.readOnly;
 }
 
-export function schemaDefaults(schema?: FieldSchema): Record<string, unknown> {
-    return Object.fromEntries(Object.entries(schema?.properties || {})
+export function schemaDefaults(schema?: FieldSchema, settings?: Record<string, unknown> | null): Record<string, unknown> {
+    const defaults = Object.fromEntries(Object.entries(schema?.properties || {})
         .filter(([, field]) => !field.readOnly && field.default !== undefined)
         .map(([name, field]) => [name, field.default]));
+    // Legacy TTS selections may name only a voice. Use the same model family
+    // as the runtime before deciding which settings are visible or changed.
+    const voice = settings?.voice;
+    if (settings?.model == null && typeof voice === "string") {
+        const match = schema?.properties?.model?.default_by_voice_prefix?.find(([prefix]) => voice.startsWith(prefix));
+        if (match) defaults.model = match[1];
+    }
+    return defaults;
 }
 
 export function compatibleConnections(catalog: ModelConnectionCatalog, connections: ProviderConnection[], role: ServiceRole) {
@@ -143,7 +151,7 @@ export function configurationForMode(mode: ConfigurationEditorMode, configuratio
 }
 
 export function cleanSettings(settings: Record<string, unknown>, schema?: FieldSchema, connectionSettings: Record<string, unknown> = {}) {
-    const values = { ...schemaDefaults(schema), ...connectionSettings, ...settings };
+    const values = { ...schemaDefaults(schema, settings), ...connectionSettings, ...settings };
     return Object.fromEntries(Object.entries(settings).filter(([name]) => {
         const field = schema?.properties?.[name];
         return Boolean(field && isFieldVisible(fieldForModel(field, values), values.model, values.language));

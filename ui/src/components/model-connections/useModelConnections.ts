@@ -18,20 +18,17 @@ export function useModelConnections({ includeArchived = false, includeLegacy = f
     const [connections, setConnections] = useState<ProviderConnection[]>([]);
     const [configurations, setConfigurations] = useState<NamedModelConfiguration[]>([]);
     const [defaultUuid, setDefaultUuid] = useState<string | null>(null);
-    const [loading, setLoading] = useState(enabled);
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const request = useRef(0);
     const organizationId = orgContext?.organization_id;
     const userId = user?.id;
+    const waitingForContext = authLoading || organizationLoading;
 
     const reload = useCallback(async () => {
-        if (!enabled) {
-            setLoading(false);
-            return;
-        }
         // Organization-context requests also finish signup provisioning. Wait
         // for them so parallel catalog reads cannot capture a half-built setup.
-        if (authLoading || organizationLoading) return;
+        if (!enabled || waitingForContext) return;
         if (!userId || organizationId == null) {
             setLoading(false);
             setError(!userId ? "Sign in to manage model configurations." : "Select an organization to manage model configurations.");
@@ -61,7 +58,7 @@ export function useModelConnections({ includeArchived = false, includeLegacy = f
         } finally {
             if (currentRequest === request.current) setLoading(false);
         }
-    }, [enabled, authLoading, userId, organizationLoading, organizationId, includeArchived, includeLegacy]);
+    }, [enabled, waitingForContext, userId, organizationId, includeArchived, includeLegacy]);
 
     useEffect(() => {
         // Keep the current catalog visible when refreshConfig toggles loading.
@@ -86,7 +83,9 @@ export function useModelConnections({ includeArchived = false, includeLegacy = f
     }, []);
 
     return {
-        catalog, connections, configurations, defaultUuid, loading, error, reload, addConnection,
+        catalog, connections, configurations, defaultUuid, reload, addConnection,
+        loading: enabled && (waitingForContext || loading),
+        error: enabled && !waitingForContext ? error : null,
         ...(orgContext?.model_services?.config_source === "empty" && { onWorkspaceInitialized: refreshConfig }),
     };
 }

@@ -93,6 +93,17 @@ describe("custom overrides", () => {
         expect(specFromPatch(splitOverride(customOverride(withPolicy)).patch).llm_fallback).toEqual(withPolicy.llm_fallback);
     });
 
+    it("keeps only previously saved inactive services until an explicit mode switch", () => {
+        const realtime = { provider_connection_uuid: "openai-a", settings: { model: "gpt-realtime" } };
+        const saved: ConfigurationSpec = { ...cascade, mode: "realtime", realtime };
+        const edited = { ...saved, tts: { ...cascade.tts!, settings: { voice: "unsaved" } }, stt: null };
+        const override = customOverride(edited, saved);
+        expect(override.tts).toEqual(cascade.tts);
+        expect(override.stt).toEqual(cascade.stt);
+        expect(customOverride({ ...cascade, realtime }, saved)).not.toHaveProperty("realtime");
+        expect(customOverride(edited, cascade)).not.toHaveProperty("tts");
+    });
+
     it("fills omitted fallback defaults for both inline and partial settings", () => {
         const llm_fallback = { rules: [{ condition: { type: "no_output" as const }, target: { provider_connection_uuid: "openai-b" } }] };
         const expected = { version: 1, rules: [{ condition: { type: "no_output", after_ms: 1500 }, target: { provider_connection_uuid: "openai-b", settings: {} } }] };

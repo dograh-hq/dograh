@@ -79,11 +79,12 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
         // An incomplete spec waits for the user; it is never sent.
         if (!spec || !catalog || modelSetupIssue(spec, catalog, connections.connections)) return;
         latest.current.spec = null;
-        const ok = await persist(withOverride(latest.current.configurations, customOverride(cleanConfiguration(spec, catalog, connections.connections))));
+        const cleaned = cleanConfiguration(spec, catalog, connections.connections);
+        const ok = await persist(withOverride(latest.current.configurations, customOverride(cleaned, saved)));
         // A failed edit stays waiting: it is shown with the error, counts as
         // unsaved, and is retried on the next change or on leaving.
         if (!ok && latest.current.spec === null) latest.current.spec = spec;
-    }, [catalog, connections.connections, persist]);
+    }, [catalog, connections.connections, persist, saved]);
     const flushRef = useRef(flush);
     flushRef.current = flush;
 

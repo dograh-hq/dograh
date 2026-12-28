@@ -26,7 +26,8 @@ DEEPGRAM_TTS_DEFAULT_VOICES = {
     "aura-1": "aura-asteria-en",
     "flux": "flux-heather-en",
 }
-_DEEPGRAM_TTS_VOICE_PREFIXES = (
+# First match wins in both the runtime and the provider catalog.
+DEEPGRAM_TTS_VOICE_PREFIXES = (
     ("flux-", "flux"),
     ("aura-2-", "aura-2"),
     ("aura-", "aura-1"),
@@ -35,7 +36,7 @@ _DEEPGRAM_TTS_VOICE_PREFIXES = (
 
 def deepgram_tts_model_for_voice(voice: str | None) -> str | None:
     """The voice family a Deepgram voice id names, or None for an unknown shape."""
-    for prefix, model in _DEEPGRAM_TTS_VOICE_PREFIXES:
+    for prefix, model in DEEPGRAM_TTS_VOICE_PREFIXES:
         if isinstance(voice, str) and voice.startswith(prefix):
             return model
     return None

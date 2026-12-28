@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cleanConfiguration, cleanSettings, compatibleConnections, configurationForMode, configurationMode, fieldForModel, resetDependentFields, selectionForConnection } from "./configuration";
+import { cleanConfiguration, cleanSettings, compatibleConnections, configurationForMode, configurationMode, duplicatesPrimaryLLM, fieldForModel, resetDependentFields, selectionForConnection } from "./configuration";
 import type { ConfigurationSpec, ModelConnectionCatalog, ProviderConnection } from "./types";
 
 const connection = (uuid: string, provider: string): ProviderConnection => ({ uuid, provider, name: uuid, connection_settings: {}, configured_credentials: ["api_key"], revision: 1, is_active: true });
@@ -102,6 +102,21 @@ describe("model connection editor settings", () => {
         expect(result).not.toHaveProperty("stt");
         expect(result).not.toHaveProperty("tts");
         expect(result).toHaveProperty("llm");
+    });
+
+    it("compares OpenRouter fallback targets using the catalog's empty provider order default", () => {
+        const account = connection("router", "openrouter");
+        const routerCatalog: ModelConnectionCatalog = { services: { llm: { openrouter: {
+            credential_fields: {}, connection_fields: {}, settings_schema: { properties: {
+                model: { default: "openai/gpt-4.1" }, provider_order: { type: "array", default: [] },
+            } },
+        } } } };
+        const implicit = { provider_connection_uuid: account.uuid, settings: {} };
+        const explicit = { ...implicit, settings: { provider_order: [] } };
+        const pinned = { ...implicit, settings: { provider_order: ["groq"] } };
+        expect(duplicatesPrimaryLLM(implicit, explicit, routerCatalog, [account])).toBe(true);
+        expect(duplicatesPrimaryLLM(explicit, implicit, routerCatalog, [account])).toBe(true);
+        expect(duplicatesPrimaryLLM(implicit, pinned, routerCatalog, [account])).toBe(false);
     });
 
     it("preserves fallback rules between Cascade and Realtime and clears them for Dograh", () => {

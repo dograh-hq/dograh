@@ -158,12 +158,16 @@ export function modelSetupIssue(spec: ConfigurationSpec, catalog: ModelConnectio
  * from being inherited (they could target the account chosen as primary, or
  * be rejected in Dograh mode).
  */
-export function customOverride(spec: ConfigurationSpec): ModelConfigurationOverride {
+export function customOverride(spec: ConfigurationSpec, saved?: ConfigurationSpec | null): ModelConfigurationOverride {
     const override: Record<string, unknown> = { mode: spec.mode };
-    for (const role of activeRoles(spec.mode)) {
-        const selection = spec[role];
-        if (role === "embeddings") { override.embeddings = selection ? { provider_connection_uuid: selection.provider_connection_uuid, settings: { ...selection.settings } } : null; continue; }
+    const active = activeRoles(spec.mode);
+    // API callers can switch modes per call. Keep their saved selections on
+    // ordinary edits, without ever copying an inactive editor draft.
+    const retained = saved?.mode === spec.mode ? saved : null;
+    for (const role of ROLES) {
+        const selection = active.includes(role) ? spec[role] : retained?.[role];
         if (selection) override[role] = { provider_connection_uuid: selection.provider_connection_uuid, settings: { ...selection.settings } };
+        else if (role === "embeddings") override.embeddings = null;
     }
     override.llm_fallback = spec.llm_fallback?.rules.length ? spec.llm_fallback : { rules: [] };
     return override as ModelConfigurationOverride;

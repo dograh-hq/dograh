@@ -13,6 +13,8 @@ export interface FieldSchema {
     type?: string;
     title?: string;
     default?: unknown;
+    /** Ordered [voice prefix, model] pairs for older voice-only selections. */
+    default_by_voice_prefix?: [string, string][];
     description?: string;
     docs_url?: string;
     docs_label?: string;

@@ -97,14 +97,16 @@ describe("workflow model configuration", () => {
         expect(onSave).not.toHaveBeenCalled();
     });
 
-    it("saves only the active services of a standalone agent without fetching old configurations", async () => {
-        const realtime = { provider_connection_uuid: "connection", settings: { model: "rt" } };
+    it("preserves a saved per-call realtime selection on an unrelated pipeline edit", async () => {
+        const realtime = { provider_connection_uuid: "connection", settings: { model: "rt", voice: "marin" } };
         const { onSave, saveAt } = renderCard({ model_configuration_override: { ...changed, realtime, llm_fallback: { rules: [] } } });
         expect(useModelConnections).toHaveBeenCalledWith({ enabled: true, includeLegacy: false });
         expect(llmModel().value).toBe("model-z");
         fireEvent.change(llmModel(), { target: { value: "model-y" } });
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
-        expect(saveAt(0)[0].model_configuration_override).not.toHaveProperty("realtime");
+        expect(saveAt(0)[0].model_configuration_override).toMatchObject({
+            mode: "pipeline", realtime, llm: { settings: { model: "model-y" } },
+        });
         expect(saveAt(0)[0].dictionary).toBe("customer name");
     });
 
@@ -183,6 +185,27 @@ describe("workflow model configuration", () => {
         await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
         expect(saveAt(1)[0].model_configuration_override).toEqual(changed);
         await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    });
+
+    it("keeps Flux expressivity when an LLM edit saves an older voice-only selection", async () => {
+        const initial = vi.mocked(useModelConnections).getMockImplementation()!();
+        const deepgram = { ...connections[0], uuid: "speech", provider: "deepgram", name: "Deepgram" };
+        const speechCatalog: ModelConnectionCatalog = { services: { ...catalog.services, tts: { deepgram: {
+            credential_fields: {}, connection_fields: {}, settings_schema: { properties: {
+                model: { type: "string", title: "Model", default: "aura-2", enum: ["aura-2", "flux"], default_by_voice_prefix: [["flux-", "flux"]] },
+                voice: { type: "string", title: "Voice" },
+                expressivity: { type: "integer", title: "Expressivity", visible_for_models: ["flux"] },
+            } },
+        } } } };
+        vi.mocked(useModelConnections).mockReturnValue({ ...initial, catalog: speechCatalog, connections: [...connections, deepgram] });
+        const tts = { provider_connection_uuid: deepgram.uuid, settings: { voice: "flux-maeve-en", expressivity: 1 } };
+        const { onSave, saveAt } = renderCard({ model_configuration_override: { ...changed, tts, llm_fallback: { rules: [] } } });
+        const panel = within(servicePanel("TTS"));
+        expect(panel.getByLabelText("Model").textContent).toBe("flux");
+        expect(panel.getByLabelText<HTMLInputElement>("Expressivity").value).toBe("1");
+        fireEvent.change(llmModel(), { target: { value: "new-primary" } });
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
+        expect(saveAt(0)[0].model_configuration_override?.tts).toEqual(tts);
     });
 
     it("cleans unchanged service and fallback settings against the current catalog on save", async () => {

@@ -38,6 +38,25 @@ describe("model connection loading", () => {
         expect(getDefaultModelConfiguration).toHaveBeenCalledOnce();
     });
 
+    it.each(["auth", "organization"])("shows loading when enabled during %s bootstrap", async prerequisite => {
+        state.auth = { loading: prerequisite === "auth", user: { id: "user" } };
+        state.organizationLoading = prerequisite === "organization";
+        const hook = renderHook((enabled: boolean) => useModelConnections({ enabled }), { initialProps: false });
+        expect(hook.result.current.loading).toBe(false);
+        hook.rerender(true);
+        expect(hook.result.current.loading).toBe(true);
+        expect(hook.result.current.error).toBeNull();
+        expect(getModelConnectionCatalog).not.toHaveBeenCalled();
+        expect(listProviderConnections).not.toHaveBeenCalled();
+
+        state.auth.loading = false;
+        state.organizationLoading = false;
+        hook.rerender(true);
+        await waitFor(() => expect(hook.result.current.loading).toBe(false));
+        expect(getModelConnectionCatalog).toHaveBeenCalledOnce();
+        expect(listProviderConnections).toHaveBeenCalledOnce();
+    });
+
     it("stops loading and ignores an in-flight catalog when disabled", async () => {
         state.auth = { loading: false, user: { id: "user" } };
         const pending = Promise.withResolvers<Awaited<ReturnType<typeof getModelConnectionCatalog<false>>>>();

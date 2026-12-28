@@ -83,7 +83,7 @@
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   /* Single restrained warm accent — used only on primary CTAs + focus rings. */
-  --cta: oklch(0.72 0.15 65);
+  --cta: oklch(0.63 0.14 63);
   --cta-foreground: oklch(0.16 0.02 60);
   /* Giant faded "dograh" wordmark (authentic Proxima Nova letterforms traced
      from the brand logo PNG — the font is commercial, so the lettering ships

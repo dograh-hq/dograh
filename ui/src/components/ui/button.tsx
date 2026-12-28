@@ -13,7 +13,7 @@ const buttonVariants = cva(
           "bg-primary text-primary-foreground shadow-xs hover:bg-primary/90",
         // Reserve the warm accent for the main next action on a surface.
         cta:
-          "bg-cta text-cta-foreground shadow-xs hover:bg-cta/90 focus-visible:ring-cta/65 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+          "bg-cta text-cta-foreground shadow-xs hover:bg-cta/95 focus-visible:ring-foreground focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         destructive:
           "bg-destructive text-white shadow-xs hover:bg-destructive/90 focus-visible:ring-destructive/80 focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:bg-destructive/60",
         outline:

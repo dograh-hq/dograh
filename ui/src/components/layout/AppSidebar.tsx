@@ -16,6 +16,7 @@ import {
   LogOut,
   type LucideIcon,
   Megaphone,
+  Newspaper,
   Phone,
   Plug,
   Settings,
@@ -30,6 +31,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import React from "react";
 
+import type { ProductUpdateStatus } from "@/client/types.gen";
 import { BrandLogo } from "@/components/BrandLogo";
 import { SidebarTeamSwitcher } from "@/components/layout/SidebarTeamSwitcher";
 import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
@@ -96,6 +98,11 @@ const NAV_SECTIONS: SidebarNavSection[] = [
         title: "Overview",
         url: "/overview",
         icon: Home,
+      },
+      {
+        title: "What’s new",
+        url: "/updates",
+        icon: Newspaper,
       },
     ],
   },
@@ -202,7 +209,7 @@ const NAV_SECTIONS: SidebarNavSection[] = [
   },
 ];
 
-export function AppSidebar() {
+export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatus }) {
   const pathname = usePathname();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { provider, logout, user } = useAuth();
@@ -224,7 +231,11 @@ export function AppSidebar() {
   // Check for updates only on self-hosted (OSS) deployments — cloud is managed for the user.
   const { latest: latestRelease, isBehind, isLatest } = useLatestReleaseVersion(
     versionInfo?.ui,
-    { enabled: config?.deploymentMode === "oss" },
+    {
+      enabled: config?.deploymentMode === "oss" && config.backendStatus === "reachable" && config.updatesMode === "online",
+      apiVersion: versionInfo?.api,
+      edition: config?.edition,
+    },
   );
 
   const isActive = (path: string) => pathname.startsWith(path);
@@ -232,6 +243,7 @@ export function AppSidebar() {
   const navSections = NAV_SECTIONS.map((section) => ({
     ...section,
     items: section.items.filter((item) =>
+      (item.url !== "/updates" || updateStatus?.latest_id || pathname === "/updates") &&
       (!item.permission || can(item.permission)) && (!item.feature || hasFeature(item.feature))
     ),
   })).filter((section) => section.items.length > 0);
@@ -242,14 +254,17 @@ export function AppSidebar() {
     }
   };
 
-  const SidebarLink = ({ item }: { item: SidebarNavItem }) => {
+  const renderSidebarLink = (item: SidebarNavItem) => {
     const isItemActive = isActive(item.url);
     const Icon = item.icon;
     const showWarningDot = item.showsTelephonyWarning && hasTelephonyWarning;
+    const count = item.url === "/updates" ? updateStatus?.new_count ?? 0 : 0;
+    const countLabel = count === 1 ? "1 new update" : `${count} new updates`;
     const tooltip = {
       children: (
         <div className="notranslate" translate="no">
           <p>{item.title}</p>
+          {count > 0 && <p>{countLabel}</p>}
           {showWarningDot && (
             <p className="text-amber-600 dark:text-amber-400">{TELEPHONY_WARNING_COPY}</p>
           )}
@@ -278,6 +293,8 @@ export function AppSidebar() {
       >
         <Link
           href={item.url}
+          aria-current={isItemActive ? "page" : undefined}
+          aria-label={count > 0 ? `${item.title}, ${countLabel}` : undefined}
           onClick={handleMobileNavClick}
           className={cn("relative", isCollapsed && "justify-center")}
           translate="no"
@@ -300,6 +317,19 @@ export function AppSidebar() {
           >
             {item.title}
           </span>
+          {count > 0 && (
+            <span
+              aria-hidden
+              className={cn(
+                "rounded-full bg-cta",
+                isCollapsed
+                  ? "absolute right-1 top-1 size-2 ring-2 ring-sidebar"
+                  : "min-w-5 px-1.5 text-center text-xs font-semibold leading-5 text-cta-foreground"
+              )}
+            >
+              {!isCollapsed && (count > 99 ? "99+" : count)}
+            </span>
+          )}
           {showWarningDot && (
             isCollapsed ? (
               warningIndicator
@@ -391,24 +421,6 @@ export function AppSidebar() {
                 </span>
               )}
             </Link>
-            {isBehind && latestRelease && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <a
-                    href="https://docs.dograh.com/deployment/update"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 transition-opacity hover:opacity-80 dark:bg-amber-950 dark:text-amber-200"
-                  >
-                    <ArrowUpCircle className="h-3 w-3" />
-                    Update
-                  </a>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  <p>Latest: {latestRelease} - click to see the update guide</p>
-                </TooltipContent>
-              </Tooltip>
-            )}
             {isLatest && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -460,7 +472,7 @@ export function AppSidebar() {
             <SidebarMenu>
               {section.items.map((item) => (
                 <SidebarMenuItem key={item.title}>
-                  <SidebarLink item={item} />
+                  {renderSidebarLink(item)}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>
@@ -472,6 +484,26 @@ export function AppSidebar() {
         className={cn("p-3 notranslate", isCollapsed && "p-2")}
         translate="no"
       >
+        {isBehind && latestRelease && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <a
+                href="https://docs.dograh.com/deployment/update"
+                aria-label={`Update Dograh to v${latestRelease}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={cn("flex items-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-amber-800 hover:bg-amber-100/70 dark:text-amber-300 dark:hover:bg-amber-950", isCollapsed && "justify-center")}
+              >
+                <ArrowUpCircle className="size-4 shrink-0" />
+                {!isCollapsed && <span>Update to v{latestRelease}</span>}
+              </a>
+            </TooltipTrigger>
+            <TooltipContent side={isCollapsed ? "right" : "top"}>
+              <p>Update Dograh to v{latestRelease}</p>
+              <p>UI v{versionInfo?.ui} · API v{versionInfo?.api}</p>
+            </TooltipContent>
+          </Tooltip>
+        )}
         <div className="space-y-2">
           <div
             className={cn(

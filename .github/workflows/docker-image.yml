@@ -33,6 +33,7 @@ jobs:
       short_sha: ${{ steps.tags.outputs.short_sha }}
       version: ${{ steps.tags.outputs.version }}
       push_latest: ${{ steps.tags.outputs.push_latest }}
+      snapshot: ${{ steps.snapshot.outputs.ready }}
     steps:
       - name: Compute tags
         id: tags
@@ -55,6 +56,28 @@ jobs:
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "push_latest=${PUSH_LATEST}" >> "$GITHUB_OUTPUT"
+
+      # Both API architectures ship the same public posts. A publishing outage
+      # must not prevent shipping a release or replace the bundled fallback.
+      - name: Fetch the public product updates snapshot
+        id: snapshot
+        if: github.event_name == 'release'
+        run: |
+          if curl --fail --silent --show-error --max-time 15 --max-filesize 3000000 \
+              https://app.dograh.com/api/updates/v1/feed -o product-updates.json \
+              && jq -e '.schema_version == 1 and (.items | type == "array") and (.withdrawn_ids | type == "array")' product-updates.json >/dev/null; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Using the checked-in product updates snapshot"
+          fi
+
+      - name: Share the snapshot across API builds
+        if: steps.snapshot.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-updates
+          path: product-updates.json
+          retention-days: 1
 
   build:
     needs: prepare
@@ -90,6 +113,13 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Include the product updates snapshot in the API image
+        if: matrix.service.name == 'dograh-api' && needs.prepare.outputs.snapshot == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: product-updates
+          path: api/assets
 
       - name: Fetch public Pipecat dependency
         run: git submodule update --init --recursive -- pipecat

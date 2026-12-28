@@ -32,6 +32,8 @@ export async function GET() {
 
   let apiVersion = "unknown";
   let deploymentMode = "oss";
+  let edition: string | null = null;
+  let updatesMode = "disabled";
   let authProvider = "local";
   let turnEnabled = false;
   let forceTurnRelay = false;
@@ -52,6 +54,8 @@ export async function GET() {
       const data = (await response.json()) as HealthResponse;
       apiVersion = data.version;
       deploymentMode = data.deployment_mode;
+      edition = data.edition;
+      updatesMode = data.updates_mode ?? "disabled";
       authProvider = data.auth_provider;
       turnEnabled = Boolean(data.turn_enabled);
       forceTurnRelay = Boolean(data.force_turn_relay);
@@ -73,6 +77,8 @@ export async function GET() {
     ui: uiVersion,
     api: apiVersion,
     deploymentMode,
+    edition,
+    updatesMode,
     authProvider,
     turnEnabled,
     forceTurnRelay,

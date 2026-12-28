@@ -100,16 +100,10 @@ class TestOnboardingStateRoutes:
         client = TestClient(app)
 
         existing = {"seen_tooltips": ["web_call"]}
-        upsert = AsyncMock(side_effect=lambda user_id, key, value: value)
-        with (
-            patch(
-                "api.services.user_onboarding.db_client.get_user_configuration_value",
-                new=AsyncMock(return_value=existing),
-            ),
-            patch(
-                "api.services.user_onboarding.db_client.upsert_user_configuration_value",
-                new=upsert,
-            ),
+        merge = AsyncMock(side_effect=lambda user_id, key, apply: apply(existing))
+        with patch(
+            "api.services.user_onboarding.db_client.merge_user_configuration_value",
+            new=merge,
         ):
             response = client.put(
                 "/user/onboarding-state",
@@ -124,8 +118,9 @@ class TestOnboardingStateRoutes:
         assert body["seen_tooltips"] == ["web_call", "customize_workflow"]
         assert body["completed_at"] is not None
 
-        upsert.assert_awaited_once()
-        user_id, key, stored = upsert.await_args.args
+        merge.assert_awaited_once()
+        user_id, key, apply = merge.await_args.args
+        stored = apply(existing)
         assert user_id == 1
         assert key == "ONBOARDING"
         assert stored["seen_tooltips"] == ["web_call", "customize_workflow"]

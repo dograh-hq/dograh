@@ -4,6 +4,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useState 
 
 import { client } from '@/client/client.gen';
 import { resolveBrowserBackendUrl } from '@/lib/apiClient';
+import type { ReleaseEdition } from "@/lib/releaseVersion";
 
 type BackendStatus = 'reachable' | 'unreachable';
 
@@ -11,6 +12,8 @@ interface AppConfig {
     uiVersion: string;
     apiVersion: string;
     deploymentMode: string;
+    edition?: ReleaseEdition;
+    updatesMode: string;
     authProvider: string;
     turnEnabled: boolean;
     forceTurnRelay: boolean;
@@ -37,6 +40,7 @@ const defaultConfig: AppConfig = {
     uiVersion: 'dev',
     apiVersion: 'unavailable',
     deploymentMode: 'oss',
+    updatesMode: 'disabled',
     authProvider: 'local',
     turnEnabled: false,
     forceTurnRelay: false,
@@ -89,6 +93,8 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
                 uiVersion: data.ui || 'dev',
                 apiVersion: data.api || 'unknown',
                 deploymentMode: data.deploymentMode || 'oss',
+                edition: data.edition === 'community' || data.edition === 'enterprise' ? data.edition : undefined,
+                updatesMode: data.updatesMode || 'disabled',
                 authProvider: data.authProvider || 'local',
                 turnEnabled: Boolean(data.turnEnabled),
                 forceTurnRelay: Boolean(data.forceTurnRelay),

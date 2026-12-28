@@ -1589,6 +1589,60 @@ export type CampaignsResponse = {
 };
 
 /**
+ * CatalogItem
+ */
+export type CatalogItem = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Body
+     */
+    body: string;
+    /**
+     * Category
+     */
+    category: 'Feature' | 'Improvement' | 'Fix';
+    /**
+     * Docs Url
+     */
+    docs_url?: string | null;
+    /**
+     * Youtube Id
+     */
+    youtube_id?: string | null;
+    /**
+     * Audience
+     */
+    audience?: 'all' | 'cloud' | 'self_hosted';
+    /**
+     * Min Version
+     */
+    min_version?: string | null;
+    /**
+     * Required Feature
+     */
+    required_feature?: string | null;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Published At
+     */
+    published_at: string;
+    /**
+     * Revision
+     */
+    revision: number;
+};
+
+/**
  * ChangePasswordRequest
  */
 export type ChangePasswordRequest = {
@@ -3134,6 +3188,11 @@ export type FallbackRuleServiceSelection = {
 };
 
 /**
+ * Feature
+ */
+export type Feature = 'live_calls' | 'multi_workspace' | 'member_invites' | 'role_assignment' | 'sso_oidc' | 'audit_log' | 'custom_roles';
+
+/**
  * FileDescriptor
  *
  * Descriptor for a single file in a batch upload request.
@@ -3285,6 +3344,10 @@ export type HealthResponse = {
      * Edition
      */
     edition: string;
+    /**
+     * Updates Mode
+     */
+    updates_mode: string;
     /**
      * Auth Provider
      */
@@ -4312,6 +4375,14 @@ export type OnboardingState = {
      * Completed Actions
      */
     completed_actions?: Array<string>;
+    /**
+     * Updates Dismissed Through
+     */
+    updates_dismissed_through?: number;
+    /**
+     * Updates Seen Through
+     */
+    updates_seen_through?: number;
 };
 
 /**
@@ -4829,6 +4900,221 @@ export type ProcessDocumentRequestSchema = {
      * Retrieval mode: 'chunked' for vector search or 'full_document' for full text retrieval
      */
     retrieval_mode?: string;
+};
+
+/**
+ * ProductUpdate
+ */
+export type ProductUpdate = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Body
+     */
+    body: string;
+    /**
+     * Category
+     */
+    category: 'Feature' | 'Improvement' | 'Fix';
+    /**
+     * Docs Url
+     */
+    docs_url?: string | null;
+    /**
+     * Youtube Id
+     */
+    youtube_id?: string | null;
+    /**
+     * Audience
+     */
+    audience?: 'all' | 'cloud' | 'self_hosted';
+    /**
+     * Min Version
+     */
+    min_version?: string | null;
+    /**
+     * Required Feature
+     */
+    required_feature?: string | null;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Published At
+     */
+    published_at: string;
+    /**
+     * Is New
+     */
+    is_new?: boolean;
+    /**
+     * Locked
+     */
+    locked?: boolean;
+};
+
+/**
+ * ProductUpdateAcknowledgement
+ */
+export type ProductUpdateAcknowledgement = {
+    /**
+     * Through Id
+     */
+    through_id: number;
+    /**
+     * Action
+     */
+    action: 'seen' | 'dismiss';
+};
+
+/**
+ * ProductUpdateCatalog
+ */
+export type ProductUpdateCatalog = {
+    /**
+     * Schema Version
+     */
+    schema_version: 1;
+    /**
+     * Items
+     */
+    items: Array<CatalogItem>;
+    /**
+     * Withdrawn Ids
+     */
+    withdrawn_ids: Array<number>;
+};
+
+/**
+ * ProductUpdateContent
+ */
+export type ProductUpdateContent = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Body
+     */
+    body: string;
+    /**
+     * Category
+     */
+    category: 'Feature' | 'Improvement' | 'Fix';
+    /**
+     * Docs Url
+     */
+    docs_url?: string | null;
+    /**
+     * Youtube Id
+     */
+    youtube_id?: string | null;
+    /**
+     * Audience
+     */
+    audience?: 'all' | 'cloud' | 'self_hosted';
+    /**
+     * Min Version
+     */
+    min_version?: string | null;
+    /**
+     * Required Feature
+     */
+    required_feature?: string | null;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+};
+
+/**
+ * ProductUpdateDraft
+ */
+export type ProductUpdateDraft = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Body
+     */
+    body: string;
+    /**
+     * Category
+     */
+    category: 'Feature' | 'Improvement' | 'Fix';
+    /**
+     * Docs Url
+     */
+    docs_url?: string | null;
+    /**
+     * Video Url
+     */
+    video_url?: string | null;
+    /**
+     * Audience
+     */
+    audience?: 'all' | 'cloud' | 'self_hosted';
+    /**
+     * Min Version
+     */
+    min_version?: string | null;
+    required_feature?: Feature | null;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+};
+
+/**
+ * ProductUpdateFeed
+ */
+export type ProductUpdateFeed = {
+    /**
+     * Items
+     */
+    items: Array<ProductUpdate>;
+    /**
+     * Has More
+     */
+    has_more: boolean;
+    /**
+     * Can Publish
+     */
+    can_publish: boolean;
+    /**
+     * New Count
+     */
+    new_count: number;
+};
+
+/**
+ * ProductUpdateStatus
+ */
+export type ProductUpdateStatus = {
+    /**
+     * New Count
+     */
+    new_count?: number;
+    /**
+     * Latest Id
+     */
+    latest_id?: number | null;
+    /**
+     * Latest Title
+     */
+    latest_title?: string | null;
+    /**
+     * Notice Count
+     */
+    notice_count?: number;
 };
 
 /**
@@ -9895,6 +10181,317 @@ export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses = {
 };
 
 export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponse = GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses[keyof GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses];
+
+export type PublicProductUpdateCatalogApiV1UpdatesCatalogGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/catalog';
+};
+
+export type PublicProductUpdateCatalogApiV1UpdatesCatalogGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+};
+
+export type PublicProductUpdateCatalogApiV1UpdatesCatalogGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdateCatalog;
+};
+
+export type PublicProductUpdateCatalogApiV1UpdatesCatalogGetResponse = PublicProductUpdateCatalogApiV1UpdatesCatalogGetResponses[keyof PublicProductUpdateCatalogApiV1UpdatesCatalogGetResponses];
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/status';
+};
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetError = ProductUpdateStatusApiV1UpdatesStatusGetErrors[keyof ProductUpdateStatusApiV1UpdatesStatusGetErrors];
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdateStatus;
+};
+
+export type ProductUpdateStatusApiV1UpdatesStatusGetResponse = ProductUpdateStatusApiV1UpdatesStatusGetResponses[keyof ProductUpdateStatusApiV1UpdatesStatusGetResponses];
+
+export type ListProductUpdatesApiV1UpdatesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Before Id
+         */
+        before_id?: number | null;
+    };
+    url: '/api/v1/updates';
+};
+
+export type ListProductUpdatesApiV1UpdatesGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListProductUpdatesApiV1UpdatesGetError = ListProductUpdatesApiV1UpdatesGetErrors[keyof ListProductUpdatesApiV1UpdatesGetErrors];
+
+export type ListProductUpdatesApiV1UpdatesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdateFeed;
+};
+
+export type ListProductUpdatesApiV1UpdatesGetResponse = ListProductUpdatesApiV1UpdatesGetResponses[keyof ListProductUpdatesApiV1UpdatesGetResponses];
+
+export type PublishProductUpdateApiV1UpdatesPostData = {
+    body: ProductUpdateDraft;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates';
+};
+
+export type PublishProductUpdateApiV1UpdatesPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PublishProductUpdateApiV1UpdatesPostError = PublishProductUpdateApiV1UpdatesPostErrors[keyof PublishProductUpdateApiV1UpdatesPostErrors];
+
+export type PublishProductUpdateApiV1UpdatesPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: ProductUpdate;
+};
+
+export type PublishProductUpdateApiV1UpdatesPostResponse = PublishProductUpdateApiV1UpdatesPostResponses[keyof PublishProductUpdateApiV1UpdatesPostResponses];
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostData = {
+    body: ProductUpdateAcknowledgement;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/acknowledge';
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostError = AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors[keyof AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors];
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OnboardingState;
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponse = AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses[keyof AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses];
+
+export type PreviewProductUpdateApiV1UpdatesPreviewPostData = {
+    body: ProductUpdateDraft;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/preview';
+};
+
+export type PreviewProductUpdateApiV1UpdatesPreviewPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PreviewProductUpdateApiV1UpdatesPreviewPostError = PreviewProductUpdateApiV1UpdatesPreviewPostErrors[keyof PreviewProductUpdateApiV1UpdatesPreviewPostErrors];
+
+export type PreviewProductUpdateApiV1UpdatesPreviewPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdateContent;
+};
+
+export type PreviewProductUpdateApiV1UpdatesPreviewPostResponse = PreviewProductUpdateApiV1UpdatesPreviewPostResponses[keyof PreviewProductUpdateApiV1UpdatesPreviewPostResponses];
+
+export type WithdrawProductUpdateApiV1UpdatesPostIdDeleteData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Post Id
+         */
+        post_id: number;
+    };
+    query?: never;
+    url: '/api/v1/updates/{post_id}';
+};
+
+export type WithdrawProductUpdateApiV1UpdatesPostIdDeleteErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type WithdrawProductUpdateApiV1UpdatesPostIdDeleteError = WithdrawProductUpdateApiV1UpdatesPostIdDeleteErrors[keyof WithdrawProductUpdateApiV1UpdatesPostIdDeleteErrors];
+
+export type WithdrawProductUpdateApiV1UpdatesPostIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type WithdrawProductUpdateApiV1UpdatesPostIdDeleteResponse = WithdrawProductUpdateApiV1UpdatesPostIdDeleteResponses[keyof WithdrawProductUpdateApiV1UpdatesPostIdDeleteResponses];
+
+export type EditProductUpdateApiV1UpdatesPostIdPutData = {
+    body: ProductUpdateDraft;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * Post Id
+         */
+        post_id: number;
+    };
+    query?: never;
+    url: '/api/v1/updates/{post_id}';
+};
+
+export type EditProductUpdateApiV1UpdatesPostIdPutErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type EditProductUpdateApiV1UpdatesPostIdPutError = EditProductUpdateApiV1UpdatesPostIdPutErrors[keyof EditProductUpdateApiV1UpdatesPostIdPutErrors];
+
+export type EditProductUpdateApiV1UpdatesPostIdPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProductUpdate;
+};
+
+export type EditProductUpdateApiV1UpdatesPostIdPutResponse = EditProductUpdateApiV1UpdatesPostIdPutResponses[keyof EditProductUpdateApiV1UpdatesPostIdPutResponses];
 
 export type OpenWorkflowBuilderSessionApiV1WorkflowBuilderWorkflowWorkflowIdSessionPostData = {
     body?: never;

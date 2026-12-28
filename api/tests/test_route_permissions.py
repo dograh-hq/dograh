@@ -41,6 +41,10 @@ AUTH_DEPENDENCIES = {
 
 # Signed-in, but about the user rather than a workspace.
 SELF_ROUTES = {
+    # Deployment-wide news and personal visit state, independent of workspace.
+    ("GET", f"{API}/updates"),
+    ("GET", f"{API}/updates/status"),
+    ("POST", f"{API}/updates/acknowledge"),
     ("GET", f"{API}/auth/me"),
     ("POST", f"{API}/auth/change-password"),
     ("GET", f"{API}/user/auth/user"),
@@ -54,6 +58,7 @@ SELF_ROUTES = {
 }
 
 PUBLIC_ROUTES = {
+    ("GET", f"{API}/updates/catalog"),  # Publisher-only public posts, no account state
     ("GET", f"{API}/health"),
     ("GET", f"{API}/health/active-calls"),
     ("GET", f"{API}/health/autoscale-metric"),

@@ -278,6 +278,29 @@ class UserModel(Base):
     )
 
 
+class ProductUpdateModel(Base):
+    """A platform announcement, shared by all workspaces on this installation."""
+
+    __tablename__ = "product_updates"
+    # A nullable source_id separates local publishing from imported posts.
+    source_id = Column(Integer, unique=True)
+    revision = Column(Integer, nullable=False, server_default="1")
+    audience = Column(String(16), nullable=False, server_default="all")
+    min_version = Column(String(20))
+    required_feature = Column(String(64))
+    notify = Column(Boolean, nullable=False, server_default="true")
+    id = Column(Integer, primary_key=True)
+    title = Column(String(120), nullable=False)
+    body = Column(Text, nullable=False)
+    category = Column(String(20), nullable=False)
+    youtube_id = Column(String(11))
+    docs_url = Column(Text)
+    published_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    withdrawn_at = Column(DateTime(timezone=True))
+
+
 class UserConfigurationModel(Base):
     """Per-user keyed JSON store, mirroring organization_configurations.
 

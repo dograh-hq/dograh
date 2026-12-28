@@ -17,6 +17,10 @@ class OnboardingState(BaseModel):
     # free-form strings — the UI owns the vocabulary.
     seen_tooltips: list[str] = Field(default_factory=list)
     completed_actions: list[str] = Field(default_factory=list)
+    # One pair of publication IDs per account, independent of the number of
+    # releases. Only the validated updates endpoint can advance these.
+    updates_dismissed_through: int = 0
+    updates_seen_through: int = 0
 
 
 class OnboardingStateUpdate(BaseModel):

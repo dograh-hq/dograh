@@ -25,22 +25,20 @@ export async function downloadFile(url: string | null) {
  * Return a signed URL for a given S3 key without triggering a download.
  * Useful for previewing media (audio or transcript) in-browser first.
  */
-export async function getSignedUrl(url: string | null, inline: boolean = false): Promise<string | null> {
+export async function getSignedUrl(url: string | null, inline = false, signal?: AbortSignal): Promise<string | null> {
     if (!url) return null;
 
     try {
         const response = await getSignedUrlApiV1S3SignedUrlGet({
-            query: {
-                key: url,
-                inline: inline,
-            },
+            query: { key: url, inline },
+            signal,
         });
 
         if (response.data?.url) {
             return response.data.url as string;
         }
     } catch (error) {
-        console.error('Error getting signed URL:', error);
+        if (!signal?.aborted) console.error('Error getting signed URL:', error);
     }
     return null;
 }

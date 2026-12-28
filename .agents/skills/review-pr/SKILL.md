@@ -58,6 +58,7 @@ There is no global auth middleware. Each route declares its own auth behavior. F
 Check the authentication dependency against the route's scope.
 
 - Workspace routes use `get_user` or `get_user_ws` from `api.services.auth.depends`.
+- Workspace discovery and product updates use `get_workspace_user` from `api.services.auth.depends` so signed-in users without a selected workspace can access them.
 - Management routes use `get_management_user` from `api.services.auth.management` for direct sessions and check the relevant scope-specific grant.
 
 Checks:
@@ -71,7 +72,7 @@ Checks:
 Useful commands:
 
 ```bash
-rg -n "Depends\\((get_user|get_user_ws|get_management_user)\\)" api/routes
+rg -n "Depends\\((get_user|get_user_ws|get_workspace_user|get_management_user)\\)" api/routes
 rg -n "@router\\.(get|post|put|delete|patch|websocket)" api/routes
 ```
 

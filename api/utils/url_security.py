@@ -51,9 +51,7 @@ def hosted() -> bool:
     return DEPLOYMENT_MODE != "oss"
 
 
-# A hostname may be templated only from the call's initial context, which is
-# fixed when the call starts. LLM arguments and gathered values never choose
-# the host. No filters or fallbacks: the host is a plain context read.
+# Only {{initial_context.<key>}} is allowed in a hosted hostname, without filters.
 _HOST_PLACEHOLDER = re.compile(r"\{\{\s*initial_context(?:\.[A-Za-z0-9_-]+)+\s*\}\}")
 _HOST_PLACEHOLDER_MASK = "tenant"
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -69,8 +67,7 @@ def has_templated_host(value: str) -> bool:
 
 
 def is_plain_rendered_host(url: httpx.URL) -> bool:
-    """A rendered host must be an IP literal or ordinary DNS labels. The
-    dialing transport still resolves it and requires public addresses."""
+    """Return True if the host is an IP literal or plain DNS labels."""
     host = url.raw_host.decode("ascii").lower().rstrip(".")
     try:
         ipaddress.ip_address(host)
@@ -90,9 +87,7 @@ def parse_destination(
         if purpose is Destination.HTTP_TEMPLATE:
             authority = template_authority(value)
             if "{" in authority or "}" in authority:
-                # Mask initial_context reads with a valid label so the rest of
-                # the URL is checked as usual. A placeholder in the port or
-                # userinfo still fails below; any other variable fails here.
+                # Replace initial_context placeholders with a valid label.
                 masked = _HOST_PLACEHOLDER.sub(_HOST_PLACEHOLDER_MASK, authority)
                 if "{" in masked or "}" in masked:
                     raise BlockedOutboundDestination(
@@ -189,9 +184,7 @@ async def resolve_destination(
         and isinstance(value, str)
         and has_templated_host(value)
     ):
-        # The host comes from each call's initial context, so there is no name
-        # to look up now. The dialing transport resolves the rendered host and
-        # requires public addresses on every request.
+        # No DNS lookup for a templated host; the transport checks it on send.
         return []
     return await public_addresses(
         url.raw_host.decode("ascii"), field_name, _log_target(url)

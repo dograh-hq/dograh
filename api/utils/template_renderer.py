@@ -353,9 +353,8 @@ def render_url_template(
 
     Values are resolved by the same logic used by :func:`render_template`, then
     percent-encoded before substitution. Template variables may be used in the
-    path and query. Hosted deployments allow hostname variables only as
-    ``{{initial_context.<key>}}``, rendered from ``host_context`` (the call's
-    initial context) alone; callers that pass no ``host_context`` get none.
+    path and query. In hosted mode the hostname may use only
+    ``{{initial_context.<key>}}``, rendered from ``host_context``.
     OSS renders the whole URL from ``context``.
 
     With ``allow_missing_in_query`` a variable without a value in the query
@@ -424,8 +423,7 @@ def render_url_template(
     )
     lenient = False
     if templated_host:
-        # The host reads only the initial context: no LLM argument, gathered
-        # value or alias fallback can supply or override it.
+        # Render the host from host_context only.
         scheme, _, rest = url.partition("://")
         authority = template_authority(url)
         host = _render_string(
@@ -449,8 +447,7 @@ def render_url_template(
     if configured is not None:
         rendered = parse_destination(rendered_url, Destination.HTTP)
         if templated_host:
-            # The host may vary; scheme and port may not. Checked on the
-            # client's own parse. Public addresses are enforced when dialing.
+            # Host may change; scheme and port may not.
             same_origin = (configured.scheme, configured.port) == (
                 rendered.scheme,
                 rendered.port,

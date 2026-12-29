@@ -30,6 +30,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useAppConfig } from "@/context/AppConfigContext";
 
 export type HttpBodyFormat = "json" | "form";
 
@@ -88,6 +89,8 @@ export function HttpApiToolConfig({
     timeoutMs,
     onTimeoutMsChange,
 }: HttpApiToolConfigProps) {
+    const { config } = useAppConfig();
+    const isOss = config?.deploymentMode === "oss";
     const urlHostnameParameters = extractUrlHostnameParameters(url);
     const urlPathParameters = extractUrlPathParameters(url);
 
@@ -167,7 +170,10 @@ export function HttpApiToolConfig({
                                 <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-sm text-blue-600 flex gap-2 items-start mt-2">
                                     <Info className="h-4 w-4 mt-0.5 shrink-0" />
                                     <span>
-                                        Hostname parameters detected: {urlHostnameParameters.join(", ")}. Values resolve from tool call arguments or workflow context at runtime.
+                                        Hostname parameters detected: {urlHostnameParameters.join(", ")}.{" "}
+                                        {isOss
+                                            ? "Values resolve from tool call arguments or workflow context at runtime."
+                                            : "Only {{initial_context.<key>}} is supported in the hostname. Values resolve from the call's initial context at runtime."}
                                     </span>
                                 </div>
                             )}

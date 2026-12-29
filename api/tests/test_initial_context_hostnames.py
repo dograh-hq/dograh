@@ -41,9 +41,6 @@ def hosted(monkeypatch):
     return lookup
 
 
-# --- what is allowed -------------------------------------------------------
-
-
 @pytest.mark.parametrize("domain", ["alpha", "beta-2", "d10", "gamma"])
 def test_tenant_subdomains_render(domain):
     assert (
@@ -68,12 +65,7 @@ def test_fixed_hosts_are_unchanged():
     )
 
 
-# --- only the initial context can choose the host ---------------------------
-
-
 def test_llm_argument_cannot_supply_a_missing_host_value():
-    # The renderer's alias would fall back to a top-level "tenant",
-    # which is where LLM arguments live. The host must not use it.
     context = {"tenant": "attacker", "initial_context": {}}
     with pytest.raises(ValueError, match="has no value"):
         render(TENANT_URL, context=context, host_context={})
@@ -165,9 +157,6 @@ def test_callers_without_host_context_get_no_host_variables():
         render(TENANT_URL, "alpha", host_context=None)
 
 
-# --- values cannot escape the hostname ---------------------------------------
-
-
 def test_dots_only_add_labels():
     assert render(TENANT_URL, "evil.com").startswith(
         "https://evil.com.example-saas.com/"
@@ -195,9 +184,6 @@ def test_dots_only_add_labels():
 def test_values_cannot_escape_the_hostname(value):
     with pytest.raises(ValueError):
         render(TENANT_URL, value)
-
-
-# --- checks move to send time ------------------------------------------------
 
 
 async def test_save_time_accepts_initial_context_host_without_dns(hosted):

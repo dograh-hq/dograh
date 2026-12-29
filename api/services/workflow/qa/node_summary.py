@@ -59,10 +59,13 @@ async def ensure_node_summaries(
 
     nodes = workflow_definition.get("nodes", [])
     summarizable_types = {NodeType.agentNode.value, NodeType.startNode.value}
+    # An empty stored summary is a failed generation saved by older versions;
+    # regenerate it rather than serving "" to every later QA run.
     nodes_needing_summary = [
         n
         for n in nodes
-        if n.get("type") in summarizable_types and n.get("id") not in existing_summaries
+        if n.get("type") in summarizable_types
+        and not get_node_summary_text(existing_summaries, n.get("id"))
     ]
 
     if not nodes_needing_summary:
@@ -158,8 +161,10 @@ async def ensure_node_summaries(
                 expected="text",
             )
         except Exception as e:
+            # Don't cache the failure: the definition's summaries are reused by
+            # every later QA run, so a transient error would stick forever.
+            # This run gets "" from get_node_summary_text, as before.
             logger.warning(f"Failed to generate summary for node {node_id}: {e}")
-            updated_summaries[node_id] = {"summary": ""}
             continue
 
         # Create a Langfuse trace for this summary generation

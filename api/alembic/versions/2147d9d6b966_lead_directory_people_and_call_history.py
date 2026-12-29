@@ -1,8 +1,8 @@
-"""lead directory and account history
+"""lead directory, people and call history
 
-Revision ID: 54f820db1784
+Revision ID: 2147d9d6b966
 Revises: d6eb2c17f890
-Create Date: 2026-12-27 03:50:54.450654
+Create Date: 2026-12-29 10:40:52.675657
 
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "54f820db1784"
+revision: str = "2147d9d6b966"
 down_revision: str | None = "d6eb2c17f890"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -39,6 +39,78 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("organization_id", "phone"),
+        sa.UniqueConstraint("organization_id", "id", name="uq_lead_contact_workspace"),
+    )
+    op.create_table(
+        "lead_people",
+        sa.Column("organization_id", sa.Integer(), nullable=False),
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("display_name", sa.String(length=200), nullable=False),
+        sa.Column("revision", sa.Integer(), nullable=False),
+        sa.Column("updated_by", sa.Integer(), nullable=True),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["organization_id"],
+            ["organizations.id"],
+        ),
+        sa.ForeignKeyConstraint(["updated_by"], ["users.id"], ondelete="SET NULL"),
+        sa.PrimaryKeyConstraint("organization_id", "id"),
+    )
+    op.create_table(
+        "lead_person_phones",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("organization_id", sa.Integer(), nullable=False),
+        sa.Column("person_id", sa.Uuid(), nullable=False),
+        sa.Column("contact_id", sa.Integer(), nullable=False),
+        sa.Column("is_primary", sa.Boolean(), nullable=False),
+        sa.Column(
+            "linked_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.Column("linked_by", sa.Integer(), nullable=True),
+        sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("ended_by", sa.Integer(), nullable=True),
+        sa.CheckConstraint(
+            "ended_at >= linked_at", name="ck_lead_person_phone_interval"
+        ),
+        sa.ForeignKeyConstraint(["ended_by"], ["users.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(["linked_by"], ["users.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(
+            ["organization_id", "contact_id"],
+            ["lead_contacts.organization_id", "lead_contacts.id"],
+        ),
+        sa.ForeignKeyConstraint(
+            ["organization_id", "person_id"],
+            ["lead_people.organization_id", "lead_people.id"],
+        ),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(
+        "ix_lead_people_by_phone",
+        "lead_person_phones",
+        ["organization_id", "contact_id", "ended_at"],
+        unique=False,
+    )
+    op.create_index(
+        "uq_lead_person_phone",
+        "lead_person_phones",
+        ["organization_id", "person_id", "contact_id"],
+        unique=True,
+        postgresql_where=sa.text("ended_at IS NULL"),
+    )
+    op.create_index(
+        "uq_lead_person_primary",
+        "lead_person_phones",
+        ["organization_id", "person_id"],
+        unique=True,
+        postgresql_where=sa.text("ended_at IS NULL AND is_primary"),
     )
     op.create_table(
         "lead_suppressions",
@@ -323,4 +395,6 @@ def downgrade() -> None:
         postgresql_where=sa.text("released_at IS NULL"),
     )
     op.drop_table("lead_suppressions")
+    op.drop_table("lead_person_phones")
+    op.drop_table("lead_people")
     op.drop_table("lead_contacts")

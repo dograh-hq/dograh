@@ -5,11 +5,13 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Enum,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -18,6 +20,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    Uuid,
     and_,
     func,
     select,
@@ -1995,7 +1998,68 @@ class LeadContactModel(Base):
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-    __table_args__ = (UniqueConstraint("organization_id", "phone"),)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "phone"),
+        UniqueConstraint("organization_id", "id", name="uq_lead_contact_workspace"),
+    )
+
+
+class LeadPersonModel(Base):
+    """An explicitly identified person. An observed number alone creates no person."""
+
+    __tablename__ = "lead_people"
+    organization_id = Column(Integer, ForeignKey("organizations.id"), primary_key=True)
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    display_name = Column(String(200), nullable=False)
+    revision = Column(Integer, nullable=False)
+    updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class LeadPersonPhoneModel(Base):
+    """A dated association. A shared phone can be current for several people."""
+
+    __tablename__ = "lead_person_phones"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, nullable=False)
+    person_id = Column(Uuid, nullable=False)
+    contact_id = Column(Integer, nullable=False)
+    is_primary = Column(Boolean, nullable=False)
+    linked_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    linked_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    ended_at = Column(DateTime(timezone=True))
+    ended_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "person_id"],
+            ["lead_people.organization_id", "lead_people.id"],
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "contact_id"],
+            ["lead_contacts.organization_id", "lead_contacts.id"],
+        ),
+        CheckConstraint("ended_at >= linked_at", name="ck_lead_person_phone_interval"),
+        Index(
+            "uq_lead_person_phone",
+            "organization_id",
+            "person_id",
+            "contact_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        Index(
+            "uq_lead_person_primary",
+            "organization_id",
+            "person_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL AND is_primary"),
+        ),
+        Index("ix_lead_people_by_phone", "organization_id", "contact_id", "ended_at"),
+    )
 
 
 class LeadCallModel(Base):

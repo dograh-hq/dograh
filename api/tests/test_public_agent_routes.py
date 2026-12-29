@@ -217,6 +217,9 @@ def test_trigger_route_uses_api_key_creator_for_attribution(
         "first_name": "Ada"
     }
     if blocked:
+        outbound_policy.assert_awaited_once_with(
+            workflow.organization_id, "+15551234567"
+        )
         assert response.status_code == 409
         provider.initiate_call.assert_not_awaited()
         mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)

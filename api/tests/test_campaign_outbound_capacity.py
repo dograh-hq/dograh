@@ -26,6 +26,7 @@ from api.services.campaign.errors import (
     ConcurrentSlotAcquisitionError,
 )
 from api.services.enterprise import OutboundPolicyError, enterprise
+from api.tasks.function_names import FunctionNames
 
 MODULE = "api.services.campaign.campaign_call_dispatcher"
 
@@ -88,6 +89,12 @@ def setup_call():
     )
     with (
         patch(f"{MODULE}.db_client", db),
+        patch("api.services.workflow_run_failure.db_client", db),
+        patch(
+            "api.services.workflow.disposition_mapping.get_disposition_mapping",
+            AsyncMock(return_value={}),
+        ) as mapping,
+        patch("api.tasks.arq.enqueue_job", new_callable=AsyncMock) as enqueue,
         patch.object(
             enterprise(), "outbound_policy", AsyncMock(return_value=None)
         ) as policy,
@@ -119,6 +126,8 @@ def setup_call():
         ),
     ):
         yield SimpleNamespace(
+            mapping=mapping,
+            enqueue=enqueue,
             policy=policy,
             dispatcher=dispatcher,
             campaign=campaign,
@@ -1006,8 +1015,10 @@ async def test_failed_policy_pause_defers_contact_with_backoff(setup_call):
 
 
 @pytest.mark.asyncio
-async def test_blocked_dispatch_never_reaches_provider(setup_call):
+@pytest.mark.parametrize("mapping", [{}, {"blocked": "DNC"}])
+async def test_blocked_dispatch_never_reaches_provider(setup_call, mapping):
     s = setup_call
+    s.mapping.return_value = mapping
     s.policy.side_effect = OutboundPolicyError(
         "Blocked", status_code=409, disposition="blocked"
     )
@@ -1016,13 +1027,24 @@ async def test_blocked_dispatch_never_reaches_provider(setup_call):
         s.campaign.organization_id, s.row.context_variables["phone_number"]
     )
     s.provider.initiate_call.assert_not_awaited()
-    assert (
-        s.db.update_workflow_run.await_args.kwargs["gathered_context"][
-            "call_disposition"
-        ]
-        == "blocked"
+    s.limiter.acquire_token.assert_not_awaited()
+    s.db.update_workflow_run.assert_awaited_once()
+    update = s.db.update_workflow_run.await_args.kwargs
+    assert update["gathered_context"] == {
+        "error": "Blocked",
+        "call_status": "error",
+        "call_disposition": "blocked",
+        "mapped_call_disposition": mapping.get("blocked", "blocked"),
+    }
+    assert update["organization_id"] == s.campaign.organization_id
+    assert update["logs"]["campaign_dispatch"]["outcome"] == "not_started"
+    assert update["logs"]["realtime_feedback_events"]
+    assert update["extra"]["workflow_completion"]["integrations_only"]
+    s.enqueue.assert_awaited_once_with(
+        FunctionNames.PROCESS_WORKFLOW_COMPLETION, s.run.id
     )
-    s.concurrency.release_workflow_run_slot.assert_awaited_once()
+    assert s.db.update_queued_run.await_args.kwargs["state"] == "failed"
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(s.run.id)
 
 
 @pytest.mark.asyncio
@@ -1050,6 +1072,7 @@ async def test_unavailable_policy_defers_instead_of_dropping_the_contact(setup_c
     queued = s.db.update_queued_run.await_args.kwargs
     assert queued["state"] == "queued"
     assert (queued["scheduled_for"] - start).total_seconds() >= 60
+    s.enqueue.assert_not_awaited()
     s.limiter.acquire_token.assert_not_awaited()
     s.provider.initiate_call.assert_not_awaited()
     s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)

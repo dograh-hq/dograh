@@ -234,11 +234,19 @@ def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(
         mock_concurrency.release_workflow_run_slot.assert_not_awaited()
         fail.assert_not_awaited()
     if outcome in ("blocked", "unavailable"):
+        outbound_policy.assert_awaited_once_with(
+            workflow.organization_id, "+15551234567"
+        )
         assert response.status_code == (409 if outcome == "blocked" else 503)
         assert response.json()["detail"] == "Rejected"
         provider.initiate_call.assert_not_awaited()
         mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
-        fail.assert_awaited_once()
+        fail.assert_awaited_once_with(
+            501,
+            "Rejected",
+            organization_id=workflow.organization_id,
+            error_disposition=outcome,
+        )
         return
     if uncertain:
         assert response.status_code == 502

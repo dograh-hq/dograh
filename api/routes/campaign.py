@@ -601,6 +601,8 @@ async def create_campaign(
         circuit_breaker_config = request.circuit_breaker.model_dump()
 
     campaign = await db_client.create_campaign(
+        # Preserve source positions. The directory skips blank destinations
+        # after numbering rows so history still points to the original CSV.
         source_rows=(
             (
                 dict(zip(validation_result.headers, row))

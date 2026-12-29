@@ -10,12 +10,14 @@ from datetime import UTC, datetime, timedelta
 import aiohttp
 from loguru import logger
 
+from api.services.call_concurrency import call_concurrency
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.enterprise import enterprise
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
 )
+from api.services.workflow_run_failure import mark_workflow_run_failed
 
 
 async def check_outbound_policy(organization_id: int, phone: str) -> None:
@@ -76,7 +78,21 @@ class OutboundAttempt:
         **kwargs,
     ):
         """Reserve capacity until a verified callback or the voice deadline."""
-        await check_outbound_policy(organization_id, to_number)
+        try:
+            await check_outbound_policy(organization_id, to_number)
+        except asyncio.CancelledError:
+            # The slot is bound, but no request could have reached the carrier.
+            # Cancellation inside place() below has different ownership rules.
+            try:
+                await mark_workflow_run_failed(
+                    workflow_run_id,
+                    "Call cancelled before dispatch",
+                    organization_id=organization_id,
+                )
+            finally:
+                await call_concurrency.release_workflow_run_slot(workflow_run_id)
+            raise
+
         try:
             return await self.place(
                 provider,

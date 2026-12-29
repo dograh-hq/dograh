@@ -47,6 +47,7 @@ async def mark_workflow_run_failed(
     error_message: str,
     *,
     error_disposition: str = TelephonyCallStatus.ERROR.value,
+    extra_logs: dict | None = None,
     only_if_unfinished: bool = True,
     expected_voice_deadline: datetime | None = None,
     expected_call_id: str | None = None,
@@ -116,7 +117,7 @@ async def mark_workflow_run_failed(
                 "call_disposition": disposition,
                 "mapped_call_disposition": mapped_disposition,
             },
-            logs=logs,
+            logs={**extra_logs, **(logs or {})} if extra_logs else logs,
             # Commit the notification intent with the failure. The existing
             # completion sweep can recover a lost enqueue or a worker crash.
             extra={

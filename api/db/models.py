@@ -2025,7 +2025,11 @@ class LeadListModel(Base):
 
 
 class LeadRecordModel(Base):
-    """Current account or list entry. Membership is the distinct (list, contact) pair."""
+    """One record per list key. Multiple accounts may share a contact in one list.
+
+    The directory groups by contact and counts distinct lists. A unique
+    (list_id, contact_id) would discard real accounts and hide ambiguous lookups.
+    """
 
     __tablename__ = "lead_records"
     id = Column(Integer, primary_key=True)

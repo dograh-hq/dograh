@@ -30,7 +30,10 @@ from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony.outbound_call import OutboundAttempt, check_outbound_policy
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import build_run_failure_event
+from api.services.workflow_run_failure import (
+    build_run_failure_event,
+    mark_workflow_run_failed,
+)
 from api.utils.common import get_backend_endpoints
 
 if TYPE_CHECKING:
@@ -530,31 +533,36 @@ class CampaignCallDispatcher:
 
         try:
             if workflow_run:
-                await db_client.update_workflow_run(
-                    run_id=workflow_run.id,
-                    is_completed=True,
-                    state=WorkflowRunState.COMPLETED.value,
-                    gathered_context={
-                        "error": message,
-                        **(
-                            {"call_disposition": error.disposition}
-                            if isinstance(error, OutboundPolicyError)
-                            else {}
-                        ),
+                logs = {
+                    "campaign_dispatch": {
+                        "outcome": "failed" if attempted else "not_started",
                     },
-                    logs={
-                        "campaign_dispatch": {
-                            "outcome": "failed" if attempted else "not_started",
+                    "telephony_status_callbacks": [
+                        {
+                            "status": "failed",
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "data": {"error": message},
                         },
-                        "telephony_status_callbacks": [
-                            {
-                                "status": "failed",
-                                "timestamp": datetime.now(UTC).isoformat(),
-                                "data": {"error": message},
-                            }
-                        ],
-                    },
-                )
+                    ],
+                }
+                if isinstance(error, OutboundPolicyError):
+                    # A definitive rejection has no later provider callback.
+                    # Commit the dispatch marker with the failure and notification.
+                    await mark_workflow_run_failed(
+                        workflow_run.id,
+                        message,
+                        organization_id=campaign.organization_id,
+                        error_disposition=error.disposition,
+                        extra_logs=logs,
+                    )
+                else:
+                    await db_client.update_workflow_run(
+                        run_id=workflow_run.id,
+                        is_completed=True,
+                        state=WorkflowRunState.COMPLETED.value,
+                        gathered_context={"error": message},
+                        logs=logs,
+                    )
             if attempted:
                 # Persist a known rejection even if cancellation prevents the
                 # batch's ordinary exception handler from doing so.

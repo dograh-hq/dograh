@@ -26,6 +26,53 @@ def allowed_destination(monkeypatch):
     return check
 
 
+async def test_cancelled_policy_check_fails_run_and_releases_bound_slot(
+    allowed_destination, no_disposition_mapping
+):
+    db = AsyncMock()
+    provider = AsyncMock()
+    checking = asyncio.Event()
+
+    async def wait_for_decision(*args):
+        checking.set()
+        await asyncio.Future()
+
+    allowed_destination.side_effect = wait_for_decision
+    with (
+        patch("api.services.workflow_run_failure.db_client", db),
+        patch("api.tasks.arq.enqueue_job", new_callable=AsyncMock),
+        patch(
+            "api.services.call_concurrency.call_concurrency.release_workflow_run_slot"
+        ) as release,
+    ):
+        task = asyncio.create_task(
+            OutboundAttempt().place_interactive(
+                db,
+                provider,
+                workflow_run_id=101,
+                organization_id=5,
+                config_id=22,
+                to_number="+12025550143",
+            )
+        )
+        try:
+            await asyncio.wait_for(checking.wait(), timeout=2)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    provider.initiate_call.assert_not_awaited()
+    db.record_uncertain_outbound_call.assert_not_awaited()
+    release.assert_awaited_once_with(101)
+    db.update_workflow_run.assert_awaited_once()
+    update = db.update_workflow_run.await_args.kwargs
+    assert update["run_id"] == 101 and update["organization_id"] == 5
+    assert (
+        update["is_completed"] and update["gathered_context"]["call_status"] == "error"
+    )
+
+
 @pytest.mark.parametrize("supports_id", [True, False])
 @pytest.mark.parametrize(
     "error", [TimeoutError, ConnectionResetError, asyncio.CancelledError]

@@ -2060,6 +2060,7 @@ class LeadContactPhoneModel(Base):
             ["organization_id", "phone_id"],
             ["lead_phones.organization_id", "lead_phones.id"],
         ),
+        UniqueConstraint("phone_id", "id", name="uq_lead_link_phone"),
         CheckConstraint("ended_at >= linked_at", name="ck_lead_contact_phone_interval"),
         Index(
             "uq_lead_contact_phone",
@@ -2081,6 +2082,15 @@ class LeadContactPhoneModel(Base):
     )
 
 
+def _lead_phone_link_fk() -> ForeignKeyConstraint:
+    # A shared number can have no attributed link. Otherwise the number must
+    # be the link's exact phone, which also fixes its workspace.
+    return ForeignKeyConstraint(
+        ["phone_id", "link_id"],
+        ["lead_contact_phones.phone_id", "lead_contact_phones.id"],
+    )
+
+
 class LeadCallModel(Base):
     """Shared calls can be found by number without guessing who answered."""
 
@@ -2088,9 +2098,12 @@ class LeadCallModel(Base):
     workflow_run_id = Column(
         Integer, ForeignKey("workflow_runs.id", ondelete="CASCADE"), primary_key=True
     )
+    # A database trigger checks phone ownership against the run's workflow
+    # because workflow_runs has no organization_id of its own.
     phone_id = Column(Integer, ForeignKey("lead_phones.id"), nullable=False)
-    link_id = Column(Integer, ForeignKey("lead_contact_phones.id"))
+    link_id = Column(Integer)
     __table_args__ = (
+        _lead_phone_link_fk(),
         Index("ix_lead_calls_phone", "phone_id", "workflow_run_id"),
         Index("ix_lead_calls_link", "link_id", "workflow_run_id"),
     )
@@ -2119,8 +2132,8 @@ class LeadRecordModel(Base):
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
     list_id = Column(Integer, ForeignKey("lead_lists.id"), nullable=False)
     # Null for a CRM tombstone. Keep the key and version to reject stale updates.
-    link_id = Column(Integer, ForeignKey("lead_contact_phones.id"), index=True)
-    phone_id = Column(Integer, ForeignKey("lead_phones.id"))
+    link_id = Column(Integer, index=True)
+    phone_id = Column(Integer)
     record_key = Column(Text, nullable=False)
     fields = Column(JSONB, nullable=False)
     confirmed_at = Column(
@@ -2128,6 +2141,14 @@ class LeadRecordModel(Base):
     )
     __table_args__ = (
         UniqueConstraint("list_id", "record_key"),
+        _lead_phone_link_fk(),
+        ForeignKeyConstraint(
+            ["organization_id", "phone_id"],
+            ["lead_phones.organization_id", "lead_phones.id"],
+        ),
+        CheckConstraint(
+            "link_id IS NULL OR phone_id IS NOT NULL", name="ck_lead_record_link_phone"
+        ),
         Index("ix_lead_records_directory", "organization_id", "phone_id", "list_id"),
         Index("ix_lead_records_lookup", "list_id", "phone_id"),
     )
@@ -2158,8 +2179,8 @@ class LeadSubmissionModel(Base):
     id = Column(Integer, primary_key=True)
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
     record_id = Column(Integer, ForeignKey("lead_records.id"), nullable=False)
-    link_id = Column(Integer, ForeignKey("lead_contact_phones.id"), index=True)
-    phone_id = Column(Integer, ForeignKey("lead_phones.id"), nullable=False)
+    link_id = Column(Integer, index=True)
+    phone_id = Column(Integer, nullable=False)
     import_id = Column(Integer, ForeignKey("lead_imports.id"))
     campaign_id = Column(Integer, ForeignKey("campaigns.id", ondelete="SET NULL"))
     row_number = Column(Integer)
@@ -2174,6 +2195,11 @@ class LeadSubmissionModel(Base):
     __table_args__ = (
         UniqueConstraint("campaign_id", "row_number"),
         UniqueConstraint("import_id", "row_number"),
+        _lead_phone_link_fk(),
+        ForeignKeyConstraint(
+            ["organization_id", "phone_id"],
+            ["lead_phones.organization_id", "lead_phones.id"],
+        ),
         Index("ix_lead_history_phone", "organization_id", "phone_id", "id"),
         Index("ix_lead_history_record", "record_id", "id"),
     )

@@ -15,6 +15,7 @@ from pipecat.frames.frames import (
     CancelFrame,
     EndFrame,
     ErrorFrame,
+    FunctionCallCancelFrame,
     FunctionCallInProgressFrame,
     FunctionCallResultFrame,
     LLMAssistantPushAggregationFrame,
@@ -238,6 +239,7 @@ class _ResponseWindowState:
     active_llm_completions: int = 0
     pending_context_requests: int = 0
     blocking_tool_call_ids: set[str] = field(default_factory=set)
+    terminal_tool_call_ids: set[str] = field(default_factory=set)
     outputs: list[str] = field(default_factory=list)
 
     def note_direct_context_request(self) -> None:
@@ -265,12 +267,32 @@ class _ResponseWindowState:
         if normalized_content:
             self.outputs.append(normalized_content)
 
-    def note_function_call_in_progress(self, tool_call_id: str, blocking: bool) -> None:
+    def note_function_call_in_progress(self, tool_call_id: str, blocking: bool) -> bool:
+        if tool_call_id and tool_call_id in self.terminal_tool_call_ids:
+            return False
         if blocking:
             self.blocking_tool_call_ids.add(tool_call_id)
+        return True
 
-    def note_function_call_result(self, tool_call_id: str) -> None:
+    def note_function_call_result(
+        self, tool_call_id: str, *, is_final: bool = True
+    ) -> bool:
+        if tool_call_id and tool_call_id in self.terminal_tool_call_ids:
+            self.blocking_tool_call_ids.discard(tool_call_id)
+            return False
+        if is_final:
+            self.blocking_tool_call_ids.discard(tool_call_id)
+            if tool_call_id:
+                self.terminal_tool_call_ids.add(tool_call_id)
+        return True
+
+    def note_function_call_cancel(self, tool_call_id: str) -> bool:
         self.blocking_tool_call_ids.discard(tool_call_id)
+        if tool_call_id and tool_call_id in self.terminal_tool_call_ids:
+            return False
+        if tool_call_id:
+            self.terminal_tool_call_ids.add(tool_call_id)
+        return True
 
     @property
     def has_blocking_tool_calls(self) -> bool:
@@ -386,10 +408,11 @@ class _TextChatCaptureProcessor(FrameProcessor):
             return
 
         if isinstance(frame, FunctionCallInProgressFrame):
-            self._response_window.note_function_call_in_progress(
+            if not self._response_window.note_function_call_in_progress(
                 tool_call_id=frame.tool_call_id,
                 blocking=frame.cancel_on_interruption,
-            )
+            ):
+                return
             self._append_event(
                 "tool_call_started",
                 {
@@ -400,15 +423,27 @@ class _TextChatCaptureProcessor(FrameProcessor):
                 },
             )
         elif isinstance(frame, FunctionCallResultFrame):
-            self._response_window.note_function_call_result(frame.tool_call_id)
-            self._append_event(
-                "tool_call_result",
-                {
-                    "function_name": frame.function_name,
-                    "tool_call_id": frame.tool_call_id,
-                    "result": frame.result,
-                },
-            )
+            is_final = frame.properties is None or frame.properties.is_final
+            if self._response_window.note_function_call_result(
+                frame.tool_call_id, is_final=is_final
+            ):
+                self._append_event(
+                    "tool_call_result",
+                    {
+                        "function_name": frame.function_name,
+                        "tool_call_id": frame.tool_call_id,
+                        "result": frame.result,
+                    },
+                )
+        elif isinstance(frame, FunctionCallCancelFrame):
+            if self._response_window.note_function_call_cancel(frame.tool_call_id):
+                self._append_event(
+                    "tool_call_cancelled",
+                    {
+                        "function_name": frame.function_name,
+                        "tool_call_id": frame.tool_call_id,
+                    },
+                )
         elif isinstance(frame, EndFrame):
             self._append_event("session_end", {"reason": frame.reason})
         elif isinstance(frame, CancelFrame):

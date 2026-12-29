@@ -14,6 +14,7 @@ from api.services.configuration.registry import (
     OpenAILLMService as OpenAILLMConfiguration,
 )
 from api.services.pipecat.service_factory import (
+    create_llm_service_from_provider,
     create_llm_service_with_model_override,
 )
 from api.services.workflow.qa.llm_config import create_qa_llm_service
@@ -30,13 +31,13 @@ _WORKFLOW_LLM_FACTORY = (
 
 
 def _qa(**overrides):
-    data = dict(
-        qa_use_workflow_llm=False,
-        qa_provider="openai",
-        qa_endpoint=None,
-        qa_model="m",
-        qa_api_key="k",
-    )
+    data = {
+        "qa_use_workflow_llm": False,
+        "qa_provider": "openai",
+        "qa_endpoint": None,
+        "qa_model": "m",
+        "qa_api_key": "k",
+    }
     data.update(overrides)
     return SimpleNamespace(**data)
 
@@ -60,6 +61,18 @@ def _workflow_run(
         definition=definition,
         initial_context=initial_context or {},
     )
+
+
+@pytest.mark.asyncio
+async def test_google_qa_has_extra_output_budget_for_thinking_and_grade():
+    model = "gemini-2.5-flash"
+    grader, _ = await create_qa_llm_service(
+        _qa(qa_provider="google", qa_model=model), None
+    )
+    conversation = create_llm_service_from_provider("google", model, "k")
+
+    assert grader._settings.max_tokens == 16384
+    assert conversation._settings.max_tokens == 4096
 
 
 @pytest.mark.asyncio

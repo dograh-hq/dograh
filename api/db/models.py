@@ -20,7 +20,6 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
-    Uuid,
     and_,
     func,
     select,
@@ -1987,9 +1986,42 @@ class KnowledgeBaseChunkModel(Base):
 
 
 class LeadContactModel(Base):
-    """A dialable address, not proof of a person's identity."""
+    """A workspace contact. Merged IDs continue to resolve to the survivor."""
 
     __tablename__ = "lead_contacts"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    # Only explicit profile choices. Imported attributes stay on their source records.
+    profile = Column(JSONB, nullable=False, default=dict)
+    revision = Column(Integer, nullable=False, default=1)
+    merged_into_id = Column(Integer)
+    updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    __table_args__ = (
+        UniqueConstraint("organization_id", "id", name="uq_lead_contact_workspace"),
+        ForeignKeyConstraint(
+            ["organization_id", "merged_into_id"],
+            ["lead_contacts.organization_id", "lead_contacts.id"],
+        ),
+        CheckConstraint("merged_into_id <> id", name="ck_lead_contact_merge"),
+        Index(
+            "ix_lead_contact_redirect",
+            "organization_id",
+            "merged_into_id",
+            postgresql_where=text("merged_into_id IS NOT NULL"),
+        ),
+    )
+
+
+class LeadPhoneModel(Base):
+    """A dialable address. Calls and opt-outs stay with the actual number."""
+
+    __tablename__ = "lead_phones"
     id = Column(Integer, primary_key=True)
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
     phone = Column(Text, nullable=False)
@@ -2000,32 +2032,18 @@ class LeadContactModel(Base):
     )
     __table_args__ = (
         UniqueConstraint("organization_id", "phone"),
-        UniqueConstraint("organization_id", "id", name="uq_lead_contact_workspace"),
+        UniqueConstraint("organization_id", "id", name="uq_lead_phone_workspace"),
     )
 
 
-class LeadPersonModel(Base):
-    """An explicitly identified person. An observed number alone creates no person."""
+class LeadContactPhoneModel(Base):
+    """Dated ownership. Calls and source rows reference the link known at capture."""
 
-    __tablename__ = "lead_people"
-    organization_id = Column(Integer, ForeignKey("organizations.id"), primary_key=True)
-    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
-    display_name = Column(String(200), nullable=False)
-    revision = Column(Integer, nullable=False)
-    updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
-    updated_at = Column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-
-
-class LeadPersonPhoneModel(Base):
-    """A dated association. A shared phone can be current for several people."""
-
-    __tablename__ = "lead_person_phones"
+    __tablename__ = "lead_contact_phones"
     id = Column(Integer, primary_key=True)
     organization_id = Column(Integer, nullable=False)
-    person_id = Column(Uuid, nullable=False)
     contact_id = Column(Integer, nullable=False)
+    phone_id = Column(Integer, nullable=False)
     is_primary = Column(Boolean, nullable=False)
     linked_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -2035,42 +2053,47 @@ class LeadPersonPhoneModel(Base):
     ended_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
     __table_args__ = (
         ForeignKeyConstraint(
-            ["organization_id", "person_id"],
-            ["lead_people.organization_id", "lead_people.id"],
-        ),
-        ForeignKeyConstraint(
             ["organization_id", "contact_id"],
             ["lead_contacts.organization_id", "lead_contacts.id"],
         ),
-        CheckConstraint("ended_at >= linked_at", name="ck_lead_person_phone_interval"),
+        ForeignKeyConstraint(
+            ["organization_id", "phone_id"],
+            ["lead_phones.organization_id", "lead_phones.id"],
+        ),
+        CheckConstraint("ended_at >= linked_at", name="ck_lead_contact_phone_interval"),
         Index(
-            "uq_lead_person_phone",
+            "uq_lead_contact_phone",
             "organization_id",
-            "person_id",
             "contact_id",
+            "phone_id",
             unique=True,
             postgresql_where=text("ended_at IS NULL"),
         ),
         Index(
-            "uq_lead_person_primary",
+            "uq_lead_contact_primary",
             "organization_id",
-            "person_id",
+            "contact_id",
             unique=True,
             postgresql_where=text("ended_at IS NULL AND is_primary"),
         ),
-        Index("ix_lead_people_by_phone", "organization_id", "contact_id", "ended_at"),
+        Index("ix_lead_contacts_by_phone", "organization_id", "phone_id", "ended_at"),
+        Index("ix_lead_links_contact", "organization_id", "contact_id"),
     )
 
 
 class LeadCallModel(Base):
-    """One contact per admitted call. No changes to historical workflow runs."""
+    """Shared calls can be found by number without guessing who answered."""
 
     __tablename__ = "lead_calls"
     workflow_run_id = Column(
         Integer, ForeignKey("workflow_runs.id", ondelete="CASCADE"), primary_key=True
     )
-    contact_id = Column(Integer, ForeignKey("lead_contacts.id"), nullable=False)
-    __table_args__ = (Index("ix_lead_calls_contact", "contact_id", "workflow_run_id"),)
+    phone_id = Column(Integer, ForeignKey("lead_phones.id"), nullable=False)
+    link_id = Column(Integer, ForeignKey("lead_contact_phones.id"))
+    __table_args__ = (
+        Index("ix_lead_calls_phone", "phone_id", "workflow_run_id"),
+        Index("ix_lead_calls_link", "link_id", "workflow_run_id"),
+    )
 
 
 class LeadListModel(Base):
@@ -2089,18 +2112,15 @@ class LeadListModel(Base):
 
 
 class LeadRecordModel(Base):
-    """One record per list key. Multiple accounts may share a contact in one list.
-
-    The directory groups by contact and counts distinct lists. A unique
-    (list_id, contact_id) would discard real accounts and hide ambiguous lookups.
-    """
+    """One record per list key. Multiple accounts may share a number in one list."""
 
     __tablename__ = "lead_records"
     id = Column(Integer, primary_key=True)
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
     list_id = Column(Integer, ForeignKey("lead_lists.id"), nullable=False)
     # Null for a CRM tombstone. Keep the key and version to reject stale updates.
-    contact_id = Column(Integer, ForeignKey("lead_contacts.id"))
+    link_id = Column(Integer, ForeignKey("lead_contact_phones.id"), index=True)
+    phone_id = Column(Integer, ForeignKey("lead_phones.id"))
     record_key = Column(Text, nullable=False)
     fields = Column(JSONB, nullable=False)
     confirmed_at = Column(
@@ -2108,8 +2128,8 @@ class LeadRecordModel(Base):
     )
     __table_args__ = (
         UniqueConstraint("list_id", "record_key"),
-        Index("ix_lead_records_directory", "organization_id", "contact_id", "list_id"),
-        Index("ix_lead_records_lookup", "list_id", "contact_id"),
+        Index("ix_lead_records_directory", "organization_id", "phone_id", "list_id"),
+        Index("ix_lead_records_lookup", "list_id", "phone_id"),
     )
 
 
@@ -2138,7 +2158,8 @@ class LeadSubmissionModel(Base):
     id = Column(Integer, primary_key=True)
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
     record_id = Column(Integer, ForeignKey("lead_records.id"), nullable=False)
-    contact_id = Column(Integer, ForeignKey("lead_contacts.id"), nullable=False)
+    link_id = Column(Integer, ForeignKey("lead_contact_phones.id"), index=True)
+    phone_id = Column(Integer, ForeignKey("lead_phones.id"), nullable=False)
     import_id = Column(Integer, ForeignKey("lead_imports.id"))
     campaign_id = Column(Integer, ForeignKey("campaigns.id", ondelete="SET NULL"))
     row_number = Column(Integer)
@@ -2153,7 +2174,7 @@ class LeadSubmissionModel(Base):
     __table_args__ = (
         UniqueConstraint("campaign_id", "row_number"),
         UniqueConstraint("import_id", "row_number"),
-        Index("ix_lead_history_contact", "organization_id", "contact_id", "id"),
+        Index("ix_lead_history_phone", "organization_id", "phone_id", "id"),
         Index("ix_lead_history_record", "record_id", "id"),
     )
 

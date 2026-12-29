@@ -1,8 +1,8 @@
-"""lead directory, people and call history
+"""lead contacts phone numbers and call history
 
-Revision ID: 2147d9d6b966
+Revision ID: ba46645242b3
 Revises: d6eb2c17f890
-Create Date: 2026-12-29 10:40:52.675657
+Create Date: 2026-12-29 11:37:11.794612
 
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "2147d9d6b966"
+revision: str = "ba46645242b3"
 down_revision: str | None = "d6eb2c17f890"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -21,7 +21,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.create_table(
-        "lead_contacts",
+        "lead_phones",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("organization_id", sa.Integer(), nullable=False),
         sa.Column("phone", sa.Text(), nullable=False),
@@ -38,15 +38,16 @@ def upgrade() -> None:
             ["organizations.id"],
         ),
         sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("organization_id", "id", name="uq_lead_phone_workspace"),
         sa.UniqueConstraint("organization_id", "phone"),
-        sa.UniqueConstraint("organization_id", "id", name="uq_lead_contact_workspace"),
     )
     op.create_table(
-        "lead_people",
+        "lead_contacts",
+        sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("organization_id", sa.Integer(), nullable=False),
-        sa.Column("id", sa.Uuid(), nullable=False),
-        sa.Column("display_name", sa.String(length=200), nullable=False),
+        sa.Column("profile", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("revision", sa.Integer(), nullable=False),
+        sa.Column("merged_into_id", sa.Integer(), nullable=True),
         sa.Column("updated_by", sa.Integer(), nullable=True),
         sa.Column(
             "updated_at",
@@ -54,63 +55,25 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint("merged_into_id <> id", name="ck_lead_contact_merge"),
+        sa.ForeignKeyConstraint(
+            ["organization_id", "merged_into_id"],
+            ["lead_contacts.organization_id", "lead_contacts.id"],
+        ),
         sa.ForeignKeyConstraint(
             ["organization_id"],
             ["organizations.id"],
         ),
         sa.ForeignKeyConstraint(["updated_by"], ["users.id"], ondelete="SET NULL"),
-        sa.PrimaryKeyConstraint("organization_id", "id"),
-    )
-    op.create_table(
-        "lead_person_phones",
-        sa.Column("id", sa.Integer(), nullable=False),
-        sa.Column("organization_id", sa.Integer(), nullable=False),
-        sa.Column("person_id", sa.Uuid(), nullable=False),
-        sa.Column("contact_id", sa.Integer(), nullable=False),
-        sa.Column("is_primary", sa.Boolean(), nullable=False),
-        sa.Column(
-            "linked_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
-            nullable=False,
-        ),
-        sa.Column("linked_by", sa.Integer(), nullable=True),
-        sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("ended_by", sa.Integer(), nullable=True),
-        sa.CheckConstraint(
-            "ended_at >= linked_at", name="ck_lead_person_phone_interval"
-        ),
-        sa.ForeignKeyConstraint(["ended_by"], ["users.id"], ondelete="SET NULL"),
-        sa.ForeignKeyConstraint(["linked_by"], ["users.id"], ondelete="SET NULL"),
-        sa.ForeignKeyConstraint(
-            ["organization_id", "contact_id"],
-            ["lead_contacts.organization_id", "lead_contacts.id"],
-        ),
-        sa.ForeignKeyConstraint(
-            ["organization_id", "person_id"],
-            ["lead_people.organization_id", "lead_people.id"],
-        ),
         sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("organization_id", "id", name="uq_lead_contact_workspace"),
     )
     op.create_index(
-        "ix_lead_people_by_phone",
-        "lead_person_phones",
-        ["organization_id", "contact_id", "ended_at"],
+        "ix_lead_contact_redirect",
+        "lead_contacts",
+        ["organization_id", "merged_into_id"],
         unique=False,
-    )
-    op.create_index(
-        "uq_lead_person_phone",
-        "lead_person_phones",
-        ["organization_id", "person_id", "contact_id"],
-        unique=True,
-        postgresql_where=sa.text("ended_at IS NULL"),
-    )
-    op.create_index(
-        "uq_lead_person_primary",
-        "lead_person_phones",
-        ["organization_id", "person_id"],
-        unique=True,
-        postgresql_where=sa.text("ended_at IS NULL AND is_primary"),
+        postgresql_where=sa.text("merged_into_id IS NOT NULL"),
     )
     op.create_table(
         "lead_suppressions",
@@ -142,6 +105,63 @@ def upgrade() -> None:
         ["organization_id", "phone"],
         unique=True,
         postgresql_where=sa.text("released_at IS NULL"),
+    )
+    op.create_table(
+        "lead_contact_phones",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("organization_id", sa.Integer(), nullable=False),
+        sa.Column("contact_id", sa.Integer(), nullable=False),
+        sa.Column("phone_id", sa.Integer(), nullable=False),
+        sa.Column("is_primary", sa.Boolean(), nullable=False),
+        sa.Column(
+            "linked_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.Column("linked_by", sa.Integer(), nullable=True),
+        sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("ended_by", sa.Integer(), nullable=True),
+        sa.CheckConstraint(
+            "ended_at >= linked_at", name="ck_lead_contact_phone_interval"
+        ),
+        sa.ForeignKeyConstraint(["ended_by"], ["users.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(["linked_by"], ["users.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(
+            ["organization_id", "contact_id"],
+            ["lead_contacts.organization_id", "lead_contacts.id"],
+        ),
+        sa.ForeignKeyConstraint(
+            ["organization_id", "phone_id"],
+            ["lead_phones.organization_id", "lead_phones.id"],
+        ),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(
+        "ix_lead_contacts_by_phone",
+        "lead_contact_phones",
+        ["organization_id", "phone_id", "ended_at"],
+        unique=False,
+    )
+    op.create_index(
+        "ix_lead_links_contact",
+        "lead_contact_phones",
+        ["organization_id", "contact_id"],
+        unique=False,
+    )
+    op.create_index(
+        "uq_lead_contact_phone",
+        "lead_contact_phones",
+        ["organization_id", "contact_id", "phone_id"],
+        unique=True,
+        postgresql_where=sa.text("ended_at IS NULL"),
+    )
+    op.create_index(
+        "uq_lead_contact_primary",
+        "lead_contact_phones",
+        ["organization_id", "contact_id"],
+        unique=True,
+        postgresql_where=sa.text("ended_at IS NULL AND is_primary"),
     )
     op.create_table(
         "lead_syncs",
@@ -237,7 +257,8 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("organization_id", sa.Integer(), nullable=False),
         sa.Column("list_id", sa.Integer(), nullable=False),
-        sa.Column("contact_id", sa.Integer(), nullable=True),
+        sa.Column("link_id", sa.Integer(), nullable=True),
+        sa.Column("phone_id", sa.Integer(), nullable=True),
         sa.Column("record_key", sa.Text(), nullable=False),
         sa.Column("fields", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column(
@@ -247,8 +268,8 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.ForeignKeyConstraint(
-            ["contact_id"],
-            ["lead_contacts.id"],
+            ["link_id"],
+            ["lead_contact_phones.id"],
         ),
         sa.ForeignKeyConstraint(
             ["list_id"],
@@ -258,19 +279,50 @@ def upgrade() -> None:
             ["organization_id"],
             ["organizations.id"],
         ),
+        sa.ForeignKeyConstraint(
+            ["phone_id"],
+            ["lead_phones.id"],
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("list_id", "record_key"),
     )
     op.create_index(
         "ix_lead_records_directory",
         "lead_records",
-        ["organization_id", "contact_id", "list_id"],
+        ["organization_id", "phone_id", "list_id"],
         unique=False,
     )
     op.create_index(
-        "ix_lead_records_lookup",
-        "lead_records",
-        ["list_id", "contact_id"],
+        op.f("ix_lead_records_link_id"), "lead_records", ["link_id"], unique=False
+    )
+    op.create_index(
+        "ix_lead_records_lookup", "lead_records", ["list_id", "phone_id"], unique=False
+    )
+    op.create_table(
+        "lead_calls",
+        sa.Column("workflow_run_id", sa.Integer(), nullable=False),
+        sa.Column("phone_id", sa.Integer(), nullable=False),
+        sa.Column("link_id", sa.Integer(), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["link_id"],
+            ["lead_contact_phones.id"],
+        ),
+        sa.ForeignKeyConstraint(
+            ["phone_id"],
+            ["lead_phones.id"],
+        ),
+        sa.ForeignKeyConstraint(
+            ["workflow_run_id"], ["workflow_runs.id"], ondelete="CASCADE"
+        ),
+        sa.PrimaryKeyConstraint("workflow_run_id"),
+    )
+    op.create_index(
+        "ix_lead_calls_link", "lead_calls", ["link_id", "workflow_run_id"], unique=False
+    )
+    op.create_index(
+        "ix_lead_calls_phone",
+        "lead_calls",
+        ["phone_id", "workflow_run_id"],
         unique=False,
     )
     op.create_table(
@@ -308,7 +360,8 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("organization_id", sa.Integer(), nullable=False),
         sa.Column("record_id", sa.Integer(), nullable=False),
-        sa.Column("contact_id", sa.Integer(), nullable=False),
+        sa.Column("link_id", sa.Integer(), nullable=True),
+        sa.Column("phone_id", sa.Integer(), nullable=False),
         sa.Column("import_id", sa.Integer(), nullable=True),
         sa.Column("campaign_id", sa.Integer(), nullable=True),
         sa.Column("row_number", sa.Integer(), nullable=True),
@@ -323,16 +376,20 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["campaign_id"], ["campaigns.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(
-            ["contact_id"],
-            ["lead_contacts.id"],
-        ),
-        sa.ForeignKeyConstraint(
             ["import_id"],
             ["lead_imports.id"],
         ),
         sa.ForeignKeyConstraint(
+            ["link_id"],
+            ["lead_contact_phones.id"],
+        ),
+        sa.ForeignKeyConstraint(
             ["organization_id"],
             ["organizations.id"],
+        ),
+        sa.ForeignKeyConstraint(
+            ["phone_id"],
+            ["lead_phones.id"],
         ),
         sa.ForeignKeyConstraint(
             ["record_id"],
@@ -347,33 +404,26 @@ def upgrade() -> None:
         sa.UniqueConstraint("workflow_run_id"),
     )
     op.create_index(
-        "ix_lead_history_contact",
+        "ix_lead_history_phone",
         "lead_submissions",
-        ["organization_id", "contact_id", "id"],
+        ["organization_id", "phone_id", "id"],
         unique=False,
     )
     op.create_index(
         "ix_lead_history_record", "lead_submissions", ["record_id", "id"], unique=False
     )
-    op.create_table(
-        "lead_calls",
-        sa.Column("workflow_run_id", sa.Integer(), nullable=False),
-        sa.Column("contact_id", sa.Integer(), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["workflow_run_id"], ["workflow_runs.id"], ondelete="CASCADE"
-        ),
-        sa.ForeignKeyConstraint(["contact_id"], ["lead_contacts.id"]),
-        sa.PrimaryKeyConstraint("workflow_run_id"),
-    )
     op.create_index(
-        "ix_lead_calls_contact", "lead_calls", ["contact_id", "workflow_run_id"]
+        op.f("ix_lead_submissions_link_id"),
+        "lead_submissions",
+        ["link_id"],
+        unique=False,
     )
 
 
 def downgrade() -> None:
-    op.drop_table("lead_calls")
+    op.drop_index(op.f("ix_lead_submissions_link_id"), table_name="lead_submissions")
     op.drop_index("ix_lead_history_record", table_name="lead_submissions")
-    op.drop_index("ix_lead_history_contact", table_name="lead_submissions")
+    op.drop_index("ix_lead_history_phone", table_name="lead_submissions")
     op.drop_table("lead_submissions")
     op.drop_index(
         "ix_lead_pending_push",
@@ -381,7 +431,11 @@ def downgrade() -> None:
         postgresql_where=sa.text("status = 'pending'"),
     )
     op.drop_table("lead_pushes")
+    op.drop_index("ix_lead_calls_phone", table_name="lead_calls")
+    op.drop_index("ix_lead_calls_link", table_name="lead_calls")
+    op.drop_table("lead_calls")
     op.drop_index("ix_lead_records_lookup", table_name="lead_records")
+    op.drop_index(op.f("ix_lead_records_link_id"), table_name="lead_records")
     op.drop_index("ix_lead_records_directory", table_name="lead_records")
     op.drop_table("lead_records")
     op.drop_table("lead_lookups")
@@ -390,11 +444,28 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_lead_syncs_next_run_at"), table_name="lead_syncs")
     op.drop_table("lead_syncs")
     op.drop_index(
+        "uq_lead_contact_primary",
+        table_name="lead_contact_phones",
+        postgresql_where=sa.text("ended_at IS NULL AND is_primary"),
+    )
+    op.drop_index(
+        "uq_lead_contact_phone",
+        table_name="lead_contact_phones",
+        postgresql_where=sa.text("ended_at IS NULL"),
+    )
+    op.drop_index("ix_lead_links_contact", table_name="lead_contact_phones")
+    op.drop_index("ix_lead_contacts_by_phone", table_name="lead_contact_phones")
+    op.drop_table("lead_contact_phones")
+    op.drop_index(
         "uq_lead_active_dnd",
         table_name="lead_suppressions",
         postgresql_where=sa.text("released_at IS NULL"),
     )
     op.drop_table("lead_suppressions")
-    op.drop_table("lead_person_phones")
-    op.drop_table("lead_people")
+    op.drop_index(
+        "ix_lead_contact_redirect",
+        table_name="lead_contacts",
+        postgresql_where=sa.text("merged_into_id IS NOT NULL"),
+    )
     op.drop_table("lead_contacts")
+    op.drop_table("lead_phones")

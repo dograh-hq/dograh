@@ -1,4 +1,5 @@
 import importlib
+import re
 
 import pytest
 
@@ -12,6 +13,8 @@ from api.services.workflow.tools.mcp_tool import (
     namespace_function_name,
     validate_mcp_definition,
 )
+
+FUNCTION_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 def test_mcp_category_exists():
@@ -110,3 +113,91 @@ def test_namespace_function_name():
         namespace_function_name("", "ping", fallback="abcd1234")
         == "mcp__abcd1234__ping"
     )
+
+
+def test_namespace_function_name_sanitizes_remote_tool_name():
+    name = namespace_function_name("Acme MCP", "ग्राहक_जानकारी")
+    assert FUNCTION_NAME_RE.match(name)
+    assert name.startswith("mcp__acme_mcp__")
+
+
+def test_namespace_function_name_sanitizes_dograh_tool_name():
+    name = namespace_function_name("स्वास्थ्य सर्वर", "lookup")
+    assert FUNCTION_NAME_RE.match(name)
+    assert name.endswith("__lookup")
+    assert name != namespace_function_name("客户服务", "lookup")
+
+
+def test_namespace_function_name_fits_provider_length_limit():
+    name = namespace_function_name(
+        "Acme Patient Records Integration Server",
+        "lookup_patient_by_insurance_member_id",
+    )
+    assert len(name) <= 64
+    assert FUNCTION_NAME_RE.match(name)
+
+
+def test_namespace_function_name_truncation_stays_distinct():
+    first = namespace_function_name(
+        "Acme Patient Records Integration Server",
+        "lookup_patient_by_insurance_member_id",
+    )
+    second = namespace_function_name(
+        "Acme Patient Records Integration Server",
+        "lookup_patient_by_insurance_group_id",
+    )
+    assert first != second
+    assert len(first) <= 64 and len(second) <= 64
+
+
+def test_namespace_function_name_is_deterministic():
+    args = ("स्वास्थ्य सर्वर", "lookup")
+    assert namespace_function_name(*args) == namespace_function_name(*args)
+
+
+def test_namespace_function_name_non_ascii_remote_tool_name():
+    name = namespace_function_name("Acme MCP", "中文")
+    assert FUNCTION_NAME_RE.match(name)
+
+
+def test_namespace_function_name_remote_tool_name_slugifying_to_empty():
+    name = namespace_function_name("Acme MCP", "!!!")
+    assert FUNCTION_NAME_RE.match(name)
+    assert "__tool_" in name
+
+
+def test_namespace_function_name_keeps_usable_remote_names():
+    for remote in ("get-user", "get_user", "getUser", "Search", "search"):
+        assert namespace_function_name("Acme MCP", remote) == f"mcp__acme_mcp__{remote}"
+
+
+def test_namespace_function_name_distinguishes_similar_remote_names():
+    names = [
+        namespace_function_name("Acme MCP", remote)
+        for remote in ("get-user", "get_user", "getUser", "Search", "search")
+    ]
+    assert len(set(names)) == len(names)
+
+
+def test_namespace_function_name_distinguishes_unusable_remote_names():
+    first = namespace_function_name("Acme MCP", "get user")
+    second = namespace_function_name("Acme MCP", "get.user")
+    assert FUNCTION_NAME_RE.match(first)
+    assert FUNCTION_NAME_RE.match(second)
+    assert first != second
+
+
+def test_namespace_function_name_distinguishes_non_ascii_remote_names_by_case():
+    first = namespace_function_name("Acme MCP", "客户A")
+    second = namespace_function_name("Acme MCP", "客户a")
+    assert FUNCTION_NAME_RE.match(first)
+    assert FUNCTION_NAME_RE.match(second)
+    assert first != second
+
+
+def test_namespace_function_name_distinguishes_non_ascii_dograh_names_by_case():
+    first = namespace_function_name("客户A", "lookup")
+    second = namespace_function_name("客户a", "lookup")
+    assert FUNCTION_NAME_RE.match(first)
+    assert FUNCTION_NAME_RE.match(second)
+    assert first != second

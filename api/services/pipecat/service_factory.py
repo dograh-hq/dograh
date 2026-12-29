@@ -1514,8 +1514,8 @@ def create_llm_service_from_provider(
 
     Args:
         usage_context: Optional tag describing what the LLM instance is used for
-            (e.g. "voicemail_detection"). Sent as request metadata by the Dograh
-            provider; ignored by other providers.
+            (e.g. "voicemail_detection"). Dograh sends it as request metadata.
+            Gemini uses it to set the QA output budget.
     """
     validate_derived_destinations(
         location=location, aws_region=aws_region, credentials=credentials
@@ -1669,6 +1669,8 @@ def create_llm_service_from_provider(
             "enable_direct_mode": enable_direct_mode,
             "settings": settings_class(
                 model=model,
+                # Gemini shares its output budget between thinking and the JSON grade.
+                max_tokens=16384 if usage_context == "qa_analysis" else NOT_GIVEN,
                 temperature=temperature if temperature is not None else NOT_GIVEN,
                 # Pipecat owns tools; the SDK must return calls without executing them.
                 extra={"automatic_function_calling": {"disable": True}},

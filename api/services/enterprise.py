@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import ModuleType
 from typing import TYPE_CHECKING, Protocol
 
 from fastapi import APIRouter
@@ -92,7 +93,7 @@ def enterprise() -> EnterpriseRegistry:
     return registry
 
 
-def hosted_routers() -> list[APIRouter]:
+def _hosted_package() -> ModuleType | None:
     """Only the stamped Cloud build mounts the pinned hosted package.
 
     A private checkout on disk or a deployment variable alone grants nothing.
@@ -101,5 +102,15 @@ def hosted_routers() -> list[APIRouter]:
     from api.constants import DEPLOYMENT_MODE
 
     if not enterprise().cloud_build or DEPLOYMENT_MODE != "saas":
-        return []
-    return importlib.import_module("dograh_cloud").routers()
+        return None
+    return importlib.import_module("dograh_cloud")
+
+
+def hosted_routers() -> list[APIRouter]:
+    package = _hosted_package()
+    return package.routers() if package else []
+
+
+def hosted_middleware() -> list[type]:
+    package = _hosted_package()
+    return package.middleware() if package else []

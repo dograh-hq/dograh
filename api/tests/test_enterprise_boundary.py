@@ -112,6 +112,7 @@ def test_customer_builds_never_load_hosted_routes(monkeypatch, cloud, mode):
     load = Mock(side_effect=AssertionError("hosted code imported"))
     monkeypatch.setattr(seam.importlib, "import_module", load)
     assert seam.hosted_routers() == []
+    assert seam.hosted_middleware() == []
     load.assert_not_called()
 
 
@@ -122,10 +123,16 @@ def test_hosted_build_requires_the_pinned_package(monkeypatch):
     monkeypatch.setattr(seam, "_registry", seam.EnterpriseRegistry(cloud_build=True))
     monkeypatch.setattr(constants, "DEPLOYMENT_MODE", "saas")
     router = object()
-    load = Mock(return_value=SimpleNamespace(routers=lambda: [router]))
+    middleware = object()
+    load = Mock(
+        return_value=SimpleNamespace(
+            routers=lambda: [router], middleware=lambda: [middleware]
+        )
+    )
     monkeypatch.setattr(seam.importlib, "import_module", load)
     assert seam.hosted_routers() == [router]
-    load.assert_called_once_with("dograh_cloud")
+    assert seam.hosted_middleware() == [middleware]
+    load.assert_called_with("dograh_cloud")
     load.side_effect = ModuleNotFoundError(name="dograh_cloud")
     with pytest.raises(ModuleNotFoundError):
         seam.hosted_routers()

@@ -74,6 +74,10 @@ async def test_core_works_without_the_enterprise_package(monkeypatch):
 
     assert registry.license_provider is None
     assert registry.routers == []
+    assert registry.contacts is None
+    assert registry.outbound_policy is None
+    assert registry.worker_functions == []
+    assert registry.cron_jobs == []
 
     from api.services import entitlements
 
@@ -153,3 +157,55 @@ def test_community_spec_omits_hosted_and_enterprise_routes(monkeypatch):
         app.get(f"/{module}")(handler)
     monkeypatch.setattr(dump_docs_openapi, "app", app)
     assert set(dump_docs_openapi.community_spec()["paths"]) == {"/api.routes.user"}
+
+
+async def test_community_skips_contact_hooks_and_places_calls_without_a_policy(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from api.services import contacts
+    from api.services import enterprise as seam
+    from api.services.telephony.base import CallInitiationResult
+    from api.services.telephony.outbound_call import OutboundAttempt
+
+    monkeypatch.setattr(seam, "_registry", seam.EnterpriseRegistry())
+    access = AsyncMock(
+        side_effect=AssertionError("No contact licence lookup in Community")
+    )
+    monkeypatch.setattr(contacts, "has_feature", access)
+    phone = "+12025550143"
+    assert await contacts.contact_directory(1) is None
+    assert await contacts.inbound_lead_context(1, 2, phone) == {}
+    access.assert_not_awaited()
+    provider = SimpleNamespace(
+        initiate_call=AsyncMock(return_value=CallInitiationResult("id", "queued"))
+    )
+    await OutboundAttempt().place_interactive(
+        AsyncMock(),
+        provider,
+        config_id=3,
+        workflow_run_id=4,
+        organization_id=1,
+        to_number=phone,
+    )
+    provider.initiate_call.assert_awaited_once()
+
+
+async def test_contact_lookup_is_optional_even_when_installed(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from api.services import contacts
+    from api.services import enterprise as seam
+
+    directory = SimpleNamespace(lookup=AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(seam, "_registry", seam.EnterpriseRegistry(contacts=directory))
+    access = AsyncMock(return_value=False)
+    monkeypatch.setattr(contacts, "has_feature", access)
+    assert await contacts.inbound_lead_context(1, 2, "+12025550143") == {}
+    directory.lookup.assert_not_awaited()
+    access.return_value = True
+    assert await contacts.inbound_lead_context(1, 2, "+12025550143") == {}
+    directory.lookup.assert_awaited_once_with(1, 2, "+12025550143")
+    access.side_effect = TimeoutError
+    assert await contacts.contact_directory(1) is None

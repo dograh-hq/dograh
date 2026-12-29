@@ -12,7 +12,15 @@ from api.routes.public_agent import (
     router,
 )
 from api.services.call_concurrency import CallConcurrencyLimitError
+from api.services.enterprise import OutboundPolicyError, enterprise
 from api.services.telephony.outbound_readiness import OutboundSetupIncompleteError
+
+
+@pytest.fixture(autouse=True)
+def outbound_policy(monkeypatch):
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(enterprise(), "outbound_policy", check)
+    return check
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +141,14 @@ async def test_public_agent_rejects_incomplete_outbound_setup_before_run_creatio
         },
     ],
 )
-def test_trigger_route_uses_api_key_creator_for_attribution(model_overrides):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_trigger_route_uses_api_key_creator_for_attribution(
+    model_overrides, blocked, outbound_policy
+):
+    if blocked:
+        outbound_policy.side_effect = OutboundPolicyError(
+            "Blocked", status_code=409, disposition="blocked"
+        )
     app = _make_test_app()
     client = TestClient(app)
 
@@ -144,6 +159,9 @@ def test_trigger_route_uses_api_key_creator_for_attribution(model_overrides):
     )
 
     with (
+        patch(
+            "api.routes.public_agent.mark_workflow_run_failed", new_callable=AsyncMock
+        ) as fail,
         patch("api.routes.public_agent.db_client") as mock_db,
         patch("api.routes.public_agent.call_concurrency") as mock_concurrency,
         patch(
@@ -185,9 +203,28 @@ def test_trigger_route_uses_api_key_creator_for_attribution(model_overrides):
         response = client.post(
             "/public/agent/trigger-uuid-123",
             headers={"X-API-Key": "test-api-key"},
-            json={"phone_number": "+15551234567", "model_overrides": model_overrides},
+            json={
+                "phone_number": "+15551234567",
+                "model_overrides": model_overrides,
+                "initial_context": {
+                    "first_name": "Ada",
+                    "runtime_configuration": {"hidden": True},
+                },
+            },
         )
 
+    assert mock_db.create_workflow_run.await_args.kwargs["api_context"] == {
+        "first_name": "Ada"
+    }
+    if blocked:
+        outbound_policy.assert_awaited_once_with(
+            workflow.organization_id, "+15551234567"
+        )
+        assert response.status_code == 409
+        provider.initiate_call.assert_not_awaited()
+        mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
+        assert fail.await_args.kwargs["error_disposition"] == "blocked"
+        return
     assert response.status_code == 200
     quota_mock.assert_awaited_once_with(
         workflow_id=workflow.id,
@@ -511,6 +548,7 @@ def test_trigger_test_route_uses_draft_and_template_context_with_api_override():
     assert response.status_code == 200
     assert mock_db.get_draft_version.await_count == 2
     create_kwargs = mock_db.create_workflow_run.await_args.kwargs
+    assert create_kwargs["api_context"] is None
     assert create_kwargs["definition_id"] == draft.id
     assert create_kwargs["initial_context"]["name"] == "tom"
     assert create_kwargs["initial_context"]["age"] == 10

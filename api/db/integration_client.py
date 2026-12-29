@@ -48,12 +48,15 @@ class IntegrationClient(BaseDBClient):
             return new_integration
 
     async def update_integration_status(
-        self, integration_id: int, is_active: bool
+        self, integration_id: int, is_active: bool, *, organization_id: int
     ) -> IntegrationModel | None:
         """Update the active status of an integration."""
         async with self.async_session() as session:
             result = await session.execute(
-                select(IntegrationModel).where(IntegrationModel.id == integration_id)
+                select(IntegrationModel).where(
+                    IntegrationModel.id == integration_id,
+                    IntegrationModel.organization_id == organization_id,
+                )
             )
             integration = result.scalars().first()
             if not integration:
@@ -69,12 +72,15 @@ class IntegrationClient(BaseDBClient):
             return integration
 
     async def update_integration_connection_details(
-        self, integration_id: int, connection_details: dict
+        self, integration_id: int, connection_details: dict, *, organization_id: int
     ) -> IntegrationModel | None:
         """Update the connection details of an integration."""
         async with self.async_session() as session:
             result = await session.execute(
-                select(IntegrationModel).where(IntegrationModel.id == integration_id)
+                select(IntegrationModel).where(
+                    IntegrationModel.id == integration_id,
+                    IntegrationModel.organization_id == organization_id,
+                )
             )
             integration = result.scalars().first()
             if not integration:

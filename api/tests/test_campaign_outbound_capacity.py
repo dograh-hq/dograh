@@ -25,6 +25,8 @@ from api.services.campaign.errors import (
     CampaignDispatchPaused,
     ConcurrentSlotAcquisitionError,
 )
+from api.services.enterprise import OutboundPolicyError, enterprise
+from api.tasks.function_names import FunctionNames
 
 MODULE = "api.services.campaign.campaign_call_dispatcher"
 
@@ -87,6 +89,15 @@ def setup_call():
     )
     with (
         patch(f"{MODULE}.db_client", db),
+        patch("api.services.workflow_run_failure.db_client", db),
+        patch(
+            "api.services.workflow.disposition_mapping.get_disposition_mapping",
+            AsyncMock(return_value={}),
+        ) as mapping,
+        patch("api.tasks.arq.enqueue_job", new_callable=AsyncMock) as enqueue,
+        patch.object(
+            enterprise(), "outbound_policy", AsyncMock(return_value=None)
+        ) as policy,
         patch(f"{MODULE}.call_concurrency", concurrency),
         patch(f"{MODULE}.rate_limiter", limiter),
         patch(
@@ -115,6 +126,9 @@ def setup_call():
         ),
     ):
         yield SimpleNamespace(
+            mapping=mapping,
+            enqueue=enqueue,
+            policy=policy,
             dispatcher=dispatcher,
             campaign=campaign,
             row=row,
@@ -998,3 +1012,67 @@ async def test_failed_policy_pause_defers_contact_with_backoff(setup_call):
     s.concurrency.release_slot.assert_awaited_once()
     s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)
     s.provider.initiate_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapping", [{}, {"blocked": "DNC"}])
+async def test_blocked_dispatch_never_reaches_provider(setup_call, mapping):
+    s = setup_call
+    s.mapping.return_value = mapping
+    s.policy.side_effect = OutboundPolicyError(
+        "Blocked", status_code=409, disposition="blocked"
+    )
+    assert await s.dispatcher.process_batch(s.campaign.id) == 0
+    s.policy.assert_awaited_once_with(
+        s.campaign.organization_id, s.row.context_variables["phone_number"]
+    )
+    s.provider.initiate_call.assert_not_awaited()
+    s.limiter.acquire_token.assert_not_awaited()
+    s.db.update_workflow_run.assert_awaited_once()
+    update = s.db.update_workflow_run.await_args.kwargs
+    assert update["gathered_context"] == {
+        "error": "Blocked",
+        "call_status": "error",
+        "call_disposition": "blocked",
+        "mapped_call_disposition": mapping.get("blocked", "blocked"),
+    }
+    assert update["organization_id"] == s.campaign.organization_id
+    assert update["logs"]["campaign_dispatch"]["outcome"] == "not_started"
+    assert update["logs"]["realtime_feedback_events"]
+    assert update["extra"]["workflow_completion"]["integrations_only"]
+    s.enqueue.assert_awaited_once_with(
+        FunctionNames.PROCESS_WORKFLOW_COMPLETION, s.run.id
+    )
+    assert s.db.update_queued_run.await_args.kwargs["state"] == "failed"
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(s.run.id)
+
+
+@pytest.mark.asyncio
+async def test_block_added_during_rate_wait_stops_the_next_attempt(setup_call):
+    s = setup_call
+    s.policy.side_effect = [
+        None,
+        OutboundPolicyError("Blocked", status_code=409, disposition="blocked"),
+    ]
+    s.limiter.acquire_token.side_effect = [False, True]
+    assert await s.dispatcher.process_batch(s.campaign.id) == 0
+    assert s.policy.await_count == 2
+    s.limiter.acquire_token.assert_awaited_once()
+    s.provider.initiate_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_policy_defers_instead_of_dropping_the_contact(setup_call):
+    s = setup_call
+    s.policy.side_effect = OutboundPolicyError(
+        "Unavailable", status_code=503, disposition="error"
+    )
+    start = datetime.now(UTC)
+    assert await s.dispatcher.process_batch(s.campaign.id) == 0
+    queued = s.db.update_queued_run.await_args.kwargs
+    assert queued["state"] == "queued"
+    assert (queued["scheduled_for"] - start).total_seconds() >= 60
+    s.enqueue.assert_not_awaited()
+    s.limiter.acquire_token.assert_not_awaited()
+    s.provider.initiate_call.assert_not_awaited()
+    s.concurrency.release_workflow_run_slot.assert_awaited_once_with(100)

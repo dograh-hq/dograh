@@ -69,6 +69,7 @@ REDIS_SETTINGS = RedisSettings(
 )
 
 from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
+from api.services.enterprise import enterprise
 from api.services.entitlements import is_hosted
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
@@ -199,6 +200,7 @@ class WorkerSettings:
             # a failed attempt. MPS deduplicates debits by carrier call ID.
             keep_result=0,
         ),
+        *enterprise().worker_functions,
         func(process_builder_run, timeout=900),
         run_integrations_post_workflow_run,
         func(process_workflow_completion, timeout=300),
@@ -229,6 +231,7 @@ class WorkerSettings:
             timeout=840,
         ),
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
+        *enterprise().cron_jobs,
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
         cron(sweep_builder_checkpoints, hour=3, minute=20),
         cron(

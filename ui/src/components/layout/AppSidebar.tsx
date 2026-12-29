@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   AudioLines,
+  BookUser,
   ChevronLeft,
   ChevronRight,
   CircleDollarSign,
@@ -80,7 +81,7 @@ type SidebarNavItem = {
    * link. Configuration pages ask for the permission to change things: a
    * member who may only look gets nothing useful from a page of edit forms.
    */
-  permission?: Permission;
+  permission?: Permission | Permission[];
   feature?: FeatureName;
 };
 
@@ -145,6 +146,13 @@ const NAV_SECTIONS: SidebarNavSection[] = [
         url: "/files",
         permission: Perm.WORKFLOWS_READ,
         icon: Database,
+      },
+      {
+        title: "Leads",
+        url: "/leads",
+        permission: [Perm.CALLS_CONTENT_READ, Perm.CAMPAIGNS_READ],
+        feature: Feature.CONTACT_HUB,
+        icon: BookUser,
       },
       {
         title: "Campaigns",
@@ -240,10 +248,13 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
 
   const navSections = NAV_SECTIONS.map((section) => ({
     ...section,
-    items: section.items.filter((item) =>
-      (item.url !== "/updates" || updateStatus?.latest_id || pathname === "/updates") &&
-      (!item.permission || can(item.permission)) && (!isLocked(item) || isCommunity)
-    ),
+    items: section.items.filter((item) => {
+      if (item.url === "/updates" && !updateStatus?.latest_id && pathname !== "/updates") return false;
+      if (isLocked(item) && !isCommunity) return false;
+      const { permission } = item;
+      if (Array.isArray(permission)) return permission.every(can);
+      return !permission || can(permission);
+    }),
   })).filter((section) => section.items.length > 0);
 
   const handleMobileNavClick = () => {

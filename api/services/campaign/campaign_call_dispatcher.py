@@ -25,11 +25,15 @@ from api.services.campaign.errors import (
     ConcurrentSlotAcquisitionError,
 )
 from api.services.campaign.traffic_split import campaign_split, pick_variant
+from api.services.enterprise import OutboundPolicyError
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.telephony.outbound_call import OutboundAttempt
+from api.services.telephony.outbound_call import OutboundAttempt, check_outbound_policy
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
-from api.services.workflow_run_failure import build_run_failure_event
+from api.services.workflow_run_failure import (
+    build_run_failure_event,
+    mark_workflow_run_failed,
+)
 from api.utils.common import get_backend_endpoints
 
 if TYPE_CHECKING:
@@ -348,6 +352,7 @@ class CampaignCallDispatcher:
                 name=f"WR-CAMPAIGN-{campaign.id}-{queued_run.id}",
                 workflow_id=workflow_id,
                 mode=provider.PROVIDER_NAME,
+                contact_phone=phone_number,
                 user_id=campaign.created_by,
                 initial_context=initial_context,
                 campaign_id=campaign.id,
@@ -407,6 +412,7 @@ class CampaignCallDispatcher:
                 campaign.rate_limit_per_second,
                 scope_key=f"campaign:{campaign.id}",
                 campaign_id=campaign.id,
+                phone_number=phone_number,
             )
             # No DB read or other wait after the final rate admission.
             attempted = True
@@ -527,24 +533,36 @@ class CampaignCallDispatcher:
 
         try:
             if workflow_run:
-                await db_client.update_workflow_run(
-                    run_id=workflow_run.id,
-                    is_completed=True,
-                    state=WorkflowRunState.COMPLETED.value,
-                    gathered_context={"error": message},
-                    logs={
-                        "campaign_dispatch": {
-                            "outcome": "failed" if attempted else "not_started",
-                        },
-                        "telephony_status_callbacks": [
-                            {
-                                "status": "failed",
-                                "timestamp": datetime.now(UTC).isoformat(),
-                                "data": {"error": message},
-                            }
-                        ],
+                logs = {
+                    "campaign_dispatch": {
+                        "outcome": "failed" if attempted else "not_started",
                     },
-                )
+                    "telephony_status_callbacks": [
+                        {
+                            "status": "failed",
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "data": {"error": message},
+                        },
+                    ],
+                }
+                if isinstance(error, OutboundPolicyError):
+                    # A definitive rejection has no later provider callback.
+                    # Commit the dispatch marker with the failure and notification.
+                    await mark_workflow_run_failed(
+                        workflow_run.id,
+                        message,
+                        organization_id=campaign.organization_id,
+                        error_disposition=error.disposition,
+                        extra_logs=logs,
+                    )
+                else:
+                    await db_client.update_workflow_run(
+                        run_id=workflow_run.id,
+                        is_completed=True,
+                        state=WorkflowRunState.COMPLETED.value,
+                        gathered_context={"error": message},
+                        logs=logs,
+                    )
             if attempted:
                 # Persist a known rejection even if cancellation prevents the
                 # batch's ordinary exception handler from doing so.
@@ -621,6 +639,7 @@ class CampaignCallDispatcher:
         *,
         scope_key: str,
         campaign_id: int,
+        phone_number: str,
     ) -> None:
         """Wait on the same campaign bucket used to admit actual dial attempts."""
         deadline = time.monotonic() + self.CAPACITY_WAIT_TIMEOUT
@@ -628,6 +647,14 @@ class CampaignCallDispatcher:
             # Refresh after each wait, then take a token immediately before
             # dialing. Slow DB reads cannot spend admission in an earlier window.
             await self._ensure_campaign_running(campaign_id, organization_id)
+            try:
+                await check_outbound_policy(organization_id, phone_number)
+            except OutboundPolicyError as exc:
+                if exc.status_code == 503:
+                    # The policy has not made a decision. Keep the row for a
+                    # later attempt without spending a dial token.
+                    raise CampaignAdmissionDeferred(str(exc), retry_after=60) from exc
+                raise
             if await rate_limiter.acquire_token(
                 organization_id,
                 rate_limit,

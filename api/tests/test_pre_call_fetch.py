@@ -1,4 +1,5 @@
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -248,9 +249,12 @@ async def test_missing_path_variable_skips_the_request(monkeypatch):
 async def test_body_that_cannot_render_skips_the_request(monkeypatch):
     """A template error must not escape the fetch and block the call."""
     requests = _capture_requests(monkeypatch)
+    monkeypatch.setattr(
+        service, "render_body_template", Mock(side_effect=ValueError("bad template"))
+    )
     result = await service.execute_pre_call_fetch_result(
         url="https://hook.example/lookup",
-        body_template={"when": "{{current_weekday}} {{current_time_Not/AZone}}"},
+        body_template={"when": "{{current_weekday}}"},
         credential_uuid=None,
         call_context_vars={},
         workflow_id=7,

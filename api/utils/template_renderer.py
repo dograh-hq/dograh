@@ -119,7 +119,9 @@ def render_template(
 def _extract_timezone_from_template(template_str: str) -> Optional[str]:
     """Extract the timezone from a ``current_time_<TZ>`` or ``current_weekday_<TZ>`` variable.
 
-    Returns the first IANA timezone found, or None.
+    Returns the first valid IANA timezone found, or None. Other suffixes are
+    skipped: they may be a typo or a caller's own variable, such as
+    ``current_time_slot``.
     """
     pattern = (
         r"\{\{\s*(?:"
@@ -128,8 +130,14 @@ def _extract_timezone_from_template(template_str: str) -> Optional[str]:
         + re.escape(_CURRENT_WEEKDAY_PREFIX)
         + r")_([^|\s}]+)"
     )
-    match = re.search(pattern, template_str)
-    return match.group(1).strip() if match else None
+    for match in re.finditer(pattern, template_str):
+        timezone = match.group(1).strip()
+        try:
+            ZoneInfo(timezone)
+        except Exception:
+            continue
+        return timezone
+    return None
 
 
 def is_builtin_variable(variable_path: str) -> bool:

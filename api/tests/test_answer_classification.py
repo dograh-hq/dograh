@@ -298,19 +298,112 @@ def test_language_fragments_share_one_pattern_per_subtype():
     assert subtypes == [
         MachineSubtype.NO_MESSAGE,
         MachineSubtype.SCREENER,
-        MachineSubtype.IVR,
         MachineSubtype.VOICEMAIL,
+        MachineSubtype.IVR,
         MachineSubtype.SCREENING_WAIT,
     ]
 
 
 def test_patterns_use_bounded_gaps_only():
     """Unbounded gaps next to alternation are how this layer would go quadratic."""
-    from api.services.pipecat.answer_classification import _PATTERNS
+    from api.services.pipecat.answer_classification import (
+        _PATTERNS,
+        _VOICEMAIL_YIELDS_TO_MENU,
+    )
 
-    for subtype, pattern in _PATTERNS:
+    for subtype, pattern in (*_PATTERNS, ("menu_guard", _VOICEMAIL_YIELDS_TO_MENU)):
         assert ".*" not in pattern.pattern, subtype
         assert ".+" not in pattern.pattern, subtype
+
+
+# Carrier mailboxes end the recording prompt with a keypad option. Shapes taken
+# from production answers that matched IVR before VOICEMAIL moved ahead of it.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your call has been forwarded to an automated voice messaging system. "
+        "2 1 5 5 5 5 0 1 0 0 is not available. At the tone, please record your "
+        "message. When you've finished recording, you may hang up, or press 1 "
+        "for more options.",
+        "Telephone number 5 5 5 0 1 0 0 can't take your call now. At the tone, "
+        "please record your message. When you've finished recording, simply "
+        "hang up or press pound for further options.",
+        "Record your message and press hash, or press star to contact the operator.",
+        "We are sorry. There is no one available to take your call. Please record "
+        "your message after the tone. Press star to discard the recording, or "
+        "press any digit to end the recording.",
+        "Hello. You've reached the voice mail of Sam. So you can either press zero "
+        "to reach the operator or leave a message after the tone.",
+        # Mailbox tails with no other voicemail phrase.
+        "You have reached mailbox number 5 5 5 0 1 0 0. After leaving a message, "
+        "you can hang up or press pound for more options.",
+        "After you've finished your message, just hang up. Or to hear more "
+        "options, please press 1.",
+        "After you have finished your message, just hang up. Or to hear more "
+        "options, please press one.",
+        # Re-recording inside the mailbox is not a menu choice.
+        "The person you're calling is unable to take your call. Please leave your "
+        "message after the tone. To record your message again, press hash at any "
+        "time.",
+    ],
+)
+def test_mailbox_keypad_options_do_not_make_a_voicemail_an_ivr(text):
+    assert classify_machine_utterance(text) == MachineSubtype.VOICEMAIL
+
+
+# Routing menus that offer a mailbox as one option stay IVR: a voicemail played
+# here talks over a menu waiting for a key.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thank you for calling Acme Engineering. If you know your party's "
+        "extension, you may dial it now. For a dial by name directory, press 1. "
+        "To leave a message in our general mailbox, please press 0.",
+        "You've reached the permit group. If you know your party's 3 digit "
+        "extension, you may dial it at any time. To dial by name, press 1. To "
+        "leave a message, press 4.",
+        "If you know the extension of the person you are trying to reach, you may "
+        "dial it now. Otherwise, press 0 to leave a message.",
+        "Our office is currently closed. To leave a message for our team, press 1.",
+        "The person you're calling is unavailable. To leave a message, please "
+        "press six and wait for the beep.",
+        "Welcome to the message management system. Enter the number of the person "
+        "for whom you want to leave a message. If you want to access your own "
+        "mailbox, please press pound.",
+        "For sales press 1. For support press 2.",
+        # Recording is a key-gated choice, however the menu words it.
+        "To record your message, press 1.",
+        "For sales press 2. To record your message, press 1.",
+        "Press 2 to record a message.",
+        "Press 1 if you would like to leave a message.",
+        "Press 1 if you'd like to record a message.",
+    ],
+)
+def test_routing_menus_that_offer_a_mailbox_stay_ivr(text):
+    assert classify_machine_utterance(text) == MachineSubtype.IVR
+
+
+def test_menu_cues_alone_never_create_an_ivr_verdict():
+    """The guard only overrides a VOICEMAIL match; it is not an IVR pattern."""
+    assert (
+        classify_machine_utterance(
+            "Thank you for calling Acme. If you know your party's extension, you "
+            "may dial it at any time. Otherwise, please hold."
+        )
+        == MachineSubtype.UNKNOWN
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Italian keypad instructions keep outranking a mailbox phrase.
+        "Lasci un messaggio dopo il segnale, oppure prema uno per altre opzioni.",
+        "Per lasciare un messaggio in segreteria digiti due.",
+    ],
+)
+def test_italian_keypad_instructions_still_outrank_mailbox_phrases(text):
+    assert classify_machine_utterance(text) == MachineSubtype.IVR
 
 
 @pytest.mark.parametrize(

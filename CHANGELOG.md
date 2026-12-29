@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.57.0 (2026-12-29)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix(ci): tag dograh-ee when the release tag is missing by @a6kme in https://github.com/dograh-hq/dograh/pull/1257
+* fix(updates): use one release version for Community and Enterprise by @a6kme in https://github.com/dograh-hq/dograh/pull/1261
+* feat(api): let the hosted package add middleware by @a6kme in https://github.com/dograh-hq/dograh/pull/1263
+* Allow initial_context hostname variables in hosted tool URLs by @chewwbaka in https://github.com/dograh-hq/dograh/pull/1267
+
+
+**Full Changelog**: https://github.com/dograh-hq/dograh/compare/dograh-v1.56.0...dograh-v1.57.0
+
 ## 1.56.0 (2026-12-29)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

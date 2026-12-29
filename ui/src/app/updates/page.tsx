@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useOnboarding } from "@/context/OnboardingContext";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 import { UpdateContent } from "./UpdateContent";
@@ -23,7 +24,7 @@ export default function UpdatesPage() {
     if (loading) return null;
     if (!user) return (
         <PageShell width="narrow" className="text-center">
-            <Button onClick={() => redirectToLogin({ returnToCurrentPage: true })}>Sign in to see product updates</Button>
+            <Button onClick={() => redirectToLogin({ returnToCurrentPage: true })}>{uiText("Sign in to see product updates")}</Button>
         </PageShell>
     );
     return <UpdatesFeed key={user.id} />;
@@ -48,14 +49,14 @@ function UpdatesFeed() {
                 const { data, error } = await listProductUpdatesApiV1UpdatesGet({ query: { before_id: beforeId }, signal });
                 if (signal.aborted) return;
                 if (error || !data) {
-                    setError(detailFromError(error, "Could not load updates."));
+                    setError(detailFromError(error, uiText("Could not load updates.")));
                     return;
                 }
                 setFeed(current => beforeId && current ? {
                     ...current, items: [...current.items, ...data.items], has_more: data.has_more,
                 } : data);
             } catch {
-                if (!signal.aborted) setError("Could not load updates. Check your connection.");
+                if (!signal.aborted) setError(uiText("Could not load updates. Check your connection."));
             } finally {
                 if (!signal.aborted) setLoading(false);
             }
@@ -79,7 +80,7 @@ function UpdatesFeed() {
                 document.removeEventListener("visibilitychange", markSeen);
             } catch {
                 // A failed save should retry when the user returns to this tab.
-                if (active) toast.error("Could not clear the updates badge.");
+                if (active) toast.error(uiText("Could not clear the updates badge."));
             } finally {
                 saving = false;
             }
@@ -96,19 +97,19 @@ function UpdatesFeed() {
         <PageShell className="max-w-[58rem] px-5 pb-20 pt-7 sm:px-8 sm:pt-14">
             <div className="mb-7 flex flex-wrap items-center justify-between gap-4 border-b pb-6 sm:mb-9 sm:pb-8">
                 <div>
-                    <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">What’s new<span className="hidden sm:inline"> in Dograh</span></h1>
-                    <p className="mt-2 text-sm text-muted-foreground sm:text-base">Product launches, improvements, and fixes.</p>
+                    <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{uiText("What’s new")}<span className="hidden sm:inline"> {uiText("in Dograh")}</span></h1>
+                    <p className="mt-2 text-sm text-muted-foreground sm:text-base">{uiText("Product launches, improvements, and fixes.")}</p>
                 </div>
             </div>
             {!feed && loading && <div role="status" className="space-y-4 sm:ml-44">
-                <span className="sr-only">Loading updates</span>
+                <span className="sr-only">{uiText("Loading updates")}</span>
                 <Skeleton className="h-5 w-24" /><Skeleton className="h-8 w-4/5" />
                 <Skeleton className="h-20 w-full" /><Skeleton className="aspect-video w-full" />
             </div>}
             {feed?.items.length === 0 && <div className="py-16 text-center">
                 <Newspaper className="mx-auto mb-3 size-7 text-muted-foreground" />
-                <h2 className="font-semibold">No updates yet</h2>
-                <p className="mt-1 text-sm text-muted-foreground">New releases will appear here.</p>
+                <h2 className="font-semibold">{uiText("No updates yet")}</h2>
+                <p className="mt-1 text-sm text-muted-foreground">{uiText("New releases will appear here.")}</p>
             </div>}
             {feed?.items.map((post, index) => (
                 <article key={post.id} className="group/post relative grid gap-3 sm:grid-cols-[9.5rem_1fr] sm:gap-0">
@@ -125,10 +126,10 @@ function UpdatesFeed() {
                 </article>
             ))}
             {error ? <div role="alert" className="flex flex-wrap items-center justify-center gap-3 text-sm">
-                {error} <Button variant="outline" onClick={() => setReload(value => value + 1)}>Try again</Button>
+                {error} <Button variant="outline" onClick={() => setReload(value => value + 1)}>{uiText("Try again")}</Button>
             </div> : feed?.has_more && <div className="text-center">
                 <Button variant="outline" disabled={loading} onClick={() => setBeforeId(feed.items.at(-1)?.id)}>
-                    {loading && <Loader2 className="animate-spin" />} Load older updates
+                    {loading && <Loader2 className="animate-spin" />} {uiText("Load older updates")}
                 </Button>
             </div>}
         </PageShell>

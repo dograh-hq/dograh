@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 
 import { createFolderApiV1FolderPost } from '@/client/sdk.gen';
 import { Button } from '@/components/ui/button';
+import { uiText } from "@/lib/uiText";
 
 import { FolderFormDialog } from './FolderFormDialog';
 
@@ -20,7 +21,7 @@ export function CreateFolderButton() {
             // 409 = duplicate name; surface the server's message when present.
             const detail =
                 (response.error as { detail?: string })?.detail ??
-                'Failed to create folder';
+                uiText("Failed to create folder");
             toast.error(detail);
             throw new Error(detail);
         }
@@ -32,12 +33,12 @@ export function CreateFolderButton() {
         <>
             <Button variant="outline" onClick={() => setIsOpen(true)}>
                 <FolderPlus className="w-4 h-4 mr-2" />
-                New Folder
+                {uiText("New Folder")}
             </Button>
             <FolderFormDialog
                 open={isOpen}
                 onOpenChange={setIsOpen}
-                title="Create folder"
+                title={uiText("Create folder")}
                 submitLabel="Create"
                 onSubmit={handleCreate}
             />

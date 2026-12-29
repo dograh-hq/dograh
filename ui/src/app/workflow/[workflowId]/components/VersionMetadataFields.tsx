@@ -5,6 +5,7 @@ import { useId } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { uiText } from "@/lib/uiText";
 
 interface VersionMetadataFieldsProps {
     versionName: string;
@@ -21,13 +22,13 @@ export function VersionMetadataFields({ versionName, description, onVersionNameC
         <>
             <div className="space-y-1.5">
                 <Label htmlFor={`${id}-name`} className="text-xs">
-                    Version name <span className="font-normal text-muted-foreground">(optional)</span>
+                    {uiText("Version name")} <span className="font-normal text-muted-foreground">{uiText("(optional)")}</span>
                 </Label>
                 <Input
                     id={`${id}-name`}
                     value={versionName}
                     onChange={(event) => onVersionNameChange(event.target.value)}
-                    placeholder="e.g. Improved greeting"
+                    placeholder={uiText("e.g. Improved greeting")}
                     maxLength={100}
                     disabled={disabled}
                     className="h-8"
@@ -35,13 +36,13 @@ export function VersionMetadataFields({ versionName, description, onVersionNameC
             </div>
             <div className="space-y-1.5">
                 <Label htmlFor={`${id}-description`} className="text-xs">
-                    Change description <span className="font-normal text-muted-foreground">(optional)</span>
+                    {uiText("Change description")} <span className="font-normal text-muted-foreground">{uiText("(optional)")}</span>
                 </Label>
                 <Textarea
                     id={`${id}-description`}
                     value={description}
                     onChange={(event) => onDescriptionChange(event.target.value)}
-                    placeholder="What changed?"
+                    placeholder={uiText("What changed?")}
                     maxLength={500}
                     rows={2}
                     disabled={disabled}

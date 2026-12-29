@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uiText } from "@/lib/uiText";
 
 interface MathCaptchaProps {
   // Called whenever validity changes, so the parent can enable/disable submit.
@@ -30,14 +31,14 @@ export function MathCaptcha({ onValidChange, id = "math-captcha" }: MathCaptchaP
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id}>
-        Quick check: what is {a} + {b}?
+        {uiText("Quick check: what is")} {a} + {b}?
       </Label>
       <Input
         id={id}
         inputMode="numeric"
         value={answer}
         onChange={(e) => setAnswer(e.target.value)}
-        placeholder="Answer"
+        placeholder={uiText("Answer")}
         className="w-32"
       />
     </div>

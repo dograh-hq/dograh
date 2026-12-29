@@ -1,3 +1,5 @@
+import { uiLanguage,uiLocale } from "./uiText";
+
 export function getLocalTimezone() {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
@@ -5,19 +7,19 @@ export function getLocalTimezone() {
 type DateInput = Date | number | string;
 
 export function formatDateTime(value: DateInput, timezone?: string | null) {
-    return new Date(value).toLocaleString('en-US', {
+    return new Date(value).toLocaleString(uiLocale, {
         timeZone: timezone || getLocalTimezone(),
         year: 'numeric',
         month: 'short',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-        hour12: true,
+        hour12: uiLanguage === 'en',
     });
 }
 
 export function formatDate(value: DateInput, timezone?: string | null) {
-    return new Date(value).toLocaleDateString('en-US', {
+    return new Date(value).toLocaleDateString(uiLocale, {
         timeZone: timezone || getLocalTimezone(),
         year: 'numeric',
         month: 'short',
@@ -39,7 +41,7 @@ export function formatCalendarDate(value: string) {
 }
 
 export function formatLocalDateTime(value: Date) {
-    return `${value.toLocaleDateString()} ${value.toLocaleTimeString([], {
+    return `${value.toLocaleDateString(uiLocale)} ${value.toLocaleTimeString(uiLocale, {
         hour: '2-digit',
         minute: '2-digit',
     })}`;

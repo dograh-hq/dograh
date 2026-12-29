@@ -10,6 +10,7 @@ import { useAppConfig } from "@/context/AppConfigContext";
 import { resolveBrowserBackendUrl } from '@/lib/apiClient';
 import { detailFromError } from '@/lib/apiError';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 import { sdpFilterCodec } from "../utils";
 import { updateDuplexTranscript } from "./duplexTranscript";
@@ -323,7 +324,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
             };
 
             ws.onerror = () => {
-                reject(new Error('WebSocket signaling connection failed'));
+                reject(new Error(uiText("WebSocket signaling connection failed")));
             };
 
             ws.onclose = (event) => {
@@ -396,7 +397,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
 
                                 // Set error state for display
                                 setApiKeyErrorCode(message.payload.error_type);
-                                setApiKeyError(message.payload.message || 'Service quota exceeded');
+                                setApiKeyError(message.payload.message || uiText("Service quota exceeded"));
                                 setApiKeyModalOpen(true);
 
                                 // Stop the connection and surface the handled service error.
@@ -404,14 +405,14 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
                             } else if (SPENT_RUN_ERROR_TYPES.has(message.payload?.error_type)) {
                                 logger.info('Run is no longer callable:', message.payload.message);
                                 setPermissionError(
-                                    message.payload?.message || 'This test run has already finished.'
+                                    message.payload?.message || uiText("This test run has already finished.")
                                 );
                                 // Completed rather than failed: the run did its
                                 // work, so the footer offers a new test instead
                                 // of a retry that would be refused again.
                                 cleanupConnection({ graceful: true, status: 'idle' });
                             } else {
-                                const serverErrorMessage = message.payload?.message || 'Server error';
+                                const serverErrorMessage = message.payload?.message || uiText("Server error");
                                 logger.error('Server error:', message.payload);
                                 setPermissionError(serverErrorMessage);
                                 cleanupConnection({ graceful: false, status: 'failed' });
@@ -725,15 +726,15 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
             const response = await validateUserConfigurationsApiV1UserConfigurationsUserValidateGet();
 
             if (response.response?.status === 401) {
-                throw new Error("Your session could not be authenticated. Sign in again to start a test call.");
+                throw new Error(uiText("Your session could not be authenticated. Sign in again to start a test call."));
             }
             if (response.error) {
                 const isServiceUnavailable = response.response?.status === 503;
                 const message = detailFromError(
                     response.error,
                     isServiceUnavailable
-                        ? 'Dograh is temporarily unavailable. Please try again later.'
-                        : 'API Key Error',
+                        ? uiText("Dograh is temporarily unavailable. Please try again later.")
+                        : uiText("API Key Error"),
                 );
 
                 if (isServiceUnavailable) {
@@ -762,11 +763,11 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
             });
 
             if (workflowResponse.response?.status === 401) {
-                throw new Error("Your session could not be authenticated. Sign in again to start a test call.");
+                throw new Error(uiText("Your session could not be authenticated. Sign in again to start a test call."));
             }
             if (workflowResponse.error) {
                 setWorkflowConfigModalOpen(true);
-                let msg = 'Workflow validation failed';
+                let msg = uiText("Workflow validation failed");
                 const errorDetail = workflowResponse.error as { detail?: { errors: WorkflowValidationError[] } };
                 if (errorDetail?.detail?.errors) {
                     msg = errorDetail.detail.errors
@@ -780,7 +781,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
 
             // Connect WebSocket first
             const accessToken = await getAccessToken();
-            if (!accessToken) throw new Error("Sign in again to start a test call.");
+            if (!accessToken) throw new Error(uiText("Sign in again to start a test call."));
             await connectWebSocket(accessToken);
 
             // Create peer connection
@@ -814,7 +815,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, ini
                     await negotiate();
                 } catch (err) {
                     logger.error(`Could not acquire media: ${err}`);
-                    setPermissionError('Could not acquire media');
+                    setPermissionError(uiText("Could not acquire media"));
                     setConnectionStatus('failed');
                 }
             } else {

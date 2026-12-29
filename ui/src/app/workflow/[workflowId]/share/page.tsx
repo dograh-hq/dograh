@@ -46,10 +46,11 @@ import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 
 import { type Logo, LogoPicker } from "./LogoPicker";
 
-const DEFAULT_DISPLAY_NAME = "AI voice agent";
+const DEFAULT_DISPLAY_NAME = uiText("AI voice agent");
 
 type Screen = { kind: "list" } | { kind: "new" } | { kind: "edit" | "duplicate" | "delete"; link: ShareLink };
 
@@ -83,7 +84,7 @@ function LinkRow({
             await copyTextToClipboard(window.location.origin + sharePath(link));
             setCopied(true);
         } catch {
-            toast.error("Couldn’t copy the link. Open Preview to copy the address.");
+            toast.error(uiText("Couldn’t copy the link. Open Preview to copy the address."));
         }
     }
 
@@ -96,12 +97,12 @@ function LinkRow({
                 <p className="truncate text-xs text-muted-foreground" title={link.name}>
                     <span>{link.name}</span> ·{" "}
                     {link.unavailable ? (
-                        "Unavailable · Duplicate to share again"
+                        uiText("Unavailable · Duplicate to share again")
                     ) : (
                         <>
                             {!live && "Off · "}
                             {count ? `${count} variable${count === 1 ? "" : "s"} · ` : ""}
-                            {link.calls} {link.calls === 1 ? "call" : "calls"}
+                            {link.calls} {link.calls === 1 ? uiText("call") : uiText("calls")}
                         </>
                     )}
                 </p>
@@ -110,13 +111,13 @@ function LinkRow({
                 variant="ghost"
                 size="sm"
                 aria-label={`Copy link for ${link.name}`}
-                title="Copy link"
+                title={uiText("Copy link")}
                 disabled={!live}
                 onClick={copy}
             >
                 {copied ? <Check className="text-teal-600" /> : <Link2 />}
                 <span className="hidden sm:inline" aria-live="polite">
-                    {copied ? "Copied" : "Copy link"}
+                    {copied ? uiText("Copied") : uiText("Copy link")}
                 </span>
             </Button>
             <Switch
@@ -135,21 +136,21 @@ function LinkRow({
                     <DropdownMenuItem asChild disabled={!live}>
                         <a href={live ? sharePath(link) : undefined} target="_blank" rel="noopener noreferrer">
                             <ExternalLink />
-                            Preview
+                            {uiText("Preview")}
                         </a>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => navigate({ kind: "edit", link })}>
                         <Pencil />
-                        Edit
+                        {uiText("Edit")}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => navigate({ kind: "duplicate", link })}>
                         <Copy />
-                        Duplicate
+                        {uiText("Duplicate")}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem variant="destructive" onSelect={() => navigate({ kind: "delete", link })}>
                         <Trash2 />
-                        Delete
+                        {uiText("Delete")}
                     </DropdownMenuItem>
                 </DropdownMenuContent>
             </DropdownMenu>
@@ -194,8 +195,8 @@ function LinkForm({
         event.preventDefault();
         const entries = rows.map((row) => [row.key.trim(), row.value.trim()]).filter(([, value]) => value);
         const keys = entries.map(([key]) => key);
-        if (keys.some((key) => !key)) return setError("Give each value a variable name.");
-        if (new Set(keys).size !== keys.length) return setError("Each variable needs a unique name.");
+        if (keys.some((key) => !key)) return setError(uiText("Give each value a variable name."));
+        if (new Set(keys).size !== keys.length) return setError(uiText("Each variable needs a unique name."));
         setError("");
         const settings: ShareLinkSettings = {
             name: name.trim() || fallback,
@@ -213,7 +214,7 @@ function LinkForm({
         <form onSubmit={submit} className="space-y-5">
             <LogoPicker workflowId={workflowId} logo={logo} onChange={setLogo} busy={busy} />
             <div className="space-y-2">
-                <Label htmlFor="display-name">Public name</Label>
+                <Label htmlFor="display-name">{uiText("Public name")}</Label>
                 <Input
                     id="display-name"
                     disabled={busy}
@@ -225,20 +226,19 @@ function LinkForm({
             </div>
             <div className="space-y-2">
                 <Label htmlFor="share-description">
-                    Description <span className="font-normal text-muted-foreground">(optional)</span>
+                    {uiText("Description")} <span className="font-normal text-muted-foreground">{uiText("(optional)")}</span>
                 </Label>
                 <Textarea
                     id="share-description"
                     disabled={busy}
-                    placeholder="What can visitors ask about?"
+                    placeholder={uiText("What can visitors ask about?")}
                     value={description}
                     maxLength={240}
                     rows={2}
                     onChange={(e) => setDescription(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                    This name and description appear on the call page and in link previews. Your agent’s workspace name
-                    stays private.
+                    {uiText("This name and description appear on the call page and in link previews. Your agent’s workspace name stays private.")}
                 </p>
             </div>
             <details
@@ -247,10 +247,10 @@ function LinkForm({
             >
                 <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-sm font-medium">
                     <ChevronDown className="size-4 -rotate-90 group-open:rotate-0" />
-                    Context and internal label
+                    {uiText("Context and internal label")}
                 </summary>
                 <div className="space-y-2 pb-3">
-                    <Label htmlFor="share-name">Internal link label</Label>
+                    <Label htmlFor="share-name">{uiText("Internal link label")}</Label>
                     <Input
                         id="share-name"
                         disabled={busy}
@@ -260,12 +260,11 @@ function LinkForm({
                         onChange={(e) => setName(e.target.value)}
                     />
                     <p className="text-xs text-muted-foreground">
-                        Helps your team identify this link in call history. Visitors won’t see it.
+                        {uiText("Helps your team identify this link in call history. Visitors won’t see it.")}
                     </p>
-                    <h3 className="pt-3 text-sm font-medium">Context variables</h3>
+                    <h3 className="pt-3 text-sm font-medium">{uiText("Context variables")}</h3>
                     <p className="text-xs text-muted-foreground">
-                        These values apply to every call on this link. Leave values blank to omit them. The agent may
-                        say them aloud, so avoid secrets and personal data.
+                        {uiText("These values apply to every call on this link. Leave values blank to omit them. The agent may say them aloud, so avoid secrets and personal data.")}
                     </p>
                     {rows.map(({ key, value }, index) => (
                         <div key={index} className="flex items-center gap-1">
@@ -273,7 +272,7 @@ function LinkForm({
                                 disabled={busy}
                                 className="min-w-0 flex-1"
                                 aria-label={`Variable ${index + 1}`}
-                                placeholder="Variable"
+                                placeholder={uiText("Variable")}
                                 value={key}
                                 maxLength={64}
                                 onChange={(e) =>
@@ -284,7 +283,7 @@ function LinkForm({
                                 disabled={busy}
                                 className="min-w-0 flex-1"
                                 aria-label={`Value for ${key || index + 1}`}
-                                placeholder="Value"
+                                placeholder={uiText("Value")}
                                 value={value}
                                 maxLength={2000}
                                 onChange={(e) =>
@@ -313,7 +312,7 @@ function LinkForm({
                         onClick={() => setRows([...rows, { key: "", value: "" }])}
                     >
                         <Plus />
-                        Add variable
+                        {uiText("Add variable")}
                     </Button>
                 </div>
             </details>
@@ -325,12 +324,12 @@ function LinkForm({
             <div className="flex justify-end gap-2">
                 {cancel && (
                     <Button type="button" variant="outline" disabled={busy} onClick={cancel}>
-                        Cancel
+                        {uiText("Cancel")}
                     </Button>
                 )}
                 <Button type="submit" disabled={busy}>
                     {busy && <LoaderCircle className="animate-spin" />}
-                    {screen.kind === "edit" ? "Save changes" : "Create link"}
+                    {screen.kind === "edit" ? uiText("Save changes") : uiText("Create link")}
                 </Button>
             </div>
         </form>
@@ -347,7 +346,7 @@ export default function ShareAgentPage() {
     }, [loading, user, redirectToLogin]);
 
     if (!/^[1-9]\d*$/.test(workflowId) || !Number.isSafeInteger(Number(workflowId))) notFound();
-    if (loading || !user) return <SpinLoader label="Opening Share Agent…" />;
+    if (loading || !user) return <SpinLoader label={uiText("Opening Share Agent…")} />;
 
     return (
         <PageShell width="narrow">
@@ -357,7 +356,7 @@ export default function ShareAgentPage() {
                 <>
                     <BackToAgent workflowId={Number(workflowId)} />
                     <p role="alert" className="mt-6">
-                        You need permission to publish this agent to manage its share links.
+                        {uiText("You need permission to publish this agent to manage its share links.")}
                     </p>
                 </>
             )}
@@ -372,7 +371,7 @@ function BackToAgent({ workflowId, name }: { workflowId: number; name?: string }
             className="inline-flex max-w-full items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
         >
             <ArrowLeft className="size-4 shrink-0" />
-            <span className="truncate">Back to {name || "editor"}</span>
+            <span className="truncate">{uiText("Back to")} {name || uiText("editor")}</span>
         </Link>
     );
 }
@@ -394,11 +393,11 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
         listLinks({ path: { workflow_id: workflowId }, signal: controller.signal })
             .then((result) => {
                 if (controller.signal.aborted) return;
-                if (result.error || !result.data) setError(detailFromError(result.error, "Couldn’t load share links."));
+                if (result.error || !result.data) setError(detailFromError(result.error, uiText("Couldn’t load share links.")));
                 else setData(result.data);
             })
             .catch(() => {
-                if (!controller.signal.aborted) setError("Couldn’t load share links.");
+                if (!controller.signal.aborted) setError(uiText("Couldn’t load share links."));
             });
         return () => controller.abort();
     }, [workflowId, retry]);
@@ -431,7 +430,7 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
             }
             back();
         } catch {
-            setError("Couldn’t save your changes. Please try again.");
+            setError(uiText("Couldn’t save your changes. Please try again."));
         } finally {
             setBusy(false);
         }
@@ -446,10 +445,10 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
                     {action.kind === "delete"
                         ? `Delete “${action.link.name}”?`
                         : action.kind === "edit"
-                          ? "Edit link"
+                          ? uiText("Edit link")
                           : action.kind === "duplicate"
-                            ? "Duplicate link"
-                            : "New share link"}
+                            ? uiText("Duplicate link")
+                            : uiText("New share link")}
                 </h2>
             )}
             {error && (
@@ -460,21 +459,21 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
             {action.kind === "delete" ? (
                 <>
                     <p className="text-sm text-muted-foreground">
-                        This link will stop working permanently. Past calls will stay in your history.
+                        {uiText("This link will stop working permanently. Past calls will stay in your history.")}
                     </p>
                     <div className="flex justify-end gap-2">
                         <Button variant="outline" disabled={busy} onClick={back}>
-                            Cancel
+                            {uiText("Cancel")}
                         </Button>
                         <Button variant="destructive" disabled={busy} onClick={() => change(action.link)}>
-                            Delete link
+                            {uiText("Delete link")}
                         </Button>
                     </div>
                 </>
             ) : (
                 <>
                     {action.kind === "edit" && (
-                        <p className="text-sm text-muted-foreground">Your changes will appear at the same URL.</p>
+                        <p className="text-sm text-muted-foreground">{uiText("Your changes will appear at the same URL.")}</p>
                     )}
                     <LinkForm
                         workflowId={workflowId}
@@ -494,15 +493,15 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
             <BackToAgent workflowId={workflowId} name={data?.agent_name} />
             <header className="mt-6 space-y-2 border-b pb-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h1 className="text-2xl font-semibold tracking-tight">Share Agent</h1>
+                    <h1 className="text-2xl font-semibold tracking-tight">{uiText("Share Agent")}</h1>
                     {data && action.kind === "list" && (
                         <Button size="sm" disabled={busy} onClick={() => navigate({ kind: "new" })}>
-                            <Plus /> New share link
+                            <Plus /> {uiText("New share link")}
                         </Button>
                     )}
                 </div>
                 <p className="text-sm text-muted-foreground">
-                    Anyone with a link can call the latest published version. Calls use workspace credits.
+                    {uiText("Anyone with a link can call the latest published version. Calls use workspace credits.")}
                 </p>
             </header>
 
@@ -519,15 +518,15 @@ function AgentLinks({ workflowId }: { workflowId: number }) {
                                 setRetry(retry + 1);
                             }}
                         >
-                            Try again
+                            {uiText("Try again")}
                         </Button>
                     )}
                 </div>
             )}
-            {!data && !error && <SpinLoader label="Loading links" inline />}
+            {!data && !error && <SpinLoader label={uiText("Loading links")} inline />}
             {action.kind === "new" && editor}
             {data && !firstLink && (
-                <ul aria-label="Share links" className="divide-y border-b">
+                <ul aria-label={uiText("Share links")} className="divide-y border-b">
                     {data.links.map((link) => (
                         <li key={link.id}>
                             {"link" in action && action.link.id === link.id ? (

@@ -10,6 +10,7 @@ import { useDispositionCodes } from "@/hooks/useDispositionCodes";
 import { useAuth } from "@/lib/auth";
 import { withDispositionCodeOptions } from "@/lib/filterAttributes";
 import { decodeFiltersFromURL, encodeFiltersToURL } from "@/lib/filters";
+import { uiText } from "@/lib/uiText";
 import { ActiveFilter, availableAttributes } from "@/types/filters";
 
 interface CampaignRunsProps {
@@ -90,7 +91,7 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
 
                 if (controller.signal.aborted) return;
                 if (response.error) {
-                    throw new Error("Failed to fetch campaign runs");
+                    throw new Error(uiText("Failed to fetch campaign runs"));
                 }
 
                 if (response.data) {
@@ -103,7 +104,7 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
             } catch (err) {
                 if (controller.signal.aborted) return;
                 console.error("Error fetching campaign runs:", err);
-                setError("Failed to load campaign runs");
+                setError(uiText("Failed to load campaign runs"));
             } finally {
                 if (!controller.signal.aborted) {
                     setLoading(false);
@@ -205,8 +206,8 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
             workflowId={workflowId}
             showAgentVersion
             onReload={handleReload}
-            title="Campaign Workflow Runs"
-            emptyMessage="No workflow runs found for this campaign"
+            title={uiText("Campaign Workflow Runs")}
+            emptyMessage={uiText("No workflow runs found for this campaign")}
         />
     );
 }

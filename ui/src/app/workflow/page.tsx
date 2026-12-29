@@ -11,6 +11,7 @@ import { FolderSection } from '@/components/workflow/folders/FolderSection';
 import { UploadWorkflowButton } from '@/components/workflow/UploadWorkflowButton';
 import { getServerAccessToken, getServerAuthProvider } from '@/lib/auth/server';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 
 export const dynamic = 'force-dynamic';
@@ -29,7 +30,7 @@ async function WorkflowList() {
             // For OSS mode, this shouldn't happen as token is auto-generated
             return (
                 <div className="text-red-500">
-                    Authentication required. Please refresh the page.
+                    {uiText("Authentication required. Please refresh the page.")}
                 </div>
             );
         }
@@ -41,7 +42,7 @@ async function WorkflowList() {
             getWorkflowCountApiV1WorkflowCountGet({ headers }),
             listFoldersApiV1FolderGet({ headers }).catch((error) => ({ error, data: undefined })),
         ]);
-        if (counts.error || !counts.data) throw new Error('Failed to load agent counts');
+        if (counts.error || !counts.data) throw new Error(uiText("Failed to load agent counts"));
         // If folders are unavailable, show all active agents in a single table.
         if (folderResponse.error) logger.error('Failed to load agent folders');
         const folders: FolderListItem[] = folderResponse.data ?? [];
@@ -51,13 +52,13 @@ async function WorkflowList() {
             <>
                 {/* Active Workflows Section */}
                 <div className="mb-8">
-                    <h2 className="text-xl font-semibold mb-4">Active Agents</h2>
+                    <h2 className="text-xl font-semibold mb-4">{uiText("Active Agents")}</h2>
                     {active > 0 || folders.length > 0 ? (
                         <AgentFolderView activeCount={active} uncategorized={counts.data.uncategorized} folders={folders} />
                     ) : (
                         <Card>
                             <CardContent className="p-8 text-center text-muted-foreground">
-                                No active workflows found. Create your first workflow to get started.
+                                {uiText("No active workflows found. Create your first workflow to get started.")}
                             </CardContent>
                         </Card>
                     )}
@@ -75,7 +76,7 @@ async function WorkflowList() {
         logger.error(`Error fetching workflows: ${err}`);
         return (
             <div className="text-red-500">
-                Failed to load Workflows. Please Try Again Later.
+                {uiText("Failed to load Workflows. Please Try Again Later.")}
             </div>
         );
     }
@@ -90,7 +91,7 @@ async function PageContent() {
             {/* Your Workflows Section */}
             <div className="mb-6">
                 <div className="flex justify-between items-center mb-6">
-                    <h1 className="text-2xl font-bold">Your Agents</h1>
+                    <h1 className="text-2xl font-bold">{uiText("Your Agents")}</h1>
                     <div className="flex gap-2">
                         <UploadWorkflowButton />
                         <CreateFolderButton />

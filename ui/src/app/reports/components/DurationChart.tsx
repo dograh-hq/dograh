@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { uiText } from "@/lib/uiText";
 
 interface DurationData {
   bucket: string;
@@ -47,8 +48,8 @@ export function DurationChart({ data }: DurationChartProps) {
       return (
         <div className="bg-background border rounded-lg shadow-lg p-3">
           <p className="font-semibold">{data.label}</p>
-          <p className="text-sm">Calls: {data.count}</p>
-          <p className="text-sm">{data.percentage}% of total</p>
+          <p className="text-sm">{uiText("Calls:")} {data.count}</p>
+          <p className="text-sm">{data.percentage}{uiText("% of total")}</p>
         </div>
       );
     }
@@ -58,12 +59,12 @@ export function DurationChart({ data }: DurationChartProps) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Call Duration Distribution</CardTitle>
+        <CardTitle>{uiText("Call Duration Distribution")}</CardTitle>
       </CardHeader>
       <CardContent>
         {data.length === 0 ? (
           <div className="h-[300px] flex items-center justify-center text-muted-foreground">
-            No duration data available
+            {uiText("No duration data available")}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height={300}>

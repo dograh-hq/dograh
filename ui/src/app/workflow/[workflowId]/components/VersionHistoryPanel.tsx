@@ -6,6 +6,7 @@ import { useEffect } from "react";
 
 import type { WorkflowVersionMetadataResponse, WorkflowVersionResponse } from "@/client/types.gen";
 import { Button } from "@/components/ui/button";
+import { uiText } from "@/lib/uiText";
 
 import { EditVersionMetadataPopover } from "./EditVersionMetadataPopover";
 
@@ -71,12 +72,12 @@ export const VersionHistoryPanel = ({
             <div className="p-4 h-full overflow-y-auto">
                 <div className="flex justify-between items-center mb-6">
                     <h2 className="text-lg font-semibold">
-                        Version History
+                        {uiText("Version History")}
                     </h2>
                     <Button
                         variant="ghost"
                         size="icon"
-                        aria-label="Close version history"
+                        aria-label={uiText("Close version history")}
                         onClick={onClose}
                         className="text-muted-foreground"
                     >
@@ -90,7 +91,7 @@ export const VersionHistoryPanel = ({
                     </div>
                 ) : versions.length === 0 ? (
                     <p className="text-sm text-muted-foreground text-center py-8">
-                        No versions found.
+                        {uiText("No versions found.")}
                     </p>
                 ) : (
                     <div className="space-y-2">
@@ -189,7 +190,7 @@ export const VersionHistoryPanel = ({
                                 {loadingMore ? (
                                     <LoaderCircle className="w-4 h-4 animate-spin" />
                                 ) : (
-                                    "Load more"
+                                    uiText("Load more")
                                 )}
                             </Button>
                         )}

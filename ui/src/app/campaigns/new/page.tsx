@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/select';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 
 import CampaignAdvancedSettings, { getTimezoneValue, type TimeSlot } from '../CampaignAdvancedSettings';
 import CsvUploadSelector from '../CsvUploadSelector';
@@ -110,7 +111,7 @@ export default function NewCampaignPage() {
             }
         } catch (error) {
             console.error('Failed to fetch telephony configurations:', error);
-            toast.error('Failed to load telephony configurations');
+            toast.error(uiText("Failed to load telephony configurations"));
         } finally {
             setIsLoadingTelephonyConfigs(false);
         }
@@ -212,7 +213,7 @@ export default function NewCampaignPage() {
         setCreateError(null);
 
         if (!campaignName || !!trafficSplitError(variants) || !sourceId || !selectedTelephonyConfigId) {
-            toast.error('Please fill in all fields');
+            toast.error(uiText("Please fill in all fields"));
             return;
         }
 
@@ -283,19 +284,19 @@ export default function NewCampaignPage() {
 
             if (response.error) {
                 // Extract error message from API response
-                const errorMessage = detailFromError(response.error, 'Failed to create campaign');
+                const errorMessage = detailFromError(response.error, uiText("Failed to create campaign"));
                 setCreateError(errorMessage);
                 toast.error(errorMessage);
                 return;
             }
 
             if (response.data) {
-                toast.success('Campaign created successfully');
+                toast.success(uiText("Campaign created successfully"));
                 router.push(`/campaigns/${response.data.id}`);
             }
         } catch (error: unknown) {
             console.error('Failed to create campaign:', error);
-            const errorMessage = 'Failed to create campaign';
+            const errorMessage = uiText("Failed to create campaign");
             setCreateError(errorMessage);
             toast.error(errorMessage);
         } finally {
@@ -324,50 +325,50 @@ export default function NewCampaignPage() {
                     className="mb-4"
                 >
                     <ArrowLeft className="h-4 w-4 mr-2" />
-                    Back to Campaigns
+                    {uiText("Back to Campaigns")}
                 </Button>
-                <h1 className="text-3xl font-bold mb-2">Create New Campaign</h1>
-                <p className="text-muted-foreground">Set up a new campaign to execute workflows at scale</p>
+                <h1 className="text-3xl font-bold mb-2">{uiText("Create New Campaign")}</h1>
+                <p className="text-muted-foreground">{uiText("Set up a new campaign to execute workflows at scale")}</p>
             </div>
 
             <Card>
                     <CardHeader>
-                        <CardTitle>Campaign Details</CardTitle>
+                        <CardTitle>{uiText("Campaign Details")}</CardTitle>
                         <CardDescription>
-                            Configure your campaign settings
+                            {uiText("Configure your campaign settings")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
                         <form onSubmit={handleSubmit} className="space-y-6">
                             <div className="space-y-2">
-                                <Label htmlFor="campaign-name">Campaign Name</Label>
+                                <Label htmlFor="campaign-name">{uiText("Campaign Name")}</Label>
                                 <Input
                                     id="campaign-name"
-                                    placeholder="Enter campaign name"
+                                    placeholder={uiText("Enter campaign name")}
                                     value={campaignName}
                                     onChange={(e) => setCampaignName(e.target.value)}
                                     maxLength={255}
                                     required
                                 />
                                 <p className="text-sm text-muted-foreground">
-                                    Choose a descriptive name for your campaign
+                                    {uiText("Choose a descriptive name for your campaign")}
                                 </p>
                             </div>
 
                             <TrafficSplitEditor value={variants} onChange={setVariants} disabled={isSubmitting} />
 
                             <div className="space-y-2">
-                                <Label htmlFor="telephony-config">Telephony Configuration</Label>
+                                <Label htmlFor="telephony-config">{uiText("Telephony Configuration")}</Label>
                                 {!isLoadingTelephonyConfigs && telephonyConfigs.length === 0 ? (
                                     <div className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-                                        No telephony configurations yet.{' '}
+                                        {uiText("No telephony configurations yet.")}{' '}
                                         <Link
                                             href="/telephony-configurations"
                                             className="underline text-foreground"
                                         >
-                                            Add one
+                                            {uiText("Add one")}
                                         </Link>{' '}
-                                        to create a campaign.
+                                        {uiText("to create a campaign.")}
                                     </div>
                                 ) : (
                                     <Select
@@ -376,12 +377,12 @@ export default function NewCampaignPage() {
                                         required
                                     >
                                         <SelectTrigger id="telephony-config">
-                                            <SelectValue placeholder="Select a telephony configuration" />
+                                            <SelectValue placeholder={uiText("Select a telephony configuration")} />
                                         </SelectTrigger>
                                         <SelectContent>
                                             {isLoadingTelephonyConfigs ? (
                                                 <SelectItem value="loading" disabled>
-                                                    Loading configurations...
+                                                    {uiText("Loading configurations...")}
                                                 </SelectItem>
                                             ) : (
                                                 telephonyConfigs.map((config) => (
@@ -390,7 +391,7 @@ export default function NewCampaignPage() {
                                                         value={config.id.toString()}
                                                     >
                                                         {config.name} ({config.provider})
-                                                        {config.is_default_outbound ? ' - default' : ''}
+                                                        {config.is_default_outbound ? uiText(" - default") : ''}
                                                     </SelectItem>
                                                 ))
                                             )}
@@ -398,12 +399,12 @@ export default function NewCampaignPage() {
                                     </Select>
                                 )}
                                 <p className="text-sm text-muted-foreground">
-                                    Outbound calls for this campaign will use this configuration&apos;s caller IDs
+                                    {uiText("Outbound calls for this campaign will use this configuration's caller IDs")}
                                 </p>
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="source-type">Data Source Type</Label>
+                                <Label htmlFor="source-type">{uiText("Data Source Type")}</Label>
                                 <Select
                                     value={sourceType}
                                     onValueChange={(value) => {
@@ -414,14 +415,14 @@ export default function NewCampaignPage() {
                                     required
                                 >
                                     <SelectTrigger id="source-type">
-                                        <SelectValue placeholder="Select source type" />
+                                        <SelectValue placeholder={uiText("Select source type")} />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="csv">CSV File</SelectItem>
+                                        <SelectItem value="csv">{uiText("CSV File")}</SelectItem>
                                     </SelectContent>
                                 </Select>
                                 <p className="text-sm text-muted-foreground">
-                                    Choose where your contact data is stored
+                                    {uiText("Choose where your contact data is stored")}
                                 </p>
                             </div>
 
@@ -437,7 +438,7 @@ export default function NewCampaignPage() {
                                 className="border rounded-lg"
                             >
                                 <CollapsibleTrigger className="flex items-center justify-between w-full p-4 hover:bg-muted/50 transition-colors">
-                                    <span className="font-medium">Advanced Settings</span>
+                                    <span className="font-medium">{uiText("Advanced Settings")}</span>
                                     {showAdvancedSettings ? (
                                         <ChevronDown className="h-4 w-4" />
                                     ) : (
@@ -495,7 +496,7 @@ export default function NewCampaignPage() {
                                     type="submit"
                                     disabled={isSubmitting || !campaignName || !!trafficSplitError(variants) || !sourceId || !selectedTelephonyConfigId}
                                 >
-                                    {isSubmitting ? 'Creating...' : 'Create Campaign'}
+                                    {isSubmitting ? uiText("Creating...") : uiText("Create Campaign")}
                                 </Button>
                                 <Button
                                     type="button"
@@ -503,7 +504,7 @@ export default function NewCampaignPage() {
                                     onClick={handleBack}
                                     disabled={isSubmitting}
                                 >
-                                    Cancel
+                                    {uiText("Cancel")}
                                 </Button>
                             </div>
                         </form>

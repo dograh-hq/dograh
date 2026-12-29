@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { uiText } from "@/lib/uiText";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { cleanConfiguration, emptyConfiguration } from "./configuration";
@@ -62,7 +63,7 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
                 await onSave(next, latest.current.workflowName);
                 return true;
             } catch (cause) {
-                if (mounted.current) setError(cause instanceof Error ? cause.message : "Failed to save model settings");
+                if (mounted.current) setError(cause instanceof Error ? cause.message : uiText("Failed to save model settings"));
                 return false;
             } finally {
                 if (mounted.current) setSaving(false);

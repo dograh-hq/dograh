@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import { createUuid } from "@/lib/uuid";
 
 import { formatCredits, rentalOf } from "./rentedPhoneNumber";
@@ -154,12 +155,12 @@ export function BuyPhoneNumberDialog({
         );
       if (res.error) {
         setResults(null);
-        setError(detailFromError(res.error, "Failed to search numbers"));
+        setError(detailFromError(res.error, uiText("Failed to search numbers")));
         return;
       }
       setResults(res.data?.numbers ?? []);
     } catch {
-      setError("Failed to search numbers");
+      setError(uiText("Failed to search numbers"));
     } finally {
       setSearching(false);
     }
@@ -177,7 +178,7 @@ export function BuyPhoneNumberDialog({
     const saved = readPending(pendingKey);
     if (saved && saved.key !== purchaseKey) {
       restorePurchase(saved);
-      setError("Another tab started a purchase. Confirm that purchase first.");
+      setError(uiText("Another tab started a purchase. Confirm that purchase first."));
       return;
     }
     setBuying(true);
@@ -210,7 +211,7 @@ export function BuyPhoneNumberDialog({
           detail && typeof detail === "object" && "message" in detail &&
             typeof detail.message === "string"
             ? detail.message
-            : detailFromError(res.error, "") || "Couldn't confirm the purchase. Retry to check its status.",
+            : detailFromError(res.error, "") || uiText("Couldn't confirm the purchase. Retry to check its status."),
         );
         // MPS uses 409 for both a definite refusal and a pending purchase.
         // Transport failures and server errors leave the outcome unknown.
@@ -234,7 +235,7 @@ export function BuyPhoneNumberDialog({
       onOpenChange(false);
     } catch {
       // The purchase may have gone through; retrying reuses the same key.
-      setError("Couldn't confirm the purchase. Try again — you won't be charged twice.");
+      setError(uiText("Couldn't confirm the purchase. Try again — you won't be charged twice."));
     } finally {
       setBuying(false);
     }
@@ -252,11 +253,11 @@ export function BuyPhoneNumberDialog({
     <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{retryOnly ? "Retry purchase" : "Buy a phone number"}</DialogTitle>
+          <DialogTitle>{retryOnly ? uiText("Retry purchase") : uiText("Buy a phone number")}</DialogTitle>
           <DialogDescription>
             {retryOnly
-              ? "New purchases are disabled. You can still finish the original purchase."
-              : "US local numbers, paid from your Dograh credits."}
+              ? uiText("New purchases are disabled. You can still finish the original purchase.")
+              : uiText("US local numbers, paid from your Dograh credits.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -269,7 +270,7 @@ export function BuyPhoneNumberDialog({
             }}
           >
             <div className="flex-1 space-y-2">
-              <Label htmlFor="buy-number-area-code">Area code (optional)</Label>
+              <Label htmlFor="buy-number-area-code">{uiText("Area code (optional)")}</Label>
               <Input
                 id="buy-number-area-code"
                 inputMode="numeric"
@@ -287,7 +288,7 @@ export function BuyPhoneNumberDialog({
               ) : (
                 <Search className="h-4 w-4 mr-2" />
               )}
-              Search
+              {uiText("Search")}
             </Button>
           </form>
         )}
@@ -295,13 +296,12 @@ export function BuyPhoneNumberDialog({
         {results !== null &&
           (results.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No numbers available{areaCode ? ` in area code ${areaCode}` : ""}. Try
-              another area code.
+              {uiText("No numbers available")}{areaCode ? ` in area code ${areaCode}` : ""}{uiText(". Try another area code.")}
             </p>
           ) : (
             <ul
               className="max-h-64 space-y-1 overflow-y-auto"
-              aria-label="Available numbers"
+              aria-label={uiText("Available numbers")}
             >
               {results.map((number) => {
                 const isSelected = selected?.number === number.number;
@@ -326,7 +326,7 @@ export function BuyPhoneNumberDialog({
                         )}
                       </span>
                       <span className="shrink-0 text-muted-foreground">
-                        {formatCredits(number.monthly_price_credits)} credits/month
+                        {formatCredits(number.monthly_price_credits)} {uiText("credits/month")}
                       </span>
                     </button>
                   </li>
@@ -337,26 +337,22 @@ export function BuyPhoneNumberDialog({
 
         {selected && (
           <div className="space-y-2">
-            <Label htmlFor="buy-number-label">Label (optional)</Label>
+            <Label htmlFor="buy-number-label">{uiText("Label (optional)")}</Label>
             <Input
               id="buy-number-label"
               maxLength={64}
-              placeholder="Sales line"
+              placeholder={uiText("Sales line")}
               value={label}
               onChange={(event) => setLabel(event.target.value)}
               disabled={buying || pending}
             />
             {pending ? (
               <p className="text-sm">
-                Purchase pending for {selected.number}. Retrying can complete the purchase
-                and charge the first month if it hasn’t gone through yet. You won’t pay twice.
+                {uiText("Purchase pending for")} {selected.number}{uiText(". Retrying can complete the purchase and charge the first month if it hasn’t gone through yet. You won’t pay twice.")}
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">
-                You’ll pay {price} credits now and each month at renewal.
-                If your balance is too low at renewal, the carrier takes the number
-                back permanently. There’s no grace period. You’ll also pay the
-                carrier’s cost for each call after it ends.
+                {uiText("You’ll pay")} {price} {uiText("credits now and each month at renewal. If your balance is too low at renewal, the carrier takes the number back permanently. There’s no grace period. You’ll also pay the carrier’s cost for each call after it ends.")}
               </p>
             )}
           </div>
@@ -374,12 +370,12 @@ export function BuyPhoneNumberDialog({
             onClick={dismiss}
             disabled={buying}
           >
-            Cancel
+            {uiText("Cancel")}
           </Button>
           {(!retryOnly || pending) && (
             <Button onClick={buy} disabled={!selected || buying}>
               {buying && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              {pending ? "Retry purchase" : selected ? `Buy for ${price} credits` : "Buy number"}
+              {pending ? uiText("Retry purchase") : selected ? `Buy for ${price} credits` : uiText("Buy number")}
             </Button>
           )}
         </DialogFooter>

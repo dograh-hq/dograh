@@ -32,6 +32,7 @@ import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { useAuth } from '@/lib/auth';
 import { campaignListPath, campaignPath } from '@/lib/campaignNavigation';
 import { formatDate, formatDateTime } from '@/lib/dateTime';
+import { uiText } from "@/lib/uiText";
 
 import CampaignTrafficStats from '../CampaignTrafficStats';
 
@@ -94,7 +95,7 @@ export default function CampaignDetailPage() {
             }
         } catch (error) {
             console.error('Failed to fetch campaign:', error);
-            toast.error('Failed to load campaign details');
+            toast.error(uiText("Failed to load campaign details"));
         } finally {
             setIsLoadingCampaign(false);
         }
@@ -129,11 +130,11 @@ export default function CampaignDetailPage() {
                 // Open download URL in new tab
                 window.open(response.data.download_url, '_blank');
             } else {
-                toast.error('Failed to get download URL');
+                toast.error(uiText("Failed to get download URL"));
             }
         } catch (error) {
             console.error('Failed to download CSV:', error);
-            toast.error('Failed to download CSV file');
+            toast.error(uiText("Failed to download CSV file"));
         }
     };
 
@@ -181,11 +182,11 @@ export default function CampaignDetailPage() {
                 a.remove();
                 window.URL.revokeObjectURL(url);
             } else {
-                toast.error('Failed to download report');
+                toast.error(uiText("Failed to download report"));
             }
         } catch (error) {
             console.error('Failed to download report:', error);
-            toast.error('Failed to download report');
+            toast.error(uiText("Failed to download report"));
         } finally {
             setIsDownloadingReport(false);
         }
@@ -215,10 +216,10 @@ export default function CampaignDetailPage() {
 
             if (response.data) {
                 setCampaign(response.data);
-                toast.success('Campaign started');
+                toast.success(uiText("Campaign started"));
             } else if (response.error) {
                 // Extract error message from response
-                let errorMsg = 'Failed to start campaign';
+                let errorMsg = uiText("Failed to start campaign");
                 if (typeof response.error === 'string') {
                     errorMsg = response.error;
                 } else if (response.error && typeof response.error === 'object') {
@@ -228,7 +229,7 @@ export default function CampaignDetailPage() {
             }
         } catch (error) {
             console.error('Failed to start campaign:', error);
-            toast.error('Failed to start campaign');
+            toast.error(uiText("Failed to start campaign"));
         } finally {
             setIsExecutingAction(false);
         }
@@ -251,10 +252,10 @@ export default function CampaignDetailPage() {
 
             if (response.data) {
                 setCampaign(response.data);
-                toast.success('Campaign resumed');
+                toast.success(uiText("Campaign resumed"));
             } else if (response.error) {
                 // Extract error message from response
-                let errorMsg = 'Failed to resume campaign';
+                let errorMsg = uiText("Failed to resume campaign");
                 if (typeof response.error === 'string') {
                     errorMsg = response.error;
                 } else if (response.error && typeof response.error === 'object') {
@@ -264,7 +265,7 @@ export default function CampaignDetailPage() {
             }
         } catch (error) {
             console.error('Failed to resume campaign:', error);
-            toast.error('Failed to resume campaign');
+            toast.error(uiText("Failed to resume campaign"));
         } finally {
             setIsExecutingAction(false);
         }
@@ -284,7 +285,7 @@ export default function CampaignDetailPage() {
     const handleRedial = async () => {
         if (!user || !campaign) return;
         if (!redialOnVoicemail && !redialOnNoAnswer && !redialOnBusy) {
-            toast.error('Select at least one reason to redial');
+            toast.error(uiText("Select at least one reason to redial"));
             return;
         }
         setIsRedialing(true);
@@ -306,11 +307,11 @@ export default function CampaignDetailPage() {
             });
 
             if (response.data) {
-                toast.success('Redial campaign created');
+                toast.success(uiText("Redial campaign created"));
                 setIsRedialDialogOpen(false);
                 router.push(campaignPath(response.data.id, listQuery));
             } else if (response.error) {
-                let errorMsg = 'Failed to create redial campaign';
+                let errorMsg = uiText("Failed to create redial campaign");
                 if (typeof response.error === 'string') {
                     errorMsg = response.error;
                 } else if (response.error && typeof response.error === 'object') {
@@ -320,7 +321,7 @@ export default function CampaignDetailPage() {
             }
         } catch (error) {
             console.error('Failed to redial campaign:', error);
-            toast.error('Failed to create redial campaign');
+            toast.error(uiText("Failed to create redial campaign"));
         } finally {
             setIsRedialing(false);
         }
@@ -343,11 +344,11 @@ export default function CampaignDetailPage() {
 
             if (response.data) {
                 setCampaign(response.data);
-                toast.success('Campaign paused');
+                toast.success(uiText("Campaign paused"));
             }
         } catch (error) {
             console.error('Failed to pause campaign:', error);
-            toast.error('Failed to pause campaign');
+            toast.error(uiText("Failed to pause campaign"));
         } finally {
             setIsExecutingAction(false);
         }
@@ -412,7 +413,7 @@ export default function CampaignDetailPage() {
         const editButton = canEdit ? (
             <Button variant="outline" onClick={() => router.push(campaignPath(campaignId, listQuery, true))}>
                 <Pencil className="h-4 w-4 mr-2" />
-                Edit Campaign
+                {uiText("Edit Campaign")}
             </Button>
         ) : null;
 
@@ -423,7 +424,7 @@ export default function CampaignDetailPage() {
                         {editButton}
                         <Button onClick={handleStart} disabled={isExecutingAction}>
                             <Play className="h-4 w-4 mr-2" />
-                            Start Campaign
+                            {uiText("Start Campaign")}
                         </Button>
                     </div>
                 );
@@ -433,7 +434,7 @@ export default function CampaignDetailPage() {
                         {editButton}
                         <Button onClick={handlePause} disabled={isExecutingAction}>
                             <Pause className="h-4 w-4 mr-2" />
-                            Pause Campaign
+                            {uiText("Pause Campaign")}
                         </Button>
                     </div>
                 );
@@ -443,7 +444,7 @@ export default function CampaignDetailPage() {
                         {editButton}
                         <Button onClick={handleResume} disabled={isExecutingAction}>
                             <RefreshCw className="h-4 w-4 mr-2" />
-                            Resume Campaign
+                            {uiText("Resume Campaign")}
                         </Button>
                     </div>
                 );
@@ -454,7 +455,7 @@ export default function CampaignDetailPage() {
                 return (
                     <Button onClick={openRedialDialog}>
                         <Phone className="h-4 w-4 mr-2" />
-                        Redial Campaign
+                        {uiText("Redial Campaign")}
                     </Button>
                 );
             default:
@@ -476,7 +477,7 @@ export default function CampaignDetailPage() {
     if (!campaign) {
         return (
             <PageShell className="space-y-6">
-                <p className="text-center text-muted-foreground">Campaign not found</p>
+                <p className="text-center text-muted-foreground">{uiText("Campaign not found")}</p>
             </PageShell>
         );
     }
@@ -492,7 +493,7 @@ export default function CampaignDetailPage() {
                     className="mb-4"
                 >
                     <ArrowLeft className="h-4 w-4 mr-2" />
-                    Back to Campaigns
+                    {uiText("Back to Campaigns")}
                 </Button>
                 <div className="flex justify-between items-start">
                     <div>
@@ -502,7 +503,7 @@ export default function CampaignDetailPage() {
                                     {campaign.state}
                                 </Badge>
                                 <span className="text-muted-foreground">
-                                    Created {formatDate(campaign.created_at, organizationTimezone)}
+                                    {uiText("Created")} {formatDate(campaign.created_at, organizationTimezone)}
                                 </span>
                             </div>
                         </div>
@@ -511,21 +512,21 @@ export default function CampaignDetailPage() {
                                 <PopoverTrigger asChild>
                                     <Button variant="outline" disabled={isDownloadingReport}>
                                         <Download className="h-4 w-4 mr-2" />
-                                        Download Report
+                                        {uiText("Download Report")}
                                     </Button>
                                 </PopoverTrigger>
                                 <PopoverContent className="w-auto p-4" align="end">
                                     <div className="space-y-4">
-                                        <div className="text-sm font-medium">Filter by date range</div>
+                                        <div className="text-sm font-medium">{uiText("Filter by date range")}</div>
                                         <div className="grid gap-3">
                                             <div className="space-y-1.5">
-                                                <Label className="text-xs">From</Label>
+                                                <Label className="text-xs">{uiText("From")}</Label>
                                                 <div className="flex gap-2">
                                                     <Popover>
                                                         <PopoverTrigger asChild>
                                                             <Button variant="outline" size="sm" className="w-[140px] justify-start text-left font-normal">
                                                                 <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-                                                                {reportStartDate ? format(reportStartDate, 'MMM dd, yyyy') : 'Start date'}
+                                                                {reportStartDate ? format(reportStartDate, uiText("MMM dd, yyyy")) : uiText("Start date")}
                                                             </Button>
                                                         </PopoverTrigger>
                                                         <PopoverContent className="w-auto p-0" align="start">
@@ -546,13 +547,13 @@ export default function CampaignDetailPage() {
                                                 </div>
                                             </div>
                                             <div className="space-y-1.5">
-                                                <Label className="text-xs">To</Label>
+                                                <Label className="text-xs">{uiText("To")}</Label>
                                                 <div className="flex gap-2">
                                                     <Popover>
                                                         <PopoverTrigger asChild>
                                                             <Button variant="outline" size="sm" className="w-[140px] justify-start text-left font-normal">
                                                                 <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-                                                                {reportEndDate ? format(reportEndDate, 'MMM dd, yyyy') : 'End date'}
+                                                                {reportEndDate ? format(reportEndDate, uiText("MMM dd, yyyy")) : uiText("End date")}
                                                             </Button>
                                                         </PopoverTrigger>
                                                         <PopoverContent className="w-auto p-0" align="start">
@@ -576,11 +577,11 @@ export default function CampaignDetailPage() {
                                         <Separator />
                                         <div className="flex justify-between">
                                             <Button variant="ghost" size="sm" onClick={handleClearDateRange}>
-                                                Clear
+                                                {uiText("Clear")}
                                             </Button>
                                             <Button size="sm" onClick={handleDownloadReport} disabled={isDownloadingReport}>
                                                 <Download className="h-3.5 w-3.5 mr-1.5" />
-                                                {reportStartDate || reportEndDate ? 'Download Filtered' : 'Download All'}
+                                                {reportStartDate || reportEndDate ? uiText("Download Filtered") : uiText("Download All")}
                                             </Button>
                                         </div>
                                     </div>
@@ -596,20 +597,20 @@ export default function CampaignDetailPage() {
                 {/* Campaign Details */}
                 <Card className="mb-6">
                     <CardHeader>
-                        <CardTitle>Campaign Details</CardTitle>
+                        <CardTitle>{uiText("Campaign Details")}</CardTitle>
                         <CardDescription>
-                            Configuration and source information
+                            {uiText("Configuration and source information")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
                         <dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
-                                <dt className="text-sm font-medium">Source Type</dt>
+                                <dt className="text-sm font-medium">{uiText("Source Type")}</dt>
                                 <dd className="mt-1 capitalize">{campaign.source_type.replace('-', ' ')}</dd>
                             </div>
                             <div>
                                 <dt className="text-sm font-medium">
-                                    {campaign.source_type === 'csv' ? 'Source File' : 'Source Sheet'}
+                                    {campaign.source_type === 'csv' ? uiText("Source File") : uiText("Source Sheet")}
                                 </dt>
                                 <dd className="mt-1">
                                     {campaign.source_type === 'csv' ? (
@@ -632,7 +633,7 @@ export default function CampaignDetailPage() {
                                 </dd>
                             </div>
                             <div>
-                                <dt className="text-sm font-medium">Telephony Configuration</dt>
+                                <dt className="text-sm font-medium">{uiText("Telephony Configuration")}</dt>
                                 <dd className="mt-1">
                                     {campaign.telephony_configuration_id ? (
                                         <button
@@ -642,49 +643,49 @@ export default function CampaignDetailPage() {
                                             {campaign.telephony_configuration_name || `Configuration #${campaign.telephony_configuration_id}`}
                                         </button>
                                     ) : (
-                                        <span className="text-muted-foreground">Not assigned</span>
+                                        <span className="text-muted-foreground">{uiText("Not assigned")}</span>
                                     )}
                                 </dd>
                             </div>
                             <div>
-                                <dt className="text-sm font-medium">State</dt>
+                                <dt className="text-sm font-medium">{uiText("State")}</dt>
                                 <dd className="mt-1 capitalize">{campaign.state}</dd>
                             </div>
                             <div>
-                                <dt className="text-sm font-medium">Progress</dt>
+                                <dt className="text-sm font-medium">{uiText("Progress")}</dt>
                                 <dd className="mt-1">
                                     {campaign.executed_count} / {campaign.total_queued_count}
                                 </dd>
                             </div>
                             {parentId && (
                                 <div>
-                                    <dt className="text-sm font-medium">Redial Of</dt>
+                                    <dt className="text-sm font-medium">{uiText("Redial Of")}</dt>
                                     <dd className="mt-1">
                                         <button
                                             onClick={() => router.push(campaignPath(parentId, listQuery))}
                                             className="text-blue-600 hover:text-blue-800 hover:underline"
                                         >
-                                            Campaign #{parentId}
+                                            {uiText("Campaign #")}{parentId}
                                         </button>
                                     </dd>
                                 </div>
                             )}
                             {redialId && (
                                 <div>
-                                    <dt className="text-sm font-medium">Redialed As</dt>
+                                    <dt className="text-sm font-medium">{uiText("Redialed As")}</dt>
                                     <dd className="mt-1">
                                         <button
                                             onClick={() => router.push(campaignPath(redialId, listQuery))}
                                             className="text-blue-600 hover:text-blue-800 hover:underline"
                                         >
-                                            Campaign #{redialId}
+                                            {uiText("Campaign #")}{redialId}
                                         </button>
                                     </dd>
                                 </div>
                             )}
                             {campaign.started_at && (
                                 <div>
-                                    <dt className="text-sm font-medium">Started At</dt>
+                                    <dt className="text-sm font-medium">{uiText("Started At")}</dt>
                                     <dd className="mt-1">
                                         {formatDateTime(campaign.started_at, organizationTimezone)}
                                     </dd>
@@ -692,7 +693,7 @@ export default function CampaignDetailPage() {
                             )}
                             {campaign.completed_at && (
                                 <div>
-                                    <dt className="text-sm font-medium">Completed At</dt>
+                                    <dt className="text-sm font-medium">{uiText("Completed At")}</dt>
                                     <dd className="mt-1">
                                         {formatDateTime(campaign.completed_at, organizationTimezone)}
                                     </dd>
@@ -705,20 +706,20 @@ export default function CampaignDetailPage() {
                 {/* Campaign Settings */}
                 <Card className="mb-6">
                     <CardHeader>
-                        <CardTitle>Campaign Settings</CardTitle>
+                        <CardTitle>{uiText("Campaign Settings")}</CardTitle>
                         <CardDescription>
-                            Concurrency and retry configuration
+                            {uiText("Concurrency and retry configuration")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-6">
                         {/* Concurrency Setting */}
                         <div>
-                            <dt className="text-sm font-medium">Max Concurrent Calls</dt>
+                            <dt className="text-sm font-medium">{uiText("Max Concurrent Calls")}</dt>
                             <dd className="mt-1">
                                 {campaign.max_concurrency ? (
                                     <span>{campaign.max_concurrency}</span>
                                 ) : (
-                                    <span className="text-muted-foreground">Using organization default</span>
+                                    <span className="text-muted-foreground">{uiText("Using organization default")}</span>
                                 )}
                             </dd>
                         </div>
@@ -728,16 +729,16 @@ export default function CampaignDetailPage() {
                         {/* Retry Configuration */}
                         <div className="space-y-4">
                             <div className="flex items-center justify-between">
-                                <span className="text-sm font-medium">Retries Enabled</span>
+                                <span className="text-sm font-medium">{uiText("Retries Enabled")}</span>
                                 {campaign.retry_config.enabled ? (
                                     <Badge variant="default" className="flex items-center gap-1">
                                         <Check className="h-3 w-3" />
-                                        Enabled
+                                        {uiText("Enabled")}
                                     </Badge>
                                 ) : (
                                     <Badge variant="secondary" className="flex items-center gap-1">
                                         <X className="h-3 w-3" />
-                                        Disabled
+                                        {uiText("Disabled")}
                                     </Badge>
                                 )}
                             </div>
@@ -745,24 +746,24 @@ export default function CampaignDetailPage() {
                             {campaign.retry_config.enabled && (
                                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4 pl-4 border-l-2 border-muted">
                                     <div>
-                                        <dt className="text-sm text-muted-foreground">Max Retries</dt>
+                                        <dt className="text-sm text-muted-foreground">{uiText("Max Retries")}</dt>
                                         <dd className="mt-1 font-medium">{campaign.retry_config.max_retries}</dd>
                                     </div>
                                     <div>
-                                        <dt className="text-sm text-muted-foreground">Retry Delay</dt>
+                                        <dt className="text-sm text-muted-foreground">{uiText("Retry Delay")}</dt>
                                         <dd className="mt-1 font-medium">{campaign.retry_config.retry_delay_seconds}s</dd>
                                     </div>
                                     <div className="col-span-2 md:col-span-1">
-                                        <dt className="text-sm text-muted-foreground">Retry On</dt>
+                                        <dt className="text-sm text-muted-foreground">{uiText("Retry On")}</dt>
                                         <dd className="mt-1 flex flex-wrap gap-1">
                                             {campaign.retry_config.retry_on_busy && (
-                                                <Badge variant="outline" className="text-xs">Busy</Badge>
+                                                <Badge variant="outline" className="text-xs">{uiText("Busy")}</Badge>
                                             )}
                                             {campaign.retry_config.retry_on_no_answer && (
-                                                <Badge variant="outline" className="text-xs">No Answer</Badge>
+                                                <Badge variant="outline" className="text-xs">{uiText("No Answer")}</Badge>
                                             )}
                                             {campaign.retry_config.retry_on_voicemail && (
-                                                <Badge variant="outline" className="text-xs">Voicemail</Badge>
+                                                <Badge variant="outline" className="text-xs">{uiText("Voicemail")}</Badge>
                                             )}
                                         </dd>
                                     </div>
@@ -775,17 +776,17 @@ export default function CampaignDetailPage() {
                         {/* Call Schedule (read-only) */}
                         <div className="space-y-4">
                             <div className="flex items-center justify-between">
-                                <span className="text-sm font-medium">Call Schedule</span>
+                                <span className="text-sm font-medium">{uiText("Call Schedule")}</span>
                                 <div className="flex items-center gap-2">
                                     {campaign.schedule_config?.enabled ? (
                                         <Badge variant="default" className="flex items-center gap-1">
                                             <Clock className="h-3 w-3" />
-                                            Enabled
+                                            {uiText("Enabled")}
                                         </Badge>
                                     ) : (
                                         <Badge variant="secondary" className="flex items-center gap-1">
                                             <X className="h-3 w-3" />
-                                            Not configured
+                                            {uiText("Not configured")}
                                         </Badge>
                                     )}
                                 </div>
@@ -794,11 +795,11 @@ export default function CampaignDetailPage() {
                             {campaign.schedule_config?.enabled && (
                                 <div className="pl-4 border-l-2 border-muted space-y-3">
                                     <div>
-                                        <dt className="text-sm text-muted-foreground">Timezone</dt>
+                                        <dt className="text-sm text-muted-foreground">{uiText("Timezone")}</dt>
                                         <dd className="mt-1 font-medium">{campaign.schedule_config.timezone.replace(/_/g, ' ')}</dd>
                                     </div>
                                     <div>
-                                        <dt className="text-sm text-muted-foreground">Time Slots</dt>
+                                        <dt className="text-sm text-muted-foreground">{uiText("Time Slots")}</dt>
                                         <dd className="mt-1 flex flex-wrap gap-2">
                                             {campaign.schedule_config.slots.map((slot, index) => {
                                                 const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -820,14 +821,14 @@ export default function CampaignDetailPage() {
                 {/* Activity Log */}
                 <Card className="mb-6">
                     <CardHeader>
-                        <CardTitle>Activity Log</CardTitle>
+                        <CardTitle>{uiText("Activity Log")}</CardTitle>
                         <CardDescription>
-                            Recent state transitions and failures. Newest first.
+                            {uiText("Recent state transitions and failures. Newest first.")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
                         {sortedLogs.length === 0 ? (
-                            <p className="text-sm text-muted-foreground">No events recorded yet.</p>
+                            <p className="text-sm text-muted-foreground">{uiText("No events recorded yet.")}</p>
                         ) : (
                             <ul className="space-y-3">
                                 {sortedLogs.map((entry, idx) => (
@@ -852,7 +853,7 @@ export default function CampaignDetailPage() {
                                             {entry.details && Object.keys(entry.details).length > 0 && (
                                                 <details className="mt-1.5">
                                                     <summary className="text-xs text-muted-foreground cursor-pointer hover:text-foreground">
-                                                        Details
+                                                        {uiText("Details")}
                                                     </summary>
                                                     <pre className="mt-1.5 text-xs bg-muted rounded p-2 overflow-x-auto whitespace-pre-wrap break-words">
                                                         {JSON.stringify(entry.details, null, 2)}
@@ -877,25 +878,23 @@ export default function CampaignDetailPage() {
                 <Dialog open={isRedialDialogOpen} onOpenChange={setIsRedialDialogOpen}>
                     <DialogContent>
                         <DialogHeader>
-                            <DialogTitle>Redial Campaign</DialogTitle>
+                            <DialogTitle>{uiText("Redial Campaign")}</DialogTitle>
                             <DialogDescription>
-                                Creates a new campaign that re-dials unique subscribers whose
-                                last call ended with one of the selected outcomes. Subscribers
-                                who were successfully reached on a retry are skipped.
+                                {uiText("Creates a new campaign that re-dials unique subscribers whose last call ended with one of the selected outcomes. Subscribers who were successfully reached on a retry are skipped.")}
                             </DialogDescription>
                         </DialogHeader>
                         <div className="space-y-4 py-2">
                             <div className="space-y-1.5">
-                                <Label htmlFor="redial-name">Name</Label>
+                                <Label htmlFor="redial-name">{uiText("Name")}</Label>
                                 <Input
                                     id="redial-name"
                                     value={redialName}
                                     onChange={(e) => setRedialName(e.target.value)}
-                                    placeholder="Campaign name"
+                                    placeholder={uiText("Campaign name")}
                                 />
                             </div>
                             <div className="space-y-3">
-                                <Label>Redial when last call was</Label>
+                                <Label>{uiText("Redial when last call was")}</Label>
                                 <div className="flex items-center gap-2">
                                     <Checkbox
                                         id="redial-voicemail"
@@ -903,7 +902,7 @@ export default function CampaignDetailPage() {
                                         onCheckedChange={(v) => setRedialOnVoicemail(v === true)}
                                     />
                                     <Label htmlFor="redial-voicemail" className="font-normal">
-                                        Voicemail
+                                        {uiText("Voicemail")}
                                     </Label>
                                 </div>
                                 <div className="flex items-center gap-2">
@@ -913,7 +912,7 @@ export default function CampaignDetailPage() {
                                         onCheckedChange={(v) => setRedialOnNoAnswer(v === true)}
                                     />
                                     <Label htmlFor="redial-no-answer" className="font-normal">
-                                        No Answer
+                                        {uiText("No Answer")}
                                     </Label>
                                 </div>
                                 <div className="flex items-center gap-2">
@@ -923,7 +922,7 @@ export default function CampaignDetailPage() {
                                         onCheckedChange={(v) => setRedialOnBusy(v === true)}
                                     />
                                     <Label htmlFor="redial-busy" className="font-normal">
-                                        Busy
+                                        {uiText("Busy")}
                                     </Label>
                                 </div>
                             </div>
@@ -934,10 +933,10 @@ export default function CampaignDetailPage() {
                                 onClick={() => setIsRedialDialogOpen(false)}
                                 disabled={isRedialing}
                             >
-                                Cancel
+                                {uiText("Cancel")}
                             </Button>
                             <Button onClick={handleRedial} disabled={isRedialing}>
-                                {isRedialing ? 'Creating...' : 'Create Redial Campaign'}
+                                {isRedialing ? uiText("Creating...") : uiText("Create Redial Campaign")}
                             </Button>
                         </DialogFooter>
                     </DialogContent>

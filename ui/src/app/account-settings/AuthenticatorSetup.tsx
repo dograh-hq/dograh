@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uiText } from "@/lib/uiText";
 
 // Match Stack's authenticator enrollment and sign-in challenge.
 const PERIOD = 30;
@@ -31,7 +32,7 @@ export function AuthenticatorSetup({ user, issuer }: { user: CurrentUser; issuer
             const qrCode = await QRCode.toDataURL(uri, { width: 224 });
             setSetup({ secret, qrCode, manualKey: new URL(uri).searchParams.get("secret") });
         } catch {
-            setError("Could not start authenticator setup. Please try again.");
+            setError(uiText("Could not start authenticator setup. Please try again."));
         } finally {
             setBusy(false);
         }
@@ -42,7 +43,7 @@ export function AuthenticatorSetup({ user, issuer }: { user: CurrentUser; issuer
         if (!setup || busy) return;
         const code = String(new FormData(event.currentTarget).get("code")).trim();
         if (!verifyTOTP(setup.secret, PERIOD, DIGITS, code)) {
-            setError("Incorrect code. Enter the current six-digit code from your authenticator app.");
+            setError(uiText("Incorrect code. Enter the current six-digit code from your authenticator app."));
             return;
         }
         setBusy(true);
@@ -51,7 +52,7 @@ export function AuthenticatorSetup({ user, issuer }: { user: CurrentUser; issuer
             await user.update({ totpMultiFactorSecret: setup.secret });
             setSetup(null);
         } catch {
-            setError("Could not enable two-factor authentication. Please try again.");
+            setError(uiText("Could not enable two-factor authentication. Please try again."));
         } finally {
             setBusy(false);
         }
@@ -59,7 +60,7 @@ export function AuthenticatorSetup({ user, issuer }: { user: CurrentUser; issuer
 
     if (!setup) return <>
         <Button type="button" onClick={start} disabled={busy}>
-            {busy ? "Preparing…" : "Set up two-factor authentication"}
+            {busy ? uiText("Preparing…") : uiText("Set up two-factor authentication")}
         </Button>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </>;
@@ -67,23 +68,23 @@ export function AuthenticatorSetup({ user, issuer }: { user: CurrentUser; issuer
     return (
         <form method="post" onSubmit={enable} className="ph-no-capture rr-block" data-private>
             <fieldset disabled={busy} className="space-y-4 text-sm">
-                <p>Scan this QR code with your authenticator app. Keep access to the app for future sign-ins.</p>
-                <Image unoptimized src={setup.qrCode} alt="Authenticator setup QR code" width={224} height={224} />
+                <p>{uiText("Scan this QR code with your authenticator app. Keep access to the app for future sign-ins.")}</p>
+                <Image unoptimized src={setup.qrCode} alt={uiText("Authenticator setup QR code")} width={224} height={224} />
                 {setup.manualKey && (
                     <details>
-                        <summary className="cursor-pointer">Can’t scan? Enter the setup key manually</summary>
+                        <summary className="cursor-pointer">{uiText("Can’t scan? Enter the setup key manually")}</summary>
                         <code className="mt-2 block select-all break-all">{setup.manualKey}</code>
                     </details>
                 )}
                 <div className="space-y-2">
-                    <Label htmlFor="authenticator-code">Six-digit code</Label>
+                    <Label htmlFor="authenticator-code">{uiText("Six-digit code")}</Label>
                     <Input id="authenticator-code" name="code" inputMode="numeric" autoComplete="one-time-code"
                         maxLength={DIGITS} required className="max-w-44" onChange={() => setError("")} />
                 </div>
                 {error && <p role="alert" className="text-destructive">{error}</p>}
                 <div className="flex flex-wrap gap-2">
-                    <Button type="submit">{busy ? "Saving…" : "Verify and enable"}</Button>
-                    <Button type="button" variant="outline" onClick={() => { setSetup(null); setError(""); }}>Cancel</Button>
+                    <Button type="submit">{busy ? uiText("Saving…") : uiText("Verify and enable")}</Button>
+                    <Button type="button" variant="outline" onClick={() => { setSetup(null); setError(""); }}>{uiText("Cancel")}</Button>
                 </div>
             </fieldset>
         </form>

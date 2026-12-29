@@ -20,6 +20,7 @@ import { PostHogEvent } from "@/constants/posthog-events";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { validatePromptSyntax } from "@/lib/jinjaValidator";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 import { createUuid } from "@/lib/uuid";
 import { resolveWebhookBaseUrl } from "@/lib/webhookUrl";
@@ -132,7 +133,7 @@ function resolveIntegrationSummary(
         // A configured API key/token/secret is never displayed, but it does
         // prove the node is set up. Remember that so a node whose only real
         // config is a secret (e.g. an integration identified solely by its key)
-        // isn't mislabelled "Not configured".
+        // isn't mislabelled "Chưa cấu hình".
         if (/api[_-]?key|token|secret/i.test(prop.name)) {
             const secret = data[prop.name];
             if (typeof secret === "string" && secret.trim().length > 0) {
@@ -149,7 +150,7 @@ function resolveIntegrationSummary(
             return String(value);
         }
     }
-    return hasSecret ? "Configured" : "Not configured";
+    return hasSecret ? "Configured" : uiText("Not configured");
 }
 
 function getBadgeForSpec(
@@ -157,24 +158,24 @@ function getBadgeForSpec(
     variant: NodeStyleVariant,
 ): { label: string; className: string } {
     if (!spec) {
-        return { label: "Node", className: "bg-zinc-500 text-white" };
+        return { label: uiText("Node"), className: "bg-zinc-500 text-white" };
     }
 
     switch (variant) {
         case "start":
-            return { label: "Start Node", className: "bg-emerald-500 text-white" };
+            return { label: uiText("Start Node"), className: "bg-emerald-500 text-white" };
         case "agent":
-            return { label: "Agent Node", className: "bg-blue-500 text-white" };
+            return { label: uiText("Agent Node"), className: "bg-blue-500 text-white" };
         case "end":
-            return { label: "End Node", className: "bg-rose-500 text-white" };
+            return { label: uiText("End Node"), className: "bg-rose-500 text-white" };
         case "global":
-            return { label: "Global Node", className: "bg-amber-500 text-white" };
+            return { label: uiText("Global Node"), className: "bg-amber-500 text-white" };
         case "trigger":
-            return { label: "API Trigger", className: "bg-purple-500 text-white" };
+            return { label: uiText("API Trigger"), className: "bg-purple-500 text-white" };
         case "webhook":
             return { label: "Webhook", className: "bg-indigo-500 text-white" };
         case "qa":
-            return { label: "QA Analysis", className: "bg-teal-500 text-white" };
+            return { label: uiText("QA Analysis"), className: "bg-teal-500 text-white" };
         case "integration":
             return { label: spec.display_name, className: "bg-cyan-600 text-white" };
     }
@@ -201,10 +202,10 @@ function CanvasPreview({
         ).production;
         return (
             <div className="space-y-2">
-                <p className="text-xs text-muted-foreground">API Endpoint:</p>
+                <p className="text-xs text-muted-foreground">{uiText("API Endpoint:")}</p>
                 <div className="flex items-center gap-1">
                     <code className="text-xs break-all bg-muted px-1 py-0.5 rounded flex-1">
-                        {endpoint || "Generating..."}
+                        {endpoint || uiText("Generating...")}
                     </code>
                     <Button
                         variant="ghost"
@@ -231,7 +232,7 @@ function CanvasPreview({
         const url = data.endpoint_url || "";
         const enabled = data.enabled !== false;
         const truncated = !url
-            ? "Not configured"
+            ? uiText("Not configured")
             : url.length > 30
             ? url.slice(0, 30) + "..."
             : url;
@@ -253,7 +254,7 @@ function CanvasPreview({
     if (spec.name === "qa") {
         const llmSource =
             data.qa_use_workflow_llm !== false
-                ? "Workflow LLM"
+                ? uiText("Workflow LLM")
                 : `${data.qa_provider || "openai"}/${data.qa_model || "gpt-4.1"}`;
         const enabled = data.qa_enabled !== false;
         return (
@@ -289,13 +290,13 @@ function CanvasPreview({
     return (
         <>
             <p className="text-sm text-muted-foreground line-clamp-5 leading-relaxed">
-                {data.prompt || "No prompt configured"}
+                {data.prompt || uiText("No prompt configured")}
             </p>
             {hasToolRefs && data.tool_uuids && data.tool_uuids.length > 0 && (
                 <div className="mt-3 pt-3 border-t border-border/50">
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-2">
                         <LucideIcons.Wrench className="h-3 w-3" />
-                        <span>Tools:</span>
+                        <span>{uiText("Tools:")}</span>
                     </div>
                     <ToolBadges
                         toolUuids={data.tool_uuids}
@@ -307,7 +308,7 @@ function CanvasPreview({
                 <div className="mt-3 pt-3 border-t border-border/50">
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-2">
                         <LucideIcons.FileText className="h-3 w-3" />
-                        <span>Documents:</span>
+                        <span>{uiText("Documents:")}</span>
                     </div>
                     <DocumentBadges
                         documentUuids={data.document_uuids}
@@ -329,7 +330,7 @@ function StatusDot({ enabled }: { enabled: boolean }) {
                 }`}
             />
             <span className="text-xs text-muted-foreground">
-                {enabled ? "Enabled" : "Disabled"}
+                {enabled ? uiText("Enabled") : uiText("Disabled")}
             </span>
         </div>
     );
@@ -363,14 +364,14 @@ function ClickToCopy({
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
         } catch {
-            toast.error("Failed to copy value");
+            toast.error(uiText("Failed to copy value"));
         }
     };
     return (
         <button
             type="button"
             onClick={onCopy}
-            title={title ?? "Click to copy"}
+            title={title ?? uiText("Click to copy")}
             className={cn(
                 "group relative text-left transition-colors hover:bg-accent/60 cursor-pointer disabled:cursor-default",
                 className,
@@ -385,7 +386,7 @@ function ClickToCopy({
                     copied ? "opacity-100" : "opacity-0",
                 )}
             >
-                Copied!
+                {uiText("Copied!")}
             </span>
         </button>
     );
@@ -407,23 +408,23 @@ function UrlPanel({
                 </span>
                 <ClickToCopy
                     value={endpoint}
-                    title="Click to copy URL"
+                    title={uiText("Click to copy URL")}
                     className="flex-1 bg-muted rounded px-2 py-1"
                 >
                     <code className="text-xs break-all">
-                        {endpoint || "Generating..."}
+                        {endpoint || uiText("Generating...")}
                     </code>
                 </ClickToCopy>
             </div>
             <p className="text-xs text-muted-foreground">{helperText}</p>
-            <p className="text-sm font-medium pt-2">Example Request</p>
+            <p className="text-sm font-medium pt-2">{uiText("Example Request")}</p>
             <ClickToCopy
                 value={curl}
-                title="Click to copy curl"
+                title={uiText("Click to copy curl")}
                 className="block w-full bg-muted rounded"
             >
                 <pre className="text-xs px-3 py-2 overflow-x-auto whitespace-pre-wrap">
-                    {curl || "Generating..."}
+                    {curl || uiText("Generating...")}
                 </pre>
             </ClickToCopy>
         </div>
@@ -433,34 +434,32 @@ function UrlPanel({
 function TriggerWebhookUrls({ endpoints }: { endpoints: TriggerEndpoints }) {
     return (
         <div className="grid gap-2">
-            <p className="text-sm font-medium">Webhook URLs</p>
+            <p className="text-sm font-medium">{uiText("Webhook URLs")}</p>
             <p className="text-xs text-muted-foreground">
-                Test mode runs the latest draft so you can verify changes before
-                publishing. Production runs the published agent. Both require an
-                API key in the X-API-Key header.{" "}
+                {uiText("Test mode runs the latest draft so you can verify changes before publishing. Production runs the published agent. Both require an API key in the X-API-Key header.")}{" "}
                 <Link
                     href="/api-keys"
                     target="_blank"
                     className="text-primary underline hover:no-underline"
                 >
-                    Get your API key
+                    {uiText("Get your API key")}
                 </Link>
             </p>
             <Tabs defaultValue="test" className="w-full">
                 <TabsList>
-                    <TabsTrigger value="test">Test URL</TabsTrigger>
-                    <TabsTrigger value="production">Production URL</TabsTrigger>
+                    <TabsTrigger value="test">{uiText("Test URL")}</TabsTrigger>
+                    <TabsTrigger value="production">{uiText("Production URL")}</TabsTrigger>
                 </TabsList>
                 <TabsContent value="test">
                     <UrlPanel
                         endpoint={endpoints.test}
-                        helperText="Runs the latest draft, falling back to the published agent when no draft exists."
+                        helperText={uiText("Runs the latest draft, falling back to the published agent when no draft exists.")}
                     />
                 </TabsContent>
                 <TabsContent value="production">
                     <UrlPanel
                         endpoint={endpoints.production}
-                        helperText="Runs the published agent."
+                        helperText={uiText("Runs the published agent.")}
                     />
                 </TabsContent>
             </Tabs>
@@ -529,7 +528,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
             setTriggerCopied(true);
             setTimeout(() => setTriggerCopied(false), 2000);
         } catch {
-            toast.error("Failed to copy trigger URL");
+            toast.error(uiText("Failed to copy trigger URL"));
         }
     }, [data.trigger_path, webhookBaseUrl]);
 
@@ -616,7 +615,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
 
     // Edit dialog title: "Edit {display_name}". Webhook keeps the original
     // "Edit Webhook" wording — display_name is "Webhook" so it works out.
-    const dialogTitle = spec ? `Edit ${spec.display_name}` : "Edit Node";
+    const dialogTitle = spec ? `Edit ${spec.display_name}` : uiText("Edit Node");
     const fallbackTitle = spec?.display_name ?? "Node";
 
     return (

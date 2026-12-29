@@ -13,6 +13,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select";
+import { uiText } from "@/lib/uiText";
 
 interface SchemaProperty {
     type?: string;
@@ -104,10 +105,10 @@ export function LLMConfigSelector({
         <div className="space-y-4 p-3 border rounded-md bg-muted/10">
             <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                    <Label>Provider</Label>
+                    <Label>{uiText("Provider")}</Label>
                     <Select value={provider} onValueChange={handleProviderChange}>
                         <SelectTrigger className="w-full">
-                            <SelectValue placeholder="Select provider" />
+                            <SelectValue placeholder={uiText("Select provider")} />
                         </SelectTrigger>
                         <SelectContent>
                             {availableProviders.map((p) => (
@@ -120,12 +121,12 @@ export function LLMConfigSelector({
                 </div>
 
                 <div className="space-y-2">
-                    <Label>Model</Label>
+                    <Label>{uiText("Model")}</Label>
                     {isManualModelInput ? (
                         <div className="space-y-2">
                             <Input
                                 type="text"
-                                placeholder="Enter model name"
+                                placeholder={uiText("Enter model name")}
                                 value={model}
                                 onChange={(e) => onModelChange(e.target.value)}
                             />
@@ -144,7 +145,7 @@ export function LLMConfigSelector({
                                     htmlFor="qa-manual-model"
                                     className="text-sm font-normal cursor-pointer"
                                 >
-                                    Add Model Manually
+                                    {uiText("Add Model Manually")}
                                 </Label>
                             </div>
                         </div>
@@ -157,7 +158,7 @@ export function LLMConfigSelector({
                                 }}
                             >
                                 <SelectTrigger className="w-full">
-                                    <SelectValue placeholder="Select model" />
+                                    <SelectValue placeholder={uiText("Select model")} />
                                 </SelectTrigger>
                                 <SelectContent>
                                     {modelOptions.map((m) => (
@@ -179,14 +180,14 @@ export function LLMConfigSelector({
                                     htmlFor="qa-manual-model-dropdown"
                                     className="text-sm font-normal cursor-pointer"
                                 >
-                                    Add Model Manually
+                                    {uiText("Add Model Manually")}
                                 </Label>
                             </div>
                         </div>
                     ) : (
                         <Input
                             type="text"
-                            placeholder="Enter model name"
+                            placeholder={uiText("Enter model name")}
                             value={model}
                             onChange={(e) => onModelChange(e.target.value)}
                         />
@@ -195,10 +196,10 @@ export function LLMConfigSelector({
             </div>
 
             <div className="space-y-2">
-                <Label>API Key</Label>
+                <Label>{uiText("API Key")}</Label>
                 <Input
                     type="text"
-                    placeholder="Enter API key"
+                    placeholder={uiText("Enter API key")}
                     value={apiKey}
                     onChange={(e) => onApiKeyChange(e.target.value)}
                 />

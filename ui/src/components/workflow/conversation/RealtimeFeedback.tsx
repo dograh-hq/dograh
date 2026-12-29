@@ -1,5 +1,7 @@
 "use client";
 
+import { uiText } from "@/lib/uiText";
+
 import {
     conversationItemsFromLiveFeedback,
     conversationItemsFromRealtimeFeedbackEvents,
@@ -40,20 +42,20 @@ export function RealtimeFeedback(props: RealtimeFeedbackProps) {
             props.logs?.realtime_feedback_events ?? [], props.toolResults,
         );
         status = "ended";
-        title = "Call Transcript";
+        title = uiText("Call Transcript");
         emptyState = {
-            title: "No conversation recorded",
-            subtitle: "Real-time feedback events were not captured for this call",
+            title: uiText("No conversation recorded"),
+            subtitle: uiText("Real-time feedback events were not captured for this call"),
         };
     } else {
         items = conversationItemsFromLiveFeedback(props.messages);
         status = props.isCallActive ? "live" : props.isCallCompleted ? "ended" : "ready";
-        title = "Live Transcript";
+        title = uiText("Live Transcript");
         emptyState = {
-            title: "No messages yet",
+            title: uiText("No messages yet"),
             subtitle: props.isCallActive
-                ? "Start speaking to see the transcript"
-                : "Start the call to begin the conversation",
+                ? uiText("Start speaking to see the transcript")
+                : uiText("Start the call to begin the conversation"),
         };
         autoScroll = true;
     }

@@ -12,6 +12,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Existing UI fixtures assert English accessible names. uiText.test.ts also exercises the Vietnamese default.
+    env: { NEXT_PUBLIC_UI_LANGUAGE: 'en' },
     // Expose afterEach etc. globally so @testing-library/react auto-registers
     // its DOM cleanup between tests.
     globals: true,

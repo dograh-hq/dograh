@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { BillingActivity, BillingPeriod } from "@/lib/billingFilters";
 import { getBillingDateRange } from "@/lib/billingFilters";
+import { uiText } from "@/lib/uiText";
 
 interface BillingLedgerFiltersProps {
     activity: BillingActivity;
@@ -35,25 +36,25 @@ export function BillingLedgerFilters({
         <div className="mb-4 space-y-3">
             <div className="flex flex-wrap items-end gap-3">
                 <div className="space-y-2">
-                    <Label htmlFor="billing-activity">Activity</Label>
+                    <Label htmlFor="billing-activity">{uiText("Activity")}</Label>
                     <Select value={activity} onValueChange={value => onChange({ activity: value })}>
                         <SelectTrigger id="billing-activity" className="w-40"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                            <SelectItem value="all">All activity</SelectItem>
-                            <SelectItem value="credit">Credit</SelectItem>
-                            <SelectItem value="debit">Usage</SelectItem>
+                            <SelectItem value="all">{uiText("All activity")}</SelectItem>
+                            <SelectItem value="credit">{uiText("Credit")}</SelectItem>
+                            <SelectItem value="debit">{uiText("Usage")}</SelectItem>
                         </SelectContent>
                     </Select>
                 </div>
                 <div className="space-y-2">
-                    <Label htmlFor="billing-period">Date range</Label>
+                    <Label htmlFor="billing-period">{uiText("Date range")}</Label>
                     <Select value={period} onValueChange={changePeriod}>
                         <SelectTrigger id="billing-period" className="w-40"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                            <SelectItem value="all">All time</SelectItem>
-                            <SelectItem value="this_month">This month</SelectItem>
-                            <SelectItem value="last_month">Last month</SelectItem>
-                            <SelectItem value="custom">Custom</SelectItem>
+                            <SelectItem value="all">{uiText("All time")}</SelectItem>
+                            <SelectItem value="this_month">{uiText("This month")}</SelectItem>
+                            <SelectItem value="last_month">{uiText("Last month")}</SelectItem>
+                            <SelectItem value="custom">{uiText("Custom")}</SelectItem>
                         </SelectContent>
                     </Select>
                 </div>
@@ -66,19 +67,19 @@ export function BillingLedgerFilters({
                     }
                 }}>
                     <div className="space-y-2">
-                        <Label htmlFor="billing-from">From</Label>
+                        <Label htmlFor="billing-from">{uiText("From")}</Label>
                         <Input id="billing-from" type="date" required value={from}
                             max={to || undefined} onChange={event => setFrom(event.target.value)} />
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="billing-to">To</Label>
+                        <Label htmlFor="billing-to">{uiText("To")}</Label>
                         <Input id="billing-to" type="date" required value={to}
                             min={from || undefined} onChange={event => setTo(event.target.value)} />
                     </div>
-                    <Button type="submit" variant="outline">Apply dates</Button>
+                    <Button type="submit" variant="outline">{uiText("Apply dates")}</Button>
                 </form>
             )}
-            <p className="text-xs text-muted-foreground">Dates and times shown in {timezone}.</p>
+            <p className="text-xs text-muted-foreground">{uiText("Dates and times shown in")} {timezone}.</p>
         </div>
     );
 }

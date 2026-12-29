@@ -12,6 +12,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TOOLS_INTRODUCTION_DOC_URL } from "@/constants/documentation";
+import { uiText } from "@/lib/uiText";
 
 import { type McpDiscoveredTool, refreshMcpTools } from "./mcpRefresh";
 
@@ -73,7 +74,7 @@ function ToolDetailsLink({ tool }: { tool: ToolResponse }) {
             target="_blank"
             rel="noopener noreferrer"
             aria-label={`Open ${tool.name} details`}
-            title="Open tool details"
+            title={uiText("Open tool details")}
             className="shrink-0 p-1 rounded text-muted-foreground hover:text-foreground"
             onClick={(e) => e.stopPropagation()}
         >
@@ -88,7 +89,7 @@ export function ToolSelector({
     tools,
     disabled = false,
     label = "Tools",
-    description = "Select tools that the agent can use during the conversation.",
+    description = uiText("Select tools that the agent can use during the conversation."),
     showLabel = true,
     mcpToolFilters = {},
     onMcpToolFiltersChange = () => {},
@@ -162,7 +163,7 @@ export function ToolSelector({
                                 rel="noopener noreferrer"
                                 className="underline"
                             >
-                                Learn more
+                                {uiText("Learn more")}
                             </a>
                         </Label>
                     )}
@@ -172,12 +173,12 @@ export function ToolSelector({
             {activeTools.length === 0 ? (
                 <div className="p-4 border rounded-md text-center">
                     <p className="text-sm text-muted-foreground mb-2">
-                        No tools available.
+                        {uiText("No tools available.")}
                     </p>
                     <Button variant="outline" size="sm" asChild>
                         <Link href="/tools" target="_blank">
                             <ExternalLink className="h-4 w-4 mr-2" />
-                            Create a Tool
+                            {uiText("Create a Tool")}
                         </Link>
                     </Button>
                 </div>
@@ -185,7 +186,7 @@ export function ToolSelector({
                 <Tabs defaultValue="http">
                     <TabsList>
                         <TabsTrigger value="http">
-                            HTTP &amp; Tools ({httpTools.length})
+                            {uiText("HTTP & Tools (")}{httpTools.length})
                         </TabsTrigger>
                         <TabsTrigger value="mcp">
                             MCP ({mcpTools.length})
@@ -196,7 +197,7 @@ export function ToolSelector({
                         <div className="border rounded-md divide-y">
                             {httpTools.length === 0 && (
                                 <div className="p-3 text-sm text-muted-foreground">
-                                    No HTTP/native tools.
+                                    {uiText("No HTTP/native tools.")}
                                 </div>
                             )}
                             {httpTools.map((tool) => {
@@ -244,7 +245,7 @@ export function ToolSelector({
                         <div className="border rounded-md divide-y">
                             {mcpTools.length === 0 && (
                                 <div className="p-3 text-sm text-muted-foreground">
-                                    No MCP tools.
+                                    {uiText("No MCP tools.")}
                                 </div>
                             )}
                             {mcpTools.map((tool) => {
@@ -274,7 +275,7 @@ export function ToolSelector({
                                                 )}
                                             </div>
                                             <span className="text-xs text-muted-foreground shrink-0">
-                                                {selected.length}/{fns.length} tools
+                                                {selected.length}/{fns.length} {uiText("tools")}
                                             </span>
                                             <ToolDetailsLink tool={tool} />
                                         </summary>
@@ -291,7 +292,7 @@ export function ToolSelector({
                                                     <RefreshCw
                                                         className={`h-3 w-3 mr-2 ${busy ? "animate-spin" : ""}`}
                                                     />
-                                                    Refresh tools
+                                                    {uiText("Refresh tools")}
                                                 </Button>
                                             </div>
                                             {err && (
@@ -299,7 +300,7 @@ export function ToolSelector({
                                             )}
                                             {fns.length === 0 && !err && (
                                                 <p className="text-xs text-muted-foreground">
-                                                    No tools discovered - Refresh.
+                                                    {uiText("No tools discovered - Refresh.")}
                                                 </p>
                                             )}
                                             {fns.map((fn) => {
@@ -344,7 +345,7 @@ export function ToolSelector({
                                                             }
                                                         />
                                                         <span className="text-sm line-through">
-                                                            {n} (unavailable)
+                                                            {n} {uiText("(unavailable)")}
                                                         </span>
                                                     </label>
                                                 ))}
@@ -362,7 +363,7 @@ export function ToolSelector({
                             className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
                         >
                             <ExternalLink className="h-4 w-4" />
-                            Manage Tools
+                            {uiText("Manage Tools")}
                         </Link>
                     </div>
                 </Tabs>
@@ -370,7 +371,7 @@ export function ToolSelector({
 
             {selectedCount > 0 && (
                 <p className="text-xs text-muted-foreground">
-                    {selectedCount} tool{selectedCount !== 1 ? "s" : ""} selected
+                    {selectedCount} {uiText("tool")}{selectedCount !== 1 ? "s" : ""} {uiText("selected")}
                 </p>
             )}
         </div>

@@ -9,6 +9,7 @@ import type { AccessContextResponse } from '@/client/types.gen';
 import { ERROR_CODE_HEADER, type FeatureName, type Permission } from '@/lib/access/permissions';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 
 interface AccessContextType {
     /** Null until loaded, or if it could not be loaded. */
@@ -55,7 +56,7 @@ function registerRefusalToast() {
         if (response.status === 403 && response.headers.get(ERROR_CODE_HEADER) === "permission_denied") {
             const body = await response.clone().json().catch(() => null);
             toast.error(
-                detailFromError(body, "Your role in this workspace does not allow this."),
+                detailFromError(body, uiText("Your role in this workspace does not allow this.")),
                 { id: "permission-denied" },
             );
         }

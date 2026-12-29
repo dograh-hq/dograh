@@ -3,6 +3,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { TableHead } from "@/components/ui/table";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 export function SortableTableHead({ children, order, onSort, className }: {
@@ -34,7 +35,7 @@ export function TablePagination({ currentPage, totalPages, onPageChange }: {
     return (
         <div className="flex items-center justify-between mt-6">
             <p className="text-sm text-muted-foreground">
-                Page {currentPage} of {totalPages}
+                {uiText("Page")} {currentPage} {uiText("of")} {totalPages}
             </p>
             <div className="flex gap-2">
                 <Button
@@ -44,7 +45,7 @@ export function TablePagination({ currentPage, totalPages, onPageChange }: {
                     disabled={currentPage === 1}
                 >
                     <ChevronLeft className="h-4 w-4" />
-                    Previous
+                    {uiText("Previous")}
                 </Button>
                 <Button
                     variant="outline"
@@ -52,7 +53,7 @@ export function TablePagination({ currentPage, totalPages, onPageChange }: {
                     onClick={() => onPageChange(currentPage + 1)}
                     disabled={currentPage === totalPages}
                 >
-                    Next
+                    {uiText("Next")}
                     <ChevronRight className="h-4 w-4" />
                 </Button>
             </div>

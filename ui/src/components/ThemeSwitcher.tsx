@@ -4,6 +4,7 @@ import { Moon, Sun } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 interface ThemeToggleProps {
@@ -54,9 +55,9 @@ export default function ThemeToggle({
         !showLabel && "absolute"
       )} />
       {showLabel && theme && (
-        <span className="ml-2">{theme === "light" ? "Light" : "Dark"} Mode</span>
+        <span className="ml-2">{theme === "light" ? uiText("Light") : uiText("Dark")} {uiText("Mode")}</span>
       )}
-      <span className="sr-only">Toggle theme</span>
+      <span className="sr-only">{uiText("Toggle theme")}</span>
     </Button>
   );
 }

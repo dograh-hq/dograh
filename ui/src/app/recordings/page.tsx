@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import RecordingsList from "./RecordingsList";
 import { RecordingsUploadDialog } from "./RecordingsUploadDialog";
@@ -26,7 +27,7 @@ export default function RecordingsPage() {
 
     if (loading || !user) {
         return (
-            <PageLayout title="Recordings">
+            <PageLayout title={uiText("Recordings")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
                     <Skeleton className="h-64 w-full" />
@@ -36,31 +37,30 @@ export default function RecordingsPage() {
     }
 
     return (
-        <PageLayout title="Recordings" description={<>Manage audio recordings for your organization. Use{" "}
-            <code className="rounded bg-muted px-1 text-xs">@</code> in prompt fields to insert them,
-            or as transition messages in tool calls.{" "}
+        <PageLayout title={uiText("Recordings")} description={<>{uiText("Manage audio recordings for your organization. Use")}{" "}
+            <code className="rounded bg-muted px-1 text-xs">@</code> {uiText("in prompt fields to insert them, or as transition messages in tool calls.")}{" "}
             <a href="https://docs.dograh.com/voice-agent/pre-recorded-audio" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">
-                Learn more <ExternalLink className="h-3 w-3" />
+                {uiText("Learn more")} <ExternalLink className="h-3 w-3" />
             </a></>}>
 
             <Tabs defaultValue="recordings" key={`${user.id}:${"selectedTeam" in user ? user.selectedTeam?.id : user.organizationId}`}>
                 <TabsList className="mb-4">
-                    <TabsTrigger value="recordings">Uploaded recordings</TabsTrigger>
-                    <TabsTrigger value="tts-cache">TTS cache</TabsTrigger>
+                    <TabsTrigger value="recordings">{uiText("Uploaded recordings")}</TabsTrigger>
+                    <TabsTrigger value="tts-cache">{uiText("TTS cache")}</TabsTrigger>
                 </TabsList>
                 <TabsContent value="recordings">
-                    <PageSection title="All Recordings"
-                        description="Audio recordings shared across all agents in your organization"
+                    <PageSection title={uiText("All Recordings")}
+                        description={uiText("Audio recordings shared across all agents in your organization")}
                         actions={<Button onClick={() => setIsUploadOpen(true)}>
                             <Upload className="w-4 h-4 mr-2" />
-                            Upload Recording
+                            {uiText("Upload Recording")}
                         </Button>}>
                         <RecordingsList refreshKey={refreshKey} />
                     </PageSection>
                 </TabsContent>
                 <TabsContent value="tts-cache">
-                    <PageSection title="Cached speech"
-                        description="Speech reused across your organization’s workflows. Listen to a phrase and invalidate it to generate fresh audio on its next request.">
+                    <PageSection title={uiText("Cached speech")}
+                        description={uiText("Speech reused across your organization’s workflows. Listen to a phrase and invalidate it to generate fresh audio on its next request.")}>
                         <TtsCacheList />
                     </PageSection>
                 </TabsContent>

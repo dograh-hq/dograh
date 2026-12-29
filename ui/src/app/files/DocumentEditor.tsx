@@ -21,6 +21,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { detailFromError } from '@/lib/apiError';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 import ExternalProcessingNotice from './ExternalProcessingNotice';
 
@@ -62,7 +63,7 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
         });
         if (cancelled) return;
         if (response.error || !response.data) {
-          setLoadError(detailFromError(response.error, 'Failed to load document'));
+          setLoadError(detailFromError(response.error, uiText("Failed to load document")));
           return;
         }
         setContent(response.data.content);
@@ -71,7 +72,7 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
       } catch (err) {
         if (cancelled) return;
         logger.error('Error loading document content:', err);
-        setLoadError('Failed to load document');
+        setLoadError(uiText("Failed to load document"));
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -92,7 +93,7 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
 
   const handleOpenChange = (open: boolean) => {
     if (open || isSaving) return;
-    if (isDirty && !confirm('Discard your unsaved changes?')) return;
+    if (isDirty && !confirm(uiText("Discard your unsaved changes?"))) return;
     onClose();
   };
 
@@ -106,7 +107,7 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
         body: { content, expected_file_hash: fileHash },
       });
       if (response.error || !response.data) {
-        setSaveError(detailFromError(response.error, 'Failed to save document'));
+        setSaveError(detailFromError(response.error, uiText("Failed to save document")));
         return;
       }
       toast.success(
@@ -117,7 +118,7 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
       onSaved();
     } catch (err) {
       logger.error('Error saving document content:', err);
-      setSaveError('Failed to save document');
+      setSaveError(uiText("Failed to save document"));
     } finally {
       setIsSaving(false);
     }
@@ -130,8 +131,8 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
           <DialogTitle className="truncate pr-6">{doc?.filename}</DialogTitle>
           <DialogDescription>
             {isChunked
-              ? 'Saving re-splits and re-embeds this document. Agents keep using the current version until that finishes.'
-              : 'Agents keep using the current version until the saved text finishes processing, usually a few seconds.'}
+              ? uiText("Saving re-splits and re-embeds this document. Agents keep using the current version until that finishes.")
+              : uiText("Agents keep using the current version until the saved text finishes processing, usually a few seconds.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -143,7 +144,7 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
             className="flex h-[60vh] w-full flex-col items-center justify-center gap-2 rounded-md border border-input text-sm text-muted-foreground"
           >
             <Loader2 className="h-6 w-6 animate-spin" />
-            <span>Loading document...</span>
+            <span>{uiText("Loading document...")}</span>
           </div>
         ) : loadError ? (
           <div className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive text-sm">
@@ -163,10 +164,10 @@ export default function DocumentEditor({ doc, onClose, onSaved }: DocumentEditor
 
         <DialogFooter>
           <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSaving}>
-            Cancel
+            {uiText("Cancel")}
           </Button>
           <Button onClick={handleSave} disabled={!canSave}>
-            {isSaving ? 'Saving...' : isChunked ? 'Save & re-index' : 'Save'}
+            {isSaving ? uiText("Saving...") : isChunked ? uiText("Save & re-index") : uiText("Save")}
           </Button>
         </DialogFooter>
       </DialogContent>

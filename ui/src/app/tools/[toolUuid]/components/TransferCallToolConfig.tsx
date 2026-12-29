@@ -23,6 +23,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { DOCS_BASE } from "@/constants/documentation";
+import { uiText } from "@/lib/uiText";
 
 import {
     type ContextDestinationRuleRow,
@@ -139,39 +140,39 @@ export function TransferCallToolConfig({
     return (
         <Card>
             <CardHeader>
-                <CardTitle>Transfer Call Configuration</CardTitle>
+                <CardTitle>{uiText("Transfer Call Configuration")}</CardTitle>
                 <CardDescription>
-                    Configure call transfer settings. Supports phone numbers (Twilio, Plivo) and SIP endpoints (Asterisk ARI).
+                    {uiText("Configure call transfer settings. Supports phone numbers (Twilio, Plivo) and SIP endpoints (Asterisk ARI).")}
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
                 <div className="grid gap-2">
-                    <Label>Tool Name</Label>
+                    <Label>{uiText("Tool Name")}</Label>
                     <Label className="text-xs text-muted-foreground">
-                        A descriptive name for this tool
+                        {uiText("A descriptive name for this tool")}
                     </Label>
                     <Input
                         value={name}
                         onChange={(e) => onNameChange(e.target.value)}
-                        placeholder="e.g., Transfer Call"
+                        placeholder={uiText("e.g., Transfer Call")}
                     />
                 </div>
 
                 <div className="grid gap-2">
-                    <Label>Description</Label>
+                    <Label>{uiText("Description")}</Label>
                     <Label className="text-xs text-muted-foreground">
-                        Helps the LLM understand when to use this tool
+                        {uiText("Helps the LLM understand when to use this tool")}
                     </Label>
                     <Textarea
                         value={description}
                         onChange={(e) => onDescriptionChange(e.target.value)}
-                        placeholder="When should the AI transfer the call?"
+                        placeholder={uiText("When should the AI transfer the call?")}
                         rows={3}
                     />
                 </div>
 
                 <div className="grid gap-4 pt-4 border-t">
-                    <Label>Pre-Transfer Message</Label>
+                    <Label>{uiText("Pre-Transfer Message")}</Label>
                     <Label className="text-xs text-muted-foreground">
                         Choose whether to play a configured message before transferring. In dynamic mode, resolver custom_message overrides this when returned.
                     </Label>
@@ -186,18 +187,18 @@ export function TransferCallToolConfig({
                         >
                             <RadioGroupItem value="none" id="none" />
                             <div className="flex-1">
-                                <span className="font-medium">No Message</span>
+                                <span className="font-medium">{uiText("No Message")}</span>
                                 <p className="text-xs text-muted-foreground">
-                                    Transfer the call immediately without any message
+                                    {uiText("Transfer the call immediately without any message")}
                                 </p>
                             </div>
                         </label>
                         <div className="flex items-start space-x-3 p-3 border rounded-lg hover:bg-muted/50">
                             <RadioGroupItem value="custom" id="custom" className="mt-1" />
                             <label htmlFor="custom" className="flex-1 space-y-2 cursor-pointer">
-                                <span className="font-medium">Custom Message</span>
+                                <span className="font-medium">{uiText("Custom Message")}</span>
                                 <p className="text-xs text-muted-foreground">
-                                    Play a custom message before transferring
+                                    {uiText("Play a custom message before transferring")}
                                 </p>
                             </label>
                         </div>
@@ -207,7 +208,7 @@ export function TransferCallToolConfig({
                                 <Textarea
                                     value={customMessage}
                                     onChange={(e) => onCustomMessageChange(e.target.value)}
-                                    placeholder="e.g., Please hold while I transfer your call."
+                                    placeholder={uiText("e.g., Please hold while I transfer your call.")}
                                     rows={2}
                                 />
                             </div>
@@ -215,9 +216,9 @@ export function TransferCallToolConfig({
                         <div className="flex items-start space-x-3 p-3 border rounded-lg hover:bg-muted/50">
                             <RadioGroupItem value="audio" id="audio" className="mt-1" />
                             <label htmlFor="audio" className="flex-1 space-y-2 cursor-pointer">
-                                <span className="font-medium">Pre-recorded Audio</span>
+                                <span className="font-medium">{uiText("Pre-recorded Audio")}</span>
                                 <p className="text-xs text-muted-foreground">
-                                    Play a pre-recorded audio file before transferring
+                                    {uiText("Play a pre-recorded audio file before transferring")}
                                 </p>
                             </label>
                         </div>
@@ -236,7 +237,7 @@ export function TransferCallToolConfig({
                 <div className="grid gap-3 pt-4 border-t">
                     <div className="flex items-center justify-between gap-4">
                         <Label htmlFor="transfer-introduction-enabled">
-                            Play a transfer introduction to both parties
+                            {uiText("Play a transfer introduction to both parties")}
                         </Label>
                         <Switch
                             id="transfer-introduction-enabled"
@@ -245,15 +246,11 @@ export function TransferCallToolConfig({
                         />
                     </div>
                     <p className="text-xs text-muted-foreground">
-                        Briefly summarise the call in your agent&apos;s voice before connecting
-                        both parties. Whoever answers the destination hears the summary.
-                        Available on Twilio using your configured TTS provider.
-                        Realtime speech-to-speech agents skip the introduction.
-                        If it cannot be prepared, the transfer continues.
+                        {uiText("Briefly summarise the call in your agent's voice before connecting both parties. Whoever answers the destination hears the summary. Available on Twilio using your configured TTS provider. Realtime speech-to-speech agents skip the introduction. If it cannot be prepared, the transfer continues.")}
                     </p>
                     {introductionEnabled && (
                         <div className="grid gap-2">
-                            <Label htmlFor="transfer-introduction-prompt">Introduction instructions</Label>
+                            <Label htmlFor="transfer-introduction-prompt">{uiText("Introduction instructions")}</Label>
                             <Textarea
                                 id="transfer-introduction-prompt"
                                 value={introductionPrompt}
@@ -262,18 +259,16 @@ export function TransferCallToolConfig({
                                 rows={4}
                             />
                             <p className="text-xs text-muted-foreground">
-                                Specify details to include and the language, such as Brazilian Portuguese.
-                                Your TTS voice must support that language. Introductions are limited to
-                                25 words and 15 seconds and cannot be interrupted by speech.
+                                {uiText("Specify details to include and the language, such as Brazilian Portuguese. Your TTS voice must support that language. Introductions are limited to 25 words and 15 seconds and cannot be interrupted by speech.")}
                             </p>
                         </div>
                     )}
                 </div>
 
                 <div className="grid gap-2 pt-4 border-t">
-                    <Label>Transfer Timeout</Label>
+                    <Label>{uiText("Transfer Timeout")}</Label>
                     <Label className="text-xs text-muted-foreground">
-                        Maximum time to wait for destination to answer after the transfer starts (5-120 seconds)
+                        {uiText("Maximum time to wait for destination to answer after the transfer starts (5-120 seconds)")}
                     </Label>
                     <Input
                         type="number"
@@ -288,16 +283,16 @@ export function TransferCallToolConfig({
                         className="w-32"
                     />
                     <Label className="text-xs text-muted-foreground">
-                        Default: 30 seconds
+                        {uiText("Default: 30 seconds")}
                     </Label>
                 </div>
 
                 <div className="grid gap-2 pt-4 border-t">
                     <Label htmlFor="transfer-call-disposition">
-                        Call Disposition After Successful Transfer
+                        {uiText("Call Disposition After Successful Transfer")}
                     </Label>
                     <Label className="text-xs text-muted-foreground">
-                        Optional. This value is recorded only when the transfer succeeds. Leave blank to use the default transfer disposition.
+                        {uiText("Optional. This value is recorded only when the transfer succeeds. Leave blank to use the default transfer disposition.")}
                     </Label>
                     <Input
                         id="transfer-call-disposition"
@@ -310,9 +305,9 @@ export function TransferCallToolConfig({
 
                 <div className="grid gap-4 pt-4 border-t">
                     <div>
-                        <Label>Destination Source</Label>
+                        <Label>{uiText("Destination Source")}</Label>
                         <p className="text-xs text-muted-foreground">
-                            Choose a configured destination, ordered context rules, or an HTTP resolver.
+                            {uiText("Choose a configured destination, ordered context rules, or an HTTP resolver.")}
                         </p>
                     </div>
                     <Tabs
@@ -321,21 +316,21 @@ export function TransferCallToolConfig({
                         className="w-full"
                     >
                         <TabsList className="grid w-full grid-cols-3">
-                            <TabsTrigger value="static">Static / Template</TabsTrigger>
-                            <TabsTrigger value="dynamic">Dynamic HTTP Resolver</TabsTrigger>
-                            <TabsTrigger value="context_mapping">Context Mapping</TabsTrigger>
+                            <TabsTrigger value="static">{uiText("Static / Template")}</TabsTrigger>
+                            <TabsTrigger value="dynamic">{uiText("Dynamic HTTP Resolver")}</TabsTrigger>
+                            <TabsTrigger value="context_mapping">{uiText("Context Mapping")}</TabsTrigger>
                         </TabsList>
 
                         <TabsContent value="static" className="space-y-4 mt-4">
                             <div className="grid gap-2">
-                                <Label>Transfer Destination</Label>
+                                <Label>{uiText("Transfer Destination")}</Label>
                                 <div className="text-xs text-muted-foreground space-y-1">
-                                    <p>Use a fixed number, SIP endpoint, or context template.</p>
+                                    <p>{uiText("Use a fixed number, SIP endpoint, or context template.")}</p>
                                     <ul className="list-disc pl-4 space-y-1">
-                                        <li>SIP endpoint, e.g. PJSIP/1234</li>
-                                        <li>E.164 phone number, e.g. +1234567890</li>
+                                        <li>{uiText("SIP endpoint, e.g. PJSIP/1234")}</li>
+                                        <li>{uiText("E.164 phone number, e.g. +1234567890")}</li>
                                         <li>
-                                            Template variable, e.g. {"{{initial_context.transfer_destination}}"}
+                                            {uiText("Template variable, e.g.")} {"{{initial_context.transfer_destination}}"}
                                         </li>
                                     </ul>
                                 </div>
@@ -350,7 +345,7 @@ export function TransferCallToolConfig({
                         <TabsContent value="dynamic" className="space-y-5 mt-4">
                             <div>
                                 <div className="flex items-center gap-2">
-                                    <Label>Dynamic Transfer Resolver</Label>
+                                    <Label>{uiText("Dynamic Transfer Resolver")}</Label>
                                 </div>
                                 <p className="text-xs text-muted-foreground">
                                     Dograh sends the resolved argument dictionary to this endpoint. The endpoint must return transfer_context.destination and may return transfer_context.custom_message.{" "}
@@ -360,13 +355,13 @@ export function TransferCallToolConfig({
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
                                     >
-                                        Docs <ExternalLink className="h-3 w-3" />
+                                        {uiText("Docs")} <ExternalLink className="h-3 w-3" />
                                     </a>
                                 </p>
                             </div>
 
                             <div className="grid gap-2">
-                                <Label>Resolver URL</Label>
+                                <Label>{uiText("Resolver URL")}</Label>
                                 <UrlInput
                                     value={resolverUrl}
                                     onChange={onResolverUrlChange}
@@ -374,12 +369,12 @@ export function TransferCallToolConfig({
                                     showValidation
                                 />
                                 <Label className="text-xs text-muted-foreground">
-                                    Dograh sends a POST request with the resolved argument dictionary.
+                                    {uiText("Dograh sends a POST request with the resolved argument dictionary.")}
                                 </Label>
                             </div>
 
                             <div className="grid gap-2">
-                                <Label>Resolver Timeout</Label>
+                                <Label>{uiText("Resolver Timeout")}</Label>
                                 <Input
                                     type="number"
                                     value={resolverTimeoutMs}
@@ -392,41 +387,41 @@ export function TransferCallToolConfig({
                                     className="w-36"
                                 />
                                 <Label className="text-xs text-muted-foreground">
-                                    Default: 3000 ms. Maximum: 5000 ms.
+                                    {uiText("Default: 3000 ms. Maximum: 5000 ms.")}
                                 </Label>
                             </div>
 
                             <CredentialSelector
                                 value={resolverCredentialUuid}
                                 onChange={onResolverCredentialUuidChange}
-                                label="Resolver Credential (Optional)"
-                                description="Select a credential for the resolver endpoint, or leave empty for no auth."
+                                label={uiText("Resolver Credential (Optional)")}
+                                description={uiText("Select a credential for the resolver endpoint, or leave empty for no auth.")}
                             />
 
                             <div className="grid gap-2">
-                                <Label>Resolver Wait Message</Label>
+                                <Label>{uiText("Resolver Wait Message")}</Label>
                                 <Textarea
                                     value={resolverWaitMessage}
                                     onChange={(e) => onResolverWaitMessageChange(e.target.value)}
-                                    placeholder="One moment while I find the right team."
+                                    placeholder={uiText("One moment while I find the right team.")}
                                     rows={2}
                                 />
                                 <Label className="text-xs text-muted-foreground">
-                                    Spoken while Dograh waits for the resolver response.
+                                    {uiText("Spoken while Dograh waits for the resolver response.")}
                                 </Label>
                             </div>
 
                             <div className="grid gap-2 pt-4 border-t">
-                                <Label>LLM Parameters</Label>
+                                <Label>{uiText("LLM Parameters")}</Label>
                                 <p className="text-xs text-muted-foreground">
-                                    Define values the agent should provide when calling this transfer tool, such as state, department, or reason.{" "}
+                                    {uiText("Define values the agent should provide when calling this transfer tool, such as state, department, or reason.")}{" "}
                                     <a
                                         href={`${DOCS_BASE}/voice-agent/tools/call-transfer#dynamic-resolver-request`}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
                                     >
-                                        Docs <ExternalLink className="h-3 w-3" />
+                                        {uiText("Docs")} <ExternalLink className="h-3 w-3" />
                                     </a>
                                 </p>
                                 <ParameterEditor
@@ -436,16 +431,16 @@ export function TransferCallToolConfig({
                             </div>
 
                             <div className="grid gap-2 pt-4 border-t">
-                                <Label>Preset Parameters</Label>
+                                <Label>{uiText("Preset Parameters")}</Label>
                                 <p className="text-xs text-muted-foreground">
-                                    Add values Dograh injects at runtime. These are not exposed to the LLM and can use templates like {`{{initial_context.state}}`} or {`{{gathered_context.state}}`}.{" "}
+                                    {uiText("Add values Dograh injects at runtime. These are not exposed to the LLM and can use templates like")} {`{{initial_context.state}}`} {uiText("or")} {`{{gathered_context.state}}`}.{" "}
                                     <a
                                         href={`${DOCS_BASE}/voice-agent/tools/call-transfer#dynamic-resolver-request`}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
                                     >
-                                        Docs <ExternalLink className="h-3 w-3" />
+                                        {uiText("Docs")} <ExternalLink className="h-3 w-3" />
                                     </a>
                                 </p>
                                 <PresetParameterEditor
@@ -455,35 +450,32 @@ export function TransferCallToolConfig({
                             </div>
 
                             <div className="grid gap-2 pt-4 border-t">
-                                <Label>Custom Headers</Label>
+                                <Label>{uiText("Custom Headers")}</Label>
                                 <Label className="text-xs text-muted-foreground">
-                                    Add custom headers for authentication or routing metadata.
+                                    {uiText("Add custom headers for authentication or routing metadata.")}
                                 </Label>
                                 <KeyValueEditor
                                     items={resolverHeaders}
                                     onChange={onResolverHeadersChange}
-                                    keyPlaceholder="Header name"
-                                    valuePlaceholder="Header value"
-                                    addButtonText="Add Header"
+                                    keyPlaceholder={uiText("Header name")}
+                                    valuePlaceholder={uiText("Header value")}
+                                    addButtonText={uiText("Add Header")}
                                 />
                             </div>
                         </TabsContent>
                         <TabsContent value="context_mapping" className="space-y-5 mt-4">
                             <div className="space-y-2">
-                                <Label>Ordered Context Routing</Label>
+                                <Label>{uiText("Ordered Context Routing")}</Label>
                                 <p className="text-xs text-muted-foreground">
-                                    Rules are evaluated top to bottom. The first matching value selects its
-                                    destination; matching ignores case and surrounding whitespace.
+                                    {uiText("Rules are evaluated top to bottom. The first matching value selects its destination; matching ignores case and surrounding whitespace.")}
                                 </p>
                                 <p className="text-xs text-muted-foreground">
-                                    An unprefixed field such as <code>department</code> checks{" "}
-                                    <code>gathered_context.department</code> first, then{" "}
-                                    <code>initial_context.department</code>. Use an explicit prefix to read only
-                                    one context.
+                                    {uiText("An unprefixed field such as")} <code>department</code> {uiText("checks")}{" "}
+                                    <code>gathered_context.department</code> {uiText("first, then")}{" "}
+                                    <code>initial_context.department</code>{uiText(". Use an explicit prefix to read only one context.")}
                                 </p>
                                 <p className="text-xs text-muted-foreground">
-                                    Destinations can be a SIP endpoint, E.164 PSTN number, another
-                                    provider-supported destination, or a template such as{" "}
+                                    {uiText("Destinations can be a SIP endpoint, E.164 PSTN number, another provider-supported destination, or a template such as")}{" "}
                                     <code>{"{{initial_context.transfer_destination}}"}</code>.{" "}
                                     <a
                                         href={`${DOCS_BASE}/voice-agent/tools/call-transfer#context-mapping`}
@@ -491,14 +483,14 @@ export function TransferCallToolConfig({
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
                                     >
-                                        Docs <ExternalLink className="h-3 w-3" />
+                                        {uiText("Docs")} <ExternalLink className="h-3 w-3" />
                                     </a>
                                 </p>
                             </div>
                                 {contextDestinationRules.map((rule, ruleIndex) => (
                                     <div key={rule.id} className="space-y-4 rounded-lg border p-4">
                                         <div className="flex items-center justify-between">
-                                            <Label>Rule {ruleIndex + 1}</Label>
+                                            <Label>{uiText("Rule")} {ruleIndex + 1}</Label>
                                             <div className="flex items-center gap-1">
                                                 <Button
                                                     type="button"
@@ -535,7 +527,7 @@ export function TransferCallToolConfig({
                                         </div>
                                         <div className="grid gap-2">
                                             <Label htmlFor={`context-path-${rule.id}`}>
-                                                Context Field
+                                                {uiText("Context Field")}
                                             </Label>
                                             <Input
                                                 id={`context-path-${rule.id}`}
@@ -550,7 +542,7 @@ export function TransferCallToolConfig({
                                         </div>
                                         <div className="space-y-3">
                                             <div className="flex items-center justify-between">
-                                                <Label>Value to Destination Mappings</Label>
+                                                <Label>{uiText("Value to Destination Mappings")}</Label>
                                                 <Button
                                                     type="button"
                                                     variant="outline"
@@ -564,7 +556,7 @@ export function TransferCallToolConfig({
                                                         ],
                                                     }))}
                                                 >
-                                                    <Plus className="mr-1 h-4 w-4" /> Add mapping
+                                                    <Plus className="mr-1 h-4 w-4" /> {uiText("Add mapping")}
                                                 </Button>
                                             </div>
                                             {rule.routes.map((route, index) => (
@@ -580,7 +572,7 @@ export function TransferCallToolConfig({
                                                                     : existing
                                                             ),
                                                         }))}
-                                                        placeholder="Context value"
+                                                        placeholder={uiText("Context value")}
                                                     />
                                                     <Input
                                                         aria-label={`Rule ${ruleIndex + 1} transfer destination ${index + 1}`}
@@ -613,7 +605,7 @@ export function TransferCallToolConfig({
                                             ))}
                                             {rule.routes.length === 0 && (
                                                 <p className="text-xs text-muted-foreground">
-                                                    Add at least one mapping.
+                                                    {uiText("Add at least one mapping.")}
                                                 </p>
                                             )}
                                         </div>
@@ -629,15 +621,15 @@ export function TransferCallToolConfig({
                                         createContextDestinationRuleRow(),
                                     ])}
                                 >
-                                    <Plus className="mr-1 h-4 w-4" /> Add routing rule
+                                    <Plus className="mr-1 h-4 w-4" /> {uiText("Add routing rule")}
                                 </Button>
                                 {contextDestinationRules.length === 0 && (
                                     <p className="text-xs text-muted-foreground">
-                                        Add at least one routing rule.
+                                        {uiText("Add at least one routing rule.")}
                                     </p>
                                 )}
                                 <div className="grid gap-2">
-                                    <Label htmlFor="context-fallback-destination">Fallback Destination (Optional)</Label>
+                                    <Label htmlFor="context-fallback-destination">{uiText("Fallback Destination (Optional)")}</Label>
                                     <Input
                                         id="context-fallback-destination"
                                         value={fallbackDestination}
@@ -645,7 +637,7 @@ export function TransferCallToolConfig({
                                         placeholder="Provider destination or {{initial_context.destination}}"
                                     />
                                     <Label className="text-xs text-muted-foreground">
-                                        Used only when no rule above matched.
+                                        {uiText("Used only when no rule above matched.")}
                                     </Label>
                                 </div>
                         </TabsContent>

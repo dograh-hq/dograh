@@ -12,6 +12,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { uiText } from "@/lib/uiText";
 
 // ---------------------------------------------------------------------------
 // Context
@@ -218,14 +219,14 @@ export function UnsavedChangesProvider({ children }: { children: React.ReactNode
             <AlertDialog open={showDialog} onOpenChange={(open) => { if (!open) handleCancel(); }}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle>Unsaved changes</AlertDialogTitle>
+                        <AlertDialogTitle>{uiText("Unsaved changes")}</AlertDialogTitle>
                         <AlertDialogDescription>
-                            You have unsaved changes that will be lost. Are you sure you want to leave?
+                            {uiText("You have unsaved changes that will be lost. Are you sure you want to leave?")}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
-                        <AlertDialogCancel onClick={handleCancel}>Stay on page</AlertDialogCancel>
-                        <AlertDialogAction onClick={handleConfirm}>Discard changes</AlertDialogAction>
+                        <AlertDialogCancel onClick={handleCancel}>{uiText("Stay on page")}</AlertDialogCancel>
+                        <AlertDialogAction onClick={handleConfirm}>{uiText("Discard changes")}</AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>

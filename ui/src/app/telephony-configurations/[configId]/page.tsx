@@ -76,6 +76,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/dateTime";
+import { uiText } from "@/lib/uiText";
 import { resolveWebhookBaseUrl } from "@/lib/webhookUrl";
 
 const INBOUND_WEBHOOK_PATH = "/api/v1/telephony/inbound/run";
@@ -163,7 +164,7 @@ export default function TelephonyConfigurationDetailPage() {
       setConfig(cfgRes.data ?? null);
       setPhoneNumbers(numbersRes.data?.phone_numbers ?? []);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load configuration");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to load configuration"));
     } finally {
       setLoading(false);
     }
@@ -184,10 +185,10 @@ export default function TelephonyConfigurationDetailPage() {
         },
       );
       if (res.error) throw new Error(detailFromError(res.error));
-      toast.success("Set as default outbound");
+      toast.success(uiText("Set as default outbound"));
       fetchAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to set default");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to set default"));
     }
   };
 
@@ -202,11 +203,11 @@ export default function TelephonyConfigurationDetailPage() {
         },
       );
       if (res.error) throw new Error(detailFromError(res.error));
-      toast.success("Reactivated — reconnecting within a minute");
+      toast.success(uiText("Reactivated — reconnecting within a minute"));
       fetchAll();
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to reactivate configuration",
+        err instanceof Error ? err.message : uiText("Failed to reactivate configuration"),
       );
     }
   };
@@ -224,7 +225,7 @@ export default function TelephonyConfigurationDetailPage() {
       toast.success(`${n.address} is now the default caller ID`);
       fetchAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to set default caller");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to set default caller"));
     }
   };
 
@@ -265,7 +266,7 @@ export default function TelephonyConfigurationDetailPage() {
       }
       fetchAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to refresh numbers");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to refresh numbers"));
     } finally {
       setSyncingNumbers(false);
     }
@@ -286,12 +287,12 @@ export default function TelephonyConfigurationDetailPage() {
       );
       if (res.error) throw new Error(detailFromError(res.error));
       toast.success(
-        rentalOf(phoneDeleteTarget) ? "Phone number released" : "Phone number deleted",
+        rentalOf(phoneDeleteTarget) ? uiText("Phone number released") : uiText("Phone number deleted"),
       );
       setPhoneDeleteTarget(null);
       fetchAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete phone number");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to delete phone number"));
     }
   };
 
@@ -309,9 +310,9 @@ export default function TelephonyConfigurationDetailPage() {
     return (
       <PageShell>
         <Button variant="ghost" onClick={() => router.push("/telephony-configurations")}>
-          <ArrowLeft className="h-4 w-4 mr-2" /> Back
+          <ArrowLeft className="h-4 w-4 mr-2" /> {uiText("Back")}
         </Button>
-        <p className="mt-4 text-muted-foreground">Configuration not found.</p>
+        <p className="mt-4 text-muted-foreground">{uiText("Configuration not found.")}</p>
       </PageShell>
     );
   }
@@ -323,7 +324,7 @@ export default function TelephonyConfigurationDetailPage() {
           href="/telephony-configurations"
           className="inline-flex items-center text-sm text-muted-foreground hover:underline"
         >
-          <ArrowLeft className="h-4 w-4 mr-1" /> All configurations
+          <ArrowLeft className="h-4 w-4 mr-1" /> {uiText("All configurations")}
         </Link>
       </div>
 
@@ -336,25 +337,25 @@ export default function TelephonyConfigurationDetailPage() {
               {config.is_default_outbound && (
                 <Badge className="gap-1">
                   <Star className="h-3 w-3 fill-current" />
-                  Default
+                  {uiText("Default")}
                 </Badge>
               )}
-              {config.inactive && <Badge variant="destructive">Inactive</Badge>}
+              {config.inactive && <Badge variant="destructive">{uiText("Inactive")}</Badge>}
             </div>
             <CardDescription>
-              Updated {formatDateTime(config.updated_at, organizationTimezone)}
+              {uiText("Updated")} {formatDateTime(config.updated_at, organizationTimezone)}
             </CardDescription>
             <button
               type="button"
               onClick={() => {
                 copyTextToClipboard(String(config.id))
-                  .then(() => toast.success("Configuration ID copied"))
-                  .catch(() => toast.error("Failed to copy ID"));
+                  .then(() => toast.success(uiText("Configuration ID copied")))
+                  .catch(() => toast.error(uiText("Failed to copy ID")));
               }}
-              title="Click to copy"
+              title={uiText("Click to copy")}
               className="inline-flex items-center gap-1 self-start rounded font-mono text-xs text-muted-foreground hover:text-foreground"
             >
-              <span className="truncate">Configuration ID: {config.id}</span>
+              <span className="truncate">{uiText("Configuration ID:")} {config.id}</span>
               <Copy className="h-3 w-3 shrink-0" />
             </button>
           </div>
@@ -362,17 +363,17 @@ export default function TelephonyConfigurationDetailPage() {
             <div className="flex items-center gap-2 shrink-0">
               {config.inactive && (
                 <Button variant="outline" size="sm" onClick={onReactivate}>
-                  <RotateCcw className="h-4 w-4 mr-2" /> Reactivate
+                  <RotateCcw className="h-4 w-4 mr-2" /> {uiText("Reactivate")}
                 </Button>
               )}
               {!config.is_default_outbound && config.supports_outbound !== false && (
                 <Button variant="outline" size="sm" onClick={onSetDefaultOutbound}>
-                  <Star className="h-4 w-4 mr-2" /> Set as default
+                  <Star className="h-4 w-4 mr-2" /> {uiText("Set as default")}
                 </Button>
               )}
               {!config.can_buy_phone_numbers && (
                 <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
-                  <Pencil className="h-4 w-4 mr-2" /> Edit credentials
+                  <Pencil className="h-4 w-4 mr-2" /> {uiText("Edit credentials")}
                 </Button>
               )}
             </div>
@@ -385,18 +386,15 @@ export default function TelephonyConfigurationDetailPage() {
                 <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-destructive" />
                 <div className="space-y-1 text-sm">
                   <p className="font-medium text-destructive">
-                    This configuration is disabled
+                    {uiText("This configuration is disabled")}
                   </p>
                   <p className="text-muted-foreground">
-                    Dograh stopped reconnecting after repeated connection
-                    failures
-                    {config.inactive_reason ? `: ${config.inactive_reason}` : ""}.
-                    Calls will not work until it is reconnected. Correct the
-                    settings below, then choose Reactivate to try again.
+                    {uiText("Dograh stopped reconnecting after repeated connection failures")}
+                    {config.inactive_reason ? `: ${config.inactive_reason}` : ""}{uiText(". Calls will not work until it is reconnected. Correct the settings below, then choose Reactivate to try again.")}
                   </p>
                   {config.inactive_since && (
                     <p className="text-muted-foreground">
-                      Disabled{" "}
+                      {uiText("Disabled")}{" "}
                       {formatDateTime(config.inactive_since, organizationTimezone)}
                     </p>
                   )}
@@ -443,20 +441,19 @@ export default function TelephonyConfigurationDetailPage() {
           </dl>
           {stasisAppName && (
             <div className="space-y-1 rounded-md border border-dashed p-3">
-              <p className="text-sm font-medium">Route calls into this Stasis application</p>
+              <p className="text-sm font-medium">{uiText("Route calls into this Stasis application")}</p>
               <p className="text-xs text-muted-foreground">
-                Add this line to your Asterisk <code>extensions.conf</code>, then run{" "}
-                <code>dialplan reload</code>. Until you do, calls reach Asterisk but never
-                arrive at Dograh.
+                {uiText("Add this line to your Asterisk")} <code>extensions.conf</code>{uiText(", then run")}{" "}
+                <code>dialplan reload</code>{uiText(". Until you do, calls reach Asterisk but never arrive at Dograh.")}
               </p>
               <button
                 type="button"
                 onClick={() => {
                   copyTextToClipboard(stasisDialplanLine)
-                    .then(() => toast.success("Dialplan line copied"))
-                    .catch(() => toast.error("Failed to copy"));
+                    .then(() => toast.success(uiText("Dialplan line copied")))
+                    .catch(() => toast.error(uiText("Failed to copy")));
                 }}
-                title="Click to copy"
+                title={uiText("Click to copy")}
                 className="group mt-1 flex w-full items-center gap-2 rounded-md border bg-muted/20 p-2 text-left font-mono text-xs transition-colors hover:bg-muted/40"
               >
                 <code className="flex-1 truncate">{stasisDialplanLine}</code>
@@ -466,15 +463,13 @@ export default function TelephonyConfigurationDetailPage() {
           )}
           {webhookVerifyToken ? (
             <div className="space-y-2 rounded-md border border-dashed p-3">
-              <p className="text-sm font-medium">Webhook for your Meta app</p>
+              <p className="text-sm font-medium">{uiText("Webhook for your Meta app")}</p>
               <p className="text-xs text-muted-foreground">
-                Paste both into the app&apos;s webhook settings and verify, then
-                subscribe to the <code>calls</code> field. Until you do, calls to
-                your number never reach Dograh.
+                {uiText("Paste both into the app's webhook settings and verify, then subscribe to the")} <code>{uiText("calls")}</code> {uiText("field. Until you do, calls to your number never reach Dograh.")}
               </p>
               {[
-                { label: "Callback URL", value: providerWebhookUrl },
-                { label: "Verify token", value: webhookVerifyToken },
+                { label: uiText("Callback URL"), value: providerWebhookUrl },
+                { label: uiText("Verify token"), value: webhookVerifyToken },
               ].map(({ label, value }) => (
                 <div key={label} className="space-y-1">
                   <p className="text-xs text-muted-foreground">{label}</p>
@@ -483,9 +478,9 @@ export default function TelephonyConfigurationDetailPage() {
                     onClick={() => {
                       copyTextToClipboard(value)
                         .then(() => toast.success(`${label} copied`))
-                        .catch(() => toast.error("Failed to copy"));
+                        .catch(() => toast.error(uiText("Failed to copy")));
                     }}
-                    title="Click to copy"
+                    title={uiText("Click to copy")}
                     className="group flex w-full items-center gap-2 rounded-md border bg-muted/20 p-2 text-left font-mono text-xs transition-colors hover:bg-muted/40"
                   >
                     <code className="flex-1 truncate">{value}</code>
@@ -496,17 +491,17 @@ export default function TelephonyConfigurationDetailPage() {
             </div>
           ) : (
             <div className="space-y-1">
-              <p className="text-xs text-muted-foreground">Inbound webhook URL</p>
+              <p className="text-xs text-muted-foreground">{uiText("Inbound webhook URL")}</p>
               <button
                 type="button"
                 onClick={() => {
                   const url = inboundWebhookUrl;
                   copyTextToClipboard(url)
-                    .then(() => toast.success("Inbound webhook URL copied"))
-                    .catch(() => toast.error("Failed to copy URL"));
+                    .then(() => toast.success(uiText("Inbound webhook URL copied")))
+                    .catch(() => toast.error(uiText("Failed to copy URL")));
                 }}
-                title="Click to copy inbound webhook URL"
-                aria-label="Copy inbound webhook URL"
+                title={uiText("Click to copy inbound webhook URL")}
+                aria-label={uiText("Copy inbound webhook URL")}
                 className="inline-flex items-center gap-1 self-start rounded font-mono text-xs text-muted-foreground hover:text-foreground"
               >
                 <span className="truncate">{inboundWebhookUrl}</span>
@@ -547,18 +542,18 @@ export default function TelephonyConfigurationDetailPage() {
       <Card>
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div className="space-y-1">
-            <CardTitle>Phone numbers</CardTitle>
+            <CardTitle>{uiText("Phone numbers")}</CardTitle>
             <CardDescription>
               {config.supports_outbound === false
-                ? "Numbers this configuration answers calls on."
-                : "Numbers used as caller ID for outbound and accepted for inbound matching."}{" "}
+                ? uiText("Numbers this configuration answers calls on.")
+                : uiText("Numbers used as caller ID for outbound and accepted for inbound matching.")}{" "}
               <a
                 href="https://docs.dograh.com/integrations/telephony/inbound"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-0.5 underline"
               >
-                Inbound docs <ExternalLink className="h-3 w-3" />
+                {uiText("Inbound docs")} <ExternalLink className="h-3 w-3" />
               </a>
             </CardDescription>
           </div>
@@ -574,16 +569,16 @@ export default function TelephonyConfigurationDetailPage() {
                   <RefreshCw
                     className={`h-4 w-4 mr-2 ${syncingNumbers ? "animate-spin" : ""}`}
                   />
-                  Refresh numbers
+                  {uiText("Refresh numbers")}
                 </Button>
               )}
               {canBuyOrRetry ? (
                 <Button size="sm" onClick={() => setBuyDialogOpen(true)}>
-                  <ShoppingCart className="h-4 w-4 mr-2" /> {reservation ? "Retry purchase" : "Buy number"}
+                  <ShoppingCart className="h-4 w-4 mr-2" /> {reservation ? uiText("Retry purchase") : uiText("Buy number")}
                 </Button>
               ) : (
                 <Button size="sm" onClick={() => openPhoneDialog(null)}>
-                  <Plus className="h-4 w-4 mr-2" /> Add phone number
+                  <Plus className="h-4 w-4 mr-2" /> {uiText("Add phone number")}
                 </Button>
               )}
             </div>
@@ -592,36 +587,36 @@ export default function TelephonyConfigurationDetailPage() {
         <CardContent>
           {phoneNumbers.length === 0 && canManage && config.can_buy_phone_numbers ? (
             <p className="text-sm text-muted-foreground">
-              No phone numbers yet. Phone number rentals are coming soon.
+              {uiText("No phone numbers yet. Phone number rentals are coming soon.")}
             </p>
           ) : phoneNumbers.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No phone numbers yet.{" "}
+              {uiText("No phone numbers yet.")}{" "}
               {!canManage
-                ? "Ask a workspace admin to add one"
+                ? uiText("Ask a workspace admin to add one")
                 : config.supports_phone_number_sync
-                  ? "Click Refresh numbers to import the numbers on your account, or add one"
-                  : "Add one"}{" "}
-              to start{" "}
+                  ? uiText("Click Refresh numbers to import the numbers on your account, or add one")
+                  : uiText("Add one")}{" "}
+              {uiText("to start")}{" "}
               {config.supports_outbound === false
-                ? "receiving"
-                : "placing or receiving"}{" "}
-              calls on this configuration.
+                ? uiText("receiving")
+                : uiText("placing or receiving")}{" "}
+              {uiText("calls on this configuration.")}
             </p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Address</TableHead>
-                  <TableHead>Phone number ID</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Label</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Inbound workflow</TableHead>
+                  <TableHead>{uiText("Address")}</TableHead>
+                  <TableHead>{uiText("Phone number ID")}</TableHead>
+                  <TableHead>{uiText("Type")}</TableHead>
+                  <TableHead>{uiText("Label")}</TableHead>
+                  <TableHead>{uiText("Status")}</TableHead>
+                  <TableHead>{uiText("Inbound workflow")}</TableHead>
                   {(config.trunks?.length ?? 0) > 0 && (
-                    <TableHead>Outbound trunk</TableHead>
+                    <TableHead>{uiText("Outbound trunk")}</TableHead>
                   )}
-                  {canManage && <TableHead className="text-right">Actions</TableHead>}
+                  {canManage && <TableHead className="text-right">{uiText("Actions")}</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -633,10 +628,10 @@ export default function TelephonyConfigurationDetailPage() {
                         type="button"
                         onClick={() => {
                           copyTextToClipboard(String(n.id))
-                            .then(() => toast.success("Phone number ID copied"))
-                            .catch(() => toast.error("Failed to copy ID"));
+                            .then(() => toast.success(uiText("Phone number ID copied")))
+                            .catch(() => toast.error(uiText("Failed to copy ID")));
                         }}
-                        title="Click to copy phone number ID"
+                        title={uiText("Click to copy phone number ID")}
                         aria-label={`Copy phone number ID ${n.id}`}
                         className="group inline-flex items-center gap-1 rounded font-mono text-xs text-muted-foreground hover:text-foreground"
                       >
@@ -653,13 +648,13 @@ export default function TelephonyConfigurationDetailPage() {
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
                         {n.is_active ? (
-                          <Badge variant="secondary">Active</Badge>
+                          <Badge variant="secondary">{uiText("Active")}</Badge>
                         ) : (
-                          <Badge variant="outline">Inactive</Badge>
+                          <Badge variant="outline">{uiText("Inactive")}</Badge>
                         )}
                         {n.is_default_caller_id && (
                           <Badge className="gap-1">
-                            <Star className="h-3 w-3 fill-current" /> Default caller
+                            <Star className="h-3 w-3 fill-current" /> {uiText("Default caller")}
                           </Badge>
                         )}
                         {rental && (
@@ -704,7 +699,7 @@ export default function TelephonyConfigurationDetailPage() {
                                 : undefined
                             }
                           >
-                            Unassigned
+                            {uiText("Unassigned")}
                           </span>
                         )}
                       </TableCell>
@@ -719,7 +714,7 @@ export default function TelephonyConfigurationDetailPage() {
                               variant="ghost"
                               size="sm"
                               onClick={() => onSetDefaultCaller(n)}
-                              title="Set as default caller ID"
+                              title={uiText("Set as default caller ID")}
                             >
                               <Star className="h-4 w-4" />
                             </Button>
@@ -728,7 +723,7 @@ export default function TelephonyConfigurationDetailPage() {
                             variant="ghost"
                             size="sm"
                             onClick={() => openPhoneDialog(n)}
-                            title="Edit"
+                            title={uiText("Edit")}
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -736,8 +731,8 @@ export default function TelephonyConfigurationDetailPage() {
                             variant="ghost"
                             size="sm"
                             onClick={() => setPhoneDeleteTarget(n)}
-                            title={rental ? "Release" : "Delete"}
-                            aria-label={rental ? "Release" : "Delete"}
+                            title={rental ? uiText("Release") : uiText("Delete")}
+                            aria-label={rental ? uiText("Release") : uiText("Delete")}
                             disabled={Boolean(rental?.idempotency_key)}
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
@@ -784,13 +779,13 @@ export default function TelephonyConfigurationDetailPage() {
         <AlertDialog open={canBuyOrRetry && buyDialogOpen} onOpenChange={setBuyDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Buy a phone number</AlertDialogTitle>
+              <AlertDialogTitle>{uiText("Buy a phone number")}</AlertDialogTitle>
               <AlertDialogDescription>
-                Phone number rentals are coming soon.
+                {uiText("Phone number rentals are coming soon.")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogAction>Got it</AlertDialogAction>
+              <AlertDialogAction>{uiText("Got it")}</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -804,8 +799,8 @@ export default function TelephonyConfigurationDetailPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
-                ? "Release phone number?"
-                : "Delete phone number?"}
+                ? uiText("Release phone number?")
+                : uiText("Delete phone number?")}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
@@ -814,11 +809,11 @@ export default function TelephonyConfigurationDetailPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{uiText("Cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmDeletePhone}>
               {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
-                ? "Release number"
-                : "Delete"}
+                ? uiText("Release number")
+                : uiText("Delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

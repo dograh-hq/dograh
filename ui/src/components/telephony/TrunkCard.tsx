@@ -49,6 +49,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { detailFromError } from "@/lib/apiError";
+import { uiText } from "@/lib/uiText";
 
 interface TrunkCardProps {
   canManage: boolean;
@@ -109,7 +110,7 @@ export function TrunkCard({
   const handleSubmit = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
-      toast.error("Trunk name is required");
+      toast.error(uiText("Trunk name is required"));
       return;
     }
     const invalid = providerUi.validate?.(trimmed, settings);
@@ -132,13 +133,13 @@ export function TrunkCard({
             { path: { config_id: configuration.id }, body },
           );
       if (response.error) {
-        throw new Error(detailFromError(response.error, "Failed to save trunk"));
+        throw new Error(detailFromError(response.error, uiText("Failed to save trunk")));
       }
-      toast.success(editing ? "Trunk updated" : "Trunk added");
+      toast.success(editing ? uiText("Trunk updated") : uiText("Trunk added"));
       setDialogOpen(false);
       await onChanged();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to save trunk");
+      toast.error(error instanceof Error ? error.message : uiText("Failed to save trunk"));
     } finally {
       setSubmitting(false);
     }
@@ -155,13 +156,13 @@ export function TrunkCard({
           },
         );
       if (response.error) {
-        throw new Error(detailFromError(response.error, "Failed to delete trunk"));
+        throw new Error(detailFromError(response.error, uiText("Failed to delete trunk")));
       }
       toast.success(`Trunk "${deleteTarget.name}" deleted`);
       setDeleteTarget(null);
       await onChanged();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to delete trunk");
+      toast.error(error instanceof Error ? error.message : uiText("Failed to delete trunk"));
     } finally {
       setSubmitting(false);
     }
@@ -174,23 +175,21 @@ export function TrunkCard({
       <Card>
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div className="space-y-1">
-            <CardTitle>Outbound trunks</CardTitle>
+            <CardTitle>{uiText("Outbound trunks")}</CardTitle>
             <CardDescription>
-              Each trunk is one route to a carrier or PBX. Numbers listed under a
-              trunk dial out on it; numbers with no trunk are managed in Phone
-              numbers below.
+              {uiText("Each trunk is one route to a carrier or PBX. Numbers listed under a trunk dial out on it; numbers with no trunk are managed in Phone numbers below.")}
             </CardDescription>
           </div>
           {canManage && (
             <Button size="sm" onClick={openCreate} disabled={submitting}>
-              <Plus className="h-4 w-4 mr-2" /> Add trunk
+              <Plus className="h-4 w-4 mr-2" /> {uiText("Add trunk")}
             </Button>
           )}
         </CardHeader>
         <CardContent className="space-y-4">
           {trunks.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No trunks yet.
+              {uiText("No trunks yet.")}
               {canManage && " Add one pointing at your SIP carrier or PBX to place outbound calls on this configuration."}
             </p>
           ) : (
@@ -209,7 +208,7 @@ export function TrunkCard({
                         <span className="truncate font-mono">{trunk.name}</span>
                         {!trunk.enabled && (
                           <Badge variant="outline" className="font-normal">
-                            Disabled
+                            {uiText("Disabled")}
                           </Badge>
                         )}
                       </p>
@@ -227,7 +226,7 @@ export function TrunkCard({
                           disabled={submitting}
                           onClick={() => onAddPhoneNumber(trunk)}
                         >
-                          <Plus className="h-4 w-4 mr-2" /> Add number
+                          <Plus className="h-4 w-4 mr-2" /> {uiText("Add number")}
                         </Button>
                         <Button
                           variant="ghost"
@@ -235,7 +234,7 @@ export function TrunkCard({
                           disabled={submitting}
                           onClick={() => openEdit(trunk)}
                           aria-label={`Edit trunk ${trunk.name}`}
-                          title="Edit trunk"
+                          title={uiText("Edit trunk")}
                         >
                           <Pencil className="h-4 w-4" />
                         </Button>
@@ -245,7 +244,7 @@ export function TrunkCard({
                           disabled={submitting}
                           onClick={() => setDeleteTarget(trunk)}
                           aria-label={`Delete trunk ${trunk.name}`}
-                          title="Delete trunk"
+                          title={uiText("Delete trunk")}
                         >
                           <Trash2 className="h-4 w-4 text-destructive" />
                         </Button>
@@ -255,7 +254,7 @@ export function TrunkCard({
 
                   {assigned.length === 0 ? (
                     <p className="p-3 text-sm text-muted-foreground">
-                      No numbers on this trunk yet.
+                      {uiText("No numbers on this trunk yet.")}
                     </p>
                   ) : (
                     <ul className="divide-y">
@@ -274,12 +273,11 @@ export function TrunkCard({
                               </span>
                             )}
                             {!number.is_active && (
-                              <Badge variant="outline">Inactive</Badge>
+                              <Badge variant="outline">{uiText("Inactive")}</Badge>
                             )}
                             {number.is_default_caller_id && (
                               <Badge className="gap-1">
-                                <Star className="h-3 w-3 fill-current" /> Default
-                                caller
+                                <Star className="h-3 w-3 fill-current" /> {uiText("Default caller")}
                               </Badge>
                             )}
                           </div>
@@ -289,7 +287,7 @@ export function TrunkCard({
                               size="sm"
                               onClick={() => onEditPhoneNumber(number)}
                               aria-label={`Edit ${number.address}`}
-                              title="Edit phone number"
+                              title={uiText("Edit phone number")}
                             >
                               <Pencil className="h-4 w-4" />
                             </Button>
@@ -308,16 +306,15 @@ export function TrunkCard({
       <Dialog open={canManage && dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editing ? "Edit trunk" : "Add trunk"}</DialogTitle>
+            <DialogTitle>{editing ? uiText("Edit trunk") : uiText("Add trunk")}</DialogTitle>
             <DialogDescription>
-              Dograh provisions this trunk with {configuration.provider} and dials
-              your carrier over it.
+              {uiText("Dograh provisions this trunk with")} {configuration.provider} {uiText("and dials your carrier over it.")}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="trunk-name">Name</Label>
+              <Label htmlFor="trunk-name">{uiText("Name")}</Label>
               <Input
                 id="trunk-name"
                 value={name}
@@ -340,9 +337,9 @@ export function TrunkCard({
 
             <div className="flex items-center justify-between rounded-md border p-3">
               <div className="space-y-0.5">
-                <Label htmlFor="trunk-enabled">Enabled</Label>
+                <Label htmlFor="trunk-enabled">{uiText("Enabled")}</Label>
                 <p className="text-xs text-muted-foreground">
-                  Calls are never routed over a disabled trunk.
+                  {uiText("Calls are never routed over a disabled trunk.")}
                 </p>
               </div>
               <Switch
@@ -360,10 +357,10 @@ export function TrunkCard({
               onClick={() => setDialogOpen(false)}
               disabled={submitting}
             >
-              Cancel
+              {uiText("Cancel")}
             </Button>
             <Button onClick={handleSubmit} disabled={submitting}>
-              {submitting ? "Saving..." : "Save trunk"}
+              {submitting ? uiText("Saving...") : uiText("Save trunk")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -375,16 +372,15 @@ export function TrunkCard({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete trunk?</AlertDialogTitle>
+            <AlertDialogTitle>{uiText("Delete trunk?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteTarget?.name} will be deactivated with{" "}
-              {configuration.provider} and calls will stop routing over it. Numbers
-              still assigned to it must be moved first.
+              {deleteTarget?.name} {uiText("will be deactivated with")}{" "}
+              {configuration.provider} {uiText("and calls will stop routing over it. Numbers still assigned to it must be moved first.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete}>Delete</AlertDialogAction>
+            <AlertDialogCancel>{uiText("Cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={handleDelete}>{uiText("Delete")}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

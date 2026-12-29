@@ -17,6 +17,7 @@ import {
 import { PostHogEvent } from '@/constants/posthog-events';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { downloadFile, getSignedUrl } from '@/lib/files';
+import { uiText } from "@/lib/uiText";
 
 type MediaKind = 'recording' | 'transcript';
 type MediaSigner = (runId: number, kind: MediaKind, inline: boolean, signal?: AbortSignal) => Promise<string | null>;
@@ -65,10 +66,10 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
                 const url = await (signMedia
                     ? signMedia(runId, kind, inline, signal)
                     : getSignedUrl(key, inline, signal));
-                if (!url || signal.aborted) throw new Error('Media unavailable');
+                if (!url || signal.aborted) throw new Error(uiText("Media unavailable"));
                 if (kind === 'recording') return url;
                 const response = await fetch(url, { signal });
-                if (!response.ok) throw new Error('Transcript unavailable');
+                if (!response.ok) throw new Error(uiText("Transcript unavailable"));
                 return response.text();
             }
 
@@ -79,9 +80,9 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
                 ]);
                 if (pendingPreview.current !== controller) return;
                 if (signal.aborted) {
-                    toast.error('Media preview timed out. Please try again.');
+                    toast.error(uiText("Media preview timed out. Please try again."));
                 } else if (audio.status === 'rejected' || transcript.status === 'rejected') {
-                    toast.error('Could not load all requested media.');
+                    toast.error(uiText("Could not load all requested media."));
                 }
                 if (audio.status === 'fulfilled') setAudioSignedUrl(audio.value);
                 if (transcript.status === 'fulfilled' && transcript.value) {
@@ -107,10 +108,10 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
         if (selectedRunId === null) return;
         try {
             const url = await signMedia(selectedRunId, kind, false);
-            if (!url) throw new Error('Media unavailable');
+            if (!url) throw new Error(uiText("Media unavailable"));
             window.open(url, '_blank', 'noopener,noreferrer');
         } catch {
-            toast.error('Could not download this file.');
+            toast.error(uiText("Could not download this file."));
         }
     };
 
@@ -119,9 +120,9 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
 
         try {
             await copyTextToClipboard(transcriptContent);
-            toast.success('Transcript copied to clipboard');
+            toast.success(uiText("Transcript copied to clipboard"));
         } catch {
-            toast.error('Failed to copy transcript');
+            toast.error(uiText("Failed to copy transcript"));
         }
     };
 
@@ -135,7 +136,7 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
                 <DialogContent className="sm:max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>
-                            Run Preview
+                            {uiText("Run Preview")}
                             {selectedRunId && ` - Run #${selectedRunId}`}
                         </DialogTitle>
                     </DialogHeader>
@@ -143,7 +144,7 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
                     {mediaLoading && (
                         <div className="flex items-center justify-center py-8 space-x-2">
                             <Loader2 className="h-6 w-6 animate-spin" />
-                            <span>Loading...</span>
+                            <span>{uiText("Loading...")}</span>
                         </div>
                     )}
 
@@ -162,10 +163,10 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
                     {!mediaLoading && transcriptContent && (
                         <div className="mt-4 space-y-2">
                             <div className="flex items-center justify-between gap-2">
-                                <span className="text-sm font-medium">Transcript</span>
+                                <span className="text-sm font-medium">{uiText("Transcript")}</span>
                                 <Button variant="outline" size="sm" onClick={copyTranscript}>
                                     <Copy className="h-4 w-4" />
-                                    Copy transcript
+                                    {uiText("Copy transcript")}
                                 </Button>
                             </div>
                             <pre className="w-full h-[60vh] overflow-auto border rounded-md p-4 bg-muted text-sm whitespace-pre-wrap font-mono">
@@ -176,23 +177,23 @@ export function MediaPreviewDialog(signMedia?: MediaSigner) {
 
                     {!mediaLoading && !audioSignedUrl && !transcriptContent && (
                         <div className="flex items-center justify-center py-8 text-muted-foreground">
-                            No recording or transcript available.
+                            {uiText("No recording or transcript available.")}
                         </div>
                     )}
 
                     <DialogFooter className="pt-4">
                         <DialogClose asChild>
-                            <Button variant="secondary">Close</Button>
+                            <Button variant="secondary">{uiText("Close")}</Button>
                         </DialogClose>
                         <div className="flex gap-2">
                             {recordingKey && (
                                 <Button variant="outline" onClick={() => download('recording', recordingKey)}>
-                                    Download Recording
+                                    {uiText("Download Recording")}
                                 </Button>
                             )}
                             {transcriptKey && (
                                 <Button variant="outline" onClick={() => download('transcript', transcriptKey)}>
-                                    Download Transcript
+                                    {uiText("Download Transcript")}
                                 </Button>
                             )}
                         </div>

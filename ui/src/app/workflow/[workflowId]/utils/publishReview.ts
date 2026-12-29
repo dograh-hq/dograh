@@ -1,6 +1,7 @@
 import type { FallbackRuleServiceSelection, ModelConfigurationOverride, NodeSpec, ServiceOverride, WorkflowResponse, WorkflowVersionResponse } from "@/client/types.gen";
 import { configurationMode, schemaDefaults } from "@/components/model-connections/configuration";
 import { MODE_LABELS, type ModelConnectionCatalog, type ProviderConnection, ROLES, type ServiceRole } from "@/components/model-connections/types";
+import { uiText } from "@/lib/uiText";
 import { resolveWorkflowConfigurations, type WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
 
 import { normalizeWorkflowJson, sortJsonKeys } from "./workflowVersionDiff";
@@ -289,7 +290,7 @@ export function buildPublishChanges(live: PublishDraft, draft: PublishDraft, def
             const { source, target, ...oldFields } = left;
             const { source: newSource, target: newTarget, ...newFields } = right;
             if (source !== newSource || target !== newTarget) {
-                changes.push({ section: "Connections", title: "Route", action: "Updated", before: connectionName(left, previous), after: title });
+                changes.push({ section: "Connections", title: uiText("Route"), action: "Updated", before: connectionName(left, previous), after: title });
             }
             collectFields(changes, "Connections", title, oldFields, newFields);
         } else {

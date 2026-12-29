@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/input";
+import { uiText } from "@/lib/uiText";
 import { TextValue } from "@/types/filters";
 
 interface TextFilterProps {
@@ -15,7 +16,7 @@ export const TextFilter: React.FC<TextFilterProps> = ({
   value,
   onChange,
   error,
-  placeholder = "Enter text",
+  placeholder = uiText("Enter text"),
   maxLength,
 }) => {
   // Local state for fast typing - only syncs to parent on blur

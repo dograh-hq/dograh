@@ -25,6 +25,7 @@ import { useOnboarding } from '@/context/OnboardingContext';
 import { UnsavedChangesProvider, useUnsavedChangesContext } from '@/context/UnsavedChangesContext';
 import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from '@/lib/apiError';
+import { uiText } from "@/lib/uiText";
 import { WorkflowConfigurations } from '@/types/workflow-configurations';
 
 import AddNodePanel from "../../../components/flow/AddNodePanel";
@@ -245,7 +246,7 @@ function WorkflowEditor({
             });
             if (request !== historyRequest.current) return;
             if (response.error) {
-                toast.error(detailFromError(response.error, "Failed to load version history"));
+                toast.error(detailFromError(response.error, uiText("Failed to load version history")));
                 return;
             }
             const data = response.data;
@@ -269,7 +270,7 @@ function WorkflowEditor({
                 versionsFetched.current = true;
             }
         } catch {
-            if (request === historyRequest.current) toast.error("Failed to load version history");
+            if (request === historyRequest.current) toast.error(uiText("Failed to load version history"));
         } finally {
             if (request === historyRequest.current) setVersionsLoading(false);
         }
@@ -286,7 +287,7 @@ function WorkflowEditor({
             });
             if (request !== historyRequest.current) return;
             if (response.error) {
-                toast.error(detailFromError(response.error, "Failed to load more versions"));
+                toast.error(detailFromError(response.error, uiText("Failed to load more versions")));
                 return;
             }
             const data = response.data;
@@ -309,7 +310,7 @@ function WorkflowEditor({
 
         const selectedIndex = versions.findIndex((candidate) => candidate.id === version.id);
         if (selectedIndex < 0) {
-            toast.error("That workflow version is no longer in the history list");
+            toast.error(uiText("That workflow version is no longer in the history list"));
             return;
         }
 
@@ -322,7 +323,7 @@ function WorkflowEditor({
                 query: { limit: 2, offset: selectedIndex },
             });
             if (response.error) {
-                toast.error(detailFromError(response.error, "Failed to compare workflow versions"));
+                toast.error(detailFromError(response.error, uiText("Failed to compare workflow versions")));
                 return;
             }
 
@@ -334,7 +335,7 @@ function WorkflowEditor({
             // every offset. Refresh instead of showing a mismatched comparison.
             if (!selectedVersion || selectedVersion.id !== version.id) {
                 await fetchVersions(true, true);
-                toast.error("Version history changed. Please try the comparison again.");
+                toast.error(uiText("Version history changed. Please try the comparison again."));
                 return;
             }
             if (
@@ -354,7 +355,7 @@ function WorkflowEditor({
             setVersionDiffPair({ previousVersion, selectedVersion });
             setIsVersionPanelOpen(false);
         } catch {
-            toast.error("Failed to compare workflow versions");
+            toast.error(uiText("Failed to compare workflow versions"));
         } finally {
             setComparingVersionId(null);
         }
@@ -473,28 +474,28 @@ function WorkflowEditor({
     const refreshTools = useCallback(async () => {
         try {
             const response = await listToolsApiV1ToolsGet({});
-            if (response.error) throw new Error(detailFromError(response.error, 'Could not refresh tools.'));
-            if (!response.data) throw new Error('Could not load tools.');
+            if (response.error) throw new Error(detailFromError(response.error, uiText("Could not refresh tools.")));
+            if (!response.data) throw new Error(uiText("Could not load tools."));
             setTools(response.data);
         } catch (error) {
             // A catalog failure must not prevent loading the saved workflow
             // or discard its tool bindings.
             console.error('Failed to refresh tools:', error);
-            toast.error('Could not refresh tools. Reload to try again.');
+            toast.error(uiText("Could not refresh tools. Reload to try again."));
         }
     }, []);
 
     const handleBuilderSaved = useCallback(async () => {
         const response = await getWorkflowApiV1WorkflowFetchWorkflowIdGet({ path: { workflow_id: workflowId } });
-        if (response.error) throw new Error(detailFromError(response.error, 'Draft saved, but the canvas could not be refreshed. Reload to try again.'));
-        if (!response.data) throw new Error('Draft saved, but the workflow could not be loaded.');
+        if (response.error) throw new Error(detailFromError(response.error, uiText("Draft saved, but the canvas could not be refreshed. Reload to try again.")));
+        if (!response.data) throw new Error(uiText("Draft saved, but the workflow could not be loaded."));
         await refreshTools();
         setNodes((response.data.workflow_definition.nodes ?? []) as FlowNode[]);
         setEdges((response.data.workflow_definition.edges ?? []) as FlowEdge[]);
         loadSaved(response.data);
         setIsDirty(false);
         applySavedVersion(response.data);
-        toast.success('Agent updated');
+        toast.success(uiText("Agent updated"));
     }, [workflowId, setNodes, setEdges, loadSaved, setIsDirty, applySavedVersion, refreshTools]);
 
     // Compute version label for the header.
@@ -520,22 +521,22 @@ function WorkflowEditor({
 
     const testerDisabledReason = useMemo(() => {
         if (!canRun) {
-            return "Your role in this workspace does not allow starting test calls.";
+            return uiText("Your role in this workspace does not allow starting test calls.");
         }
         if (builderBusy) {
-            return "Wait for the builder to finish updating your agent.";
+            return uiText("Wait for the builder to finish updating your agent.");
         }
         if (isViewingHistoricalVersion) {
-            return "Return to the draft before starting a new test session.";
+            return uiText("Return to the draft before starting a new test session.");
         }
         if (isDirty) {
-            return "Save the latest draft before testing so the session uses the workflow you are looking at.";
+            return uiText("Save the latest draft before testing so the session uses the workflow you are looking at.");
         }
         if (settingsSaving) {
-            return "Wait for the model settings to finish saving so the session uses them.";
+            return uiText("Wait for the model settings to finish saving so the session uses them.");
         }
         if (workflowValidationErrors.length > 0) {
-            return "Resolve the current validation errors before starting another test.";
+            return uiText("Resolve the current validation errors before starting another test.");
         }
         return null;
     }, [builderBusy, canRun, isDirty, isViewingHistoricalVersion, settingsSaving, workflowValidationErrors.length]);
@@ -666,7 +667,7 @@ function WorkflowEditor({
         // runs. Throw rather than silently sending fallback workflow configurations,
         // which would overwrite the saved server-side config.
         if (!workflowConfigurations) {
-            throw new Error("Workflow configurations not loaded");
+            throw new Error(uiText("Workflow configurations not loaded"));
         }
         await saveWorkflowConfigurations(workflowConfigurations, newName);
     }, [saveWorkflowConfigurations, workflowConfigurations]);
@@ -787,7 +788,7 @@ function WorkflowEditor({
                                                         </Button>
                                                     </TooltipTrigger>
                                                     <TooltipContent side="left">
-                                                        <p>Add node</p>
+                                                        <p>{uiText("Add node")}</p>
                                                     </TooltipContent>
                                                 </Tooltip>
                                             </div>
@@ -812,7 +813,7 @@ function WorkflowEditor({
                                             </Button>
                                         </TooltipTrigger>
                                         <TooltipContent side="top">
-                                            <p>Zoom in</p>
+                                            <p>{uiText("Zoom in")}</p>
                                         </TooltipContent>
                                     </Tooltip>
 
@@ -828,7 +829,7 @@ function WorkflowEditor({
                                             </Button>
                                         </TooltipTrigger>
                                         <TooltipContent side="top">
-                                            <p>Zoom out</p>
+                                            <p>{uiText("Zoom out")}</p>
                                         </TooltipContent>
                                     </Tooltip>
 
@@ -844,7 +845,7 @@ function WorkflowEditor({
                                             </Button>
                                         </TooltipTrigger>
                                         <TooltipContent side="top">
-                                            <p>Fit view</p>
+                                            <p>{uiText("Fit view")}</p>
                                         </TooltipContent>
                                     </Tooltip>
 
@@ -863,7 +864,7 @@ function WorkflowEditor({
                                                                 setIsDirty(true);
                                                             })
                                                             .catch((err: unknown) => {
-                                                                toast.error(err instanceof Error ? err.message : 'Could not tidy up the canvas.');
+                                                                toast.error(err instanceof Error ? err.message : uiText("Could not tidy up the canvas."));
                                                             });
                                                     }}
                                                     className="bg-white shadow-sm hover:shadow-md h-8 w-8"
@@ -872,7 +873,7 @@ function WorkflowEditor({
                                                 </Button>
                                             </TooltipTrigger>
                                             <TooltipContent side="top">
-                                                <p>Tidy Up</p>
+                                                <p>{uiText("Tidy Up")}</p>
                                             </TooltipContent>
                                         </Tooltip>
                                     )}

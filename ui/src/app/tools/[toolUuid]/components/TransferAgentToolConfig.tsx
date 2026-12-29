@@ -12,6 +12,7 @@ import {
     SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { uiText } from "@/lib/uiText";
 
 export type TransferGreetingMode = NonNullable<TransferAgentConfig["greeting_mode"]>;
 
@@ -24,18 +25,18 @@ export interface TransferAgentWorkflowOption {
 const GREETING_MODES: { value: TransferGreetingMode; label: string; hint: string }[] = [
     {
         value: "start_greeting",
-        label: "Play its greeting, then wait",
-        hint: "The destination plays its Start Call greeting and waits for the caller to speak.",
+        label: uiText("Play its greeting, then wait"),
+        hint: uiText("The destination plays its Start Call greeting and waits for the caller to speak."),
     },
     {
         value: "continue",
-        label: "Continue the conversation",
-        hint: "No greeting. The destination opens with a reply based on the handover note.",
+        label: uiText("Continue the conversation"),
+        hint: uiText("No greeting. The destination opens with a reply based on the handover note."),
     },
     {
         value: "introduce_and_continue",
-        label: "Introduce itself, then continue",
-        hint: "The destination says the introduction below in its own voice, then replies based on the handover note.",
+        label: uiText("Introduce itself, then continue"),
+        hint: uiText("The destination says the introduction below in its own voice, then replies based on the handover note."),
     },
 ];
 
@@ -80,51 +81,46 @@ export function TransferAgentToolConfig({
     return (
         <Card>
             <CardHeader>
-                <CardTitle>Transfer To Agent Configuration</CardTitle>
+                <CardTitle>{uiText("Transfer To Agent Configuration")}</CardTitle>
                 <CardDescription>
-                    Hands the live call to another agent. The caller stays connected,
-                    hears a ringer while the next agent is prepared, and the
-                    conversation so far is passed on as a handover note.
+                    {uiText("Hands the live call to another agent. The caller stays connected, hears a ringer while the next agent is prepared, and the conversation so far is passed on as a handover note.")}
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
                 <div className="grid gap-2">
-                    <Label htmlFor="transfer-agent-name">Tool Name</Label>
+                    <Label htmlFor="transfer-agent-name">{uiText("Tool Name")}</Label>
                     <Label className="text-xs text-muted-foreground">
-                        Also becomes the function name the agent calls. Name it after
-                        the destination, e.g. &ldquo;Transfer to Billing&rdquo;.
+                        {uiText("Also becomes the function name the agent calls. Name it after the destination, e.g. “Transfer to Billing”.")}
                     </Label>
                     <Input
                         id="transfer-agent-name"
                         value={name}
                         onChange={(e) => onNameChange(e.target.value)}
-                        placeholder="e.g., Transfer to Billing"
+                        placeholder={uiText("e.g., Transfer to Billing")}
                     />
                 </div>
 
                 <div className="grid gap-2">
-                    <Label htmlFor="transfer-agent-description">Description</Label>
+                    <Label htmlFor="transfer-agent-description">{uiText("Description")}</Label>
                     <Label className="text-xs text-muted-foreground">
-                        This is what the agent decides on. To offer more than one
-                        destination, add a second transfer tool with its own
-                        description.
+                        {uiText("This is what the agent decides on. To offer more than one destination, add a second transfer tool with its own description.")}
                     </Label>
                     <Textarea
                         id="transfer-agent-description"
                         value={description}
                         onChange={(e) => onDescriptionChange(e.target.value)}
-                        placeholder="Use when the caller asks about an invoice, a payment or their balance"
+                        placeholder={uiText("Use when the caller asks about an invoice, a payment or their balance")}
                         rows={3}
                     />
                 </div>
 
                 <div className="grid gap-2">
-                    <Label htmlFor="transfer-agent-workflow">Transfer to agent</Label>
+                    <Label htmlFor="transfer-agent-workflow">{uiText("Transfer to agent")}</Label>
                     <Select value={workflowId} onValueChange={onWorkflowIdChange}>
                         <SelectTrigger id="transfer-agent-workflow">
                             <SelectValue
                                 placeholder={
-                                    workflowsLoading ? "Loading agents…" : "Select an agent"
+                                    workflowsLoading ? uiText("Loading agents…") : uiText("Select an agent")
                                 }
                             />
                         </SelectTrigger>
@@ -139,24 +135,22 @@ export function TransferAgentToolConfig({
                 </div>
 
                 <div className="grid gap-2">
-                    <Label htmlFor="transfer-agent-message">Handover message</Label>
+                    <Label htmlFor="transfer-agent-message">{uiText("Handover message")}</Label>
                     <Label className="text-xs text-muted-foreground">
-                        Spoken in the current agent&apos;s own voice, and waited for
-                        before the caller is handed over. Leave empty to hand over
-                        without saying anything.
+                        {uiText("Spoken in the current agent's own voice, and waited for before the caller is handed over. Leave empty to hand over without saying anything.")}
                     </Label>
                     <Input
                         id="transfer-agent-message"
                         maxLength={500}
                         value={message}
                         onChange={(e) => onMessageChange(e.target.value)}
-                        placeholder="Let me connect you with the right person. One moment please."
+                        placeholder={uiText("Let me connect you with the right person. One moment please.")}
                     />
                 </div>
 
                 <div className="grid gap-2">
                     <Label htmlFor="transfer-agent-greeting-mode">
-                        When the destination agent picks up
+                        {uiText("When the destination agent picks up")}
                     </Label>
                     <Select
                         value={greetingMode}
@@ -182,18 +176,16 @@ export function TransferAgentToolConfig({
 
                 {greetingMode === "introduce_and_continue" && (
                     <div className="grid gap-2">
-                        <Label htmlFor="transfer-agent-introduction">Introduction</Label>
+                        <Label htmlFor="transfer-agent-introduction">{uiText("Introduction")}</Label>
                         <Label className="text-xs text-muted-foreground">
-                            Spoken in the destination agent&apos;s own voice before its
-                            first reply. Write it in the language that agent speaks.
-                            Supports template variables.
+                            {uiText("Spoken in the destination agent's own voice before its first reply. Write it in the language that agent speaks. Supports template variables.")}
                         </Label>
                         <Textarea
                             id="transfer-agent-introduction"
                             maxLength={500}
                             value={introduction}
                             onChange={(e) => onIntroductionChange(e.target.value)}
-                            placeholder="Hi, this is Billing. I have your details from my colleague, so let's carry on."
+                            placeholder={uiText("Hi, this is Billing. I have your details from my colleague, so let's carry on.")}
                             rows={2}
                         />
                     </div>

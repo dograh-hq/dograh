@@ -1,5 +1,6 @@
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { uiText } from "@/lib/uiText";
 import { RadioValue } from "@/types/filters";
 
 interface RadioFilterProps {
@@ -17,7 +18,7 @@ export const RadioFilter: React.FC<RadioFilterProps> = ({
   onChange,
   error,
   options,
-  label = "Select Status",
+  label = uiText("Select Status"),
 }) => {
   const handleChange = (newValue: string) => {
     onChange({ status: newValue });

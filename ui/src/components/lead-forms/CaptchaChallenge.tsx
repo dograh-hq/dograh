@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uiText } from "@/lib/uiText";
 
 export function CaptchaChallenge({
   onVerified,
@@ -39,7 +40,7 @@ export function CaptchaChallenge({
     if (answer.trim() !== "" && parseInt(answer, 10) === a + b) {
       onVerified();
     } else {
-      toast.error("That's not quite right - try again.");
+      toast.error(uiText("That's not quite right - try again."));
       regenerate();
     }
   };
@@ -52,8 +53,8 @@ export function CaptchaChallenge({
             <ShieldCheck className="size-4" />
           </span>
           <div className="space-y-1">
-            <p className="text-sm font-semibold">Quick check</p>
-            <p className="text-xs text-muted-foreground">Confirm you&apos;re human before we send this.</p>
+            <p className="text-sm font-semibold">{uiText("Quick check")}</p>
+            <p className="text-xs text-muted-foreground">{uiText("Confirm you're human before we send this.")}</p>
           </div>
         </div>
         <div className="space-y-1.5">
@@ -69,12 +70,12 @@ export function CaptchaChallenge({
             onKeyDown={(e) => {
               if (e.key === "Enter") confirm();
             }}
-            placeholder="Answer"
+            placeholder={uiText("Answer")}
           />
         </div>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onCancel}>
-            Cancel
+            {uiText("Cancel")}
           </Button>
           <Button
             type="button"
@@ -82,7 +83,7 @@ export function CaptchaChallenge({
             variant="cta"
             className="shadow-md shadow-cta/25 hover:shadow-cta/35"
           >
-            Confirm &amp; submit
+            {uiText("Confirm & submit")}
           </Button>
         </div>
       </div>

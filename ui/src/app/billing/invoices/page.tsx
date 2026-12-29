@@ -28,6 +28,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { formatDate } from "@/lib/dateTime";
+import { uiText } from "@/lib/uiText";
 
 // Payments from before automatic invoicing were invoiced by hand; customers
 // ask for those by email. Shown rather than linked: mailto links do nothing
@@ -78,12 +79,12 @@ export default function InvoicesPage() {
                     signal: controller.signal,
                 });
                 if (response.error || !response.data) {
-                    throw new Error(detailFromError(response.error, "Could not load payments"));
+                    throw new Error(detailFromError(response.error, uiText("Could not load payments")));
                 }
                 if (!controller.signal.aborted) setPayments(response.data.payments);
             } catch (error) {
                 if (controller.signal.aborted) return;
-                setFetchError(error instanceof Error ? error.message : "Could not load payments");
+                setFetchError(error instanceof Error ? error.message : uiText("Could not load payments"));
             }
         };
         void fetchPayments();
@@ -99,7 +100,7 @@ export default function InvoicesPage() {
                 parseAs: "blob",
             });
             if (response.error || !response.data) {
-                throw new Error(detailFromError(response.error, "Could not download invoice"));
+                throw new Error(detailFromError(response.error, uiText("Could not download invoice")));
             }
             const url = URL.createObjectURL(response.data as Blob);
             const link = document.createElement("a");
@@ -110,7 +111,7 @@ export default function InvoicesPage() {
             link.remove();
             URL.revokeObjectURL(url);
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : "Could not download invoice");
+            toast.error(error instanceof Error ? error.message : uiText("Could not download invoice"));
         } finally {
             setDownloading(null);
         }
@@ -119,23 +120,23 @@ export default function InvoicesPage() {
     const copyRequestEmail = async () => {
         try {
             await copyTextToClipboard(INVOICE_REQUEST_EMAIL);
-            toast.success("Email address copied");
+            toast.success(uiText("Email address copied"));
         } catch {
-            toast.error("Could not copy the email address");
+            toast.error(uiText("Could not copy the email address"));
         }
     };
 
     return (
-        <PageLayout title="Invoices" description="Your credit purchases and their tax invoices."
+        <PageLayout title={uiText("Invoices")} description={uiText("Your credit purchases and their tax invoices.")}
             actions={<Button variant="outline" asChild>
                 <Link href="/billing">
                     <ArrowLeft className="h-4 w-4 mr-2" />
-                    Billing
+                    {uiText("Billing")}
                 </Link>
             </Button>}>
             {isOssMode ? (
                 <p className="text-muted-foreground">
-                    Invoices for credits bought on{" "}
+                    {uiText("Invoices for credits bought on")}{" "}
                     <a
                         href="https://app.dograh.com/billing/invoices"
                         target="_blank"
@@ -144,7 +145,7 @@ export default function InvoicesPage() {
                     >
                         app.dograh.com
                     </a>{" "}
-                    are available there.
+                    {uiText("are available there.")}
                 </p>
             ) : fetchError ? (
                 <p role="alert" className="py-8 text-center text-destructive">{fetchError}</p>
@@ -152,16 +153,16 @@ export default function InvoicesPage() {
                 <Skeleton className="h-64 w-full" />
             ) : payments.length === 0 ? (
                 <div className="rounded-lg border border-dashed p-8 text-center text-muted-foreground">
-                    No payments yet.
+                    {uiText("No payments yet.")}
                 </div>
             ) : (
                 <div className="bg-card border rounded-lg overflow-x-auto shadow-sm">
                     <Table>
                         <TableHeader>
                             <TableRow className="bg-muted/50">
-                                <TableHead>Date</TableHead>
-                                <TableHead className="text-right">Amount</TableHead>
-                                <TableHead className="text-right">Invoice</TableHead>
+                                <TableHead>{uiText("Date")}</TableHead>
+                                <TableHead className="text-right">{uiText("Amount")}</TableHead>
+                                <TableHead className="text-right">{uiText("Invoice")}</TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -188,7 +189,7 @@ export default function InvoicesPage() {
                                                 {payment.invoice_number}
                                             </Button>
                                         ) : payment.invoice_status === "pending" ? (
-                                            <span className="text-sm text-muted-foreground">Being prepared</span>
+                                            <span className="text-sm text-muted-foreground">{uiText("Being prepared")}</span>
                                         ) : (
                                             <Button
                                                 variant="link"
@@ -196,7 +197,7 @@ export default function InvoicesPage() {
                                                 className="h-8 px-2"
                                                 onClick={() => setRequesting(payment)}
                                             >
-                                                Email us
+                                                {uiText("Email us")}
                                             </Button>
                                         )}
                                     </TableCell>
@@ -209,27 +210,27 @@ export default function InvoicesPage() {
             <Dialog open={requesting !== null} onOpenChange={(open) => !open && setRequesting(null)}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>Request this invoice</DialogTitle>
+                        <DialogTitle>{uiText("Request this invoice")}</DialogTitle>
                         <DialogDescription>
-                            Email us with these payment details and we&apos;ll send you the invoice.
+                            {uiText("Email us with these payment details and we'll send you the invoice.")}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
                         <span className="font-medium">{INVOICE_REQUEST_EMAIL}</span>
                         <Button variant="outline" size="sm" onClick={copyRequestEmail}>
                             <Copy className="h-4 w-4 mr-2" />
-                            Copy
+                            {uiText("Copy")}
                         </Button>
                     </div>
                     {requesting && (
                         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                            <dt className="text-muted-foreground">Date</dt>
+                            <dt className="text-muted-foreground">{uiText("Date")}</dt>
                             <dd>{formatDate(requesting.paid_at, timezone)}</dd>
-                            <dt className="text-muted-foreground">Amount</dt>
+                            <dt className="text-muted-foreground">{uiText("Amount")}</dt>
                             <dd>{formatAmount(requesting.amount_minor, requesting.currency)}</dd>
                             {requesting.gateway_payment_id && (
                                 <>
-                                    <dt className="text-muted-foreground">Payment ID</dt>
+                                    <dt className="text-muted-foreground">{uiText("Payment ID")}</dt>
                                     <dd className="font-mono">{requesting.gateway_payment_id}</dd>
                                 </>
                             )}

@@ -1,4 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { uiText } from "@/lib/uiText";
 
 interface ContextDisplayProps {
     title: string;
@@ -13,7 +14,7 @@ export const ContextDisplay = ({ title, context }: ContextDisplayProps) => {
                     <CardTitle className="text-lg">{title}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <p className="text-sm text-muted-foreground">No {title.toLowerCase()} available</p>
+                    <p className="text-sm text-muted-foreground">{uiText("No")} {title.toLowerCase()} {uiText("available")}</p>
                 </CardContent>
             </Card>
         );
@@ -32,7 +33,7 @@ export const ContextDisplay = ({ title, context }: ContextDisplayProps) => {
                         </label>
                         <div className="p-3 bg-muted border rounded-md">
                             <p className="text-sm whitespace-pre-wrap">
-                                {typeof value === 'object' && value !== null ? JSON.stringify(value, null, 2) : (value || 'No value')}
+                                {typeof value === 'object' && value !== null ? JSON.stringify(value, null, 2) : (value || uiText("No value"))}
                             </p>
                         </div>
                     </div>

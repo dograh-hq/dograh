@@ -9,6 +9,7 @@ import { setupAuthInterceptor } from '@/lib/apiClient';
 import { detailFromError } from '@/lib/apiError';
 import type { AuthUser } from '@/lib/auth';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 
 interface OrganizationPricing {
     price_per_second_usd: number | null;
@@ -78,7 +79,7 @@ export function OrgConfigProvider({ children }: { children: ReactNode }) {
             ]);
 
             if (preferencesResponse.error) {
-                throw new Error(detailFromError(preferencesResponse.error, 'Failed to load organization preferences'));
+                throw new Error(detailFromError(preferencesResponse.error, uiText("Failed to load organization preferences")));
             }
 
             if (orgContextResponse.data) {
@@ -96,7 +97,7 @@ export function OrgConfigProvider({ children }: { children: ReactNode }) {
 
             setError(null);
         } catch (err) {
-            setError(err instanceof Error ? err : new Error('Failed to fetch organization configuration'));
+            setError(err instanceof Error ? err : new Error(uiText("Failed to fetch organization configuration")));
         } finally {
             setLoading(false);
         }

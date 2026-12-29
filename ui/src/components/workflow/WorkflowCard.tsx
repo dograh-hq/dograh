@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { formatDate } from '@/lib/dateTime';
+import { uiText } from "@/lib/uiText";
 
 interface WorkflowCardProps {
     id: number;
@@ -27,7 +28,7 @@ export function WorkflowCard({ id, name, createdAt }: WorkflowCardProps) {
             <div>
                 <h3 className="text-lg font-semibold mb-2">{name}</h3>
                 <p className="text-gray-600 mb-2">
-                    Created: {formatDate(createdAt, organizationTimezone)}
+                    {uiText("Created:")} {formatDate(createdAt, organizationTimezone)}
                 </p>
             </div>
         </div>

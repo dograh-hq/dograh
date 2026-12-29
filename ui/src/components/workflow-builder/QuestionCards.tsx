@@ -6,6 +6,7 @@ import type { BuilderInterrupt } from '@/client/types.gen';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { uiText } from "@/lib/uiText";
 
 type Answers = Record<string, Record<string, string[]>>;
 
@@ -37,8 +38,8 @@ export function QuestionCards({ pending, disabled, onSubmit, onSkip, skipLabel =
     }}>
         {questions.map(({ question, key }) => <fieldset key={key} disabled={disabled} className="space-y-3">
             <legend className="mb-2 text-sm font-medium">{question.title}</legend>
-            {question.kind === 'multiple' && <p className="text-xs text-muted-foreground">Select all that apply.</p>}
-            {valuesFor(key, question.kind === 'multiple').length > 20 && <p role="alert" className="text-xs text-destructive">Choose at most 20 answers.</p>}
+            {question.kind === 'multiple' && <p className="text-xs text-muted-foreground">{uiText("Select all that apply.")}</p>}
+            {valuesFor(key, question.kind === 'multiple').length > 20 && <p role="alert" className="text-xs text-destructive">{uiText("Choose at most 20 answers.")}</p>}
             {question.kind !== 'text' && <div className="flex flex-wrap gap-2">
                 {(question.options ?? []).map(option => <button key={option} type="button" aria-pressed={(selected[key] ?? []).includes(option)}
                     className={`rounded-xl border px-3 py-2 text-left text-sm transition-colors disabled:opacity-50 ${(selected[key] ?? []).includes(option) ? 'border-primary bg-primary/10' : 'hover:bg-muted'}`}
@@ -50,15 +51,15 @@ export function QuestionCards({ pending, disabled, onSubmit, onSkip, skipLabel =
                     }}>{option}</button>)}
             </div>}
             {(question.allow_custom || question.kind === 'text') && (question.kind === 'text' || question.kind === 'multiple'
-                ? <Textarea aria-label={question.kind === 'text' ? question.title : `Custom answer: ${question.title}`} placeholder={question.kind === 'multiple' ? 'Add your own answers, one per line…' : 'Your answer…'} maxLength={2000} value={custom[key] ?? ''} onChange={event => setCustom(current => ({ ...current, [key]: event.target.value }))} />
-                : <Input aria-label={`Custom answer: ${question.title}`} placeholder="Or type your own answer…" maxLength={2000} value={custom[key] ?? ''}
+                ? <Textarea aria-label={question.kind === 'text' ? question.title : `Custom answer: ${question.title}`} placeholder={question.kind === 'multiple' ? uiText("Add your own answers, one per line…") : uiText("Your answer…")} maxLength={2000} value={custom[key] ?? ''} onChange={event => setCustom(current => ({ ...current, [key]: event.target.value }))} />
+                : <Input aria-label={`Custom answer: ${question.title}`} placeholder={uiText("Or type your own answer…")} maxLength={2000} value={custom[key] ?? ''}
                     onChange={event => {
                         setCustom(current => ({ ...current, [key]: event.target.value }));
                         if (question.kind === 'single') setSelected(current => ({ ...current, [key]: [] }));
                     }} />)}
         </fieldset>)}
         <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" disabled={!complete || disabled}>Continue</Button>
+            <Button type="submit" disabled={!complete || disabled}>{uiText("Continue")}</Button>
             {onSkip && pending.some(item => item.skippable) && <Button type="button" variant="ghost" disabled={disabled} onClick={onSkip}>{skipLabel}</Button>}
         </div>
     </form>;

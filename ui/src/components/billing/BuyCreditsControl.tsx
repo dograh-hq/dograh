@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { MAX_TOPUP_USD, MIN_TOPUP_USD, startTopUp, TOPUP_PRESETS } from "@/lib/billing/topup";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 // Round to whole cents and reject non-positive / non-finite input so a typo
@@ -62,7 +63,7 @@ export function BuyCreditsControl({ className }: { className?: string }) {
       await startTopUp(amount);
     } catch {
       // The seam is intentionally unimplemented until Razorpay lands.
-      setError("Self-serve top-up is coming soon. Use \"Hire an Expert\" or contact us for now.");
+      setError(uiText("Self-serve top-up is coming soon. Use \"Hire an Expert\" or contact us for now."));
     } finally {
       setBusy(false);
     }
@@ -72,13 +73,13 @@ export function BuyCreditsControl({ className }: { className?: string }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button type="button" variant="cta" className={className}>
-          Buy Credits
+          {uiText("Buy Credits")}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 space-y-3">
         <div className="space-y-0.5">
-          <p className="text-sm font-medium">Top up credits</p>
-          <p className="text-xs text-muted-foreground">Pick an amount (min ${MIN_TOPUP_USD}).</p>
+          <p className="text-sm font-medium">{uiText("Top up credits")}</p>
+          <p className="text-xs text-muted-foreground">{uiText("Pick an amount (min $")}{MIN_TOPUP_USD}).</p>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -105,7 +106,7 @@ export function BuyCreditsControl({ className }: { className?: string }) {
               inputMode="decimal"
               value={custom}
               onChange={(e) => onCustomChange(e.target.value)}
-              placeholder="Custom"
+              placeholder={uiText("Custom")}
               aria-label={`Custom amount (min $${MIN_TOPUP_USD})`}
               className="h-9 w-24 pl-5"
             />
@@ -121,7 +122,7 @@ export function BuyCreditsControl({ className }: { className?: string }) {
           variant="cta"
           className="w-full"
         >
-          {busy ? "Starting…" : valid && amount != null ? `Buy $${amount}` : "Buy Credits"}
+          {busy ? uiText("Starting…") : valid && amount != null ? `Buy $${amount}` : uiText("Buy Credits")}
         </Button>
       </PopoverContent>
     </Popover>

@@ -36,6 +36,7 @@ import { WIDGET_CONTEXT_DOC_URL, WIDGET_MODE_DOCUMENTATION_URLS } from "@/consta
 import { HEADLESS_CHAT_EXAMPLE } from "@/constants/embedExamples";
 import { detailFromError } from "@/lib/apiError";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
 interface EmbedDialogProps {
@@ -58,12 +59,12 @@ type WidgetType = "voice" | "chat";
 // the text (i.e. it still equals the other type's default).
 const WIDGET_TYPE_DEFAULTS: Record<WidgetType, { buttonText: string; callToActionText: string }> = {
     voice: {
-        buttonText: "Talk to Agent",
-        callToActionText: "Click to start voice conversation",
+        buttonText: uiText("Talk to Agent"),
+        callToActionText: uiText("Click to start voice conversation"),
     },
     chat: {
-        buttonText: "Chat with Agent",
-        callToActionText: "Click to start chatting",
+        buttonText: uiText("Chat with Agent"),
+        callToActionText: uiText("Click to start chatting"),
     },
 };
 
@@ -80,37 +81,37 @@ interface WidgetTextField {
 }
 
 const CHAT_TEXT_FIELDS: WidgetTextField[] = [
-    { key: "endChatText", label: "End Chat Button" },
-    { key: "endChatConfirmText", label: "End Chat Confirmation" },
-    { key: "endChatCancelText", label: "Cancel Button", hint: "shown next to the confirmation" },
-    { key: "endingChatText", label: "Ending Chat Status" },
-    { key: "conversationEndedText", label: "Conversation Ended Message" },
-    { key: "startNewChatText", label: "Start New Chat Button" },
-    { key: "chatRetryText", label: "Retry Button" },
-    { key: "chatInputPlaceholder", label: "Message Input Placeholder" },
-    { key: "sendMessageLabel", label: "Send Button Label", hint: "screen readers only" },
-    { key: "closeChatLabel", label: "Close Button Label", hint: "screen readers only" },
+    { key: "endChatText", label: uiText("End Chat Button") },
+    { key: "endChatConfirmText", label: uiText("End Chat Confirmation") },
+    { key: "endChatCancelText", label: uiText("Cancel Button"), hint: uiText("shown next to the confirmation") },
+    { key: "endingChatText", label: uiText("Ending Chat Status") },
+    { key: "conversationEndedText", label: uiText("Conversation Ended Message") },
+    { key: "startNewChatText", label: uiText("Start New Chat Button") },
+    { key: "chatRetryText", label: uiText("Retry Button") },
+    { key: "chatInputPlaceholder", label: uiText("Message Input Placeholder") },
+    { key: "sendMessageLabel", label: uiText("Send Button Label"), hint: uiText("screen readers only") },
+    { key: "closeChatLabel", label: uiText("Close Button Label"), hint: uiText("screen readers only") },
 ];
 
 // Floating voice widgets only ever show the CTA pill, so they get the button
 // labels alone; the status headings below are inline-only.
 const VOICE_BUTTON_TEXT_FIELDS: WidgetTextField[] = [
-    { key: "voiceConnectingText", label: "Connecting" },
-    { key: "voiceEndCallText", label: "End Call Button" },
-    { key: "voiceRetryText", label: "Retry Button" },
+    { key: "voiceConnectingText", label: uiText("Connecting") },
+    { key: "voiceEndCallText", label: uiText("End Call Button") },
+    { key: "voiceRetryText", label: uiText("Retry Button") },
 ];
 
 const VOICE_STATUS_TEXT_FIELDS: WidgetTextField[] = [
-    { key: "voiceReadyTitle", label: "Ready Heading", hint: "paired with Call to Action Text" },
-    { key: "voiceConnectingSubtext", label: "Connecting Subtext" },
-    { key: "voiceConnectedTitle", label: "Connected Heading" },
-    { key: "voiceConnectedSubtext", label: "Connected Subtext" },
-    { key: "voiceCallEndedTitle", label: "Call Ended Heading" },
-    { key: "voiceCallEndedSubtext", label: "Call Ended Subtext" },
-    { key: "voiceConnectionFailedTitle", label: "Connection Failed Heading" },
-    { key: "voiceConnectionFailedSubtext", label: "Connection Failed Subtext" },
-    { key: "voiceConnectionLostTitle", label: "Connection Lost Heading" },
-    { key: "voiceConnectionLostSubtext", label: "Connection Lost Subtext" },
+    { key: "voiceReadyTitle", label: uiText("Ready Heading"), hint: uiText("paired with Call to Action Text") },
+    { key: "voiceConnectingSubtext", label: uiText("Connecting Subtext") },
+    { key: "voiceConnectedTitle", label: uiText("Connected Heading") },
+    { key: "voiceConnectedSubtext", label: uiText("Connected Subtext") },
+    { key: "voiceCallEndedTitle", label: uiText("Call Ended Heading") },
+    { key: "voiceCallEndedSubtext", label: uiText("Call Ended Subtext") },
+    { key: "voiceConnectionFailedTitle", label: uiText("Connection Failed Heading") },
+    { key: "voiceConnectionFailedSubtext", label: uiText("Connection Failed Subtext") },
+    { key: "voiceConnectionLostTitle", label: uiText("Connection Lost Heading") },
+    { key: "voiceConnectionLostSubtext", label: uiText("Connection Lost Subtext") },
 ];
 
 const WIDGET_TEXT_KEYS: WidgetTextKey[] = [
@@ -226,9 +227,9 @@ export function EmbedDialog({
     const [widgetType, setWidgetType] = useState<WidgetType>("voice");
     const [embedMode, setEmbedMode] = useState<"floating" | "inline" | "headless">("floating");
     const [position, setPosition] = useState("bottom-right");
-    const [buttonText, setButtonText] = useState("Talk to Agent");
+    const [buttonText, setButtonText] = useState(uiText("Talk to Agent"));
     const [buttonColor, setButtonColor] = useState("#10b981");
-    const [callToActionText, setCallToActionText] = useState("Click to start voice conversation");
+    const [callToActionText, setCallToActionText] = useState(uiText("Click to start voice conversation"));
     // Sparse: only keys the owner has overridden. Anything absent renders (and
     // saves as) the backend default.
     const [widgetTexts, setWidgetTexts] = useState<Partial<Record<WidgetTextKey, string>>>({});
@@ -267,7 +268,7 @@ export function EmbedDialog({
                     maximumTextChatInactivitySeconds));
     const textChatInactivityValidationMessage = hasTextChatInactivityBounds
         ? `Chat inactivity timeout must be a whole number between ${minimumTextChatInactivityMinutes} and ${maximumTextChatInactivityMinutes} minutes`
-        : "Chat inactivity timeout must be a whole number of minutes";
+        : uiText("Chat inactivity timeout must be a whole number of minutes");
 
     const handleWidgetTextChange = useCallback((key: WidgetTextKey, value: string) => {
         setWidgetTexts((prev) => ({ ...prev, [key]: value }));
@@ -360,7 +361,7 @@ export function EmbedDialog({
                 });
                 if (response.error) {
                     throw new Error(
-                        detailFromError(response.error, "Failed to disable embedding"),
+                        detailFromError(response.error, uiText("Failed to disable embedding")),
                     );
                 }
                 setEmbedToken(null);
@@ -396,7 +397,7 @@ export function EmbedDialog({
 
                 if (response.error) {
                     throw new Error(
-                        detailFromError(response.error, "Failed to save widget configuration"),
+                        detailFromError(response.error, uiText("Failed to save widget configuration")),
                     );
                 }
                 if (response.data) {
@@ -405,13 +406,13 @@ export function EmbedDialog({
             }
 
             toast.success(
-                "Widget configuration saved. Publish the agent to apply the changes.",
+                uiText("Widget configuration saved. Publish the agent to apply the changes."),
             );
             // Don't close modal after saving - let user copy the embed code
         } catch (error) {
             console.error("Failed to save embed token:", error);
             toast.error(
-                error instanceof Error ? error.message : "Failed to save widget configuration",
+                error instanceof Error ? error.message : uiText("Failed to save widget configuration"),
             );
         } finally {
             setSaving(false);
@@ -424,7 +425,7 @@ export function EmbedDialog({
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
         } catch {
-            toast.error("Failed to copy embed code");
+            toast.error(uiText("Failed to copy embed code"));
         }
     };
 
@@ -453,7 +454,7 @@ export function EmbedDialog({
                     <div className="flex items-center justify-between">
                         <DialogTitle className="flex items-center gap-2">
                             <Rocket className="h-5 w-5" />
-                            Configure Widget
+                            {uiText("Configure Widget")}
                         </DialogTitle>
                         <a
                             href={WIDGET_MODE_DOCUMENTATION_URLS[embedMode]}
@@ -461,12 +462,12 @@ export function EmbedDialog({
                             rel="noopener noreferrer"
                             className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors pr-6"
                         >
-                            Docs
+                            {uiText("Docs")}
                             <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                     </div>
                     <DialogDescription>
-                        Add &quot;{workflowName}&quot; to any website with a simple script tag.
+                        {uiText("Add \"")}{workflowName}{uiText("\" to any website with a simple script tag.")}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -479,9 +480,9 @@ export function EmbedDialog({
                         {/* Enable/Disable Toggle */}
                         <div className="flex items-center justify-between">
                             <div className="space-y-0.5">
-                                <Label htmlFor="embed-enabled">Enable Embedding</Label>
+                                <Label htmlFor="embed-enabled">{uiText("Enable Embedding")}</Label>
                                 <p className="text-sm text-muted-foreground">
-                                    Allow this workflow to be embedded on external websites
+                                    {uiText("Allow this workflow to be embedded on external websites")}
                                 </p>
                             </div>
                             <Switch
@@ -498,16 +499,16 @@ export function EmbedDialog({
                                 {/* Allowed Domains */}
                                 <div className="space-y-3">
                                     <Label>
-                                        Allowed Domains
+                                        {uiText("Allowed Domains")}
                                         <span className="text-xs text-muted-foreground ml-2">
-                                            (leave empty to allow all domains)
+                                            {uiText("(leave empty to allow all domains)")}
                                         </span>
                                     </Label>
 
                                     {/* Domain Input */}
                                     <div className="flex gap-2">
                                         <Input
-                                            placeholder="example.com or *.example.com"
+                                            placeholder={uiText("example.com or *.example.com")}
                                             value={newDomain}
                                             onChange={(e) => setNewDomain(e.target.value)}
                                             onKeyPress={handleKeyPress}
@@ -549,7 +550,7 @@ export function EmbedDialog({
 
                                 {/* Widget Type Selection */}
                                 <div className="space-y-4">
-                                    <Label>Widget Type</Label>
+                                    <Label>{uiText("Widget Type")}</Label>
                                     <div className="grid grid-cols-2 gap-4">
                                         <button
                                             type="button"
@@ -563,10 +564,10 @@ export function EmbedDialog({
                                             <div className="space-y-2">
                                                 <div className="flex items-center justify-center gap-2 font-medium">
                                                     <Mic className="h-4 w-4" />
-                                                    Voice Agent
+                                                    {uiText("Voice Agent")}
                                                 </div>
                                                 <div className="text-xs text-muted-foreground">
-                                                    Visitors talk to your agent by voice
+                                                    {uiText("Visitors talk to your agent by voice")}
                                                 </div>
                                             </div>
                                         </button>
@@ -582,10 +583,10 @@ export function EmbedDialog({
                                             <div className="space-y-2">
                                                 <div className="flex items-center justify-center gap-2 font-medium">
                                                     <MessageCircle className="h-4 w-4" />
-                                                    Chat Agent
+                                                    {uiText("Chat Agent")}
                                                 </div>
                                                 <div className="text-xs text-muted-foreground">
-                                                    Visitors type messages to your agent
+                                                    {uiText("Visitors type messages to your agent")}
                                                 </div>
                                             </div>
                                         </button>
@@ -595,7 +596,7 @@ export function EmbedDialog({
                                 {widgetType === "chat" && (
                                     <div className="space-y-2 rounded-lg border bg-muted/20 p-4">
                                         <Label htmlFor="text-chat-inactivity-timeout">
-                                            Chat Inactivity Timeout
+                                            {uiText("Chat Inactivity Timeout")}
                                         </Label>
                                         <div className="flex items-center gap-2">
                                             <Input
@@ -612,11 +613,11 @@ export function EmbedDialog({
                                                 className="w-32"
                                             />
                                             <span className="text-sm text-muted-foreground">
-                                                minutes
+                                                {uiText("minutes")}
                                             </span>
                                         </div>
                                         <p className="text-xs text-muted-foreground">
-                                            End a text chat and trigger its completion webhook after this long without chat activity.
+                                            {uiText("End a text chat and trigger its completion webhook after this long without chat activity.")}
                                         </p>
                                         {!textChatInactivityIsValid && (
                                             <p className="text-xs text-destructive">
@@ -628,7 +629,7 @@ export function EmbedDialog({
 
                                 {/* Embed Mode Selection */}
                                 <div className="space-y-4">
-                                    <Label>Embed Mode</Label>
+                                    <Label>{uiText("Embed Mode")}</Label>
                                     <div className="grid grid-cols-3 gap-4">
                                         <button
                                             type="button"
@@ -640,9 +641,9 @@ export function EmbedDialog({
                                             }`}
                                         >
                                             <div className="space-y-2">
-                                                <div className="font-medium">Floating Widget</div>
+                                                <div className="font-medium">{uiText("Floating Widget")}</div>
                                                 <div className="text-xs text-muted-foreground">
-                                                    Shows as a button in corner of the page
+                                                    {uiText("Shows as a button in corner of the page")}
                                                 </div>
                                             </div>
                                         </button>
@@ -656,9 +657,9 @@ export function EmbedDialog({
                                             }`}
                                         >
                                             <div className="space-y-2">
-                                                <div className="font-medium">Inline Component</div>
+                                                <div className="font-medium">{uiText("Inline Component")}</div>
                                                 <div className="text-xs text-muted-foreground">
-                                                    Embeds directly in your page content
+                                                    {uiText("Embeds directly in your page content")}
                                                 </div>
                                             </div>
                                         </button>
@@ -672,9 +673,9 @@ export function EmbedDialog({
                                             }`}
                                         >
                                             <div className="space-y-2">
-                                                <div className="font-medium">Headless (Bring Your Own UI)</div>
+                                                <div className="font-medium">{uiText("Headless (Bring Your Own UI)")}</div>
                                                 <div className="text-xs text-muted-foreground">
-                                                    No UI - drive calls from your own buttons via the JS API
+                                                    {uiText("No UI - drive calls from your own buttons via the JS API")}
                                                 </div>
                                             </div>
                                         </button>
@@ -683,13 +684,13 @@ export function EmbedDialog({
 
                                 {/* Configuration based on mode */}
                                 <div className="space-y-4">
-                                    <Label>Configuration</Label>
+                                    <Label>{uiText("Configuration")}</Label>
 
                                     {/* Shared: Button Text + Button Color (skipped in headless — host renders its own UI) */}
                                     {embedMode !== "headless" && (
                                         <div className="grid grid-cols-2 gap-4">
                                             <div className="space-y-2">
-                                                <Label htmlFor="button-text" className="text-sm">Button Text</Label>
+                                                <Label htmlFor="button-text" className="text-sm">{uiText("Button Text")}</Label>
                                                 <Input
                                                     id="button-text"
                                                     value={buttonText}
@@ -699,7 +700,7 @@ export function EmbedDialog({
                                                 />
                                             </div>
                                             <div className="space-y-2">
-                                                <Label htmlFor="button-color" className="text-sm">Button Color</Label>
+                                                <Label htmlFor="button-color" className="text-sm">{uiText("Button Color")}</Label>
                                                 <div className="flex gap-2">
                                                     <Input
                                                         id="button-color-picker"
@@ -723,16 +724,16 @@ export function EmbedDialog({
                                     {/* Floating mode: Position */}
                                     {embedMode === "floating" && (
                                         <div className="space-y-2">
-                                            <Label htmlFor="position" className="text-sm">Position</Label>
+                                            <Label htmlFor="position" className="text-sm">{uiText("Position")}</Label>
                                             <Select value={position} onValueChange={setPosition}>
                                                 <SelectTrigger id="position">
                                                     <SelectValue />
                                                 </SelectTrigger>
                                                 <SelectContent>
-                                                    <SelectItem value="bottom-right">Bottom Right</SelectItem>
-                                                    <SelectItem value="bottom-left">Bottom Left</SelectItem>
-                                                    <SelectItem value="top-right">Top Right</SelectItem>
-                                                    <SelectItem value="top-left">Top Left</SelectItem>
+                                                    <SelectItem value="bottom-right">{uiText("Bottom Right")}</SelectItem>
+                                                    <SelectItem value="bottom-left">{uiText("Bottom Left")}</SelectItem>
+                                                    <SelectItem value="top-right">{uiText("Top Right")}</SelectItem>
+                                                    <SelectItem value="top-left">{uiText("Top Left")}</SelectItem>
                                                 </SelectContent>
                                             </Select>
                                         </div>
@@ -741,7 +742,7 @@ export function EmbedDialog({
                                     {/* Inline mode: Call to Action Text */}
                                     {embedMode === "inline" && (
                                         <div className="space-y-2">
-                                            <Label htmlFor="cta-text" className="text-sm">Call to Action Text</Label>
+                                            <Label htmlFor="cta-text" className="text-sm">{uiText("Call to Action Text")}</Label>
                                             <Input
                                                 id="cta-text"
                                                 value={callToActionText}
@@ -755,8 +756,8 @@ export function EmbedDialog({
                                         Headless renders no UI of ours, so it has nothing to translate. */}
                                     {embedMode !== "headless" && widgetType === "chat" && (
                                         <WidgetTextSection
-                                            title="Chat Panel Text"
-                                            description="Wording visitors see inside the chat panel."
+                                            title={uiText("Chat Panel Text")}
+                                            description={uiText("Wording visitors see inside the chat panel.")}
                                             groups={[{ fields: CHAT_TEXT_FIELDS }]}
                                             values={widgetTexts}
                                             defaults={widgetTextDefaults}
@@ -766,17 +767,17 @@ export function EmbedDialog({
 
                                     {embedMode !== "headless" && widgetType === "voice" && (
                                         <WidgetTextSection
-                                            title="Voice Call Text"
+                                            title={uiText("Voice Call Text")}
                                             description={
                                                 embedMode === "inline"
-                                                    ? "Wording visitors see on the call panel across the call lifecycle."
-                                                    : "Wording the call button cycles through while a call connects and runs."
+                                                    ? uiText("Wording visitors see on the call panel across the call lifecycle.")
+                                                    : uiText("Wording the call button cycles through while a call connects and runs.")
                                             }
                                             groups={
                                                 embedMode === "inline"
                                                     ? [
-                                                        { heading: "Button labels", fields: VOICE_BUTTON_TEXT_FIELDS },
-                                                        { heading: "Status messages", fields: VOICE_STATUS_TEXT_FIELDS },
+                                                        { heading: uiText("Button labels"), fields: VOICE_BUTTON_TEXT_FIELDS },
+                                                        { heading: uiText("Status messages"), fields: VOICE_STATUS_TEXT_FIELDS },
                                                     ]
                                                     : [{ fields: VOICE_BUTTON_TEXT_FIELDS }]
                                             }
@@ -808,17 +809,17 @@ export function EmbedDialog({
                                                     className="px-4 py-3 text-sm font-semibold text-white"
                                                     style={{ backgroundColor: buttonColor }}
                                                 >
-                                                    {buttonText || "Chat with Agent"}
+                                                    {buttonText || uiText("Chat with Agent")}
                                                 </div>
                                                 <div className="p-4 space-y-2 bg-muted/20">
                                                     <div className="max-w-[80%] rounded-lg rounded-bl-sm bg-muted px-3 py-2 text-sm">
-                                                        Hi! How can I help you today?
+                                                        {uiText("Hi! How can I help you today?")}
                                                     </div>
                                                     <div
                                                         className="max-w-[80%] ml-auto rounded-lg rounded-br-sm px-3 py-2 text-sm text-white"
                                                         style={{ backgroundColor: buttonColor }}
                                                     >
-                                                        I have a question…
+                                                        {uiText("I have a question…")}
                                                     </div>
                                                 </div>
                                                 <div className="flex items-center gap-2 border-t px-3 py-2">
@@ -859,21 +860,21 @@ export function EmbedDialog({
                                     {embedMode === "headless" && widgetType === "chat" && (
                                         <div className="space-y-3">
                                             <div className="rounded-lg bg-muted/50 p-4">
-                                                <h4 className="font-medium mb-2">Integration Instructions</h4>
+                                                <h4 className="font-medium mb-2">{uiText("Integration Instructions")}</h4>
                                                 <ul className="text-sm space-y-2 text-muted-foreground">
-                                                    <li>• Add the embed script tag to your page (see below).</li>
-                                                    <li>• The widget renders no UI - render your own chat interface.</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.startChat()</code> to start a conversation (the agent greeting arrives via <code className="text-xs">onMessage</code>).</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.sendMessage(text)</code> to send a visitor message; it resolves with the updated transcript, or <code className="text-xs">null</code> if the message could not be delivered.</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.endChat()</code> to end the active conversation and trigger its completion webhook.</li>
-                                                    <li>• Use <code className="text-xs">getMessages()</code> to read the transcript at any time.</li>
-                                                    <li>• Subscribe to <code className="text-xs">onMessage</code> and <code className="text-xs">onChatStateChange</code> to drive your UI. States are <code className="text-xs">idle</code>, <code className="text-xs">starting</code>, <code className="text-xs">ready</code>, <code className="text-xs">waiting</code>, <code className="text-xs">ended</code>, <code className="text-xs">expired</code>, <code className="text-xs">error</code>.</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.setContext({"{ ... }"})</code> before <code className="text-xs">startChat()</code> to pass visitor details the page learned after load.</li>
+                                                    <li>{uiText("• Add the embed script tag to your page (see below).")}</li>
+                                                    <li>{uiText("• The widget renders no UI - render your own chat interface.")}</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.startChat()</code> {uiText("to start a conversation (the agent greeting arrives via")} <code className="text-xs">onMessage</code>).</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.sendMessage(text)</code> {uiText("to send a visitor message; it resolves with the updated transcript, or")} <code className="text-xs">null</code> {uiText("if the message could not be delivered.")}</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.endChat()</code> {uiText("to end the active conversation and trigger its completion webhook.")}</li>
+                                                    <li>{uiText("• Use")} <code className="text-xs">getMessages()</code> {uiText("to read the transcript at any time.")}</li>
+                                                    <li>{uiText("• Subscribe to")} <code className="text-xs">onMessage</code> {uiText("and")} <code className="text-xs">onChatStateChange</code> {uiText("to drive your UI. States are")} <code className="text-xs">{uiText("idle")}</code>, <code className="text-xs">{uiText("starting")}</code>, <code className="text-xs">{uiText("ready")}</code>, <code className="text-xs">{uiText("waiting")}</code>, <code className="text-xs">{uiText("ended")}</code>, <code className="text-xs">{uiText("expired")}</code>, <code className="text-xs">{uiText("error")}</code>.</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.setContext({"{ ... }"})</code> {uiText("before")} <code className="text-xs">startChat()</code> {uiText("to pass visitor details the page learned after load.")}</li>
                                                 </ul>
                                             </div>
 
                                             <div className="rounded-lg bg-blue-50 dark:bg-blue-950/20 p-4 border border-blue-200 dark:border-blue-800">
-                                                <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">Example - drive your own chat UI</h4>
+                                                <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">{uiText("Example - drive your own chat UI")}</h4>
                                                 <pre className="text-xs overflow-x-auto">
                                                     <code className="text-blue-800 dark:text-blue-200">{HEADLESS_CHAT_EXAMPLE}</code>
                                                 </pre>
@@ -885,22 +886,22 @@ export function EmbedDialog({
                                     {embedMode === "headless" && widgetType === "voice" && (
                                         <div className="space-y-3">
                                             <div className="rounded-lg bg-muted/50 p-4">
-                                                <h4 className="font-medium mb-2">Integration Instructions</h4>
+                                                <h4 className="font-medium mb-2">{uiText("Integration Instructions")}</h4>
                                                 <ul className="text-sm space-y-2 text-muted-foreground">
-                                                    <li>• Add the embed script tag to your page (see below).</li>
-                                                    <li>• The widget renders no UI - render your own buttons.</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.start()</code> to begin a call.</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.end()</code> to end it.</li>
-                                                    <li>• Subscribe to <code className="text-xs">onCallStart</code>, <code className="text-xs">onCallEnd</code>, <code className="text-xs">onStatusChange</code>, <code className="text-xs">onError</code> to drive your UI.</li>
-                                                    <li>• <code className="text-xs">start()</code> must run inside a user-gesture handler (click) so the browser grants microphone access.</li>
-                                                    <li>• Call <code className="text-xs">window.DograhWidget.setContext({"{ ... }"})</code> before <code className="text-xs">start()</code> to pass visitor details the page learned after load.</li>
+                                                    <li>{uiText("• Add the embed script tag to your page (see below).")}</li>
+                                                    <li>{uiText("• The widget renders no UI - render your own buttons.")}</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.start()</code> {uiText("to begin a call.")}</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.end()</code> {uiText("to end it.")}</li>
+                                                    <li>{uiText("• Subscribe to")} <code className="text-xs">onCallStart</code>, <code className="text-xs">onCallEnd</code>, <code className="text-xs">onStatusChange</code>, <code className="text-xs">onError</code> {uiText("to drive your UI.")}</li>
+                                                    <li>• <code className="text-xs">start()</code> {uiText("must run inside a user-gesture handler (click) so the browser grants microphone access.")}</li>
+                                                    <li>{uiText("• Call")} <code className="text-xs">window.DograhWidget.setContext({"{ ... }"})</code> {uiText("before")} <code className="text-xs">start()</code> {uiText("to pass visitor details the page learned after load.")}</li>
                                                 </ul>
                                             </div>
 
                                             <div className="rounded-lg bg-blue-50 dark:bg-blue-950/20 p-4 border border-blue-200 dark:border-blue-800">
-                                                <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">Example - track status in your own state</h4>
+                                                <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">{uiText("Example - track status in your own state")}</h4>
                                                 <p className="text-xs text-blue-900/80 dark:text-blue-100/80 mb-2">
-                                                    Mirror the call status into a variable you control, then render whatever UI you like from it. The status values are <code className="text-xs">idle</code>, <code className="text-xs">connecting</code>, <code className="text-xs">connected</code>, <code className="text-xs">failed</code>.
+                                                    {uiText("Mirror the call status into a variable you control, then render whatever UI you like from it. The status values are")} <code className="text-xs">{uiText("idle")}</code>, <code className="text-xs">{uiText("connecting")}</code>, <code className="text-xs">{uiText("connected")}</code>, <code className="text-xs">{uiText("failed")}</code>.
                                                 </p>
                                                 <pre className="text-xs overflow-x-auto">
                                                     <code className="text-blue-800 dark:text-blue-200">{`// Vanilla JS - keep your own state, render however you want
@@ -944,13 +945,13 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                     {embedMode === "inline" && (
                                         <div className="space-y-3">
                                             <div className="rounded-lg bg-muted/50 p-4">
-                                                <h4 className="font-medium mb-2">Integration Instructions</h4>
+                                                <h4 className="font-medium mb-2">{uiText("Integration Instructions")}</h4>
                                                 <ul className="text-sm space-y-2 text-muted-foreground">
                                                     <li>• Add a div with id=&quot;dograh-inline-container&quot; where you want the widget</li>
-                                                    <li>• The widget will render inside this container</li>
-                                                    <li>• You have full control over the container&apos;s styling</li>
+                                                    <li>{uiText("• The widget will render inside this container")}</li>
+                                                    <li>{uiText("• You have full control over the container's styling")}</li>
                                                     {widgetType === "chat" ? (
-                                                        <li>• The chat panel renders in the container; the conversation starts when the visitor clicks the button</li>
+                                                        <li>{uiText("• The chat panel renders in the container; the conversation starts when the visitor clicks the button")}</li>
                                                     ) : (
                                                         <>
                                                             <li>• Call window.DograhWidget.start() to begin the call</li>
@@ -962,7 +963,7 @@ document.getElementById('talk-btn').addEventListener('click', () => {
 
                                             {widgetType === "chat" ? (
                                                 <div className="rounded-lg bg-blue-50 dark:bg-blue-950/20 p-4 border border-blue-200 dark:border-blue-800">
-                                                    <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">Example</h4>
+                                                    <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">{uiText("Example")}</h4>
                                                     <pre className="text-xs overflow-x-auto">
                                                         <code className="text-blue-800 dark:text-blue-200">{`<h2>Chat with Our Agent</h2>
 <div id="dograh-inline-container" style="min-height: 480px">
@@ -972,7 +973,7 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                                 </div>
                                             ) : (
                                                 <div className="rounded-lg bg-blue-50 dark:bg-blue-950/20 p-4 border border-blue-200 dark:border-blue-800">
-                                                    <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">Example React Component</h4>
+                                                    <h4 className="font-medium mb-2 text-blue-900 dark:text-blue-100">{uiText("Example React Component")}</h4>
                                                     <pre className="text-xs overflow-x-auto">
                                                         <code className="text-blue-800 dark:text-blue-200">{`export function DograhAgent() {
   const [isCallActive, setIsCallActive] = useState(false);
@@ -1024,10 +1025,10 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                         {saving ? (
                                             <>
                                                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                                                Saving...
+                                                {uiText("Saving...")}
                                             </>
                                         ) : (
-                                            "Save Configurations"
+                                            uiText("Save Configurations")
                                         )}
                                     </Button>
                                 </div>
@@ -1038,7 +1039,7 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                         <Separator />
                                         <div className="space-y-3">
                                             <div className="flex items-center justify-between">
-                                                <Label>Embed Code</Label>
+                                                <Label>{uiText("Embed Code")}</Label>
                                                 <Button
                                                     size="sm"
                                                     variant="outline"
@@ -1047,12 +1048,12 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                                     {copied ? (
                                                         <>
                                                             <Check className="h-4 w-4 mr-1" />
-                                                            Copied!
+                                                            {uiText("Copied!")}
                                                         </>
                                                     ) : (
                                                         <>
                                                             <Copy className="h-4 w-4 mr-1" />
-                                                            Copy Code
+                                                            {uiText("Copy Code")}
                                                         </>
                                                     )}
                                                 </Button>
@@ -1063,14 +1064,12 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                                 </pre>
                                             </div>
                                             <p className="text-xs text-muted-foreground">
-                                                Add this script to your website&apos;s HTML to enable the widget.
-                                                Configuration changes will apply automatically without re-embedding.
+                                                {uiText("Add this script to your website's HTML to enable the widget. Configuration changes will apply automatically without re-embedding.")}
                                             </p>
                                             <p className="text-xs text-muted-foreground">
-                                                To pass visitor details to the agent, edit the{" "}
-                                                <code className="text-xs">data-dograh-context</code> values above — or call{" "}
-                                                <code className="text-xs">{"window.DograhWidget.setContext({ ... })"}</code> for
-                                                details your page learns later. Each one is available in your prompts as{" "}
+                                                {uiText("To pass visitor details to the agent, edit the")}{" "}
+                                                <code className="text-xs">data-dograh-context</code> {uiText("values above — or call")}{" "}
+                                                <code className="text-xs">{"window.DograhWidget.setContext({ ... })"}</code> {uiText("for details your page learns later. Each one is available in your prompts as")}{" "}
                                                 <code className="text-xs">{"{{initial_context.page_url}}"}</code>.{" "}
                                                 <a
                                                     href={WIDGET_CONTEXT_DOC_URL}
@@ -1078,7 +1077,7 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                                     rel="noopener noreferrer"
                                                     className="underline underline-offset-2 hover:text-foreground"
                                                 >
-                                                    Learn more
+                                                    {uiText("Learn more")}
                                                 </a>
                                             </p>
                                         </div>
@@ -1087,9 +1086,9 @@ document.getElementById('talk-btn').addEventListener('click', () => {
                                     <>
                                         <Separator />
                                         <div className="space-y-3">
-                                            <Label className="text-muted-foreground">Embed Code</Label>
+                                            <Label className="text-muted-foreground">{uiText("Embed Code")}</Label>
                                             <div className="rounded-lg border border-dashed bg-muted/30 px-4 py-8 text-center text-sm text-muted-foreground">
-                                                Click <span className="font-medium">Save Configurations</span> to generate your embed script.
+                                                {uiText("Click")} <span className="font-medium">{uiText("Save Configurations")}</span> {uiText("to generate your embed script.")}
                                             </div>
                                         </div>
                                     </>

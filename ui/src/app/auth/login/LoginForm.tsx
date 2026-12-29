@@ -10,6 +10,8 @@ import { AuthShell } from "@/components/auth/AuthShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { detailFromError } from "@/lib/apiError";
+import { uiText } from "@/lib/uiText";
 
 export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
   const [email, setEmail] = useState("");
@@ -26,8 +28,7 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
       });
 
       if (res.error || !res.data) {
-        const detail = (res.error as { detail?: string })?.detail;
-        toast.error(detail || "Login failed");
+        toast.error(detailFromError(res.error, uiText("Login failed")));
         return;
       }
 
@@ -40,7 +41,7 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
 
       window.location.href = "/after-sign-in";
     } catch {
-      toast.error("An error occurred. Please try again.");
+      toast.error(uiText("An error occurred. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -49,9 +50,9 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
   return (
     <AuthShell enterpriseSlot={<AuthEnterpriseCTA />}>
       <div className="space-y-1.5 text-center">
-        <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{uiText("Sign in")}</h1>
         <p className="text-sm text-muted-foreground">
-          Enter your email and password to continue
+          {uiText("Enter your email and password to continue")}
         </p>
       </div>
 
@@ -68,26 +69,26 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="password">Password</Label>
+          <Label htmlFor="password">{uiText("Password")}</Label>
           <Input
             id="password"
             type="password"
-            placeholder="Enter your password"
+            placeholder={uiText("Enter your password")}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
           />
         </div>
         <Button type="submit" className="w-full" disabled={loading}>
-          {loading ? "Signing in..." : "Sign in"}
+          {loading ? uiText("Signing in...") : uiText("Sign in")}
         </Button>
       </form>
 
       {signupEnabled && (
         <p className="text-center text-sm text-muted-foreground">
-          Don&apos;t have an account?{" "}
+          {uiText("Don't have an account?")}{" "}
           <Link href="/auth/signup" className="text-primary underline-offset-4 hover:underline">
-            Sign up
+            {uiText("Sign up")}
           </Link>
         </p>
       )}

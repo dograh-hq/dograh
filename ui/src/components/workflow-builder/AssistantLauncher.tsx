@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/
 import { AGENT_SAVED_EVENT, assistantPage } from '@/components/workflow-builder/assistantContext';
 import { WorkflowBuilder } from '@/components/workflow-builder/WorkflowBuilder';
 import { PostHogEvent } from '@/constants/posthog-events';
+import { uiText } from "@/lib/uiText";
 
 /**
  * Opens the assistant beside any page. On a page about one agent the
@@ -23,17 +24,17 @@ export function AssistantLauncher() {
     const page = assistantPage(pathname ?? '');
     if (!page) return null;
     return <>
-        <Button variant="outline" size="sm" aria-label="Ask Dograh" onClick={() => {
+        <Button variant="outline" size="sm" aria-label={uiText("Ask Dograh")} onClick={() => {
             setOpen(true);
             posthog.capture(PostHogEvent.ASSISTANT_OPENED, { page: page.kind, workflow_id: page.workflow_id ?? null });
         }}>
             <Sparkles className="h-4 w-4" aria-hidden />
-            <span className="hidden sm:inline">Ask Dograh</span>
+            <span className="hidden sm:inline">{uiText("Ask Dograh")}</span>
         </Button>
         <Sheet open={open} onOpenChange={setOpen}>
             <SheetContent side="right" className="w-full gap-0 overflow-y-auto p-5 pt-12 sm:max-w-2xl">
-                <SheetTitle className="sr-only">Dograh assistant</SheetTitle>
-                <SheetDescription className="sr-only">Ask about your agents, calls and setup, or describe what you need.</SheetDescription>
+                <SheetTitle className="sr-only">{uiText("Dograh assistant")}</SheetTitle>
+                <SheetDescription className="sr-only">{uiText("Ask about your agents, calls and setup, or describe what you need.")}</SheetDescription>
                 {/* Keyed by agent, so an earlier conversation being read is not carried to the next agent's page. */}
                 {open && <WorkflowBuilder key={page.workflow_id ?? 'account'} surface="assistant" workflowId={page.workflow_id ?? undefined}
                     onSaved={async () => { window.dispatchEvent(new CustomEvent(AGENT_SAVED_EVENT, { detail: page.workflow_id })); }} />}

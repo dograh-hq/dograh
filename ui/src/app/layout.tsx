@@ -22,6 +22,7 @@ import { OnboardingProvider } from "@/context/OnboardingContext";
 import { OrgConfigProvider } from "@/context/OrgConfigContext";
 import { TelephonyConfigWarningsProvider } from "@/context/TelephonyConfigWarningsContext";
 import { AuthProvider } from "@/lib/auth";
+import { uiLanguage, uiText } from "@/lib/uiText";
 
 
 const geistSans = Geist({
@@ -36,7 +37,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Dograh",
-  description: "Open Source Voice Assistant Workflow Builder",
+  description: uiText("Open Source Voice Assistant Workflow Builder"),
 };
 
 export default function RootLayout({
@@ -52,7 +53,7 @@ export default function RootLayout({
   const showEventBanner = process.env.NEXT_PUBLIC_EVENT_BANNER?.trim() === "1";
 
   return (
-    <html lang="en" className="dark" suppressHydrationWarning>
+    <html lang={uiLanguage} className="dark" suppressHydrationWarning>
       <head>
         {/* Inline script to prevent flash of light theme - runs before React hydrates.
             Dark is the locked default: only an explicit stored 'light' opts out. */}

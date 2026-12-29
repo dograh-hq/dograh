@@ -1,4 +1,5 @@
 // Configuration specific to each attribute type
+import { uiText } from "@/lib/uiText";
 export interface AttributeConfig {
   // For dateRange
   maxRangeDays?: number;
@@ -113,7 +114,7 @@ export const filterTemplates: FilterTemplate[] = [
   {
     id: "failed-calls-today",
     name: "Failed Calls Today",
-    description: "Calls from today with failed disposition codes",
+    description: uiText("Calls from today with failed disposition codes"),
     filters: [
       {
         attributeId: "dateRange",
@@ -133,7 +134,7 @@ export const filterTemplates: FilterTemplate[] = [
   {
     id: "long-duration-calls",
     name: "Long Duration Calls",
-    description: "Completed calls longer than 5 minutes",
+    description: uiText("Completed calls longer than 5 minutes"),
     filters: [
       {
         attributeId: "duration",
@@ -153,7 +154,7 @@ export const filterTemplates: FilterTemplate[] = [
   {
     id: "high-cost-calls",
     name: "High Cost Calls",
-    description: "Completed calls using more than 100 tokens",
+    description: uiText("Completed calls using more than 100 tokens"),
     filters: [
       {
         attributeId: "tokenUsage",
@@ -173,7 +174,7 @@ export const filterTemplates: FilterTemplate[] = [
   {
     id: "recent-activity",
     name: "Recent Activity",
-    description: "All calls from the last 24 hours",
+    description: uiText("All calls from the last 24 hours"),
     filters: [
       {
         attributeId: "dateRange",
@@ -187,7 +188,7 @@ export const filterTemplates: FilterTemplate[] = [
   {
     id: "transferred-calls",
     name: "Transferred Calls",
-    description: "Calls with XFER disposition",
+    description: uiText("Calls with XFER disposition"),
     filters: [
       {
         attributeId: "dispositionCode",
@@ -200,7 +201,7 @@ export const filterTemplates: FilterTemplate[] = [
   {
     id: "active-calls",
     name: "Active Calls",
-    description: "Calls currently in progress",
+    description: uiText("Calls currently in progress"),
     filters: [
       {
         attributeId: "status",

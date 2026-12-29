@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { useUserConfig } from "@/context/UserConfigContext";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 const emptyPreferences: OrganizationPreferences = {
   test_phone_number: "",
@@ -140,7 +141,7 @@ export function OrganizationPreferencesSection() {
         toast.error(
           detailFromError(
             result.error,
-            "Failed to load organization preferences",
+            uiText("Failed to load organization preferences"),
           ),
         );
         return;
@@ -152,7 +153,7 @@ export function OrganizationPreferencesSection() {
         nextPreferences.timezone || emptyPreferences.timezone || "UTC",
       );
     } catch {
-      toast.error("Failed to load organization preferences");
+      toast.error(uiText("Failed to load organization preferences"));
     } finally {
       setLoading(false);
     }
@@ -183,11 +184,11 @@ export function OrganizationPreferencesSection() {
         );
 
       if (result.error) {
-        toast.error(detailFromError(result.error, "Failed to save preferences"));
+        toast.error(detailFromError(result.error, uiText("Failed to save preferences")));
         return false;
       }
       if (!result.data) {
-        toast.error("Failed to save preferences");
+        toast.error(uiText("Failed to save preferences"));
         return false;
       }
 
@@ -197,7 +198,7 @@ export function OrganizationPreferencesSection() {
       toast.success(successMessage);
       return true;
     } catch {
-      toast.error("Failed to save preferences");
+      toast.error(uiText("Failed to save preferences"));
       return false;
     } finally {
       setSaving(false);
@@ -206,7 +207,7 @@ export function OrganizationPreferencesSection() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    await persistPreferences(preferences, "Preferences saved");
+    await persistPreferences(preferences, uiText("Preferences saved"));
   }
 
   async function handleDispositionMappingSave(
@@ -214,12 +215,12 @@ export function OrganizationPreferencesSection() {
   ): Promise<boolean> {
     return persistPreferences(
       { ...preferences, disposition_mapping: dispositionMapping },
-      "Disposition mapping saved",
+      uiText("Disposition mapping saved"),
     );
   }
 
   if (loading) {
-    return <p className="text-sm text-muted-foreground">Loading...</p>;
+    return <p className="text-sm text-muted-foreground">{uiText("Loading...")}</p>;
   }
 
   const mappingCount = Object.keys(preferences.disposition_mapping ?? {}).length;
@@ -227,11 +228,11 @@ export function OrganizationPreferencesSection() {
   return (
     <form onSubmit={handleSave} className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        Set organization-wide defaults used by testing and scheduling flows.
+        {uiText("Set organization-wide defaults used by testing and scheduling flows.")}
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
-          <Label htmlFor="settings-test-phone-number">Test Phone Number</Label>
+          <Label htmlFor="settings-test-phone-number">{uiText("Test Phone Number")}</Label>
           <Input
             id="settings-test-phone-number"
             value={preferences.test_phone_number || ""}
@@ -245,7 +246,7 @@ export function OrganizationPreferencesSection() {
           />
         </div>
         <div className="space-y-2">
-          <Label>Timezone</Label>
+          <Label>{uiText("Timezone")}</Label>
           <TimezoneSelect
             instanceId={timezoneSelectId}
             value={timezone}
@@ -257,12 +258,10 @@ export function OrganizationPreferencesSection() {
       <div className="flex items-start justify-between gap-4 rounded-lg border p-4">
         <div className="space-y-1">
           <Label htmlFor="settings-external-pbx-integrations">
-            External PBX integrations
+            {uiText("External PBX integrations")}
           </Label>
           <p className="text-xs text-muted-foreground">
-            Show and enable advanced external-PBX configuration for Asterisk,
-            transfer tools, and workflows. Existing configuration is preserved
-            when this is disabled.
+            {uiText("Show and enable advanced external-PBX configuration for Asterisk, transfer tools, and workflows. Existing configuration is preserved when this is disabled.")}
           </p>
         </div>
         <Switch
@@ -280,13 +279,10 @@ export function OrganizationPreferencesSection() {
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <Label htmlFor="settings-disposition-mapping">
-              Disposition mapping
+              {uiText("Disposition mapping")}
             </Label>
             <p className="text-xs text-muted-foreground">
-              Report call outcomes using your own disposition codes instead of
-              Dograh&apos;s. Applies to webhooks, run filters, reports, and
-              external PBX write-backs. Configuration is preserved when this is
-              disabled.
+              {uiText("Report call outcomes using your own disposition codes instead of Dograh's. Applies to webhooks, run filters, reports, and external PBX write-backs. Configuration is preserved when this is disabled.")}
             </p>
           </div>
           <Switch
@@ -309,11 +305,11 @@ export function OrganizationPreferencesSection() {
               onClick={() => setMappingDialogOpen(true)}
             >
               <SlidersHorizontal className="mr-2 h-3.5 w-3.5" />
-              Configure mapping
+              {uiText("Configure mapping")}
             </Button>
             <span className="text-xs text-muted-foreground">
               {mappingCount === 0
-                ? "No overrides yet"
+                ? uiText("No overrides yet")
                 : `${mappingCount} disposition${mappingCount === 1 ? "" : "s"} mapped`}
             </span>
           </div>
@@ -327,7 +323,7 @@ export function OrganizationPreferencesSection() {
       />
       <Button type="submit" disabled={saving}>
         <Save className="mr-2 h-4 w-4" />
-        {saving ? "Saving..." : "Save"}
+        {saving ? uiText("Saving...") : uiText("Save")}
       </Button>
     </form>
   );

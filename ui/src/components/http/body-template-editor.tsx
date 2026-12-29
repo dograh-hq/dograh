@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { uiText } from "@/lib/uiText";
 
 interface BodyTemplateEditorProps {
     value: Record<string, unknown> | null;
@@ -46,10 +47,9 @@ export function BodyTemplateEditor({
 
     return (
         <div className="grid gap-2">
-            <Label>JSON Body Template</Label>
+            <Label>{uiText("JSON Body Template")}</Label>
             <Label className="text-xs text-muted-foreground">
-                Use LLM parameters defined above with {"{{defined_llm_parameter}}"}, or
-                initial context with {"{{initial_context.call_id}}"}.
+                {uiText("Use LLM parameters defined above with")} {"{{defined_llm_parameter}}"}{uiText(", or initial context with")} {"{{initial_context.call_id}}"}.
             </Label>
             <Textarea
                 className="min-h-48 font-mono text-xs"
@@ -60,7 +60,7 @@ export function BodyTemplateEditor({
                 }
                 spellCheck={false}
             />
-            {error && <p className="text-xs text-destructive">Enter a valid JSON object.</p>}
+            {error && <p className="text-xs text-destructive">{uiText("Enter a valid JSON object.")}</p>}
         </div>
     );
 }

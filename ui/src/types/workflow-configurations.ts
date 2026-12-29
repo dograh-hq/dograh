@@ -5,6 +5,7 @@ import type {
     PromptVariablesConfiguration,
     WorkflowConfigurationDefaults as GeneratedWorkflowConfigurationDefaults,
 } from "@/client/types.gen";
+import { uiText } from "@/lib/uiText";
 
 export type WorkflowConfigurationDefaults = GeneratedWorkflowConfigurationDefaults;
 
@@ -40,13 +41,13 @@ export const TURN_START_STRATEGY_OPTIONS: Array<{
 }> = [
     {
         value: 'default',
-        label: 'Voice activity',
-        description: 'Interrupt when the STT provider or local voice activity detection signals speech.',
+        label: uiText("Voice activity"),
+        description: uiText("Interrupt when the STT provider or local voice activity detection signals speech."),
     },
     {
         value: 'min_words',
-        label: 'Minimum words',
-        description: 'Wait for a minimum number of transcribed words before interrupting bot speech.',
+        label: uiText("Minimum words"),
+        description: uiText("Wait for a minimum number of transcribed words before interrupting bot speech."),
     },
 ];
 

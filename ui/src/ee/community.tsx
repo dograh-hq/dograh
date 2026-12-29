@@ -8,6 +8,7 @@ import { ENTERPRISE_UPGRADE_DOC_URL } from "@/constants/documentation";
 import { useAccess } from "@/context/AccessContext";
 import { DOGRAH_CLOUD_URL, featureAvailability } from "@/lib/access/featureAvailability";
 import { Feature, roleLabel } from "@/lib/access/permissions";
+import { uiText } from "@/lib/uiText";
 
 /** Community edition surfaces. The Enterprise build overlays this entry point. */
 export function EnterpriseNotice({ children }: { children: ReactNode }) {
@@ -18,29 +19,29 @@ export function EnterpriseNotice({ children }: { children: ReactNode }) {
     return <div className="space-y-1 text-sm">
         <p>{children}</p>
         <p className="text-muted-foreground">
-            This install runs the Community edition.{" "}
+            {uiText("This install runs the Community edition.")}{" "}
             <a href={DOGRAH_CLOUD_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
-                Use Dograh Cloud
+                {uiText("Use Dograh Cloud")}
             </a>{" "}
-            or{" "}
+            {uiText("or")}{" "}
             <a href={ENTERPRISE_UPGRADE_DOC_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
-                upgrade this install to Enterprise
+                {uiText("upgrade this install to Enterprise")}
             </a>.
         </p>
     </div>;
 }
 
 export const InvitationsSection: FC<{ roles: RoleInfo[] | null }> = () => (
-    <PageSection title="Invitations">
+    <PageSection title={uiText("Invitations")}>
         <EnterpriseNotice>{featureAvailability(Feature.MEMBER_INVITES)}</EnterpriseNotice>
     </PageSection>
 );
 
 export const AcceptInvitation: FC<{ token: string }> = () => (
     <div className="space-y-2 text-center">
-        <h1 className="text-2xl font-semibold tracking-tight">Workspace invitation</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{uiText("Workspace invitation")}</h1>
         <p className="text-sm leading-6 text-muted-foreground">
-            This installation needs Dograh Enterprise to accept workspace invitations.
+            {uiText("This installation needs Dograh Enterprise to accept workspace invitations.")}
         </p>
     </div>
 );
@@ -66,10 +67,10 @@ export function LicenseSection() {
 
     return (
         <div id="licence" className="scroll-mt-24">
-            <PageSection title="Licence">
-                <p className="text-sm">This installation runs Dograh Community. To activate Dograh Enterprise, follow the{" "}
+            <PageSection title={uiText("Licence")}>
+                <p className="text-sm">{uiText("This installation runs Dograh Community. To activate Dograh Enterprise, follow the")}{" "}
                     <a href={ENTERPRISE_UPGRADE_DOC_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
-                        Enterprise upgrade guide
+                        {uiText("Enterprise upgrade guide")}
                     </a>.
                 </p>
             </PageSection>
@@ -84,10 +85,10 @@ export const LiveCalls: FC<{ runId?: number }> = () => {
     const hosted = access && access.deployment_mode !== "oss";
 
     return (
-        <PageLayout title="Live Calls" description="Listen to calls in progress, take over from the agent, or end a call.">
-            <PageSection title="Live call monitoring">
+        <PageLayout title={uiText("Live Calls")} description={uiText("Listen to calls in progress, take over from the agent, or end a call.")}>
+            <PageSection title={uiText("Live call monitoring")}>
                 {hosted ? (
-                    <p className="text-sm text-muted-foreground">Live call monitoring is unavailable on this deployment. Contact your administrator.</p>
+                    <p className="text-sm text-muted-foreground">{uiText("Live call monitoring is unavailable on this deployment. Contact your administrator.")}</p>
                 ) : (
                     <EnterpriseNotice>{featureAvailability(Feature.LIVE_CALLS)}</EnterpriseNotice>
                 )}

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { clearVoiceCache } from "@/components/VoiceSelector";
 import { clearVoiceInfoCache } from "@/components/VoiceSelectorModal";
 import { detailFromError } from "@/lib/apiError";
+import { uiText } from "@/lib/uiText";
 
 import { connectionProviders, schemaDefaults } from "./configuration";
 import { ConfigurationSelect } from "./ConfigurationSelect";
@@ -72,43 +73,43 @@ export function ConnectionEditor({ catalog, connection, onSaved, providerKeys, r
             const result = connection
                 ? await updateProviderConnection({ path: { connection_uuid: connection.uuid }, body: { ...body, revision: connection.revision } })
                 : await createProviderConnection({ body: { ...body, provider } });
-            if (result.error) throw new Error(detailFromError(result.error, "Failed to save provider connection"));
-            if (!result.data) throw new Error("Failed to save provider connection");
+            if (result.error) throw new Error(detailFromError(result.error, uiText("Failed to save provider connection")));
+            if (!result.data) throw new Error(uiText("Failed to save provider connection"));
             clearVoiceCache(result.data.uuid);
             clearVoiceInfoCache(result.data.uuid);
             await onSaved(result.data.uuid, result.data);
-        } catch (cause) { setError(cause instanceof Error ? cause.message : "Failed to save provider connection"); }
+        } catch (cause) { setError(cause instanceof Error ? cause.message : uiText("Failed to save provider connection")); }
         finally { setSaving(false); }
     }}>
         {!embedded && <div className="space-y-2">
-            <h1 className="text-2xl font-bold">{connection ? "Edit Provider Connection" : "Add Provider"}</h1>
-            <p className="text-sm text-muted-foreground">Connect provider accounts with their credentials, then reuse them in your model configurations.</p>
+            <h1 className="text-2xl font-bold">{connection ? uiText("Edit Provider Connection") : uiText("Add Provider")}</h1>
+            <p className="text-sm text-muted-foreground">{uiText("Connect provider accounts with their credentials, then reuse them in your model configurations.")}</p>
         </div>}
         {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{error}</p>}
         <div className="space-y-1.5">
-            <Label htmlFor="connection-provider">Provider</Label>
+            <Label htmlFor="connection-provider">{uiText("Provider")}</Label>
             <ConfigurationSelect id="connection-provider" value={provider} required disabled={Boolean(connection)} onValueChange={changeProvider}
                 options={Object.entries(providers)
                     .map(([key, schema]) => ({ value: key, label: schema.title || key }))
                     .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))} />
         </div>
-        <div className="space-y-1.5"><Label htmlFor="connection-name">Connection name</Label>
-            <Input id="connection-name" required maxLength={128} placeholder="Production account" value={name} onChange={event => setName(event.target.value)} /></div>
+        <div className="space-y-1.5"><Label htmlFor="connection-name">{uiText("Connection name")}</Label>
+            <Input id="connection-name" required maxLength={128} placeholder={uiText("Production account")} value={name} onChange={event => setName(event.target.value)} /></div>
         {provider === "dograh" && <p className="text-sm text-muted-foreground">
-            Get a service key using your email at <a className="underline" href="https://app.dograh.com/get-service-key" target="_blank" rel="noopener noreferrer">Dograh</a>, then paste it below.
+            {uiText("Get a service key using your email at")} <a className="underline" href="https://app.dograh.com/get-service-key" target="_blank" rel="noopener noreferrer">Dograh</a>{uiText(", then paste it below.")}
         </p>}
         {entry && <>
             {Object.keys(entry.connection_fields).length > 0 && <fieldset className="space-y-3">
-                <legend className="mb-2 text-sm font-semibold">Connection settings</legend>
+                <legend className="mb-2 text-sm font-semibold">{uiText("Connection settings")}</legend>
                 <SchemaFields key={`connection-${provider}`} schema={{ properties: entry.connection_fields, required: entry.connection_required }} values={settings}
                     onChange={(field, value) => setSettings(previous => changeField(previous, field, value))} />
             </fieldset>}
             {Object.keys(entry.credential_fields).length > 0 && <fieldset className="space-y-3">
-                <legend className="mb-2 text-sm font-semibold">Credentials</legend>
+                <legend className="mb-2 text-sm font-semibold">{uiText("Credentials")}</legend>
                 <SchemaFields key={`credentials-${provider}`} secret provider={provider} schema={{ properties: entry.credential_fields, required: entry.credential_required }} values={credentials}
                     configuredFields={connection?.configured_credentials} onChange={(field, value) => setCredentials(previous => changeField(previous, field, value))} />
             </fieldset>}
         </>}
-        <div className="flex justify-end"><Button type="submit" disabled={saving || !entry || !name.trim()}>{saving ? "Validating and saving…" : "Save Connection"}</Button></div>
+        <div className="flex justify-end"><Button type="submit" disabled={saving || !entry || !name.trim()}>{saving ? uiText("Validating and saving…") : uiText("Save Connection")}</Button></div>
     </form>;
 }

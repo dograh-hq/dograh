@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { uiText } from "@/lib/uiText";
 
 interface NodeEditDialogProps {
     open: boolean;
@@ -100,13 +101,13 @@ export const NodeEditDialog = ({
                                 rel="noopener noreferrer"
                                 className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors pr-6"
                             >
-                                Docs
+                                {uiText("Docs")}
                                 <ExternalLink className="h-3.5 w-3.5" />
                             </a>
                         )}
                     </div>
                     <DialogDescription>
-                        Configure the settings for this node in your workflow.
+                        {uiText("Configure the settings for this node in your workflow.")}
                     </DialogDescription>
                     {nodeData.invalid && nodeData.validationMessage && (
                         <div className="mt-2 flex items-center gap-2 rounded-md bg-red-50 p-2 text-sm text-red-500 border border-red-200">
@@ -130,10 +131,10 @@ export const NodeEditDialog = ({
                             variant="outline"
                             onClick={isDirty ? () => setShowDiscardAlert(true) : handleClose}
                         >
-                            Cancel
+                            {uiText("Cancel")}
                         </Button>
                         <Button onClick={handleSave} disabled={readOnly || Boolean(error)}>
-                            {readOnly ? "Read Only" : "Save"}
+                            {readOnly ? uiText("Read Only") : uiText("Save")}
                         </Button>
                     </div>
                 </DialogFooter>
@@ -143,18 +144,18 @@ export const NodeEditDialog = ({
             <AlertDialog open={showDiscardAlert} onOpenChange={setShowDiscardAlert}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle>Discard changes?</AlertDialogTitle>
+                        <AlertDialogTitle>{uiText("Discard changes?")}</AlertDialogTitle>
                         <AlertDialogDescription>
-                            You have unsaved changes. Are you sure you want to discard them?
+                            {uiText("You have unsaved changes. Are you sure you want to discard them?")}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
-                        <AlertDialogCancel>Keep Editing</AlertDialogCancel>
+                        <AlertDialogCancel>{uiText("Keep Editing")}</AlertDialogCancel>
                         <AlertDialogAction
                             onClick={handleConfirmDiscard}
                             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                         >
-                            Discard
+                            {uiText("Discard")}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

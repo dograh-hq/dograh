@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 
 interface JsonEditorProps {
     value: string;
@@ -40,7 +41,7 @@ export function validateJson(jsonString: string): JsonValidationResult {
         const parsed = JSON.parse(trimmed);
         return { valid: true, parsed };
     } catch (e) {
-        const errorMessage = e instanceof Error ? e.message : 'Invalid JSON';
+        const errorMessage = e instanceof Error ? e.message : uiText("Invalid JSON");
 
         // Detect common mistakes and provide helpful messages
         const helpfulError = getHelpfulJsonError(trimmed, errorMessage);
@@ -61,13 +62,13 @@ function getHelpfulJsonError(jsonString: string, originalError: string): string 
     // Check for trailing comma before } or ]
     const trailingComma = /,\s*[}\]]/.test(jsonString);
     if (trailingComma) {
-        return 'Trailing comma detected. Remove the comma before the closing bracket.';
+        return uiText("Trailing comma detected. Remove the comma before the closing bracket.");
     }
 
     // Check for missing comma between properties
     const missingComma = /"\s*\n\s*"/.test(jsonString) || /}\s*\n\s*"/.test(jsonString);
     if (missingComma) {
-        return 'Missing comma between properties. Add a comma after each value.';
+        return uiText("Missing comma between properties. Add a comma after each value.");
     }
 
     // Check for single quotes instead of double quotes
@@ -98,7 +99,7 @@ function getHelpfulJsonError(jsonString: string, originalError: string): string 
         return `Invalid JSON at line ${line}, column ${column}. Check for missing quotes, commas, or brackets.`;
     }
 
-    return 'Invalid JSON syntax. Check for missing quotes, commas, or brackets.';
+    return uiText("Invalid JSON syntax. Check for missing quotes, commas, or brackets.");
 }
 
 export function JsonEditor({
@@ -120,7 +121,7 @@ export function JsonEditor({
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
         } catch {
-            toast.error("Failed to copy JSON");
+            toast.error(uiText("Failed to copy JSON"));
         }
     }, [value]);
 
@@ -141,7 +142,7 @@ export function JsonEditor({
                             ) : (
                                 <Copy className="h-4 w-4 mr-1" />
                             )}
-                            Copy
+                            {uiText("Copy")}
                         </Button>
                     )}
                 </div>

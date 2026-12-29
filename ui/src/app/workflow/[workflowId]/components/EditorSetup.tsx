@@ -11,6 +11,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkflowBuilder } from "@/components/workflow-builder/WorkflowBuilder";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { usesJinja } from "@/lib/jinjaValidator";
+import { uiText } from "@/lib/uiText";
 import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { TemplateVariablesSection, WorkflowSettingsSections, type WorkflowSettingsState } from "../settings/WorkflowSettingsSections";
@@ -250,49 +251,49 @@ export function EditorSetup({ view, onViewChange, onSavingChange, modelConnectio
 
     return <>
         <div className="pointer-events-none absolute inset-x-0 top-4 z-30 flex justify-center">
-            <div role="toolbar" aria-label="Editor" className="nodrag nopan pointer-events-auto rounded-xl border bg-card p-1 shadow-md">
+            <div role="toolbar" aria-label={uiText("Editor")} className="nodrag nopan pointer-events-auto rounded-xl border bg-card p-1 shadow-md">
                 <Tabs value={view} onValueChange={next => switchView(next as EditorView)}>
-                    <TabsList className="h-8" aria-label="Editor view">
-                        <TabsTrigger value="builder" className={TAB}><MessageSquare className="h-4 w-4" aria-hidden />Builder</TabsTrigger>
-                        <TabsTrigger value="canvas" className={TAB} disabled={builderBusy}><Workflow className="h-4 w-4" aria-hidden />Canvas</TabsTrigger>
-                        <TabsTrigger value="model" className={TAB} disabled={!ready || builderBusy} title={ready ? model.summary : "Loading…"}>
-                            <Brain className="h-4 w-4" aria-hidden />Model
+                    <TabsList className="h-8" aria-label={uiText("Editor view")}>
+                        <TabsTrigger value="builder" className={TAB}><MessageSquare className="h-4 w-4" aria-hidden />{uiText("Builder")}</TabsTrigger>
+                        <TabsTrigger value="canvas" className={TAB} disabled={builderBusy}><Workflow className="h-4 w-4" aria-hidden />{uiText("Canvas")}</TabsTrigger>
+                        <TabsTrigger value="model" className={TAB} disabled={!ready || builderBusy} title={ready ? model.summary : uiText("Loading…")}>
+                            <Brain className="h-4 w-4" aria-hidden />{uiText("Model")}
                         </TabsTrigger>
-                        <TabsTrigger value="variables" className={TAB} disabled={!ready || builderBusy} title={ready ? variables.text : "Loading…"}>
-                            <Braces className="h-4 w-4" aria-hidden />Variables
+                        <TabsTrigger value="variables" className={TAB} disabled={!ready || builderBusy} title={ready ? variables.text : uiText("Loading…")}>
+                            <Braces className="h-4 w-4" aria-hidden />{uiText("Variables")}
                         </TabsTrigger>
-                        <TabsTrigger value="settings" className={TAB} disabled={!ready || builderBusy}><Settings className="h-4 w-4" aria-hidden />Settings</TabsTrigger>
+                        <TabsTrigger value="settings" className={TAB} disabled={!ready || builderBusy}><Settings className="h-4 w-4" aria-hidden />{uiText("Settings")}</TabsTrigger>
                     </TabsList>
                 </Tabs>
             </div>
         </div>
 
-        {builderOpened && <section aria-label="Agent builder" hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
+        {builderOpened && <section aria-label={uiText("Agent builder")} hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-[1500px] px-6 pb-10 pt-20">
                 <WorkflowBuilder workflowId={workflowId} disabled={builderDisabled} onSaved={onBuilderSaved} onBusyChange={onBuilderBusyChange} />
             </div>
         </section>}
 
-        {view === "model" && ready && <section aria-label="Model configuration" className="absolute inset-0 z-20 overflow-y-auto bg-background">
+        {view === "model" && ready && <section aria-label={uiText("Model configuration")} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-3xl px-6 pb-16 pt-20">
-                <h2 className="text-lg font-semibold">Model configuration</h2>
+                <h2 className="text-lg font-semibold">{uiText("Model configuration")}</h2>
                 <p className="mb-6 text-sm text-muted-foreground">
-                    Changes save to this agent’s draft and apply to test calls immediately. Publish to use them on live calls.
+                    {uiText("Changes save to this agent’s draft and apply to test calls immediately. Publish to use them on live calls.")}
                 </p>
                 <WorkflowModelPicker model={model} density="compact" />
             </div>
         </section>}
 
-        {view === "variables" && ready && <section aria-label="Template variables" className="absolute inset-0 z-20 overflow-y-auto bg-background">
+        {view === "variables" && ready && <section aria-label={uiText("Template variables")} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-3xl px-6 pb-16 pt-20">
                 {variables.missing.length > 0 && <p className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300" role="status">
-                    Prompts reference {variables.missing.map(name => `{{${name}}}`).join(", ")} but no value is set. Set them here to use during test calls.
+                    {uiText("Prompts reference")} {variables.missing.map(name => `{{${name}}}`).join(", ")} {uiText("but no value is set. Set them here to use during test calls.")}
                 </p>}
                 <TemplateVariablesSection templateContextVariables={templateContextVariables} onSave={saveTemplateContextVariables} />
             </div>
         </section>}
 
-        {view === "settings" && ready && <section aria-label="Settings" className="absolute inset-0 z-20 overflow-y-auto bg-background">
+        {view === "settings" && ready && <section aria-label={uiText("Settings")} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-5xl px-6 pb-16 pt-20">
                 <WorkflowSettingsSections workflowId={workflowId} workflowName={workflowName} workflowUuid={workflowUuid} hide={["models", "variables"]} {...state} />
             </div>

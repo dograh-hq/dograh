@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useOrgConfig } from "@/context/OrgConfigContext";
+import { uiText } from "@/lib/uiText";
 import {
     AmbientNoiseConfiguration,
     DEFAULT_TURN_START_MIN_WORDS,
@@ -124,28 +125,28 @@ export const ConfigurationsDialog = ({
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
-                    <DialogTitle>Configurations</DialogTitle>
+                    <DialogTitle>{uiText("Configurations")}</DialogTitle>
                 </DialogHeader>
 
                 <div className="space-y-6">
                     {/* Workflow Name Section */}
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Agent Name</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Agent Name")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                The name of your agent
+                                {uiText("The name of your agent")}
                             </p>
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="workflow_name" className="text-xs">
-                                Name
+                                {uiText("Name")}
                             </Label>
                             <Input
                                 id="workflow_name"
                                 type="text"
                                 value={name}
                                 onChange={(e) => setName(e.target.value)}
-                                placeholder="Enter Agent name"
+                                placeholder={uiText("Enter Agent name")}
                             />
                         </div>
                     </div>
@@ -153,16 +154,16 @@ export const ConfigurationsDialog = ({
                     {/* Ambient Noise Section */}
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Ambient Noise</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Ambient Noise")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                Add background office ambient noise to make the conversation sound more natural.
+                                {uiText("Add background office ambient noise to make the conversation sound more natural.")}
                             </p>
                         </div>
 
                         <div className="space-y-4">
                             <div className="flex items-center justify-between">
                                 <Label htmlFor="ambient-noise-enabled" className="text-sm">
-                                    Use Ambient Noise
+                                    {uiText("Use Ambient Noise")}
                                 </Label>
                                 <Switch
                                     id="ambient-noise-enabled"
@@ -176,7 +177,7 @@ export const ConfigurationsDialog = ({
                             {ambientNoiseConfig.enabled && (
                                 <div className="space-y-2">
                                     <Label htmlFor="ambient-volume" className="text-xs">
-                                        Volume
+                                        {uiText("Volume")}
                                     </Label>
                                     <Input
                                         id="ambient-volume"
@@ -200,43 +201,43 @@ export const ConfigurationsDialog = ({
                     {/* Turn Detection Section */}
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Turn Detection</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Turn Detection")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                Configure how the agent detects when the user has finished speaking.
+                                {uiText("Configure how the agent detects when the user has finished speaking.")}
                             </p>
                         </div>
 
                         <div className="space-y-2">
                             <Label htmlFor="turn_stop_strategy" className="text-xs">
-                                Detection Strategy
+                                {uiText("Detection Strategy")}
                             </Label>
                             <Select
                                 value={turnStopStrategy}
                                 onValueChange={(value: TurnStopStrategy) => setTurnStopStrategy(value)}
                             >
                                 <SelectTrigger id="turn_stop_strategy">
-                                    <SelectValue placeholder="Select strategy" />
+                                    <SelectValue placeholder={uiText("Select strategy")} />
                                 </SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="transcription">
-                                        Transcription-based
+                                        {uiText("Transcription-based")}
                                     </SelectItem>
                                     <SelectItem value="turn_analyzer">
-                                        Smart Turn Analyzer
+                                        {uiText("Smart Turn Analyzer")}
                                     </SelectItem>
                                 </SelectContent>
                             </Select>
                             <p className="text-xs text-muted-foreground">
                                 {turnStopStrategy === 'transcription'
-                                    ? "Best for short responses (1-2 word statements). Ends turn when transcription indicates completion."
-                                    : "Best for longer responses with natural pauses. Uses ML model to detect end of turn."}
+                                    ? uiText("Best for short responses (1-2 word statements). Ends turn when transcription indicates completion.")
+                                    : uiText("Best for longer responses with natural pauses. Uses ML model to detect end of turn.")}
                             </p>
                         </div>
 
                         {turnStopStrategy === 'turn_analyzer' && (
                             <div className="space-y-2">
                                 <Label htmlFor="smart_turn_stop_secs" className="text-xs">
-                                    Incomplete Turn Timeout (seconds)
+                                    {uiText("Incomplete Turn Timeout (seconds)")}
                                 </Label>
                                 <Input
                                     id="smart_turn_stop_secs"
@@ -253,7 +254,7 @@ export const ConfigurationsDialog = ({
                                     }}
                                 />
                                 <p className="text-xs text-muted-foreground">
-                                    Max silence duration before ending an incomplete turn. Default: 2 seconds
+                                    {uiText("Max silence duration before ending an incomplete turn. Default: 2 seconds")}
                                 </p>
                             </div>
                         )}
@@ -262,22 +263,22 @@ export const ConfigurationsDialog = ({
                     {/* Interruption Section */}
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Interruption</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Interruption")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                Configure when user speech should interrupt the agent while it is speaking.
+                                {uiText("Configure when user speech should interrupt the agent while it is speaking.")}
                             </p>
                         </div>
 
                         <div className="space-y-2">
                             <Label htmlFor="turn_start_strategy" className="text-xs">
-                                Interruption Strategy
+                                {uiText("Interruption Strategy")}
                             </Label>
                             <Select
                                 value={turnStartStrategy}
                                 onValueChange={(value: TurnStartStrategy) => setTurnStartStrategy(value)}
                             >
                                 <SelectTrigger id="turn_start_strategy">
-                                    <SelectValue placeholder="Select strategy" />
+                                    <SelectValue placeholder={uiText("Select strategy")} />
                                 </SelectTrigger>
                                 <SelectContent>
                                     {TURN_START_STRATEGY_OPTIONS.map((option) => (
@@ -295,7 +296,7 @@ export const ConfigurationsDialog = ({
                         {turnStartStrategy === 'min_words' && (
                             <div className="space-y-2">
                                 <Label htmlFor="turn_start_min_words" className="text-xs">
-                                    Minimum Words Before Interruption
+                                    {uiText("Minimum Words Before Interruption")}
                                 </Label>
                                 <Input
                                     id="turn_start_min_words"
@@ -312,7 +313,7 @@ export const ConfigurationsDialog = ({
                                     }}
                                 />
                                 <p className="text-xs text-muted-foreground">
-                                    Number of transcribed words needed to interrupt while the bot is speaking. Default: {DEFAULT_TURN_START_MIN_WORDS}
+                                    {uiText("Number of transcribed words needed to interrupt while the bot is speaking. Default:")} {DEFAULT_TURN_START_MIN_WORDS}
                                 </p>
                             </div>
                         )}
@@ -321,15 +322,15 @@ export const ConfigurationsDialog = ({
                     {/* Context Management Section */}
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Context Compaction</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Context Compaction")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                Automatically summarize conversation context when transitioning between nodes. Removes stale tool calls and keeps the context clean for the new node.
+                                {uiText("Automatically summarize conversation context when transitioning between nodes. Removes stale tool calls and keeps the context clean for the new node.")}
                             </p>
                         </div>
 
                         <div className="flex items-center justify-between">
                             <Label htmlFor="context-compaction-enabled" className="text-sm">
-                                Enable Context Compaction
+                                {uiText("Enable Context Compaction")}
                             </Label>
                             <Switch
                                 id="context-compaction-enabled"
@@ -341,15 +342,14 @@ export const ConfigurationsDialog = ({
 
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Speech Caching</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Speech Caching")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                Reuse generated audio for repeated phrases to reduce response time and speech generation costs.
-                                Cached audio expires after 24 hours. Currently available with MiniMax TTS.
+                                {uiText("Reuse generated audio for repeated phrases to reduce response time and speech generation costs. Cached audio expires after 24 hours. Currently available with MiniMax TTS.")}
                             </p>
                         </div>
                         <div className="flex items-center justify-between">
                             <Label htmlFor="tts-cache-enabled" className="text-sm">
-                                Enable Speech Caching
+                                {uiText("Enable Speech Caching")}
                             </Label>
                             <Switch
                                 id="tts-cache-enabled"
@@ -362,16 +362,16 @@ export const ConfigurationsDialog = ({
                     {/* Call Management Section */}
                     <div className="space-y-4">
                         <div>
-                            <h3 className="text-sm font-semibold mb-1">Call Management</h3>
+                            <h3 className="text-sm font-semibold mb-1">{uiText("Call Management")}</h3>
                             <p className="text-xs text-muted-foreground">
-                                Configure call duration limits and idle timeout settings.
+                                {uiText("Configure call duration limits and idle timeout settings.")}
                             </p>
                         </div>
 
                         <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
                                 <Label htmlFor="max_call_duration" className="text-xs">
-                                    Max Call Duration (seconds)
+                                    {uiText("Max Call Duration (seconds)")}
                                 </Label>
                                 <Input
                                     id="max_call_duration"
@@ -386,12 +386,12 @@ export const ConfigurationsDialog = ({
                                         }
                                     }}
                                 />
-                                <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
+                                <p className="text-xs text-muted-foreground">{uiText("Default: 600 (10 minutes)")}</p>
                             </div>
 
                             <div className="space-y-2">
                                 <Label htmlFor="max_user_idle_timeout" className="text-xs">
-                                    Max User Idle Timeout (seconds)
+                                    {uiText("Max User Idle Timeout (seconds)")}
                                 </Label>
                                 <Input
                                     id="max_user_idle_timeout"
@@ -406,7 +406,7 @@ export const ConfigurationsDialog = ({
                                         }
                                     }}
                                 />
-                                <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
+                                <p className="text-xs text-muted-foreground">{uiText("Default: 10 seconds")}</p>
                             </div>
                         </div>
                     </div>
@@ -414,13 +414,13 @@ export const ConfigurationsDialog = ({
                     {externalPbxIntegrationsEnabled && (
                         <div className="space-y-4 border-t pt-4">
                             <div>
-                                <h3 className="text-sm font-semibold mb-1">External PBX Field Updates</h3>
+                                <h3 className="text-sm font-semibold mb-1">{uiText("External PBX Field Updates")}</h3>
                                 <p className="text-xs text-muted-foreground">
-                                    Optionally copy final gathered-context values into provider-native fields before transfer or hangup.
+                                    {uiText("Optionally copy final gathered-context values into provider-native fields before transfer or hangup.")}
                                 </p>
                             </div>
                             <div className="flex items-center justify-between">
-                                <Label className="text-sm">Field Mappings</Label>
+                                <Label className="text-sm">{uiText("Field Mappings")}</Label>
                                 <Button
                                     type="button"
                                     variant="outline"
@@ -430,7 +430,7 @@ export const ConfigurationsDialog = ({
                                         { context_path: "", destination_field: "" },
                                     ])}
                                 >
-                                    <Plus className="mr-1 h-4 w-4" /> Add mapping
+                                    <Plus className="mr-1 h-4 w-4" /> {uiText("Add mapping")}
                                 </Button>
                             </div>
                             <div className="space-y-2">
@@ -480,7 +480,7 @@ export const ConfigurationsDialog = ({
                                 )}
                                 {!externalPbxFieldMappingsValid && (
                                     <p className="text-xs text-destructive">
-                                        Each mapping needs a context field and a destination field containing only letters, numbers, and underscores.
+                                        {uiText("Each mapping needs a context field and a destination field containing only letters, numbers, and underscores.")}
                                     </p>
                                 )}
                             </div>
@@ -490,13 +490,13 @@ export const ConfigurationsDialog = ({
 
                 <DialogFooter>
                     <Button variant="outline" onClick={() => onOpenChange(false)}>
-                        Cancel
+                        {uiText("Cancel")}
                     </Button>
                     <Button
                         onClick={handleSave}
                         disabled={isSaving || (externalPbxIntegrationsEnabled && !externalPbxFieldMappingsValid)}
                     >
-                        {isSaving ? "Saving..." : "Save"}
+                        {isSaving ? uiText("Saving...") : uiText("Save")}
                     </Button>
                 </DialogFooter>
             </DialogContent>

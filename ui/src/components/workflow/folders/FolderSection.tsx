@@ -43,6 +43,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 import { cn } from '@/lib/utils';
 
 import { WorkflowTable } from '../WorkflowTable';
@@ -94,11 +95,11 @@ export function FolderSection({
         if (response.error) {
             const detail =
                 (response.error as { detail?: string })?.detail ??
-                'Failed to rename folder';
+                uiText("Failed to rename folder");
             toast.error(detail);
             throw new Error(detail);
         }
-        toast.success('Folder renamed');
+        toast.success(uiText("Folder renamed"));
         router.refresh();
     };
 
@@ -110,14 +111,14 @@ export function FolderSection({
                 path: { folder_id: folder.id },
             });
             if (response.error) {
-                throw new Error('Failed to delete folder');
+                throw new Error(uiText("Failed to delete folder"));
             }
             toast.success(`Folder "${folder.name}" deleted`);
             setConfirmDelete(false);
             router.refresh();
         } catch (err) {
             logger.error(`Error deleting folder: ${err}`);
-            toast.error('Failed to delete folder');
+            toast.error(uiText("Failed to delete folder"));
         } finally {
             setIsDeleting(false);
         }
@@ -168,7 +169,7 @@ export function FolderSection({
                                     variant="ghost"
                                     size="icon"
                                     className="h-8 w-8 text-muted-foreground"
-                                    aria-label="Folder actions"
+                                    aria-label={uiText("Folder actions")}
                                 >
                                     <MoreVertical size={16} />
                                 </Button>
@@ -176,14 +177,14 @@ export function FolderSection({
                             <DropdownMenuContent align="end">
                                 <DropdownMenuItem onClick={() => setIsRenaming(true)}>
                                     <Pencil size={14} className="mr-2" />
-                                    Rename
+                                    {uiText("Rename")}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                     onClick={() => setConfirmDelete(true)}
                                     className="text-destructive focus:text-destructive"
                                 >
                                     <Trash2 size={14} className="mr-2" />
-                                    Delete
+                                    {uiText("Delete")}
                                 </DropdownMenuItem>
                             </DropdownMenuContent>
                         </DropdownMenu>
@@ -204,10 +205,10 @@ export function FolderSection({
                         ) : (
                             <div className="rounded-lg border border-dashed bg-muted/30 p-6 text-center text-sm text-muted-foreground">
                                 {isArchived
-                                    ? 'No archived agents.'
+                                    ? uiText("No archived agents.")
                                     : isFolder
-                                      ? 'This folder is empty. Use “Move to folder” on an agent to add it here.'
-                                      : 'No uncategorized agents.'}
+                                      ? uiText("This folder is empty. Use “Move to folder” on an agent to add it here.")
+                                      : uiText("No uncategorized agents.")}
                             </div>
                         )}
                     </div>
@@ -219,7 +220,7 @@ export function FolderSection({
                     <FolderFormDialog
                         open={isRenaming}
                         onOpenChange={setIsRenaming}
-                        title="Rename folder"
+                        title={uiText("Rename folder")}
                         initialName={folder.name}
                         submitLabel="Rename"
                         onSubmit={handleRename}
@@ -227,15 +228,14 @@ export function FolderSection({
                     <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
                         <AlertDialogContent>
                             <AlertDialogHeader>
-                                <AlertDialogTitle>Delete “{folder.name}”?</AlertDialogTitle>
+                                <AlertDialogTitle>{uiText("Delete “")}{folder.name}”?</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                    The {count} agent{count === 1 ? '' : 's'} in this folder
-                                    won’t be deleted - they’ll move to Uncategorized.
+                                    The {count} {uiText("agent")}{count === 1 ? '' : 's'} {uiText("in this folder won’t be deleted - they’ll move to Uncategorized.")}
                                 </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                                 <AlertDialogCancel disabled={isDeleting}>
-                                    Cancel
+                                    {uiText("Cancel")}
                                 </AlertDialogCancel>
                                 <AlertDialogAction
                                     onClick={(e) => {
@@ -245,7 +245,7 @@ export function FolderSection({
                                     disabled={isDeleting}
                                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                                 >
-                                    {isDeleting ? 'Deleting...' : 'Delete folder'}
+                                    {isDeleting ? uiText("Deleting...") : uiText("Delete folder")}
                                 </AlertDialogAction>
                             </AlertDialogFooter>
                         </AlertDialogContent>

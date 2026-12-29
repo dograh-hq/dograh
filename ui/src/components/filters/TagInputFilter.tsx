@@ -2,6 +2,7 @@ import { ChangeEvent, useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uiText } from "@/lib/uiText";
 import { MultiSelectValue } from "@/types/filters";
 
 interface TagInputFilterProps {
@@ -11,7 +12,7 @@ interface TagInputFilterProps {
   placeholder?: string;
 }
 
-export const TagInputFilter: React.FC<TagInputFilterProps> = ({ value, onChange, error, placeholder="Enter tags (comma separated)" }) => {
+export const TagInputFilter: React.FC<TagInputFilterProps> = ({ value, onChange, error, placeholder=uiText("Enter tags (comma separated)") }) => {
   const [text, setText] = useState(value.codes.join(", "));
 
   // Sync local state when parent value changes (e.g., from URL or clear)
@@ -29,7 +30,7 @@ export const TagInputFilter: React.FC<TagInputFilterProps> = ({ value, onChange,
 
   return (
     <div className="space-y-2">
-      <Label>Tags</Label>
+      <Label>{uiText("Tags")}</Label>
       <Input
         value={text}
         placeholder={placeholder}

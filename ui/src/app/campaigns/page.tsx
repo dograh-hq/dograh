@@ -23,6 +23,7 @@ import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { campaignPath } from '@/lib/campaignNavigation';
 import { formatDate } from '@/lib/dateTime';
+import { uiText } from "@/lib/uiText";
 
 function CampaignsLoading() {
     return (
@@ -73,12 +74,12 @@ function CampaignList() {
                 });
                 if (signal.aborted) return;
                 if (response.error || !response.data) {
-                    setError(detailFromError(response.error, 'Failed to fetch campaigns'));
+                    setError(detailFromError(response.error, uiText("Failed to fetch campaigns")));
                     return;
                 }
                 setCampaignsData(response.data);
             } catch {
-                if (!signal.aborted) setError('Failed to fetch campaigns');
+                if (!signal.aborted) setError(uiText("Failed to fetch campaigns"));
             } finally {
                 if (!signal.aborted) setIsLoading(false);
             }
@@ -115,16 +116,16 @@ function CampaignList() {
     };
 
     return (
-        <PageLayout title="Campaigns" description="Manage your bulk workflow execution campaigns">
-            <PageSection title="All Campaigns" description="View and manage your campaigns"
-                actions={<Button onClick={handleCreateCampaign}><Plus className="h-4 w-4" />Create Campaign</Button>}>
+        <PageLayout title={uiText("Campaigns")} description={uiText("Manage your bulk workflow execution campaigns")}>
+            <PageSection title={uiText("All Campaigns")} description={uiText("View and manage your campaigns")}
+                actions={<Button onClick={handleCreateCampaign}><Plus className="h-4 w-4" />{uiText("Create Campaign")}</Button>}>
 
                 {isLoading ? (
                     <CampaignsLoading />
                 ) : error ? (
                     <div className="space-y-3 py-8 text-center">
                         <p role="alert" className="text-destructive">{error}</p>
-                        <Button variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button>
+                        <Button variant="outline" onClick={() => setRetry(value => value + 1)}>{uiText("Retry")}</Button>
                     </div>
                 ) : campaignsData && campaignsData.campaigns.length > 0 ? (
                     <>
@@ -133,11 +134,11 @@ function CampaignList() {
                                 <TableRow>
                                     {sortableHeader('id', 'ID')}
                                     {sortableHeader('name', 'Name')}
-                                    <TableHead>Workflow</TableHead>
+                                    <TableHead>{uiText("Workflow")}</TableHead>
                                     {sortableHeader('state', 'State')}
-                                    <TableHead>Progress</TableHead>
+                                    <TableHead>{uiText("Progress")}</TableHead>
                                     {sortableHeader('created_at', 'Created')}
-                                    <TableHead className="text-right">Action</TableHead>
+                                    <TableHead className="text-right">{uiText("Action")}</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -170,7 +171,7 @@ function CampaignList() {
                                                     handleRowClick(campaign.id);
                                                 }}
                                             >
-                                                View
+                                                {uiText("View")}
                                             </Button>
                                         </TableCell>
                                     </TableRow>
@@ -180,13 +181,13 @@ function CampaignList() {
                         <TablePagination currentPage={page} totalPages={campaignsData.total_pages} onPageChange={changePage} />
                     </>
                 ) : page > 1 ? (
-                    <Button variant="outline" onClick={() => changePage(1)}>Back to first page</Button>
+                    <Button variant="outline" onClick={() => changePage(1)}>{uiText("Back to first page")}</Button>
                 ) : (
                     <div className="text-center py-8">
-                        <p className="mb-4">No campaigns found</p>
+                        <p className="mb-4">{uiText("No campaigns found")}</p>
                         <Button onClick={handleCreateCampaign} variant="outline">
                             <Plus className="h-4 w-4 mr-2" />
-                            Create your first campaign
+                            {uiText("Create your first campaign")}
                         </Button>
                     </div>
                 )}

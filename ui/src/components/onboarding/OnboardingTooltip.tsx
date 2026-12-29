@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { type TooltipKey, useOnboarding } from '@/context/OnboardingContext';
+import { uiText } from "@/lib/uiText";
 
 interface OnboardingTooltipProps {
     /** Onboarding flag this tooltip is keyed to. Visibility ("not seen yet")
@@ -25,7 +26,7 @@ interface OnboardingTooltipProps {
 export const OnboardingTooltip = ({
     tooltipKey,
     targetRef,
-    title = 'One more thing...',
+    title = uiText("One more thing..."),
     message,
     enabled = true,
     onNext,
@@ -125,7 +126,7 @@ export const OnboardingTooltip = ({
                 <button
                     onClick={dismiss}
                     className="absolute top-2 right-2 p-1 hover:bg-blue-600 rounded-full transition-colors"
-                    aria-label="Close tooltip"
+                    aria-label={uiText("Close tooltip")}
                 >
                     <X className="h-4 w-4" />
                 </button>
@@ -144,7 +145,7 @@ export const OnboardingTooltip = ({
                         onClick={dismiss}
                         className="bg-white text-blue-500 px-4 py-1.5 rounded font-medium text-sm hover:bg-blue-50 transition-colors cursor-pointer"
                     >
-                        Close
+                        {uiText("Close")}
                     </button>
 
                     {showNext && (
@@ -155,7 +156,7 @@ export const OnboardingTooltip = ({
                             }}
                             className="bg-white text-blue-500 px-4 py-1.5 rounded font-medium text-sm hover:bg-blue-50 transition-colors"
                         >
-                            Next
+                            {uiText("Next")}
                         </button>
                     )}
                 </div>

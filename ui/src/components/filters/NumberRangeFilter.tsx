@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uiText } from "@/lib/uiText";
 import { NumberRangeValue } from "@/types/filters";
 
 interface NumberRangeFilterProps {
@@ -70,7 +71,7 @@ export const NumberRangeFilter: React.FC<NumberRangeFilterProps> = ({
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-2">
           <Label htmlFor="min-value">
-            Min {unit && `(${unit})`}
+            {uiText("Min")} {unit && `(${unit})`}
           </Label>
           <Input
             id="min-value"
@@ -87,7 +88,7 @@ export const NumberRangeFilter: React.FC<NumberRangeFilterProps> = ({
 
         <div className="space-y-2">
           <Label htmlFor="max-value">
-            Max {unit && `(${unit})`}
+            {uiText("Max")} {unit && `(${unit})`}
           </Label>
           <Input
             id="max-value"

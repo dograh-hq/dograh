@@ -1,3 +1,5 @@
+import { uiText } from "@/lib/uiText";
+
 import type { ConversationItem } from "../types";
 
 interface TextChatMessageLike {
@@ -85,7 +87,7 @@ function conversationItemsFromTextChatEvents(
                 turnId,
                 timestamp,
                 tone: "error",
-                title: "Execution Error",
+                title: uiText("Execution Error"),
                 text: asString(payload.message) ?? "Execution error",
                 fatal: true,
             });

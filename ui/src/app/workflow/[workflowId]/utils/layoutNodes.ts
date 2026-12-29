@@ -3,6 +3,7 @@ import { ReactFlowInstance } from "@xyflow/react";
 import { layoutWorkflowApiV1WorkflowLayoutPost } from '@/client';
 import { FlowEdge, FlowNode } from "@/components/flow/types";
 import { detailFromError } from '@/lib/apiError';
+import { uiText } from "@/lib/uiText";
 
 /** Keep edits, additions and deletions made while layout was in flight. */
 export function applyLayoutPositions(current: FlowNode[], positioned: FlowNode[]): FlowNode[] {
@@ -30,7 +31,7 @@ export const layoutNodes = async (
         },
     });
     if (response.error || !response.data) {
-        throw new Error(detailFromError(response.error, 'Could not tidy up the canvas.'));
+        throw new Error(detailFromError(response.error, uiText("Could not tidy up the canvas.")));
     }
     const positions = new Map(response.data.positions.map(({ id, x, y }) => [id, { x, y }]));
     if (positions.size === 0) return nodes;

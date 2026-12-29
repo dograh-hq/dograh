@@ -2,6 +2,7 @@ import { ChevronDown, Pencil, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { uiText } from "@/lib/uiText";
 
 import type { PublishChange } from "../utils/publishReview";
 import { buildInlineDiff, type DiffSegment } from "../utils/workflowVersionDiff";
@@ -27,8 +28,8 @@ function Value({ label, segments }: { label: string; segments: DiffSegment[] }) 
 function ChangedValues({ before, after }: PublishChange) {
     const diff = useMemo(() => buildInlineDiff(before ?? "", after ?? ""), [before, after]);
     return <dl className="grid gap-3 pb-3 sm:grid-cols-2">
-        {before != null && <Value label="Live" segments={diff.left} />}
-        {after != null && <Value label="Draft" segments={diff.right} />}
+        {before != null && <Value label={uiText("Live")} segments={diff.left} />}
+        {after != null && <Value label={uiText("Draft")} segments={diff.right} />}
     </dl>;
 }
 
@@ -36,9 +37,9 @@ function ModelDetails({ fields }: { fields: PublishChange[] }) {
     const row = "grid grid-cols-2 gap-x-3 gap-y-1 px-3 py-2 sm:grid-cols-[1.2fr_1fr_1fr] [overflow-wrap:anywhere]";
     return <div className="mb-3 overflow-hidden rounded-lg border text-xs">
         <div className={`${row} bg-muted font-medium text-foreground`} aria-hidden>
-            <span className="hidden sm:block">Setting</span>
-            <span>Live</span>
-            <span>Draft</span>
+            <span className="hidden sm:block">{uiText("Setting")}</span>
+            <span>{uiText("Live")}</span>
+            <span>{uiText("Draft")}</span>
         </div>
         <ul className="divide-y divide-border">
             {fields.map(({ title, before, after, action }, index) => <li key={index} className={row}>
@@ -46,8 +47,8 @@ function ModelDetails({ fields }: { fields: PublishChange[] }) {
                 {before == null && after == null
                     ? <span className={`col-span-2 ${actionColors[action]}`}>{action}</span>
                     : <>
-                        <span className="text-muted-foreground"><span className="sr-only">Live </span>{before ?? "—"}</span>
-                        <span className="text-foreground"><span className="sr-only">Draft </span>{after ?? "—"}</span>
+                        <span className="text-muted-foreground"><span className="sr-only">{uiText("Live")} </span>{before ?? "—"}</span>
+                        <span className="text-foreground"><span className="sr-only">{uiText("Draft")} </span>{after ?? "—"}</span>
                     </>}
             </li>)}
         </ul>
@@ -65,7 +66,7 @@ function ChangeRow({ change, expanded }: { change: PublishChange; expanded: bool
         {expandable ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
             className="flex w-full items-center gap-2 rounded-sm py-2.5 text-left hover:bg-accent hover:text-accent-foreground focus-visible:outline-cta">
             {label}
-            {change.details && <span className="text-xs text-muted-foreground">{open ? "Hide details" : "Details"}</span>}
+            {change.details && <span className="text-xs text-muted-foreground">{open ? uiText("Hide details") : uiText("Details")}</span>}
             <ChevronDown aria-hidden className={`size-4 shrink-0 text-muted-foreground ${open ? "rotate-180" : ""}`} />
         </button> : <div className="flex items-center gap-2 py-2.5">{label}</div>}
         {open && (change.details ? <ModelDetails fields={change.details} /> : <ChangedValues {...change} />)}
@@ -78,7 +79,7 @@ export function PublishChanges({ changes, modelWarning, onEditModels }: {
     const sections = new Set(changes.map(change => change.section));
     const editModels = onEditModels && <Button type="button" variant="ghost" size="sm"
         onClick={onEditModels} className="h-7 text-xs">
-        <Pencil aria-hidden className="size-3" />Edit models
+        <Pencil aria-hidden className="size-3" />{uiText("Edit models")}
     </Button>;
     return <div className="space-y-4">
         {modelWarning && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-400/10 p-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
@@ -87,7 +88,7 @@ export function PublishChanges({ changes, modelWarning, onEditModels }: {
             </p>
             {editModels}
         </div>}
-        {!changes.length && <p className="text-sm text-foreground">No changes to how this agent works. Publishing will still create a new version.</p>}
+        {!changes.length && <p className="text-sm text-foreground">{uiText("No changes to how this agent works. Publishing will still create a new version.")}</p>}
         {Array.from(sections, section => <section key={section}>
             <div className="flex items-center justify-between">
                 <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{section}</h3>

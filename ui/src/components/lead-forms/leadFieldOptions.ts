@@ -1,5 +1,6 @@
 // Shared dropdown options + lead source/kind types for the lead-gen forms.
 
+import { uiText } from "@/lib/uiText";
 export type LeadSource =
   | "sidebar"
   | "billing_card"
@@ -23,7 +24,7 @@ export const VOLUME_OPTIONS = [
   { value: "0-5k", label: "0–5k" },
   { value: "5k-100k", label: "5k–100k" },
   { value: "100k+", label: "100k+" },
-  { value: "not-sure", label: "Not sure" },
+  { value: "not-sure", label: uiText("Not sure") },
 ] as const;
 
 // Hire-an-Expert expected monthly call volume (shared bucket set).
@@ -44,7 +45,7 @@ export const ENTERPRISE_DEPLOYMENT_SOURCES: readonly LeadSource[] = [
 
 // Enterprise deployment need (conditional — see ENTERPRISE_DEPLOYMENT_SOURCES).
 export const ENTERPRISE_DEPLOYMENT_OPTIONS = [
-  { value: "yes", label: "Yes" },
-  { value: "no", label: "No" },
-  { value: "maybe", label: "Maybe" },
+  { value: "yes", label: uiText("Yes") },
+  { value: "no", label: uiText("No") },
+  { value: "maybe", label: uiText("Maybe") },
 ] as const;

@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 type VoiceCatalogProvider = GetVoicesApiV1UserConfigurationsVoicesProviderGetData["path"]["provider"];
@@ -113,7 +114,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
         const providerKey = provider as VoiceCatalogProvider;
         if (providerKey !== "dograh" && !providerConnectionUuid) {
             setVoices([]);
-            setError("Select a provider connection to load voices.");
+            setError(uiText("Select a provider connection to load voices."));
             setIsLoading(false);
             return;
         }
@@ -144,7 +145,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                 });
                 if (!active) return;
                 if (response.error) {
-                    setError(detailFromError(response.error, "Failed to load voices"));
+                    setError(detailFromError(response.error, uiText("Failed to load voices")));
                 } else {
                     const fetchedVoices = response.data?.voices || [];
                     if (currentCacheKey) {
@@ -154,7 +155,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                 }
             } catch {
                 if (!active) return;
-                setError("Failed to load voices");
+                setError(uiText("Failed to load voices"));
                 setVoices([]);
             } finally {
                 if (active) setIsLoading(false);
@@ -220,7 +221,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
 
     const getSelectedVoiceName = () => {
         const voice = voices.find((v) => v.voice_id === value);
-        return voice?.name || value || "Select a voice";
+        return voice?.name || value || uiText("Select a voice");
     };
 
     const playPreview = (previewUrl: string, voiceId: string) => {
@@ -272,7 +273,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                         disabled={isLoading || authLoading || !userId}
                     >
                         <span className="truncate">
-                            {isLoading ? "Loading voices..." : getSelectedVoiceName()}
+                            {isLoading ? uiText("Loading voices...") : getSelectedVoiceName()}
                         </span>
                         {isLoading ? (
                             <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin" />
@@ -291,7 +292,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                         <div className="relative">
                             <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
                             <Input
-                                placeholder="Search voices..."
+                                placeholder={uiText("Search voices...")}
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
                                 className="pl-8"
@@ -302,10 +303,10 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                             <div className="grid gap-2 sm:grid-cols-3">
                                 <Select value={genderFilter} onValueChange={setGenderFilter}>
                                     <SelectTrigger className="h-8">
-                                        <SelectValue placeholder="Gender" />
+                                        <SelectValue placeholder={uiText("Gender")} />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value={ALL_FILTER_VALUE}>All genders</SelectItem>
+                                        <SelectItem value={ALL_FILTER_VALUE}>{uiText("All genders")}</SelectItem>
                                         {genderOptions.map((gender) => (
                                             <SelectItem key={gender} value={gender} className="capitalize">
                                                 {gender}
@@ -316,10 +317,10 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
 
                                 <Select value={languageFilter} onValueChange={setLanguageFilter}>
                                     <SelectTrigger className="h-8">
-                                        <SelectValue placeholder="Language" />
+                                        <SelectValue placeholder={uiText("Language")} />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value={ALL_FILTER_VALUE}>All languages</SelectItem>
+                                        <SelectItem value={ALL_FILTER_VALUE}>{uiText("All languages")}</SelectItem>
                                         {languageOptions.map((voiceLanguage) => (
                                             <SelectItem key={voiceLanguage} value={voiceLanguage} className="uppercase">
                                                 {voiceLanguage}
@@ -330,10 +331,10 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
 
                                 <Select value={accentFilter} onValueChange={setAccentFilter}>
                                     <SelectTrigger className="h-8">
-                                        <SelectValue placeholder="Accent" />
+                                        <SelectValue placeholder={uiText("Accent")} />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value={ALL_FILTER_VALUE}>All accents</SelectItem>
+                                        <SelectItem value={ALL_FILTER_VALUE}>{uiText("All accents")}</SelectItem>
                                         {accentOptions.map((accent) => (
                                             <SelectItem key={accent} value={accent} className="uppercase">
                                                 {accent}
@@ -349,7 +350,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                         {error ? (
                             <div className="py-4 text-center">
                                 <p role="alert" className="text-sm text-red-500">{error}</p>
-                                <Button type="button" variant="ghost" size="sm" onClick={handleReload}>Retry</Button>
+                                <Button type="button" variant="ghost" size="sm" onClick={handleReload}>{uiText("Retry")}</Button>
                             </div>
                             ) : isLoading ? (
                                 <div className="flex items-center justify-center py-4">
@@ -357,7 +358,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                                 </div>
                             ) : filteredVoices.length === 0 ? (
                                 <p className="text-sm text-muted-foreground text-center py-4">
-                                    No voices found
+                                    {uiText("No voices found")}
                                 </p>
                             ) : (
                                 filteredVoices.map((voice) => (
@@ -433,11 +434,11 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                                     disabled={isLoading}
                                 >
                                     <RotateCw className={cn("h-3 w-3 mr-1", isLoading && "animate-spin")} />
-                                    Refresh
+                                    {uiText("Refresh")}
                                 </Button>
                             )}
                             <p className={cn("text-xs text-muted-foreground", isStatic && "ml-auto")}>
-                                {filteredVoices.length} of {voices.length} voices
+                                {filteredVoices.length} {uiText("of")} {voices.length} {uiText("voices")}
                             </p>
                         </div>
                 </PopoverContent>

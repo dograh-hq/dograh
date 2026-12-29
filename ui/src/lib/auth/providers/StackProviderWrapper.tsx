@@ -3,6 +3,8 @@
 import { StackClientApp, StackProvider, StackTheme } from '@stackframe/stack';
 import React, { useMemo, useRef } from 'react';
 
+import { uiText } from "@/lib/uiText";
+
 import { AuthContext } from './AuthProvider';
 
 // Create a singleton StackClientApp instance to prevent multiple initializations
@@ -52,11 +54,11 @@ function StackAuthContextProvider({
   const getAccessToken = React.useCallback(async () => {
     const user = userRef.current;
     if (!user) {
-      throw new Error('User not authenticated');
+      throw new Error(uiText("User not authenticated"));
     }
     const authJson = await user.getAuthJson();
     if (!authJson.accessToken) {
-      throw new Error('No access token available');
+      throw new Error(uiText("No access token available"));
     }
     return authJson.accessToken;
   }, []);
@@ -75,14 +77,14 @@ function StackAuthContextProvider({
 
   const changePassword = React.useCallback(async (currentPassword: string, newPassword: string) => {
     const user = userRef.current;
-    if (!user) return { error: 'Please sign in again.' };
+    if (!user) return { error: uiText("Please sign in again.") };
 
     // Stack returns known password errors as values and refreshes the user on success.
     const error = user.hasPassword
       ? await user.updatePassword({ oldPassword: currentPassword, newPassword })
       : await user.setPassword({ password: newPassword });
     if (error?.errorCode === 'PASSWORD_CONFIRMATION_MISMATCH') {
-      return { error: 'The current password is incorrect.' };
+      return { error: uiText("The current password is incorrect.") };
     }
     return { error: error?.humanReadableMessage };
   }, []);

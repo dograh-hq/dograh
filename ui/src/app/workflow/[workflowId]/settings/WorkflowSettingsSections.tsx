@@ -28,6 +28,7 @@ import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from "@/lib/directUpload";
 import logger from "@/lib/logger";
+import { uiText } from "@/lib/uiText";
 import {
     type AmbientNoiseConfiguration,
     type CallDispositionOption,
@@ -58,19 +59,19 @@ import { PromptCachingSection } from "./components/PromptCachingSection";
 // Constants
 // ---------------------------------------------------------------------------
 
-const PUBLISH_WORKFLOW_REMINDER = "Publish the agent to apply the changes.";
+const PUBLISH_WORKFLOW_REMINDER = uiText("Publish the agent to apply the changes.");
 
 // Sidebar navigation items
 const NAV_ITEMS = [
-    { id: "general", label: "General", icon: Settings },
-    { id: "models", label: "Model Configuration", icon: Brain },
-    { id: "variables", label: "Template Variables", icon: Variable },
-    { id: "dictionary", label: "Dictionary", icon: BookA },
-    { id: "prompt-caching", label: "Prompt Caching", icon: Brain },
-    { id: "voicemail", label: "Voicemail & Screening", icon: PhoneOff },
-    { id: "deployment", label: "Add to Website", icon: Rocket },
-    { id: "report", label: "Report", icon: FileDown },
-    { id: "identity", label: "Agent UUID", icon: Fingerprint },
+    { id: "general", label: uiText("General"), icon: Settings },
+    { id: "models", label: uiText("Model Configuration"), icon: Brain },
+    { id: "variables", label: uiText("Template Variables"), icon: Variable },
+    { id: "dictionary", label: uiText("Dictionary"), icon: BookA },
+    { id: "prompt-caching", label: uiText("Prompt Caching"), icon: Brain },
+    { id: "voicemail", label: uiText("Voicemail & Screening"), icon: PhoneOff },
+    { id: "deployment", label: uiText("Add to Website"), icon: Rocket },
+    { id: "report", label: uiText("Report"), icon: FileDown },
+    { id: "identity", label: uiText("Agent UUID"), icon: Fingerprint },
 ];
 
 // ---------------------------------------------------------------------------
@@ -117,11 +118,11 @@ function ReportSection({ workflowId }: { workflowId: number }) {
                 a.remove();
                 window.URL.revokeObjectURL(url);
             } else {
-                toast.error("Failed to download report");
+                toast.error(uiText("Failed to download report"));
             }
         } catch (err) {
             logger.error(`Failed to download workflow report: ${err}`);
-            toast.error("Failed to download report");
+            toast.error(uiText("Failed to download report"));
         } finally {
             setIsDownloading(false);
         }
@@ -139,10 +140,10 @@ function ReportSection({ workflowId }: { workflowId: number }) {
             <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                     <FileDown className="h-4 w-4" />
-                    Report
+                    {uiText("Report")}
                 </CardTitle>
                 <CardDescription>
-                    Download a CSV report of completed runs for this agent, optionally filtered by date range.
+                    {uiText("Download a CSV report of completed runs for this agent, optionally filtered by date range.")}
                 </CardDescription>
             </CardHeader>
             <CardFooter className="border-t pt-6">
@@ -150,21 +151,21 @@ function ReportSection({ workflowId }: { workflowId: number }) {
                     <PopoverTrigger asChild>
                         <Button variant="outline" disabled={isDownloading}>
                             <Download className="h-4 w-4 mr-2" />
-                            Download Report
+                            {uiText("Download Report")}
                         </Button>
                     </PopoverTrigger>
                     <PopoverContent className="w-auto p-4" align="start">
                         <div className="space-y-4">
-                            <div className="text-sm font-medium">Filter by date range</div>
+                            <div className="text-sm font-medium">{uiText("Filter by date range")}</div>
                             <div className="grid gap-3">
                                 <div className="space-y-1.5">
-                                    <Label className="text-xs">From</Label>
+                                    <Label className="text-xs">{uiText("From")}</Label>
                                     <div className="flex gap-2">
                                         <Popover>
                                             <PopoverTrigger asChild>
                                                 <Button variant="outline" size="sm" className="w-[140px] justify-start text-left font-normal">
                                                     <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-                                                    {startDate ? format(startDate, "MMM dd, yyyy") : "Start date"}
+                                                    {startDate ? format(startDate, uiText("MMM dd, yyyy")) : uiText("Start date")}
                                                 </Button>
                                             </PopoverTrigger>
                                             <PopoverContent className="w-auto p-0" align="start">
@@ -185,13 +186,13 @@ function ReportSection({ workflowId }: { workflowId: number }) {
                                     </div>
                                 </div>
                                 <div className="space-y-1.5">
-                                    <Label className="text-xs">To</Label>
+                                    <Label className="text-xs">{uiText("To")}</Label>
                                     <div className="flex gap-2">
                                         <Popover>
                                             <PopoverTrigger asChild>
                                                 <Button variant="outline" size="sm" className="w-[140px] justify-start text-left font-normal">
                                                     <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-                                                    {endDate ? format(endDate, "MMM dd, yyyy") : "End date"}
+                                                    {endDate ? format(endDate, uiText("MMM dd, yyyy")) : uiText("End date")}
                                                 </Button>
                                             </PopoverTrigger>
                                             <PopoverContent className="w-auto p-0" align="start">
@@ -215,11 +216,11 @@ function ReportSection({ workflowId }: { workflowId: number }) {
                             <Separator />
                             <div className="flex justify-between">
                                 <Button variant="ghost" size="sm" onClick={handleClear}>
-                                    Clear
+                                    {uiText("Clear")}
                                 </Button>
                                 <Button size="sm" onClick={handleDownload} disabled={isDownloading}>
                                     <Download className="h-3.5 w-3.5 mr-1.5" />
-                                    {startDate || endDate ? "Download Filtered" : "Download All"}
+                                    {startDate || endDate ? uiText("Download Filtered") : uiText("Download All")}
                                 </Button>
                             </div>
                         </div>
@@ -356,7 +357,7 @@ function GeneralSection({
             });
 
             if (res.error || !res.data?.upload_url) {
-                throw new Error("Failed to get upload URL");
+                throw new Error(uiText("Failed to get upload URL"));
             }
 
             const data = res.data;
@@ -372,7 +373,7 @@ function GeneralSection({
                 original_filename: file.name,
             }));
         } catch (err) {
-            setAudioUploadError(err instanceof Error ? err.message : "Upload failed");
+            setAudioUploadError(err instanceof Error ? err.message : uiText("Upload failed"));
         } finally {
             setIsUploadingAudio(false);
             if (ambientFileInputRef.current) ambientFileInputRef.current.value = "";
@@ -433,21 +434,21 @@ function GeneralSection({
             <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                     <Settings className="h-4 w-4" />
-                    General
+                    {uiText("General")}
                 </CardTitle>
-                <CardDescription>Agent name, call behavior, and turn detection.{" "}
-                    <a href={SETTINGS_DOCUMENTATION_URLS.general} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">Learn more <ExternalLink className="h-3 w-3" /></a>
+                <CardDescription>{uiText("Agent name, call behavior, and turn detection.")}{" "}
+                    <a href={SETTINGS_DOCUMENTATION_URLS.general} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">{uiText("Learn more")} <ExternalLink className="h-3 w-3" /></a>
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
                 {/* Agent Name */}
                 <div className="space-y-2">
-                    <Label htmlFor="workflow_name" className="text-sm font-medium">Agent Name</Label>
+                    <Label htmlFor="workflow_name" className="text-sm font-medium">{uiText("Agent Name")}</Label>
                     <Input
                         id="workflow_name"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Enter Agent name"
+                        placeholder={uiText("Enter Agent name")}
                     />
                 </div>
 
@@ -456,13 +457,13 @@ function GeneralSection({
                 {/* Ambient Noise */}
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Ambient Noise</h3>
+                        <h3 className="text-sm font-medium">{uiText("Ambient Noise")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Add background ambient noise to make the conversation sound more natural.
+                            {uiText("Add background ambient noise to make the conversation sound more natural.")}
                         </p>
                     </div>
                     <div className="flex items-center justify-between">
-                        <Label htmlFor="ambient-noise-enabled" className="text-sm">Use Ambient Noise</Label>
+                        <Label htmlFor="ambient-noise-enabled" className="text-sm">{uiText("Use Ambient Noise")}</Label>
                         <Switch
                             id="ambient-noise-enabled"
                             checked={ambientNoiseConfig.enabled}
@@ -474,7 +475,7 @@ function GeneralSection({
                     {ambientNoiseConfig.enabled && (
                         <div className="space-y-4">
                             <div className="space-y-2">
-                                <Label htmlFor="ambient-volume" className="text-xs">Volume</Label>
+                                <Label htmlFor="ambient-volume" className="text-xs">{uiText("Volume")}</Label>
                                 <Input
                                     id="ambient-volume"
                                     type="number"
@@ -491,15 +492,15 @@ function GeneralSection({
 
                             {/* Custom Audio File */}
                             <div className="space-y-2">
-                                <Label className="text-xs">Custom Audio File</Label>
+                                <Label className="text-xs">{uiText("Custom Audio File")}</Label>
                                 <p className="text-xs text-muted-foreground">
-                                    Upload your own audio file or use the default office ambience.
+                                    {uiText("Upload your own audio file or use the default office ambience.")}
                                 </p>
 
                                 {ambientNoiseConfig.storage_key ? (
                                     <div className="flex items-center gap-2 rounded-md border p-2 bg-muted/10">
                                         <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono truncate flex-1">
-                                            {ambientNoiseConfig.original_filename || "Custom audio"}
+                                            {ambientNoiseConfig.original_filename || uiText("Custom audio")}
                                         </code>
                                         <Button
                                             type="button"
@@ -514,7 +515,7 @@ function GeneralSection({
                                                         ambientNoiseConfig.storage_backend,
                                                     );
                                                 } catch {
-                                                    setAudioUploadError("Failed to play audio");
+                                                    setAudioUploadError(uiText("Failed to play audio"));
                                                 }
                                             }}
                                         >
@@ -559,7 +560,7 @@ function GeneralSection({
                                             ) : (
                                                 <Upload className="w-4 h-4 mr-2" />
                                             )}
-                                            {isUploadingAudio ? "Uploading..." : `Upload audio file (max ${uploadLimitLabel('ambientNoise')})`}
+                                            {isUploadingAudio ? uiText("Uploading...") : `Upload audio file (max ${uploadLimitLabel('ambientNoise')})`}
                                         </Button>
                                     </div>
                                 )}
@@ -570,7 +571,7 @@ function GeneralSection({
 
                                 {!ambientNoiseConfig.storage_key && (
                                     <p className="text-xs text-muted-foreground italic">
-                                        Using default office ambience
+                                        {uiText("Using default office ambience")}
                                     </p>
                                 )}
                             </div>
@@ -583,35 +584,35 @@ function GeneralSection({
                 {/* Turn Detection */}
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Turn Detection</h3>
+                        <h3 className="text-sm font-medium">{uiText("Turn Detection")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Configure how the agent detects when the user has finished speaking.
+                            {uiText("Configure how the agent detects when the user has finished speaking.")}
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="turn_stop_strategy" className="text-xs">Detection Strategy</Label>
+                        <Label htmlFor="turn_stop_strategy" className="text-xs">{uiText("Detection Strategy")}</Label>
                         <Select
                             value={turnStopStrategy}
                             onValueChange={(value: TurnStopStrategy) => setTurnStopStrategy(value)}
                         >
                             <SelectTrigger id="turn_stop_strategy">
-                                <SelectValue placeholder="Select strategy" />
+                                <SelectValue placeholder={uiText("Select strategy")} />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value="transcription">Transcription-based</SelectItem>
-                                <SelectItem value="turn_analyzer">Smart Turn Analyzer</SelectItem>
+                                <SelectItem value="transcription">{uiText("Transcription-based")}</SelectItem>
+                                <SelectItem value="turn_analyzer">{uiText("Smart Turn Analyzer")}</SelectItem>
                             </SelectContent>
                         </Select>
                         <p className="text-xs text-muted-foreground">
                             {turnStopStrategy === "transcription"
-                                ? "Best for short responses (1-2 word statements). Ends turn when transcription indicates completion."
-                                : "Best for longer responses with natural pauses. Uses ML model to detect end of turn."}
+                                ? uiText("Best for short responses (1-2 word statements). Ends turn when transcription indicates completion.")
+                                : uiText("Best for longer responses with natural pauses. Uses ML model to detect end of turn.")}
                         </p>
                     </div>
                     {turnStopStrategy === "turn_analyzer" && (
                         <div className="space-y-2">
                             <Label htmlFor="smart_turn_stop_secs" className="text-xs">
-                                Incomplete Turn Timeout (seconds)
+                                {uiText("Incomplete Turn Timeout (seconds)")}
                             </Label>
                             <Input
                                 id="smart_turn_stop_secs"
@@ -626,7 +627,7 @@ function GeneralSection({
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
-                                Max silence duration before ending an incomplete turn. Default: 2 seconds
+                                {uiText("Max silence duration before ending an incomplete turn. Default: 2 seconds")}
                             </p>
                         </div>
                     )}
@@ -637,19 +638,19 @@ function GeneralSection({
                 {/* Interruption */}
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Interruption</h3>
+                        <h3 className="text-sm font-medium">{uiText("Interruption")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Configure when user speech should interrupt the agent while it is speaking.
+                            {uiText("Configure when user speech should interrupt the agent while it is speaking.")}
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="turn_start_strategy" className="text-xs">Interruption Strategy</Label>
+                        <Label htmlFor="turn_start_strategy" className="text-xs">{uiText("Interruption Strategy")}</Label>
                         <Select
                             value={turnStartStrategy}
                             onValueChange={(value: TurnStartStrategy) => setTurnStartStrategy(value)}
                         >
                             <SelectTrigger id="turn_start_strategy">
-                                <SelectValue placeholder="Select strategy" />
+                                <SelectValue placeholder={uiText("Select strategy")} />
                             </SelectTrigger>
                             <SelectContent>
                                 {TURN_START_STRATEGY_OPTIONS.map((option) => (
@@ -666,7 +667,7 @@ function GeneralSection({
                     {turnStartStrategy === "min_words" && (
                         <div className="space-y-2">
                             <Label htmlFor="turn_start_min_words" className="text-xs">
-                                Minimum Words Before Interruption
+                                {uiText("Minimum Words Before Interruption")}
                             </Label>
                             <Input
                                 id="turn_start_min_words"
@@ -681,7 +682,7 @@ function GeneralSection({
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
-                                Number of transcribed words needed to interrupt while the bot is speaking. Default: {DEFAULT_TURN_START_MIN_WORDS}
+                                {uiText("Number of transcribed words needed to interrupt while the bot is speaking. Default:")} {DEFAULT_TURN_START_MIN_WORDS}
                             </p>
                         </div>
                     )}
@@ -692,14 +693,14 @@ function GeneralSection({
                 {/* Transcript */}
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Transcript</h3>
+                        <h3 className="text-sm font-medium">{uiText("Transcript")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Include start and stop timestamps for each speaker in the uploaded transcript.
+                            {uiText("Include start and stop timestamps for each speaker in the uploaded transcript.")}
                         </p>
                     </div>
                     <div className="flex items-center justify-between">
                         <Label htmlFor="transcript-end-timestamps-enabled" className="text-sm">
-                            Enhanced Timestamped Transcript
+                            {uiText("Enhanced Timestamped Transcript")}
                         </Label>
                         <Switch
                             id="transcript-end-timestamps-enabled"
@@ -720,14 +721,14 @@ function GeneralSection({
                 {/* Context Compaction */}
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Context Compaction</h3>
+                        <h3 className="text-sm font-medium">{uiText("Context Compaction")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Automatically summarize conversation context when transitioning between nodes. Not applicable in Realtime mode - the speech-to-speech service manages its own conversation state and this setting is ignored.
+                            {uiText("Automatically summarize conversation context when transitioning between nodes. Not applicable in Realtime mode - the speech-to-speech service manages its own conversation state and this setting is ignored.")}
                         </p>
                     </div>
                     <div className="flex items-center justify-between">
                         <Label htmlFor="context-compaction-enabled" className="text-sm">
-                            Enable Context Compaction
+                            {uiText("Enable Context Compaction")}
                         </Label>
                         <Switch
                             id="context-compaction-enabled"
@@ -741,15 +742,14 @@ function GeneralSection({
 
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Speech Caching</h3>
+                        <h3 className="text-sm font-medium">{uiText("Speech Caching")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Reuse generated audio for repeated phrases to reduce response time and speech generation costs.
-                            Cached audio expires after 24 hours. Currently available with MiniMax TTS.
+                            {uiText("Reuse generated audio for repeated phrases to reduce response time and speech generation costs. Cached audio expires after 24 hours. Currently available with MiniMax TTS.")}
                         </p>
                     </div>
                     <div className="flex items-center justify-between">
                         <Label htmlFor="tts-cache-enabled" className="text-sm">
-                            Enable Speech Caching
+                            {uiText("Enable Speech Caching")}
                         </Label>
                         <Switch
                             id="tts-cache-enabled"
@@ -772,14 +772,14 @@ function GeneralSection({
                 {/* Call Management */}
                 <div className="space-y-4">
                     <div>
-                        <h3 className="text-sm font-medium">Call Management</h3>
+                        <h3 className="text-sm font-medium">{uiText("Call Management")}</h3>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Configure call duration limits and idle timeout settings.
+                            {uiText("Configure call duration limits and idle timeout settings.")}
                         </p>
                     </div>
                     <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-2">
-                            <Label htmlFor="max_call_duration" className="text-xs">Max Call Duration (seconds)</Label>
+                            <Label htmlFor="max_call_duration" className="text-xs">{uiText("Max Call Duration (seconds)")}</Label>
                             <Input
                                 id="max_call_duration"
                                 type="number"
@@ -790,11 +790,11 @@ function GeneralSection({
                                     if (!isNaN(value) && value > 0) setMaxCallDuration(value);
                                 }}
                             />
-                            <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
+                            <p className="text-xs text-muted-foreground">{uiText("Default: 600 (10 minutes)")}</p>
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="max_user_idle_timeout" className="text-xs">
-                                Max User Idle Timeout (seconds)
+                                {uiText("Max User Idle Timeout (seconds)")}
                             </Label>
                             <Input
                                 id="max_user_idle_timeout"
@@ -806,7 +806,7 @@ function GeneralSection({
                                     if (!isNaN(value) && value > 0) setMaxUserIdleTimeout(value);
                                 }}
                             />
-                            <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
+                            <p className="text-xs text-muted-foreground">{uiText("Default: 10 seconds")}</p>
                         </div>
                     </div>
                 </div>
@@ -818,13 +818,13 @@ function GeneralSection({
                         {/* External PBX Field Updates */}
                         <div className="space-y-4">
                             <div>
-                                <h3 className="text-sm font-medium">External PBX Field Updates</h3>
+                                <h3 className="text-sm font-medium">{uiText("External PBX Field Updates")}</h3>
                                 <p className="text-xs text-muted-foreground mt-0.5">
-                                    Optionally copy final gathered-context values into provider-native fields before transfer or hangup.
+                                    {uiText("Optionally copy final gathered-context values into provider-native fields before transfer or hangup.")}
                                 </p>
                             </div>
                             <div className="flex items-center justify-between">
-                                <Label className="text-sm">Field Mappings</Label>
+                                <Label className="text-sm">{uiText("Field Mappings")}</Label>
                                 <Button
                                     type="button"
                                     variant="outline"
@@ -834,7 +834,7 @@ function GeneralSection({
                                         { context_path: "", destination_field: "" },
                                     ])}
                                 >
-                                    <Plus className="mr-1 h-4 w-4" /> Add mapping
+                                    <Plus className="mr-1 h-4 w-4" /> {uiText("Add mapping")}
                                 </Button>
                             </div>
                             <div className="space-y-2">
@@ -884,30 +884,27 @@ function GeneralSection({
                                 )}
                                 {!externalPbxFieldMappingsValid && (
                                     <p className="text-xs text-destructive">
-                                        Each mapping needs a context field and a destination field containing only letters, numbers, and underscores.
+                                        {uiText("Each mapping needs a context field and a destination field containing only letters, numbers, and underscores.")}
                                     </p>
                                 )}
                             </div>
 
                             <div className="space-y-4 border-t pt-4">
                                 <div>
-                                    <h3 className="text-sm font-medium">Lead Fields To Capture</h3>
+                                    <h3 className="text-sm font-medium">{uiText("Lead Fields To Capture")}</h3>
                                     <p className="text-xs text-muted-foreground mt-0.5">
-                                        Extra lead fields to read from the inbound call, named without the header prefix
-                                        (<code>first_name</code> reads <code>X-VICIDIAL-first_name</code>). Captured values are
-                                        addressable in prompts as <code>{"{{initial_context.external_pbx_call.lead.<field>}}"}</code>.
-                                        Each field adds one request during call setup, so list only what the agent uses.
+                                        {uiText("Extra lead fields to read from the inbound call, named without the header prefix (")}<code>first_name</code> {uiText("reads")} <code>X-VICIDIAL-first_name</code>{uiText("). Captured values are addressable in prompts as")} <code>{"{{initial_context.external_pbx_call.lead.<field>}}"}</code>{uiText(". Each field adds one request during call setup, so list only what the agent uses.")}
                                     </p>
                                 </div>
                                 <div className="flex items-center justify-between">
-                                    <Label className="text-sm">Lead Fields</Label>
+                                    <Label className="text-sm">{uiText("Lead Fields")}</Label>
                                     <Button
                                         type="button"
                                         variant="outline"
                                         size="sm"
                                         onClick={() => setExternalPbxLeadHeaders((current) => [...current, ""])}
                                     >
-                                        <Plus className="mr-1 h-4 w-4" /> Add field
+                                        <Plus className="mr-1 h-4 w-4" /> {uiText("Add field")}
                                     </Button>
                                 </div>
                                 <div className="space-y-2">
@@ -938,12 +935,12 @@ function GeneralSection({
                                     ))}
                                     {externalPbxLeadHeaders.length === 0 && (
                                         <p className="text-xs text-muted-foreground">
-                                            Only the identity fields needed to transfer or hang up the call are captured.
+                                            {uiText("Only the identity fields needed to transfer or hang up the call are captured.")}
                                         </p>
                                     )}
                                     {!externalPbxLeadHeadersValid && (
                                         <p className="text-xs text-destructive">
-                                            Each lead field must start with a letter and contain only letters, numbers, and underscores.
+                                            {uiText("Each lead field must start with a letter and contain only letters, numbers, and underscores.")}
                                         </p>
                                     )}
                                 </div>
@@ -953,7 +950,7 @@ function GeneralSection({
                 )}
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
-                {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
+                {isDirty && <span className="text-xs text-muted-foreground">{uiText("Unsaved changes")}</span>}
                 <Button
                     onClick={handleSave}
                     disabled={
@@ -963,7 +960,7 @@ function GeneralSection({
                         || (externalPbxIntegrationsEnabled && !externalPbxSettingsValid)
                     }
                 >
-                    {isSaving ? "Saving..." : "Save General Settings"}
+                    {isSaving ? uiText("Saving...") : uiText("Save General Settings")}
                 </Button>
             </CardFooter>
         </Card>
@@ -1030,18 +1027,18 @@ export function TemplateVariablesSection({
             <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                     <Variable className="h-4 w-4" />
-                    Template Variables
+                    {uiText("Template Variables")}
                 </CardTitle>
                 <CardDescription>
-                    Variables available in workflow prompts via {`{{variable_name}}`} syntax for testing the workflow.{" "}
-                    <a href={SETTINGS_DOCUMENTATION_URLS.templateVariables} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">Learn more <ExternalLink className="h-3 w-3" /></a>
+                    {uiText("Variables available in workflow prompts via")} {`{{variable_name}}`} {uiText("syntax for testing the workflow.")}{" "}
+                    <a href={SETTINGS_DOCUMENTATION_URLS.templateVariables} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">{uiText("Learn more")} <ExternalLink className="h-3 w-3" /></a>
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
                 {/* Existing Variables */}
                 {Object.entries(contextVars).length > 0 && (
                     <div className="space-y-2">
-                        <Label className="text-sm font-medium">Current Variables</Label>
+                        <Label className="text-sm font-medium">{uiText("Current Variables")}</Label>
                         {Object.entries(contextVars).map(([key, value]) => (
                             <div key={key} className="flex items-center gap-2 rounded-md border p-2">
                                 <div className="flex-1 min-w-0">
@@ -1058,36 +1055,36 @@ export function TemplateVariablesSection({
 
                 {/* Add New Variable */}
                 <div className="space-y-3">
-                    <Label className="text-sm font-medium">Add New Variable</Label>
+                    <Label className="text-sm font-medium">{uiText("Add New Variable")}</Label>
                     <div className="flex gap-2">
                         <div className="flex-1 space-y-1">
-                            <Label htmlFor="var-key" className="text-xs">Key</Label>
+                            <Label htmlFor="var-key" className="text-xs">{uiText("Key")}</Label>
                             <Input
                                 id="var-key"
-                                placeholder="Enter variable key"
+                                placeholder={uiText("Enter variable key")}
                                 value={newKey}
                                 onChange={(e) => setNewKey(e.target.value)}
                             />
                         </div>
                         <div className="flex-1 space-y-1">
-                            <Label htmlFor="var-value" className="text-xs">Value</Label>
+                            <Label htmlFor="var-value" className="text-xs">{uiText("Value")}</Label>
                             <Input
                                 id="var-value"
-                                placeholder="Enter variable value"
+                                placeholder={uiText("Enter variable value")}
                                 value={newValue}
                                 onChange={(e) => setNewValue(e.target.value)}
                             />
                         </div>
                     </div>
                     <Button size="sm" onClick={handleAdd} disabled={!newKey || !newValue}>
-                        Add Variable
+                        {uiText("Add Variable")}
                     </Button>
                 </div>
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
-                {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
+                {isDirty && <span className="text-xs text-muted-foreground">{uiText("Unsaved changes")}</span>}
                 <Button onClick={handleSave} disabled={isSaving || !isDirty}>
-                    {isSaving ? "Saving..." : "Save Variables"}
+                    {isSaving ? uiText("Saving...") : uiText("Save Variables")}
                 </Button>
             </CardFooter>
         </Card>
@@ -1129,16 +1126,15 @@ function DictionarySection({
             <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                     <BookA className="h-4 w-4" />
-                    Dictionary
+                    {uiText("Dictionary")}
                 </CardTitle>
                 <CardDescription>
-                    Add words the agent should actively listen for &mdash; company jargon, names,
-                    industry terms. May incur extra cost depending on provider.
+                    {uiText("Add words the agent should actively listen for — company jargon, names, industry terms. May incur extra cost depending on provider.")}
                 </CardDescription>
             </CardHeader>
             <CardContent>
                 <Textarea
-                    placeholder="Enter words separated by comma (e.g. billing department, tretinoin)"
+                    placeholder={uiText("Enter words separated by comma (e.g. billing department, tretinoin)")}
                     value={dictionaryValue}
                     onChange={(e) => setDictionaryValue(e.target.value)}
                     rows={4}
@@ -1146,9 +1142,9 @@ function DictionarySection({
                 />
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
-                {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
+                {isDirty && <span className="text-xs text-muted-foreground">{uiText("Unsaved changes")}</span>}
                 <Button onClick={handleSave} disabled={isSaving || !isDirty}>
-                    {isSaving ? "Saving..." : "Save Dictionary"}
+                    {isSaving ? uiText("Saving...") : uiText("Save Dictionary")}
                 </Button>
             </CardFooter>
         </Card>
@@ -1252,26 +1248,26 @@ function VoicemailSection({
             <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                     <PhoneOff className="h-4 w-4" />
-                    Voicemail & Screening
+                    {uiText("Voicemail & Screening")}
                 </CardTitle>
                 <CardDescription>
-                    Choose how the agent handles voicemail and call screening. Applies to outbound calls with separate speech and language models.
+                    {uiText("Choose how the agent handles voicemail and call screening. Applies to outbound calls with separate speech and language models.")}
                     <span className="mt-2 block">
-                        These settings do not apply to realtime speech-to-speech models. Support for realtime models is coming soon.
+                        {uiText("These settings do not apply to realtime speech-to-speech models. Support for realtime models is coming soon.")}
                     </span>
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
                 <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
                     <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
-                    <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
+                    <Label htmlFor="voicemail-enabled">{uiText("Enable voicemail and screening handling")}</Label>
                 </div>
 
                 {enabled && (
                     <>
                         <AnswerSupervisorFields value={answerSettings} onChange={setAnswerSettings} />
                         <details className="rounded-md border p-3">
-                            <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
+                            <summary className="cursor-pointer text-sm font-medium">{uiText("Classification model")}</summary>
                             <div className="mt-3 space-y-3">
                                 <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
                                     <Switch
@@ -1279,9 +1275,9 @@ function VoicemailSection({
                                         checked={useWorkflowLlm}
                                         onCheckedChange={setUseWorkflowLlm}
                                     />
-                                    <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
+                                    <Label htmlFor="voicemail-use-workflow-llm">{uiText("Use Workflow LLM")}</Label>
                                     <Label className="ml-2 text-xs text-muted-foreground">
-                                        Use the LLM configured for this workflow.
+                                        {uiText("Use the LLM configured for this workflow.")}
                                     </Label>
                                 </div>
 
@@ -1297,14 +1293,14 @@ function VoicemailSection({
                                 )}
 
                                 <div className="space-y-2">
-                                    <Label htmlFor="voicemail-system-prompt">Classifier instructions</Label>
+                                    <Label htmlFor="voicemail-system-prompt">{uiText("Classifier instructions")}</Label>
                                     <Textarea
                                         id="voicemail-system-prompt"
                                         disabled={isSaving}
                                         rows={6}
                                         maxLength={8000}
                                         value={systemPrompt}
-                                        placeholder="Leave blank to use the built-in instructions."
+                                        placeholder={uiText("Leave blank to use the built-in instructions.")}
                                         onChange={e => {
                                             setPromptEdited(true);
                                             setSystemPrompt(e.target.value);
@@ -1329,9 +1325,9 @@ function VoicemailSection({
                 )}
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
-                {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
+                {isDirty && <span className="text-xs text-muted-foreground">{uiText("Unsaved changes")}</span>}
                 <Button onClick={handleSave} disabled={isSaving || !isDirty || (enabled && isVoicemailMessageMissing(answerSettings))}>
-                    {isSaving ? "Saving..." : "Save Voicemail Settings"}
+                    {isSaving ? uiText("Saving...") : uiText("Save Voicemail Settings")}
                 </Button>
             </CardFooter>
         </Card>
@@ -1346,9 +1342,9 @@ function AgentUuidSection({ workflowUuid }: { workflowUuid: string }) {
     const handleCopy = async () => {
         try {
             await copyTextToClipboard(workflowUuid);
-            toast.success("Agent UUID copied");
+            toast.success(uiText("Agent UUID copied"));
         } catch {
-            toast.error("Failed to copy Agent UUID");
+            toast.error(uiText("Failed to copy Agent UUID"));
         }
     };
 
@@ -1357,18 +1353,17 @@ function AgentUuidSection({ workflowUuid }: { workflowUuid: string }) {
             <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                     <Fingerprint className="h-4 w-4" />
-                    Agent UUID
+                    {uiText("Agent UUID")}
                 </CardTitle>
                 <CardDescription>
-                    Stable identifier for this agent. Used in agent-stream URLs and
-                    other integrations where a numeric workflow ID isn&apos;t portable.
+                    {uiText("Stable identifier for this agent. Used in agent-stream URLs and other integrations where a numeric workflow ID isn't portable.")}
                 </CardDescription>
             </CardHeader>
             <CardContent>
                 <button
                     type="button"
                     onClick={handleCopy}
-                    title="Click to copy"
+                    title={uiText("Click to copy")}
                     className="group flex w-full items-center gap-2 rounded-md border bg-muted/20 p-2 text-left font-mono text-xs transition-colors hover:bg-muted/40"
                 >
                     <code className="flex-1 truncate">{workflowUuid}</code>
@@ -1378,7 +1373,7 @@ function AgentUuidSection({ workflowUuid }: { workflowUuid: string }) {
             <CardFooter className="border-t pt-6">
                 <Button variant="outline" size="sm" onClick={handleCopy}>
                     <Clipboard className="h-3.5 w-3.5 mr-2" />
-                    Copy UUID
+                    {uiText("Copy UUID")}
                 </Button>
             </CardFooter>
         </Card>
@@ -1530,16 +1525,16 @@ export function WorkflowSettingsSections({
                                     <CardHeader>
                                         <CardTitle className="flex items-center gap-2 text-base">
                                             <Rocket className="h-4 w-4" />
-                                            Add to Website
+                                            {uiText("Add to Website")}
                                         </CardTitle>
                                         <CardDescription>
-                                            Configure a widget to add this voice agent to your website.{" "}
-                                            <a href={SETTINGS_DOCUMENTATION_URLS.deployment} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">Learn more <ExternalLink className="h-3 w-3" /></a>
+                                            {uiText("Configure a widget to add this voice agent to your website.")}{" "}
+                                            <a href={SETTINGS_DOCUMENTATION_URLS.deployment} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">{uiText("Learn more")} <ExternalLink className="h-3 w-3" /></a>
                                         </CardDescription>
                                     </CardHeader>
                                     <CardFooter className="border-t pt-6">
                                         <Button variant="outline" onClick={() => setIsEmbedDialogOpen(true)}>
-                                            Configure Widget
+                                            {uiText("Configure Widget")}
                                         </Button>
                                     </CardFooter>
                                 </Card>
@@ -1556,7 +1551,7 @@ export function WorkflowSettingsSections({
                 <nav className="hidden w-44 shrink-0 lg:block">
                     <div className="sticky top-20 space-y-1">
                         <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                            On this page
+                            {uiText("On this page")}
                         </p>
                         {navItems.map((item) => (
                             <a

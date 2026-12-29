@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 interface CsvUploadSelectorProps {
   onFileUploaded: (fileKey: string, fileName: string) => void;
@@ -25,7 +26,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
 
     // Validate file type
     if (!file.name.endsWith('.csv')) {
-      toast.error('Please select a CSV file');
+      toast.error(uiText("Please select a CSV file"));
       return;
     }
 
@@ -50,7 +51,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
       });
 
       if (error || !presignedData) {
-        throw new Error('Failed to get upload URL');
+        throw new Error(uiText("Failed to get upload URL"));
       }
 
       logger.info('Received upload form, uploading file...');
@@ -66,7 +67,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
       toast.success(`File uploaded: ${file.name}`);
     } catch (error) {
       logger.error('Error uploading CSV:', error);
-      toast.error(error instanceof Error ? error.message : 'Failed to upload CSV file');
+      toast.error(error instanceof Error ? error.message : uiText("Failed to upload CSV file"));
     } finally {
       setUploading(false);
       setUploadProgress(0);
@@ -83,7 +84,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
 
   return (
     <div className="space-y-2">
-      <Label>CSV File</Label>
+      <Label>{uiText("CSV File")}</Label>
       <div className="flex items-center gap-4">
         <input
           ref={fileInputRef}
@@ -98,11 +99,11 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
           onClick={handleButtonClick}
           disabled={uploading}
         >
-          {uploading ? `Uploading... ${uploadProgress}%` : 'Upload CSV File'}
+          {uploading ? `Uploading... ${uploadProgress}%` : uiText("Upload CSV File")}
         </Button>
         {selectedFileName && !uploading && (
           <div className="flex-1 text-sm">
-            <span className="text-muted-foreground">Selected: </span>
+            <span className="text-muted-foreground">{uiText("Selected:")} </span>
             <span className="text-primary">{selectedFileName}</span>
           </div>
         )}
@@ -110,7 +111,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
       <p className="text-sm text-muted-foreground">
         Upload a CSV file with contact data. Must include phone_number column.
         The columns can be accessed as initial_context in the workflow nodes. <br/>
-        Max {uploadLimitLabel('campaignCsv')}.
+        {uiText("Max")} {uploadLimitLabel('campaignCsv')}.
       </p>
     </div>
   );

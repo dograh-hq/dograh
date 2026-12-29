@@ -1,3 +1,4 @@
+import { uiText } from "@/lib/uiText";
 export default function Footer() {
   return (
     <footer className="fixed bottom-0 left-0 right-0 bg-background border-t border-border py-4 px-6">
@@ -8,7 +9,7 @@ export default function Footer() {
           rel="noopener noreferrer"
           className="hover:text-foreground transition-colors"
         >
-          Privacy Policy
+          {uiText("Privacy Policy")}
         </a>
         <span className="text-border">|</span>
         <a
@@ -17,7 +18,7 @@ export default function Footer() {
           rel="noopener noreferrer"
           className="hover:text-foreground transition-colors"
         >
-          Terms of Service
+          {uiText("Terms of Service")}
         </a>
       </div>
     </footer>

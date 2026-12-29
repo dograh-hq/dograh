@@ -13,6 +13,7 @@ import { PostHogEvent } from '@/constants/posthog-events';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 import { WorkflowConfigurations } from '@/types/workflow-configurations';
 
 import { draftForReview } from './utils/publishReview';
@@ -49,7 +50,7 @@ export default function WorkflowDetailPage() {
                 if (version !== null && version !== 'latest' && (
                     !/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version))
                 )) {
-                    setError('Invalid workflow version. Use a version number or “latest”.');
+                    setError(uiText("Invalid workflow version. Use a version number or “latest”."));
                     return;
                 }
                 const [response, versionResponse] = await Promise.all([
@@ -67,24 +68,24 @@ export default function WorkflowDetailPage() {
 
                 if (response.error) {
                     const fallback = response.response?.status === 503
-                        ? 'Dograh is temporarily unavailable. Please try again later.'
-                        : 'Failed to fetch workflow';
+                        ? uiText("Dograh is temporarily unavailable. Please try again later.")
+                        : uiText("Failed to fetch workflow");
                     setError(detailFromError(response.error, fallback));
                     return;
                 }
 
                 const workflow = response.data;
                 if (!workflow) {
-                    setError('Workflow not found');
+                    setError(uiText("Workflow not found"));
                     return;
                 }
                 if (versionResponse?.error) {
-                    setError(detailFromError(versionResponse.error, 'Failed to fetch workflow version'));
+                    setError(detailFromError(versionResponse.error, uiText("Failed to fetch workflow version")));
                     return;
                 }
                 const selectedVersion = versionResponse?.data?.[0];
                 if (version !== null && !selectedVersion) {
-                    setError('Workflow version not found');
+                    setError(uiText("Workflow version not found"));
                     return;
                 }
                 setLoaded({ key: requestKey, workflow, version: selectedVersion });
@@ -93,7 +94,7 @@ export default function WorkflowDetailPage() {
                     workflow_name: workflow.name,
                 });
             } catch (err) {
-                if (!cancelled) setError('Failed to fetch workflow');
+                if (!cancelled) setError(uiText("Failed to fetch workflow"));
                 logger.error(`Error fetching workflow: ${err}`);
             } finally {
                 if (!cancelled) setLoading(false);
@@ -114,13 +115,13 @@ export default function WorkflowDetailPage() {
 
     if (authLoading || loading || (!error && loaded?.key !== requestKey)) {
         return (
-            <SpinLoader label="Opening Agent…" />
+            <SpinLoader label={uiText("Opening Agent…")} />
         );
     }
     else if (error || !workflow) {
         return (
             <div className="flex items-center justify-center min-h-screen">
-                <div className="text-lg text-destructive">{error || 'Workflow not found'}</div>
+                <div className="text-lg text-destructive">{error || uiText("Workflow not found")}</div>
             </div>
         );
     }

@@ -7,6 +7,7 @@ import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { uiText } from "@/lib/uiText";
 
 const EMAIL_CODE_LENGTH = 6;
 
@@ -38,7 +39,7 @@ export function EmailSignInCode({ email, nonce, onBack }: { email: string; nonce
         if (result?.status !== 'ok') {
             pending.current = false;
             setBusy(false);
-            setError("That code didn't work. Check it against the email, or open the link instead.");
+            setError(uiText("That code didn't work. Check it against the email, or open the link instead."));
             setValue('');
         }
     }
@@ -49,16 +50,15 @@ export function EmailSignInCode({ email, nonce, onBack }: { email: string; nonce
                 <Mail className="size-5" aria-hidden />
             </span>
             <div className="space-y-2">
-                <h1 className="text-2xl font-semibold tracking-tight">Check your email</h1>
+                <h1 className="text-2xl font-semibold tracking-tight">{uiText("Check your email")}</h1>
                 <p role="status" className="text-sm leading-6 text-muted-foreground">
-                    We sent a sign-in email to <span className="font-medium text-foreground">{email}</span>.
-                    Enter the code below, or use the sign-in link in the email.
+                    {uiText("We sent a sign-in email to")} <span className="font-medium text-foreground">{email}</span>{uiText(". Enter the code below, or use the sign-in link in the email.")}
                 </p>
             </div>
         </div>
         <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (complete) void signIn(value); }}>
             <div className="space-y-2">
-                <Label htmlFor="email-code">Code from the email</Label>
+                <Label htmlFor="email-code">{uiText("Code from the email")}</Label>
                 <Input id="email-code" autoFocus autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false}
                     inputMode="text" placeholder="XXXXXX" disabled={busy}
                     className="h-12 pl-[0.3em] text-center font-mono text-xl tracking-[0.3em] placeholder:tracking-[0.3em] md:text-xl"
@@ -72,9 +72,9 @@ export function EmailSignInCode({ email, nonce, onBack }: { email: string; nonce
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             <Button type="submit" className="w-full" disabled={!complete || busy}>
-                {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}{busy ? 'Signing in…' : 'Sign in'}
+                {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}{busy ? uiText("Signing in…") : uiText("Sign in")}
             </Button>
         </form>
-        <Button variant="outline" className="w-full" disabled={busy} onClick={onBack}>Use a different email</Button>
+        <Button variant="outline" className="w-full" disabled={busy} onClick={onBack}>{uiText("Use a different email")}</Button>
     </div>;
 }

@@ -1,4 +1,5 @@
 // Display names for language codes (Deepgram + Sarvam)
+import { uiText } from "@/lib/uiText";
 export const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
     "multi": "Multilingual (Auto-detect)",
     // Arabic
@@ -80,7 +81,7 @@ export const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
     "tr": "Turkish",
     "uk": "Ukrainian",
     "ur": "Urdu",
-    "vi": "Vietnamese",
+    "vi": uiText("Vietnamese"),
     "zh-CN": "Chinese (Simplified)",
     "zh-TW": "Chinese (Traditional)",
     // Sarvam Indian languages

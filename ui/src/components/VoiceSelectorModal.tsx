@@ -19,6 +19,7 @@ import { ACCENT_DISPLAY_NAMES } from "@/constants/accents";
 import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 const ALL_FILTER_VALUE = "__all__";
@@ -197,7 +198,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                 if (id !== requestId.current) return; // a newer request superseded this one
 
                 if (response.error) {
-                    setError(detailFromError(response.error, "Failed to load voices"));
+                    setError(detailFromError(response.error, uiText("Failed to load voices")));
                     setVoices([]);
                 } else {
                     setVoices(response.data?.voices ?? []);
@@ -211,7 +212,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                 }
             } catch {
                 if (id !== requestId.current) return;
-                setError("Failed to load voices");
+                setError(uiText("Failed to load voices"));
                 setVoices([]);
             } finally { if (id === requestId.current) setIsLoading(false); }
         })();
@@ -288,7 +289,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
         setIsOpen(false);
     };
 
-    const triggerLabel = selectedVoiceInfo?.name || value || "Select a voice";
+    const triggerLabel = selectedVoiceInfo?.name || value || uiText("Select a voice");
     const triggerTraits = selectedVoiceInfo ? voiceTraits(selectedVoiceInfo) : "";
 
     return (
@@ -313,18 +314,18 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
             <Dialog open={isOpen} onOpenChange={setIsOpen}>
                 <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
                     <DialogHeader className="border-b px-6 py-4">
-                        <DialogTitle>Select Voice</DialogTitle>
-                        <DialogDescription className="sr-only">Preview voices, select one, then choose Use this voice.</DialogDescription>
+                        <DialogTitle>{uiText("Select Voice")}</DialogTitle>
+                        <DialogDescription className="sr-only">{uiText("Preview voices, select one, then choose Use this voice.")}</DialogDescription>
                     </DialogHeader>
 
                     {/* Filter row: Gender · Accent · Language · Search */}
                     <div className="flex flex-wrap items-center gap-2 border-b px-6 py-3">
                         <Select value={gender} onValueChange={setGender}>
                             <SelectTrigger className="h-9 w-[130px]">
-                                <SelectValue placeholder="Gender" />
+                                <SelectValue placeholder={uiText("Gender")} />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value={ALL_FILTER_VALUE}>All genders</SelectItem>
+                                <SelectItem value={ALL_FILTER_VALUE}>{uiText("All genders")}</SelectItem>
                                 {genderOptions.map((option) => (
                                     <SelectItem key={option.value} value={option.value}>
                                         {option.label}
@@ -335,10 +336,10 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
 
                         <Select value={accent} onValueChange={setAccent}>
                             <SelectTrigger className="h-9 w-[140px]">
-                                <SelectValue placeholder="Accent" />
+                                <SelectValue placeholder={uiText("Accent")} />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value={ALL_FILTER_VALUE}>All accents</SelectItem>
+                                <SelectItem value={ALL_FILTER_VALUE}>{uiText("All accents")}</SelectItem>
                                 {accentOptions.map((option) => (
                                     <SelectItem key={option.value} value={option.value}>
                                         {option.label}
@@ -349,10 +350,10 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
 
                         <Select value={language} onValueChange={setLanguage}>
                             <SelectTrigger className="h-9 w-[150px]">
-                                <SelectValue placeholder="Language" />
+                                <SelectValue placeholder={uiText("Language")} />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value={ALL_FILTER_VALUE}>All languages</SelectItem>
+                                <SelectItem value={ALL_FILTER_VALUE}>{uiText("All languages")}</SelectItem>
                                 {languageOptions.map((option) => (
                                     <SelectItem key={option.value} value={option.value}>
                                         {option.label}
@@ -362,7 +363,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                         </Select>
 
                         <Input
-                            placeholder="Search voices..."
+                            placeholder={uiText("Search voices...")}
                             value={searchInput}
                             onChange={(event) => setSearchInput(event.target.value)}
                             className="h-9 min-w-[160px] flex-1"
@@ -379,7 +380,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                             </div>
                         ) : voices.length === 0 ? (
                             <p className="py-10 text-center text-sm text-muted-foreground">
-                                No voices match these filters
+                                {uiText("No voices match these filters")}
                             </p>
                         ) : (
                             <div className="grid gap-2 sm:grid-cols-2">
@@ -399,7 +400,7 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                                             <span
                                                 role="button"
                                                 tabIndex={voice.preview_url ? 0 : -1}
-                                                aria-label={isPlaying ? "Stop preview" : "Play preview"}
+                                                aria-label={isPlaying ? uiText("Stop preview") : uiText("Play preview")}
                                                 onClick={(event) => {
                                                     event.stopPropagation();
                                                     playPreview(voice);
@@ -452,14 +453,14 @@ export const VoiceSelectorModal: React.FC<VoiceSelectorModalProps> = ({
                         </span>
                         <div className="ml-auto flex items-center gap-2">
                             <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
-                                Cancel
+                                {uiText("Cancel")}
                             </Button>
                             <Button
                                 type="button"
                                 onClick={commitSelection}
                                 disabled={!pendingVoiceId}
                             >
-                                Use this voice
+                                {uiText("Use this voice")}
                             </Button>
                         </div>
                     </div>

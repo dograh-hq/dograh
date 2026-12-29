@@ -9,6 +9,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import type { AnswerMessage, AnswerSupervisorSettings } from "@/types/workflow-configurations";
 
 const selectClass = "w-full rounded-md border bg-background p-2 text-sm";
@@ -39,22 +40,22 @@ function MessageField({ label, value = {}, onChange, recordings }: {
     const selected = value.recording_pk ?? recordings.find(r => r.recording_id === value.recording_id)?.id;
     return <fieldset className="space-y-2 rounded-md border p-3">
         <legend className="px-1 text-sm font-medium">{label}</legend>
-        <Label htmlFor={`${id}-format`}>Message format</Label>
+        <Label htmlFor={`${id}-format`}>{uiText("Message format")}</Label>
         <select id={`${id}-format`} className={selectClass} value={audio ? "audio" : "text"}
             onChange={e => {
                 setAudio(e.target.value === "audio");
                 if (e.target.value === "text") onChange({ text: value.text || "" });
                 else onChange({ text: value.text, recording_id: value.recording_id, recording_pk: value.recording_pk });
             }}>
-            <option value="text">Text</option>
-            <option value="audio">Recording</option>
+            <option value="text">{uiText("Text")}</option>
+            <option value="audio">{uiText("Recording")}</option>
         </select>
         {audio ? <RecordingSelect value={selected ? String(selected) : ""} recordings={recordings}
             onChange={pk => onChange({ recording_pk: pk ? Number(pk) : undefined })} />
             : <>
                 <Label htmlFor={id} className="sr-only">{label}</Label>
                 <Textarea id={id} maxLength={5000} rows={3} value={value.text || ""}
-                    placeholder={label === "Voicemail message" ? "Hi, this is Alex from Acme. Please call us back at..." : "Alex from Acme, calling about your appointment."}
+                    placeholder={label === "Voicemail message" ? uiText("Hi, this is Alex from Acme. Please call us back at...") : uiText("Alex from Acme, calling about your appointment.")}
                     onChange={e => onChange({ text: e.target.value })} />
             </>}
     </fieldset>;
@@ -76,19 +77,19 @@ export function AnswerSupervisorFields({ value, onChange }: {
         listRecordingsApiV1WorkflowRecordingsGet({ query: {} }).then(response => {
             if (cancelled) return;
             if (response.error || !response.data) {
-                setError(detailFromError(response.error, "Could not load recordings."));
+                setError(detailFromError(response.error, uiText("Could not load recordings.")));
                 return;
             }
             setRecordings(response.data.recordings);
         }).catch(() => {
-            if (!cancelled) setError("Could not load recordings.");
+            if (!cancelled) setError(uiText("Could not load recordings."));
         });
         return () => { cancelled = true; };
     }, [authLoading, user]);
 
     return <div className="space-y-4">
         <div className="space-y-3">
-            <Label id={`${id}-voicemail-action`}>When voicemail is detected</Label>
+            <Label id={`${id}-voicemail-action`}>{uiText("When voicemail is detected")}</Label>
             <RadioGroup aria-labelledby={`${id}-voicemail-action`} value={value.voicemail_action ?? "hangup"}
                 onValueChange={action => {
                     if (action === "hangup" || action === "leave_message") {
@@ -97,33 +98,33 @@ export function AnswerSupervisorFields({ value, onChange }: {
                 }}>
                 <div className="flex items-center gap-2">
                     <RadioGroupItem id={`${id}-hangup`} value="hangup" />
-                    <Label htmlFor={`${id}-hangup`}>Disconnect the call</Label>
+                    <Label htmlFor={`${id}-hangup`}>{uiText("Disconnect the call")}</Label>
                 </div>
                 <div className="flex items-center gap-2">
                     <RadioGroupItem id={`${id}-leave-message`} value="leave_message" />
-                    <Label htmlFor={`${id}-leave-message`}>Leave a message</Label>
+                    <Label htmlFor={`${id}-leave-message`}>{uiText("Leave a message")}</Label>
                 </div>
             </RadioGroup>
         </div>
         {value.voicemail_action === "leave_message" && <>
-            <MessageField label="Voicemail message" value={value.voicemail_message} recordings={recordings}
+            <MessageField label={uiText("Voicemail message")} value={value.voicemail_message} recordings={recordings}
                 onChange={message => onChange({ ...value, voicemail_message: message })} />
-            <p className="text-xs text-muted-foreground">The agent plays this message, then disconnects the call.</p>
-            {isVoicemailMessageMissing(value) && <p role="alert" className="text-sm text-destructive">Enter a voicemail message or select a recording.</p>}
+            <p className="text-xs text-muted-foreground">{uiText("The agent plays this message, then disconnects the call.")}</p>
+            {isVoicemailMessageMissing(value) && <p role="alert" className="text-sm text-destructive">{uiText("Enter a voicemail message or select a recording.")}</p>}
         </>}
-        <MessageField label="Screening message" value={value.screening_message} recordings={recordings}
+        <MessageField label={uiText("Screening message")} value={value.screening_message} recordings={recordings}
             onChange={message => onChange({ ...value, screening_message: message })} />
-        <p className="text-xs text-muted-foreground">State your name and reason for calling. After this message, the agent waits silently for the person to answer. Leave blank to end screened calls.</p>
+        <p className="text-xs text-muted-foreground">{uiText("State your name and reason for calling. After this message, the agent waits silently for the person to answer. Leave blank to end screened calls.")}</p>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <details className="rounded-md border p-3">
-            <summary className="cursor-pointer text-sm font-medium">Timing</summary>
+            <summary className="cursor-pointer text-sm font-medium">{uiText("Timing")}</summary>
             <div className="mt-3 space-y-2">
-                <p className="text-xs text-muted-foreground">The Start node’s Delayed Start setting controls the initial listening window with or without voicemail detection. When it is off, the agent can greet immediately. A completed caller turn can end the wait sooner; voicemail detection checks the answer before proceeding.</p>
-                <Label htmlFor={`${id}-screening`}>Screening wait (seconds)</Label>
+                <p className="text-xs text-muted-foreground">{uiText("The Start node’s Delayed Start setting controls the initial listening window with or without voicemail detection. When it is off, the agent can greet immediately. A completed caller turn can end the wait sooner; voicemail detection checks the answer before proceeding.")}</p>
+                <Label htmlFor={`${id}-screening`}>{uiText("Screening wait (seconds)")}</Label>
                 <Input id={`${id}-screening`} type="number" min="1" max="60" step="1"
                     value={(value.screening_wait_ms ?? 30000) / 1000}
                     onChange={e => onChange({ ...value, screening_wait_ms: Math.round(Math.min(60, Math.max(1, Number(e.target.value) || 30)) * 1000) })} />
-                <p className="text-xs text-muted-foreground">How long to wait for the person after the screening message finishes.</p>
+                <p className="text-xs text-muted-foreground">{uiText("How long to wait for the person after the screening message finishes.")}</p>
             </div>
         </details>
     </div>;

@@ -34,6 +34,7 @@
 // that offsets by them returns to its normal geometry on its own — there is no
 // second place to clean up.
 
+import { uiText } from "@/lib/uiText";
 export type EventBannerPartner = {
   /** Shown as the logo's alt text. */
   name: string;
@@ -92,7 +93,7 @@ export const events: EventBannerEvent[] = [
     id: "experiments-tts-2026-10",
     eyebrow: "NEW EXPERIMENT",
     pulse: false,
-    title: "We tested 7 open TTS models on dates, prices & phone numbers.",
+    title: uiText("We tested 7 open TTS models on dates, prices & phone numbers."),
     titleMobile: "We tested 7 open TTS models on dates & prices.",
     url: "https://www.dograh.com/hub/experiments/tts-verbalization-benchmark",
     cta: "Read the results",
@@ -103,7 +104,7 @@ export const events: EventBannerEvent[] = [
   },
   {
     id: "sftechweek-2026-10",
-    title: "Own your agentic voice.",
+    title: uiText("Own your agentic voice."),
     subtitle: "#SF Tech Week · Tue Oct 6, 12:30 PM PT",
     url: "https://partiful.com/e/hdS7P4Rk0QIJlLT0sShF?c=6rozE9zq",
     cta: "Register for Free",

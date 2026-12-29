@@ -9,6 +9,7 @@ import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { Perm } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import { EmailDograhAccountConnect } from "./EmailDograhAccountConnect";
 
@@ -30,12 +31,12 @@ function SelfHostedSetup({ reload }: { reload: () => Promise<void> }) {
     const { status, refresh } = useDograhAccount();
     const { refreshConfig } = useOrgConfig();
     if (status !== "missing" && status !== "invalid") return null;
-    return <PageSection title="Dograh-managed models"
+    return <PageSection title={uiText("Dograh-managed models")}
         description={status === "invalid"
-            ? "Verify your email to reconnect Dograh models."
-            : "Verify your email to add Dograh as a provider for this workspace. No service key to copy."}>
+            ? uiText("Verify your email to reconnect Dograh models.")
+            : uiText("Verify your email to add Dograh as a provider for this workspace. No service key to copy.")}>
         <DograhAccountConnectFlow onConnected={async () => {
-            toast.success("Dograh account connected");
+            toast.success(uiText("Dograh account connected"));
             await Promise.all([reload(), refreshConfig(), refresh()]);
         }} />
     </PageSection>;
@@ -51,7 +52,7 @@ export function DograhAccountConnectFlow({ onConnected, onPendingChange }: Conne
     const organization = orgContext?.organization_id;
     const email = user && ('primaryEmail' in user ? user.primaryEmail : 'email' in user ? user.email : '');
     return <div className="space-y-3">
-        {!loading && !organizationLoading && user && organization == null && <p role="status" className="text-sm text-muted-foreground">Select an organization to connect Dograh models.</p>}
+        {!loading && !organizationLoading && user && organization == null && <p role="status" className="text-sm text-muted-foreground">{uiText("Select an organization to connect Dograh models.")}</p>}
         <EmailDograhAccountConnect key={`${user?.id}:${organization}`} initialEmail={email || ''} ready={!loading && !organizationLoading && Boolean(user) && organization != null} onConnected={onConnected} onPendingChange={onPendingChange} />
     </div>;
 }

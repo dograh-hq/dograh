@@ -22,6 +22,7 @@ import { Separator } from '@/components/ui/separator';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { campaignPath } from '@/lib/campaignNavigation';
+import { uiText } from "@/lib/uiText";
 
 import CampaignAdvancedSettings, { getTimezoneValue, type TimeSlot } from '../../CampaignAdvancedSettings';
 import TrafficSplitEditor, { trafficSplitError } from '../../TrafficSplitEditor';
@@ -97,13 +98,13 @@ export default function EditCampaignPage() {
             ]);
 
             if (response.error || !response.data) {
-                throw new Error(detailFromError(response.error, 'Failed to load campaign'));
+                throw new Error(detailFromError(response.error, uiText("Failed to load campaign")));
             }
             if (defaultsResponse.error || !defaultsResponse.data) {
-                throw new Error(detailFromError(defaultsResponse.error, 'Failed to load campaign limits'));
+                throw new Error(detailFromError(defaultsResponse.error, uiText("Failed to load campaign limits")));
             }
             if (configsResponse.error || !configsResponse.data) {
-                throw new Error(detailFromError(configsResponse.error, 'Failed to load telephony configurations'));
+                throw new Error(detailFromError(configsResponse.error, uiText("Failed to load telephony configurations")));
             }
 
             if (response.data) {
@@ -165,7 +166,7 @@ export default function EditCampaignPage() {
             }
         } catch (error) {
             console.error('Failed to fetch campaign:', error);
-            toast.error(error instanceof Error ? error.message : 'Failed to load campaign');
+            toast.error(error instanceof Error ? error.message : uiText("Failed to load campaign"));
             router.replace(detailPath);
         } finally {
             setIsLoading(false);
@@ -187,7 +188,7 @@ export default function EditCampaignPage() {
         setSubmitError(null);
 
         if (!campaignName.trim()) {
-            toast.error('Campaign name is required');
+            toast.error(uiText("Campaign name is required"));
             return;
         }
 
@@ -213,12 +214,12 @@ export default function EditCampaignPage() {
         // Validate schedule slots if enabled
         if (scheduleEnabled) {
             if (timeSlots.length === 0) {
-                toast.error('Add at least one time slot');
+                toast.error(uiText("Add at least one time slot"));
                 return;
             }
             for (const slot of timeSlots) {
                 if (slot.start_time >= slot.end_time) {
-                    toast.error('Start time must be before end time for each slot');
+                    toast.error(uiText("Start time must be before end time for each slot"));
                     return;
                 }
             }
@@ -275,19 +276,19 @@ export default function EditCampaignPage() {
             });
 
             if (response.error) {
-                const errorMessage = detailFromError(response.error, 'Failed to update campaign');
+                const errorMessage = detailFromError(response.error, uiText("Failed to update campaign"));
                 setSubmitError(errorMessage);
                 toast.error(errorMessage);
                 return;
             }
 
             if (response.data) {
-                toast.success('Campaign updated successfully');
+                toast.success(uiText("Campaign updated successfully"));
                 router.push(detailPath);
             }
         } catch (error) {
             console.error('Failed to update campaign:', error);
-            const errorMessage = 'Failed to update campaign';
+            const errorMessage = uiText("Failed to update campaign");
             setSubmitError(errorMessage);
             toast.error(errorMessage);
         } finally {
@@ -313,7 +314,7 @@ export default function EditCampaignPage() {
     if (!campaign) {
         return (
             <PageShell width="narrow" className="space-y-6">
-                <p className="text-center text-muted-foreground">Campaign not found</p>
+                <p className="text-center text-muted-foreground">{uiText("Campaign not found")}</p>
             </PageShell>
         );
     }
@@ -327,27 +328,27 @@ export default function EditCampaignPage() {
                     className="mb-4"
                 >
                     <ArrowLeft className="h-4 w-4 mr-2" />
-                    Back to Campaign
+                    {uiText("Back to Campaign")}
                 </Button>
-                <h1 className="text-3xl font-bold mb-2">Edit Campaign</h1>
-                <p className="text-muted-foreground">Modify campaign settings</p>
+                <h1 className="text-3xl font-bold mb-2">{uiText("Edit Campaign")}</h1>
+                <p className="text-muted-foreground">{uiText("Modify campaign settings")}</p>
             </div>
 
             <Card>
                 <CardHeader>
-                    <CardTitle>Campaign Settings</CardTitle>
+                    <CardTitle>{uiText("Campaign Settings")}</CardTitle>
                     <CardDescription>
-                        Update name, concurrency, retry, and schedule configuration
+                        {uiText("Update name, concurrency, retry, and schedule configuration")}
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
                     <form onSubmit={handleSubmit} className="space-y-6">
                         {/* Campaign Name */}
                         <div className="space-y-2">
-                            <Label htmlFor="campaign-name">Campaign Name</Label>
+                            <Label htmlFor="campaign-name">{uiText("Campaign Name")}</Label>
                             <Input
                                 id="campaign-name"
-                                placeholder="Enter campaign name"
+                                placeholder={uiText("Enter campaign name")}
                                 value={campaignName}
                                 onChange={(e) => setCampaignName(e.target.value)}
                                 maxLength={255}
@@ -407,7 +408,7 @@ export default function EditCampaignPage() {
                                 type="submit"
                                 disabled={isSubmitting || !campaignName.trim()}
                             >
-                                {isSubmitting ? 'Saving...' : 'Save Changes'}
+                                {isSubmitting ? uiText("Saving...") : uiText("Save Changes")}
                             </Button>
                             <Button
                                 type="button"
@@ -415,7 +416,7 @@ export default function EditCampaignPage() {
                                 onClick={handleBack}
                                 disabled={isSubmitting}
                             >
-                                Cancel
+                                {uiText("Cancel")}
                             </Button>
                         </div>
                     </form>

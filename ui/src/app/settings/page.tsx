@@ -15,17 +15,17 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { LicenseSection } from "@/ee";
+import { uiText } from "@/lib/uiText";
 
 export default function SettingsPage() {
   return (
-    <PageLayout title="Platform Settings" description="Manage your platform configuration and integrations." width="narrow">
+    <PageLayout title={uiText("Platform Settings")} description={uiText("Manage your platform configuration and integrations.")} width="narrow">
 
       <Card>
         <CardHeader>
-          <CardTitle>Preferences</CardTitle>
+          <CardTitle>{uiText("Preferences")}</CardTitle>
           <CardDescription>
-            Set organization-wide defaults such as the test phone number and
-            timezone.
+            {uiText("Set organization-wide defaults such as the test phone number and timezone.")}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -35,17 +35,16 @@ export default function SettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>MCP Server</CardTitle>
+          <CardTitle>{uiText("MCP Server")}</CardTitle>
           <CardDescription>
-            Let AI agents access your Dograh workspace and documentation via
-            the Model Context Protocol.{" "}
+            {uiText("Let AI agents access your Dograh workspace and documentation via the Model Context Protocol.")}{" "}
             <a
               href="https://docs.dograh.com/integrations/mcp"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-0.5 underline"
             >
-              Learn more <ExternalLink className="h-3 w-3" />
+              {uiText("Learn more")} <ExternalLink className="h-3 w-3" />
             </a>
           </CardDescription>
         </CardHeader>
@@ -56,16 +55,16 @@ export default function SettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Telemetry</CardTitle>
+          <CardTitle>{uiText("Telemetry")}</CardTitle>
           <CardDescription>
-            Configure Langfuse tracing for your voice agent calls.{" "}
+            {uiText("Configure Langfuse tracing for your voice agent calls.")}{" "}
             <a
               href="https://docs.dograh.com/configurations/tracing"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-0.5 underline"
             >
-              Learn more <ExternalLink className="h-3 w-3" />
+              {uiText("Learn more")} <ExternalLink className="h-3 w-3" />
             </a>
           </CardDescription>
         </CardHeader>
@@ -75,8 +74,8 @@ export default function SettingsPage() {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>Call events</CardTitle>
-          <CardDescription>Configure where your organization sends call diagnostics.</CardDescription>
+          <CardTitle>{uiText("Call events")}</CardTitle>
+          <CardDescription>{uiText("Configure where your organization sends call diagnostics.")}</CardDescription>
         </CardHeader>
         <CardContent>
           <CallEventsSection />

@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 import { ImageResponse } from "next/og";
 
+import { uiText } from "@/lib/uiText";
+
 import { loadShare } from "../share";
 
 const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
@@ -20,7 +22,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
     const share = await loadShare((await params).token);
     if (share.status !== 200) return new Response(null, { status: share.status, headers });
 
-    const name = localFont.test(share.name) ? share.name : "AI voice agent";
+    const name = localFont.test(share.name) ? share.name : uiText("AI voice agent");
     const logo = share.logo || (await dograhMark());
     return new ImageResponse(
         (
@@ -48,10 +50,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
                             <div key={index} style={{ height, width: 6, margin: 2, borderRadius: 4, background: "#087568" }} />
                         ))}
                     </div>
-                    Start a voice call
+                    {uiText("Start a voice call")}
                 </div>
                 <div style={{ position: "absolute", bottom: 32, fontSize: 24, color: "#5a6b6b" }}>
-                    Powered by Dograh
+                    {uiText("Powered by Dograh")}
                 </div>
             </div>
         ),

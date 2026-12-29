@@ -15,6 +15,7 @@ import { Progress } from '@/components/ui/progress';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 import ExternalProcessingNotice from './ExternalProcessingNotice';
 
@@ -85,7 +86,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       });
 
       if (uploadUrlResponse.error || !uploadUrlResponse.data) {
-        throw new Error('Failed to get upload URL');
+        throw new Error(uiText("Failed to get upload URL"));
       }
 
       const uploadData: DocumentUploadResponseSchema = uploadUrlResponse.data;
@@ -104,7 +105,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       });
 
       if (processResponse.error) {
-        throw new Error('Failed to trigger processing');
+        throw new Error(uiText("Failed to trigger processing"));
       }
 
       setUploadProgress(100);
@@ -113,7 +114,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       onUploadSuccess();
     } catch (error) {
       logger.error('Error uploading document:', error);
-      toast.error(error instanceof Error ? error.message : 'Failed to upload document');
+      toast.error(error instanceof Error ? error.message : uiText("Failed to upload document"));
     } finally {
       setUploading(false);
       setUploadProgress(0);
@@ -173,7 +174,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
 
         {/* Retrieval mode selection */}
         <div className="space-y-3">
-          <Label className="text-sm font-medium">How should the agent use this document?</Label>
+          <Label className="text-sm font-medium">{uiText("How should the agent use this document?")}</Label>
           <RadioGroup value={retrievalMode} onValueChange={setRetrievalMode}>
             <label
               htmlFor="full_document"
@@ -183,10 +184,9 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
             >
               <RadioGroupItem value="full_document" id="full_document" className="mt-0.5" />
               <div>
-                <p className="font-medium text-sm">Full Document</p>
+                <p className="font-medium text-sm">{uiText("Full Document")}</p>
                 <p className="text-xs text-muted-foreground">
-                  The entire document is provided to the agent on each retrieval.
-                  Best for menus, price lists, FAQs, and other small reference documents.
+                  {uiText("The entire document is provided to the agent on each retrieval. Best for menus, price lists, FAQs, and other small reference documents.")}
                 </p>
               </div>
             </label>
@@ -198,10 +198,9 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
             >
               <RadioGroupItem value="chunked" id="chunked" className="mt-0.5" />
               <div>
-                <p className="font-medium text-sm">Chunked Search</p>
+                <p className="font-medium text-sm">{uiText("Chunked Search")}</p>
                 <p className="text-xs text-muted-foreground">
-                  The document is split into chunks and the most relevant ones are retrieved.
-                  Better for large documents like manuals or policies.
+                  {uiText("The document is split into chunks and the most relevant ones are retrieved. Better for large documents like manuals or policies.")}
                 </p>
               </div>
             </label>
@@ -210,7 +209,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
 
         {/* Upload button */}
         <Button onClick={uploadFile} className="w-full">
-          Upload & Process
+          {uiText("Upload & Process")}
         </Button>
       </div>
     );
@@ -243,13 +242,13 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       >
         <Upload className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
         <p className="text-lg font-medium mb-2">
-          {uploading ? 'Uploading...' : 'Drop your document here'}
+          {uploading ? uiText("Uploading...") : uiText("Drop your document here")}
         </p>
         <p className="text-sm text-muted-foreground mb-4">
-          or click to browse
+          {uiText("or click to browse")}
         </p>
         <p className="text-xs text-muted-foreground">
-          Supported formats: {ACCEPTED_FILE_TYPES.join(', ')} (Max {uploadLimitLabel('document')})
+          {uiText("Supported formats:")} {ACCEPTED_FILE_TYPES.join(', ')} {uiText("(Max")} {uploadLimitLabel('document')})
         </p>
       </div>
 
@@ -257,7 +256,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       {uploading && (
         <div className="space-y-2">
           <div className="flex justify-between text-sm">
-            <span>Uploading...</span>
+            <span>{uiText("Uploading...")}</span>
             <span>{uploadProgress}%</span>
           </div>
           <Progress value={uploadProgress} />
@@ -272,7 +271,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
             variant="outline"
             onClick={handleButtonClick}
           >
-            Choose File
+            {uiText("Choose File")}
           </Button>
         </div>
       )}

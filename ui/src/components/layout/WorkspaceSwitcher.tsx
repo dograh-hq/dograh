@@ -14,6 +14,7 @@ import { CreateWorkspaceDialog } from "@/ee";
 import { Feature, Perm, roleLabel } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { restartApp } from "@/lib/browserReload";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 function WorkspaceAvatar({ name, className }: { name: string; className?: string }) {
@@ -36,7 +37,7 @@ export function WorkspaceSwitcher() {
 
     async function select(workspace: WorkspaceSummary) {
         const res = await switchWorkspaceApiV1OrganizationsSwitchPost({ body: { organization_id: workspace.id } });
-        if (res.error) throw new Error(detailFromError(res.error, "Could not switch workspace"));
+        if (res.error) throw new Error(detailFromError(res.error, uiText("Could not switch workspace")));
     }
     return <WorkspaceMenu workspaces={access.workspaces ?? []} current={access.workspace} select={select} />;
 }
@@ -82,7 +83,7 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
         try {
             await select(workspace);
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : "Could not switch workspace");
+            toast.error(error instanceof Error ? error.message : uiText("Could not switch workspace"));
             setSwitchingTo(null);
             return;
         }
@@ -98,7 +99,7 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                     <button
                         type="button"
                         aria-label={`Switch workspace, current workspace ${current?.name ?? "none"}`}
-                        title={compact ? `Switch workspace · ${current?.name ?? "No workspace"}` : undefined}
+                        title={compact ? `Switch workspace · ${current?.name ?? uiText("No workspace")}` : undefined}
                         className={cn(
                             "flex w-full items-center justify-center gap-2 rounded-lg text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             !compact && "border border-border/60 bg-muted/30 p-2",
@@ -106,9 +107,9 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                     >
                         <WorkspaceAvatar name={current?.name ?? "?"} />
                         <span className={cn("min-w-0 flex-1", compact && "sr-only")}>
-                            <span className="block text-[11px] leading-tight text-muted-foreground">Workspace</span>
+                            <span className="block text-[11px] leading-tight text-muted-foreground">{uiText("Workspace")}</span>
                             <span className="block truncate text-sm font-medium leading-tight">
-                                {current?.name ?? "No workspace"}
+                                {current?.name ?? uiText("No workspace")}
                             </span>
                         </span>
                         {!compact && <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />}
@@ -121,13 +122,13 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                             <input
                                 value={query}
                                 onChange={(e) => setQuery(e.target.value)}
-                                placeholder="Search..."
-                                aria-label="Search workspaces"
+                                placeholder={uiText("Search...")}
+                                aria-label={uiText("Search workspaces")}
                                 className="h-9 w-full rounded-md border border-input bg-transparent pl-8 pr-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
                             />
                         </div>
                     )}
-                    <ul className="max-h-72 space-y-0.5 overflow-y-auto" aria-label="Workspaces">
+                    <ul className="max-h-72 space-y-0.5 overflow-y-auto" aria-label={uiText("Workspaces")}>
                         {filtered.map((workspace) => {
                             const isCurrent = workspace.id === current?.id;
                             return (
@@ -150,7 +151,7 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                             );
                         })}
                         {filtered.length === 0 && (
-                            <li className="p-2 text-sm text-muted-foreground">No workspaces found</li>
+                            <li className="p-2 text-sm text-muted-foreground">{uiText("No workspaces found")}</li>
                         )}
                     </ul>
                     {(canInvite || canAddWorkspace) && <div className="my-2 border-t border-border/60" />}
@@ -161,7 +162,7 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                             className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-accent"
                         >
                             <UserPlus className="size-4" />
-                            Invite members
+                            {uiText("Invite members")}
                         </Link>
                     )}
                     {canAddWorkspace && (
@@ -171,14 +172,14 @@ export function WorkspaceMenu<T extends WorkspaceOption>({ workspaces, current, 
                             className="flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent"
                         >
                             <Plus className="size-4" />
-                            Add another workspace
+                            {uiText("Add another workspace")}
                         </button>
                     )}
                 </MenuContent>
             </Popover>
             {switchingTo !== null && (
                 <div className="fixed inset-0 z-[100] grid place-items-center bg-background/90" role="status">
-                    Switching workspace…
+                    {uiText("Switching workspace…")}
                 </div>
             )}
             <CreateWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} />

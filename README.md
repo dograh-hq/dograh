@@ -25,6 +25,7 @@
 <p align="center">
   <a href="https://docs.dograh.com">📖 Docs</a> &nbsp;·&nbsp;
   <a href="LICENSE">📜 BSD 2-Clause</a> &nbsp;·&nbsp;
+  <a href="README.vi.md">🌐 Tiếng Việt</a> &nbsp;·&nbsp;
   <a href="README.zh-CN.md">🌐 中文</a> &nbsp;·&nbsp;
   <a href="README.ja-JP.md">🌐 日本語</a>
 </p>

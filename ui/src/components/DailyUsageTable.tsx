@@ -10,6 +10,7 @@ import {
     TableRow,
 } from '@/components/ui/table';
 import { formatCalendarDate } from '@/lib/dateTime';
+import { uiText } from "@/lib/uiText";
 
 interface DailyUsageTableProps {
     data: DailyUsageBreakdownResponse | null;
@@ -21,8 +22,8 @@ export function DailyUsageTable({ data, isLoading }: DailyUsageTableProps) {
         return (
             <Card>
                 <CardHeader>
-                    <CardTitle>Daily Usage Breakdown</CardTitle>
-                    <CardDescription>Last 7 days of usage</CardDescription>
+                    <CardTitle>{uiText("Daily Usage Breakdown")}</CardTitle>
+                    <CardDescription>{uiText("Last 7 days of usage")}</CardDescription>
                 </CardHeader>
                 <CardContent>
                     <div className="animate-pulse space-y-3">
@@ -39,11 +40,11 @@ export function DailyUsageTable({ data, isLoading }: DailyUsageTableProps) {
         return (
             <Card>
                 <CardHeader>
-                    <CardTitle>Daily Usage Breakdown</CardTitle>
-                    <CardDescription>Last 7 days of usage</CardDescription>
+                    <CardTitle>{uiText("Daily Usage Breakdown")}</CardTitle>
+                    <CardDescription>{uiText("Last 7 days of usage")}</CardDescription>
                 </CardHeader>
                 <CardContent>
-                    <p className="text-center py-8 text-gray-500">No usage data available</p>
+                    <p className="text-center py-8 text-gray-500">{uiText("No usage data available")}</p>
                 </CardContent>
             </Card>
         );
@@ -52,18 +53,18 @@ export function DailyUsageTable({ data, isLoading }: DailyUsageTableProps) {
     return (
         <Card>
             <CardHeader>
-                <CardTitle>Daily Usage Breakdown</CardTitle>
-                <CardDescription>Last 7 days of usage</CardDescription>
+                <CardTitle>{uiText("Daily Usage Breakdown")}</CardTitle>
+                <CardDescription>{uiText("Last 7 days of usage")}</CardDescription>
             </CardHeader>
             <CardContent>
                 <div className="bg-white border rounded-lg overflow-hidden shadow-sm">
                     <Table>
                         <TableHeader>
                             <TableRow className="bg-gray-50">
-                                <TableHead className="font-semibold">Date</TableHead>
-                                <TableHead className="font-semibold text-right">Usage (minutes)</TableHead>
-                                <TableHead className="font-semibold text-right">Cost (USD)</TableHead>
-                                <TableHead className="font-semibold text-right">Calls</TableHead>
+                                <TableHead className="font-semibold">{uiText("Date")}</TableHead>
+                                <TableHead className="font-semibold text-right">{uiText("Usage (minutes)")}</TableHead>
+                                <TableHead className="font-semibold text-right">{uiText("Cost (USD)")}</TableHead>
+                                <TableHead className="font-semibold text-right">{uiText("Calls")}</TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -86,7 +87,7 @@ export function DailyUsageTable({ data, isLoading }: DailyUsageTableProps) {
                         </TableBody>
                         <TableFooter>
                             <TableRow className="bg-gray-50 font-semibold">
-                                <TableCell>Total</TableCell>
+                                <TableCell>{uiText("Total")}</TableCell>
                                 <TableCell className="text-right">
                                     {data.total_minutes.toFixed(1)}
                                 </TableCell>

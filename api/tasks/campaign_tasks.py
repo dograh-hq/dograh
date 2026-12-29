@@ -4,6 +4,7 @@ from typing import Dict, Optional
 from loguru import logger
 
 from api.db import db_client
+from api.db.campaign_client import BATCH_FAILURE_COUNT_KEY
 from api.services.campaign.campaign_call_dispatcher import campaign_call_dispatcher
 from api.services.campaign.campaign_event_publisher import (
     get_campaign_event_publisher,
@@ -131,6 +132,16 @@ async def _report_failed_batch(
         logger.error(f"Could not report failed batch of campaign {campaign_id}: {e}")
 
 
+async def _reset_batch_failures(campaign_id: int) -> None:
+    """Forget earlier failed batches, even if the completion event gets lost."""
+    try:
+        await db_client.reset_campaign_metadata_counter(
+            campaign_id, BATCH_FAILURE_COUNT_KEY
+        )
+    except Exception as e:
+        logger.error(f"Could not reset batch failures of campaign {campaign_id}: {e}")
+
+
 async def process_campaign_batch(
     ctx: Dict, campaign_id: int, batch_size: int = 20
 ) -> None:
@@ -155,6 +166,8 @@ async def process_campaign_batch(
                 campaign_id=campaign_id, batch_size=batch_size
             )
             batch_finished = True
+            if result.processed:
+                await _reset_batch_failures(campaign_id)
             publisher = await get_campaign_event_publisher()
         except asyncio.CancelledError:
             # The job was cancelled (deadline or worker shutdown) before it

@@ -58,7 +58,11 @@ def no_wait(monkeypatch):
 @pytest.fixture
 def task(monkeypatch):
     """The batch job with every collaborator replaced."""
-    db = SimpleNamespace(update_campaign=AsyncMock(), append_campaign_log=AsyncMock())
+    db = SimpleNamespace(
+        update_campaign=AsyncMock(),
+        append_campaign_log=AsyncMock(),
+        reset_campaign_metadata_counter=AsyncMock(),
+    )
     publisher = SimpleNamespace(
         publish_batch_completed=AsyncMock(), publish_batch_failed=AsyncMock()
     )
@@ -169,6 +173,17 @@ async def test_error_reporting_a_finished_batch_is_not_a_batch_failure(task, fai
         await campaign_tasks.process_campaign_batch({}, 48)
 
     task.db.update_campaign.assert_not_called()
+    task.publisher.publish_batch_failed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_finished_batch_is_reported_when_the_count_cannot_be_reset(task):
+    task.db.reset_campaign_metadata_counter.side_effect = Outage("database down")
+
+    await campaign_tasks.process_campaign_batch({}, 48)
+
+    task.db.reset_campaign_metadata_counter.assert_awaited_once_with(48, FAILURE_KEY)
+    task.publisher.publish_batch_completed.assert_awaited_once()
     task.publisher.publish_batch_failed.assert_not_called()
 
 
@@ -614,6 +629,53 @@ async def test_count_is_kept_with_the_campaign_and_cleared_by_success(
     saved = await live.saved()
     assert saved.state == "running"
     assert not saved.orchestrator_metadata.get(FAILURE_KEY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [Outage("redis down"), None])
+async def test_success_clears_the_count_when_its_event_is_lost(
+    live, monkeypatch, error
+):
+    real_provider = live.dispatcher.get_provider_for_campaign
+    broken = AsyncMock(side_effect=Outage("connection lost"))
+    monkeypatch.setattr(live.dispatcher, "get_provider_for_campaign", broken)
+    await live.orchestrator._schedule_next_batch(live.campaign.id)
+    await live.run_batch()
+    assert (await live.saved()).orchestrator_metadata[FAILURE_KEY] == 1
+    assert await eventually(lambda: len(live.jobs) == 2)
+
+    # Redis is down, or nobody is subscribed and the event vanishes without an error.
+    publisher = await campaign_tasks.get_campaign_event_publisher()
+    lost = AsyncMock(side_effect=error)
+    monkeypatch.setattr(publisher, "publish_batch_completed", lost)
+    monkeypatch.setattr(live.dispatcher, "get_provider_for_campaign", real_provider)
+    await live.run_batch(batch_size=2)
+
+    lost.assert_awaited_once()
+    assert not (await live.saved()).orchestrator_metadata.get(FAILURE_KEY)
+
+
+@pytest.mark.asyncio
+async def test_batch_of_a_paused_campaign_keeps_the_count(live, monkeypatch):
+    broken = AsyncMock(side_effect=Outage("connection lost"))
+    monkeypatch.setattr(live.dispatcher, "get_provider_for_campaign", broken)
+    await live.orchestrator._schedule_next_batch(live.campaign.id)
+    for number in range(1, MAX_FAILURES):
+        assert await eventually(lambda: len(live.jobs) == number)
+        await live.run_batch()
+    assert await eventually(lambda: len(live.jobs) == MAX_FAILURES)
+
+    # The next job is already queued when the user pauses, so it handles nobody.
+    await db_client.update_campaign(campaign_id=live.campaign.id, state="paused")
+    result = AsyncMock(wraps=live.dispatcher.process_batch_result)
+    monkeypatch.setattr(live.dispatcher, "process_batch_result", result)
+    await live.run_batch()
+
+    result.assert_awaited_once()
+    assert broken.await_count == MAX_FAILURES - 1
+    saved = await live.saved()
+    assert saved.state == "paused"
+    assert saved.orchestrator_metadata[FAILURE_KEY] == MAX_FAILURES - 1
 
 
 @pytest.mark.asyncio

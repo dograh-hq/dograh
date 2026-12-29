@@ -1,11 +1,16 @@
 """Conservative machine patterns; evaluate on each carrier before rollout.
 
 Languages are merged per subtype rather than kept in parallel per-language
-packs: the precedence below (NO_MESSAGE, SCREENER, IVR, VOICEMAIL,
+packs: the precedence below (NO_MESSAGE, SCREENER, VOICEMAIL, IVR,
 SCREENING_WAIT) is a property of how actionable each prompt is, not of the
 language it is spoken in, and splitting by language would mean re-establishing
 that order across packs. Merging also removes any need to guess the language
 from a three-word greeting.
+
+VOICEMAIL precedes IVR because carrier mailboxes close their recording prompt
+with a keypad option ("...record your message. When you've finished recording,
+you may hang up, or press 1 for more options."). A voicemail match still yields
+to IVR when `_VOICEMAIL_YIELDS_TO_MENU` finds a routing menu around it.
 
 Each language contributes a named fragment per subtype so it stays reviewable on
 its own; `_any` compiles one object per subtype, so adding a language costs one
@@ -55,6 +60,22 @@ _EN_VOICEMAIL = (
     r"\b(?:leave|record) (?:me |us )?(?:a |your )?"
     r"(?:message|name and (?:phone )?number)\b"
     r"|\b(?:after|at) the (?:tone|beep)\b"
+    # Mailbox tails whose only other cue is a keypad option ("...or press pound
+    # for more options"); without these the greeting matches IVR alone.
+    r"|\bafter leaving (?:a |your )?message\b"
+    r"|\bafter you(?:'ve| have) finished (?:your |the )?message\b"
+)
+# Routing-menu cues that keep a greeting IVR even though it mentions leaving a
+# message. Switchboards offer a general mailbox as one menu option ("To leave a
+# message in our general mailbox, press 0"); playing a voicemail there talks
+# over a menu that is waiting for a key.
+_EN_MENU_CUES = (
+    r"\b(?:party's|the person's)(?: \w+){0,3} extension\b"
+    r"|\bextension (?:of|for) the (?:person|party)\b"
+    r"|\benter (?:the |your |a )?(?:number of the person|mailbox number)\b"
+    # Leaving a message is itself a keypad option: no tone until a key is pressed.
+    r"|\b(?:press|dial) \S+ to leave (?:a |your )?message\b"
+    r"|\bto leave (?:a |your )?message\b[^.]{0,40}\b(?:press|dial) \S+"
 )
 _EN_SCREENING_WAIT = (
     r"\b(?:stay|remain) on the line\b"
@@ -191,18 +212,29 @@ _IT_RECORDED_ID = (
 _PATTERNS = (
     (MachineSubtype.NO_MESSAGE, _any(_EN_NO_MESSAGE, _IT_NO_MESSAGE)),
     (MachineSubtype.SCREENER, _any(_EN_SCREENER)),
-    (MachineSubtype.IVR, _any(_EN_IVR, _IT_IVR)),
     (MachineSubtype.VOICEMAIL, _any(_EN_VOICEMAIL, _IT_VOICEMAIL)),
+    (MachineSubtype.IVR, _any(_EN_IVR, _IT_IVR)),
     (
         MachineSubtype.SCREENING_WAIT,
         _any(_EN_SCREENING_WAIT, _IT_SCREENING_WAIT, _IT_RECORDED_ID),
     ),
 )
 
+# Consulted only after VOICEMAIL matched, so it can never turn other speech into
+# IVR. Italian keeps its full IVR fragment here: any Italian keypad instruction
+# still outranks a mailbox phrase, exactly as before VOICEMAIL moved ahead,
+# until Italian carrier tails are measured.
+_VOICEMAIL_YIELDS_TO_MENU = _any(_EN_MENU_CUES, _IT_IVR)
+
 
 def classify_machine_utterance(text: str) -> MachineSubtype:
     normalized = " ".join(text.replace("’", "'").split())
     for subtype, pattern in _PATTERNS:
         if pattern.search(normalized):
+            if (
+                subtype == MachineSubtype.VOICEMAIL
+                and _VOICEMAIL_YIELDS_TO_MENU.search(normalized)
+            ):
+                return MachineSubtype.IVR
             return subtype
     return MachineSubtype.UNKNOWN

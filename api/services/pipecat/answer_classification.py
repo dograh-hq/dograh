@@ -74,8 +74,11 @@ _EN_MENU_CUES = (
     r"|\bextension (?:of|for) the (?:person|party)\b"
     r"|\benter (?:the |your |a )?(?:number of the person|mailbox number)\b"
     # Leaving a message is itself a keypad option: no tone until a key is pressed.
-    r"|\b(?:press|dial) \S+ to leave (?:a |your )?message\b"
-    r"|\bto leave (?:a |your )?message\b[^.]{0,40}\b(?:press|dial) \S+"
+    r"|\b(?:press|dial) \S+ to (?:leave|record) (?:a |your )?message\b"
+    # "To record your message again, press hash" re-records inside a mailbox.
+    r"|\bto (?:leave|record) (?:a |your )?message\b(?! again)[^.]{0,40}"
+    r"\b(?:press|dial) \S+"
+    r"|\b(?:press|dial) \S+ if you(?:'d| would)? (?:like|want|wish) to (?:leave|record)\b"
 )
 _EN_SCREENING_WAIT = (
     r"\b(?:stay|remain) on the line\b"
@@ -231,9 +234,8 @@ def classify_machine_utterance(text: str) -> MachineSubtype:
     normalized = " ".join(text.replace("’", "'").split())
     for subtype, pattern in _PATTERNS:
         if pattern.search(normalized):
-            if (
-                subtype == MachineSubtype.VOICEMAIL
-                and _VOICEMAIL_YIELDS_TO_MENU.search(normalized)
+            if subtype == MachineSubtype.VOICEMAIL and _VOICEMAIL_YIELDS_TO_MENU.search(
+                normalized
             ):
                 return MachineSubtype.IVR
             return subtype

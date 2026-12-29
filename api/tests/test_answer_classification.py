@@ -341,6 +341,10 @@ def test_patterns_use_bounded_gaps_only():
         "options, please press 1.",
         "After you have finished your message, just hang up. Or to hear more "
         "options, please press one.",
+        # Re-recording inside the mailbox is not a menu choice.
+        "The person you're calling is unable to take your call. Please leave your "
+        "message after the tone. To record your message again, press hash at any "
+        "time.",
     ],
 )
 def test_mailbox_keypad_options_do_not_make_a_voicemail_an_ivr(text):
@@ -367,6 +371,12 @@ def test_mailbox_keypad_options_do_not_make_a_voicemail_an_ivr(text):
         "for whom you want to leave a message. If you want to access your own "
         "mailbox, please press pound.",
         "For sales press 1. For support press 2.",
+        # Recording is a key-gated choice, however the menu words it.
+        "To record your message, press 1.",
+        "For sales press 2. To record your message, press 1.",
+        "Press 2 to record a message.",
+        "Press 1 if you would like to leave a message.",
+        "Press 1 if you'd like to record a message.",
     ],
 )
 def test_routing_menus_that_offer_a_mailbox_stay_ivr(text):

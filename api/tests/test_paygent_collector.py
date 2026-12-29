@@ -9,11 +9,82 @@ from pipecat.observers.base_observer import FramePushed
 from pipecat.processors.frame_processor import FrameDirection
 
 from api.services.integrations.paygent import client as paygent_client
-from api.services.integrations.paygent.collector import PaygentCollector
+from api.services.integrations.paygent import completion as paygent_completion
+from api.services.integrations.paygent.collector import (
+    PaygentCollector,
+    _UsageAccumulator,
+)
 from api.services.integrations.paygent.completion import _build_snapshot
 from api.services.pipecat.realtime.aws_nova_sonic import DograhAWSNovaSonicLLMService
 
 NOVA_MODEL = "amazon.nova-2-sonic-v1:0"
+
+
+@pytest.mark.parametrize(
+    "prompt_tokens, total_tokens, expected_prompt_tokens",
+    [(80, 150, 130), (130, 150, 130)],
+    ids=["anthropic-net-prompt", "openai-gross-prompt"],
+)
+def test_llm_usage_reports_gross_prompt_and_cache_reads(
+    prompt_tokens, total_tokens, expected_prompt_tokens
+):
+    usage = _UsageAccumulator()
+    usage.add_llm(
+        LLMTokenUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=20,
+            total_tokens=total_tokens,
+            cache_read_input_tokens=40,
+            cache_creation_input_tokens=30,
+        )
+    )
+
+    assert usage.llm_prompt_tokens == expected_prompt_tokens
+    assert usage.llm_completion_tokens == 20
+    assert usage.llm_cached_tokens == 40
+
+
+@pytest.mark.asyncio
+async def test_usage_info_fallback_reports_gross_prompt_and_cache_reads(monkeypatch):
+    deliver = AsyncMock(return_value={"status": "ok"})
+    monkeypatch.setattr(paygent_completion, "deliver", deliver)
+    context = SimpleNamespace(
+        workflow_run_id=42,
+        workflow_run=SimpleNamespace(
+            logs={"paygent_snapshot": {"is_realtime": False}},
+            usage_info={
+                "llm": {
+                    "Anthropic|||claude": {
+                        "prompt_tokens": 80,
+                        "completion_tokens": 20,
+                        "total_tokens": 150,
+                        "cache_read_input_tokens": 40,
+                        "cache_creation_input_tokens": 30,
+                    }
+                }
+            },
+        ),
+    )
+
+    await paygent_completion.run_completion(
+        [
+            {
+                "id": "paygent",
+                "data": {
+                    "name": "Paygent",
+                    "paygent_api_key": "key",
+                    "paygent_agent_id": "agent",
+                    "paygent_customer_id": "customer",
+                },
+            }
+        ],
+        context,
+    )
+
+    snapshot = deliver.await_args.args[1]
+    assert snapshot.llm_prompt_tokens == 130
+    assert snapshot.llm_completion_tokens == 20
+    assert snapshot.llm_cached_tokens == 40
 
 
 @pytest.fixture

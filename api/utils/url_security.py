@@ -51,6 +51,34 @@ def hosted() -> bool:
     return DEPLOYMENT_MODE != "oss"
 
 
+# A hostname may be templated only from the call's initial context, which is
+# fixed when the call starts. LLM arguments and gathered values never choose
+# the host. No filters or fallbacks: the host is a plain context read.
+_HOST_PLACEHOLDER = re.compile(r"\{\{\s*initial_context(?:\.[A-Za-z0-9_-]+)+\s*\}\}")
+_HOST_PLACEHOLDER_MASK = "tenant"
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def template_authority(value: str) -> str:
+    return value.partition("://")[2].split("/", 1)[0].split("?", 1)[0]
+
+
+def has_templated_host(value: str) -> bool:
+    authority = template_authority(value)
+    return "{" in authority or "}" in authority
+
+
+def is_plain_rendered_host(url: httpx.URL) -> bool:
+    """A rendered host must be an IP literal or ordinary DNS labels. The
+    dialing transport still resolves it and requires public addresses."""
+    host = url.raw_host.decode("ascii").lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(host) and all(_DNS_LABEL.fullmatch(lab) for lab in host.split("."))
+
+
 def parse_destination(
     value: str | httpx.URL | httpx2.URL, purpose: Destination, field_name: str = "URL"
 ) -> httpx.URL | httpx2.URL:
@@ -60,11 +88,20 @@ def parse_destination(
         if "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
             raise BlockedOutboundDestination(invalid)
         if purpose is Destination.HTTP_TEMPLATE:
-            authority = value.partition("://")[2].split("/", 1)[0].split("?", 1)[0]
+            authority = template_authority(value)
             if "{" in authority or "}" in authority:
-                raise BlockedOutboundDestination(
-                    f"{field_name} requires a fixed hostname resolving to a public IP address"
-                )
+                # Mask initial_context reads with a valid label so the rest of
+                # the URL is checked as usual. A placeholder in the port or
+                # userinfo still fails below; any other variable fails here.
+                masked = _HOST_PLACEHOLDER.sub(_HOST_PLACEHOLDER_MASK, authority)
+                if "{" in masked or "}" in masked:
+                    raise BlockedOutboundDestination(
+                        f"{field_name} requires a fixed hostname resolving to a "
+                        "public IP address, or hostname variables from "
+                        "initial_context only"
+                    )
+                scheme, _, rest = value.partition("://")
+                value = f"{scheme}://{masked}{rest[len(authority) :]}"
             # Fallback values may contain '?' or '#'. They are percent-encoded
             # by the renderer and must not become URL delimiters here.
             value = re.sub(r"\{\{[^{}]*\}\}", "_", value)
@@ -147,6 +184,15 @@ async def resolve_destination(
     if not hosted():
         return None
     url = parse_destination(value, purpose, field_name)
+    if (
+        purpose is Destination.HTTP_TEMPLATE
+        and isinstance(value, str)
+        and has_templated_host(value)
+    ):
+        # The host comes from each call's initial context, so there is no name
+        # to look up now. The dialing transport resolves the rendered host and
+        # requires public addresses on every request.
+        return []
     return await public_addresses(
         url.raw_host.decode("ascii"), field_name, _log_target(url)
     )

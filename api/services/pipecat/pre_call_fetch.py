@@ -123,7 +123,13 @@ def _build_request(
     if http_method not in ("GET", "POST"):
         raise ValueError(f"Unsupported pre-call fetch method {http_method!r}")
 
-    request_url = render_url_template(url, render_context, allow_missing_in_query=True)
+    # The render context is the call's initial context plus run ids.
+    request_url = render_url_template(
+        url,
+        render_context,
+        allow_missing_in_query=True,
+        host_context=render_context,
+    )
 
     payload = None
     if http_method == "POST":

@@ -1,3 +1,5 @@
+import pytest
+
 from api.services.workflow.workflow_graph import extract_template_variables
 from api.utils.template_renderer import render_template
 
@@ -37,6 +39,26 @@ def test_initial_context_prefix_uses_fallback_when_missing_from_both_contexts():
     assert (
         render_template("Hi {{initial_context.first_name | there}}", {}) == "Hi there"
     )
+
+
+@pytest.mark.parametrize(
+    "fallback", ["10:30 AM", "https://example.com/book", "Mon-Fri: 9 to 5"]
+)
+def test_fallback_text_keeps_its_colons(fallback):
+    for placeholder in (
+        f"{{{{slot | {fallback}}}}}",
+        f"{{{{slot | fallback:{fallback}}}}}",
+    ):
+        assert render_template(placeholder, {}) == fallback
+        assert render_template(placeholder, {"slot": "noon"}) == "noon"
+        # The same placeholder beside a Jinja block renders the same text.
+        assert render_template("{% if vip %}{% endif %}" + placeholder, {}) == fallback
+
+
+def test_empty_colon_fallback_renders_like_a_bare_fallback():
+    for template in ("Hi {{name | fallback:}}", "Hi {{name | fallback}}"):
+        assert render_template(template, {}) == "Hi Name"
+        assert render_template(template, {"name": "Asha"}) == "Hi Asha"
 
 
 def test_clock_variables_are_not_asked_of_source_data():

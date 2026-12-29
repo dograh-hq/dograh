@@ -284,7 +284,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           pin="$(git rev-parse HEAD:ee)"
-          tagged="$(gh api "repos/dograh-hq/dograh-ee/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || true)"
+          # On a 404, gh prints the error body to stdout, so drop the output too.
+          tagged="$(gh api "repos/dograh-hq/dograh-ee/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null)" || tagged=""
           if [ "$tagged" = "$pin" ]; then
             echo "dograh-ee already has $TAG at $pin"
             exit 0

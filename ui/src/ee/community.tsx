@@ -6,28 +6,33 @@ import type { RoleInfo } from "@/client/types.gen";
 import { PageLayout, PageSection } from "@/components/layout/PageLayout";
 import { ENTERPRISE_UPGRADE_DOC_URL } from "@/constants/documentation";
 import { useAccess } from "@/context/AccessContext";
-import { roleLabel } from "@/lib/access/permissions";
+import { DOGRAH_CLOUD_URL, featureAvailability } from "@/lib/access/featureAvailability";
+import { Feature, roleLabel } from "@/lib/access/permissions";
 
 /** Community edition surfaces. The Enterprise build overlays this entry point. */
 export function EnterpriseNotice({ children }: { children: ReactNode }) {
     const { access } = useAccess();
-    if (access?.deployment_mode !== "oss") return null;
+    // Still shown while access loads or if it fails, so a page is never blank.
+    if (access && access.deployment_mode !== "oss") return null;
 
     return <div className="space-y-1 text-sm">
         <p>{children}</p>
         <p className="text-muted-foreground">
             This install runs the Community edition.{" "}
-            <a href={ENTERPRISE_UPGRADE_DOC_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
-                Upgrade it to Dograh Enterprise
+            <a href={DOGRAH_CLOUD_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+                Use Dograh Cloud
             </a>{" "}
-            with a licence key.
+            or{" "}
+            <a href={ENTERPRISE_UPGRADE_DOC_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+                upgrade this install to Enterprise
+            </a>.
         </p>
     </div>;
 }
 
 export const InvitationsSection: FC<{ roles: RoleInfo[] | null }> = () => (
     <PageSection title="Invitations">
-        <EnterpriseNotice>Inviting members is included in Dograh Enterprise.</EnterpriseNotice>
+        <EnterpriseNotice>{featureAvailability(Feature.MEMBER_INVITES)}</EnterpriseNotice>
     </PageSection>
 );
 
@@ -53,7 +58,7 @@ export function MemberRoleSelect(props: {
 
 /** Role changes are an Enterprise route; Community shows roles as text. */
 export const changeMemberRole: (userId: number, role: string) => Promise<{ error?: unknown }> =
-    async () => ({ error: { detail: "Changing roles is included in Dograh Enterprise." } });
+    async () => ({ error: { detail: featureAvailability(Feature.ROLE_ASSIGNMENT) } });
 
 export function LicenseSection() {
     const { access } = useAccess();
@@ -76,8 +81,8 @@ export const LiveCallsLayout: FC<{ children: ReactNode }> = ({ children }) => <>
 
 export const LiveCalls: FC<{ runId?: number }> = () => (
     <PageLayout title="Live Calls" description="Listen to calls in progress, take over from the agent, or end a call.">
-        <PageSection title="Available in Dograh Enterprise">
-            <EnterpriseNotice>Live call monitoring is only available on the Enterprise plan.</EnterpriseNotice>
+        <PageSection title="Live call monitoring">
+            <EnterpriseNotice>{featureAvailability(Feature.LIVE_CALLS)}</EnterpriseNotice>
         </PageSection>
     </PageLayout>
 );

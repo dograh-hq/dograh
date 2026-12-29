@@ -64,6 +64,7 @@ import { useAppConfig } from "@/context/AppConfigContext";
 import { useLeadForms } from "@/context/LeadFormsContext";
 import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsContext";
 import { useLatestReleaseVersion } from "@/hooks/useLatestReleaseVersion";
+import { AVAILABLE_ON_PAID_PLANS, PAID_PLANS_LABEL } from "@/lib/access/featureAvailability";
 import { Feature, type FeatureName, Perm, type Permission } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
 import { accountProfile } from "@/lib/auth/profile";
@@ -231,7 +232,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
     },
   );
 
-  // Community lists Enterprise pages too; opening one explains how to upgrade.
+  // Community lists paid pages too; opening one explains where to get them.
   const isCommunity = config?.deploymentMode === "oss" && config.edition === "community";
   const isLocked = (item: SidebarNavItem) => !!item.feature && !hasFeature(item.feature);
 
@@ -263,7 +264,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
         <div className="notranslate" translate="no">
           <p>{item.title}</p>
           {count > 0 && <p>{countLabel}</p>}
-          {locked && <p>Available in Dograh Enterprise</p>}
+          {locked && <p>{AVAILABLE_ON_PAID_PLANS}</p>}
           {showWarningDot && (
             <p className="text-amber-600 dark:text-amber-400">{TELEPHONY_WARNING_COPY}</p>
           )}
@@ -318,7 +319,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
           </span>
           {locked && !isCollapsed && (
             <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-              Enterprise
+              {PAID_PLANS_LABEL}
             </span>
           )}
           {count > 0 && (

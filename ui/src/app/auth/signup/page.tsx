@@ -81,6 +81,7 @@ export default function SignupPage() {
               setEmail(e.target.value);
               setEmailTaken(false);
             }}
+            readOnly={loading}
             aria-invalid={emailTaken}
             aria-describedby={emailTaken ? "email-error" : undefined}
             required

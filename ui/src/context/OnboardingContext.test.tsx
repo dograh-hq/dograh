@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,13 +6,14 @@ import { OnboardingProvider, useOnboarding } from "@/context/OnboardingContext";
 
 const mocks = vi.hoisted(() => ({
     onboarding: vi.fn(),
+    save: vi.fn(),
     auth: { user: undefined as { id: string } | undefined, isAuthenticated: false, loading: true },
 }));
 
 vi.mock("@/lib/auth", () => ({ useAuth: () => mocks.auth }));
 vi.mock("@/client/sdk.gen", () => ({
     getUserOnboardingStateApiV1UserOnboardingStateGet: mocks.onboarding,
-    updateUserOnboardingStateApiV1UserOnboardingStatePut: vi.fn(),
+    updateUserOnboardingStateApiV1UserOnboardingStatePut: mocks.save,
     acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost: vi.fn(),
 }));
 
@@ -20,9 +21,12 @@ const signIn = (id: string) => { mocks.auth = { user: { id }, isAuthenticated: t
 const mounted = vi.fn();
 
 function Page() {
-    const { loading, onboardingSkipped } = useOnboarding();
+    const { loading, onboardingSkipped, markTooltipSeen } = useOnboarding();
     useEffect(() => { mounted(); }, []);
-    return <p>{loading ? "loading" : onboardingSkipped ? "skipped" : "new"}</p>;
+    return <>
+        <p>{loading ? "loading" : onboardingSkipped ? "skipped" : "new"}</p>
+        <button onClick={() => markTooltipSeen("web_call")}>save</button>
+    </>;
 }
 
 const app = () => <OnboardingProvider><Page /></OnboardingProvider>;
@@ -59,5 +63,21 @@ describe("OnboardingProvider", () => {
         await screen.findByText("new");
         await act(async () => finish({ data: { skipped: true } }));
         screen.getByText("new");
+    });
+
+    it("ignores the previous account's save when it finishes late", async () => {
+        let finish: (value: unknown) => void = () => {};
+        mocks.onboarding.mockResolvedValue({ data: {} });
+        mocks.save.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        signIn("member");
+        const { rerender } = render(app());
+        await screen.findByText("new");
+        fireEvent.click(screen.getByRole("button", { name: "save" }));
+        signIn("another-member");
+        rerender(app());
+        await screen.findByText("new");
+        await act(async () => finish({ data: { skipped: true } }));
+        screen.getByText("new");
+        expect(mocks.save.mock.calls[0][0].signal.aborted).toBe(true);
     });
 });

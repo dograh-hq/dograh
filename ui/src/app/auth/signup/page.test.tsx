@@ -23,6 +23,7 @@ describe("Sign up", () => {
         mocks.signup.mockResolvedValue({ error: { detail: "Email already registered" }, response: { status: 409 } });
         render(<SignupPage />);
         submit();
+        expect(screen.getByLabelText("Email").hasAttribute("readonly")).toBe(true);
         expect((await screen.findByRole("alert")).textContent).toContain("An account with this email already exists.");
         expect(screen.getByRole("link", { name: "Sign in instead" }).getAttribute("href")).toBe("/auth/login");
         expect(screen.getByLabelText("Email").getAttribute("aria-invalid")).toBe("true");

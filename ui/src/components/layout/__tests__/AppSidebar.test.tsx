@@ -34,20 +34,23 @@ describe("Live Calls in the sidebar", () => {
         mocks.allowed = true;
     });
 
-    it("is listed as an Enterprise feature in Community", () => {
+    it("is listed with the plans that include it in Community", () => {
         const link = liveCalls();
         expect(link?.getAttribute("href")).toBe("/live-calls");
-        expect(link?.textContent).toContain("Enterprise");
+        expect(link?.textContent).toContain("Cloud / Enterprise");
     });
 
-    it("has no Enterprise label when the feature is on", () => {
+    it("has no plan label when the feature is on", () => {
         mocks.config.edition = "enterprise";
         mocks.features.add("live_calls");
         expect(liveCalls()?.textContent).toBe("Live Calls");
     });
 
-    it("stays hidden on Cloud and Enterprise installs without the feature", () => {
-        mocks.config.edition = "enterprise";
+    it.each([
+        ["Cloud", { deploymentMode: "saas", edition: "community" }],
+        ["Enterprise installs", { deploymentMode: "oss", edition: "enterprise" }],
+    ])("stays hidden on %s without the feature", (_name, config) => {
+        mocks.config = config;
         expect(liveCalls()).toBeNull();
     });
 

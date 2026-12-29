@@ -293,7 +293,7 @@ def test_provider_endpoint_inventory():
             "minimax",
             "sarvam",
         },
-        "REALTIME": {"azure_realtime"},
+        "REALTIME": {"azure_realtime", "openai_realtime"},
         "TTS": {"deepgram", "murf", "elevenlabs", "openai", "speaches", "minimax"},
         "STT": {"deepgram", "openai", "speaches", "huggingface", "elevenlabs"},
         "EMBEDDINGS": {"openrouter", "azure"},

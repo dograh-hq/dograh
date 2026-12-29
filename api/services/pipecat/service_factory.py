@@ -494,18 +494,8 @@ def _deepgram_base_url(service_config) -> str:
     return base_url.rstrip("/")
 
 
-def _deepgram_websocket_url(base_url: str, path: str = "") -> str:
-    """Rewrite a Deepgram base URL as the WebSocket URL a service expects.
-
-    Each Deepgram service in pipecat wants a different shape of the same host:
-    ``DeepgramSTTService`` takes the base URL and derives both schemes itself,
-    the Flux services want a full ``wss://host/v2/listen`` or
-    ``wss://host/v2/speak``, and ``DeepgramTTSService`` wants ``wss://host``
-    and appends its own path. Deriving them all from one configured value keeps
-    a single source of truth
-    for where audio goes. Expects the output of :func:`_deepgram_base_url`,
-    which guarantees a scheme.
-    """
+def _websocket_url(base_url: str, path: str = "") -> str:
+    """Convert the scheme and append a service path to the configured prefix."""
     parsed = urlparse(base_url)
     scheme = {"http": "ws", "https": "wss"}.get(parsed.scheme, parsed.scheme)
     return urlunparse(
@@ -730,7 +720,7 @@ def create_stt_service(
             return DeepgramFluxSTTService(
                 api_key=user_config.stt.api_key,
                 # Flux takes a fully-qualified socket URL, not a host.
-                url=_deepgram_websocket_url(deepgram_base_url, "/v2/listen"),
+                url=_websocket_url(deepgram_base_url, "/v2/listen"),
                 settings=DeepgramFluxSTTSettings(**settings_kwargs),
                 should_interrupt=False,  # Let UserAggregator take care of sending InterruptionFrame
                 sample_rate=audio_config.transport_in_sample_rate,
@@ -1008,7 +998,7 @@ def create_tts_service(
             return DeepgramFluxTTSService(
                 api_key=user_config.tts.api_key,
                 # Flux takes a fully-qualified socket URL, not a host.
-                url=_deepgram_websocket_url(deepgram_base_url, "/v2/speak"),
+                url=_websocket_url(deepgram_base_url, "/v2/speak"),
                 settings=DeepgramFluxTTSSettings(
                     voice=voice,
                     speed=speed,
@@ -1022,7 +1012,7 @@ def create_tts_service(
         return DeepgramTTSService(
             api_key=user_config.tts.api_key,
             # Wants wss://host with no path; it appends /v1/speak itself.
-            base_url=_deepgram_websocket_url(deepgram_base_url),
+            base_url=_websocket_url(deepgram_base_url),
             settings=DeepgramTTSSettings(voice=voice, speed=speed),
             skip_text_types=["recording_router", "recording"],
             silence_time_s=1.0,
@@ -1803,11 +1793,20 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
         + (f", location={vertex_location}" if vertex_location else "")
     )
 
+    openai_kwargs = {}
+    if provider == ServiceProviders.OPENAI_REALTIME.value:
+        base_url = getattr(realtime_config, "base_url", None)
+        if base_url:
+            _validate_runtime_service_url(base_url, "base_url", provider)
+            path = "/live/sessions" if model == "gpt-live-1" else "/realtime"
+            openai_kwargs["base_url"] = _websocket_url(base_url, path)
+
     if provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1":
         from api.services.pipecat.realtime.openai_live import DograhOpenAILiveLLMService
 
         return DograhOpenAILiveLLMService(
             api_key=api_key,
+            **openai_kwargs,
             backend_model=realtime_config.backend_model,
             settings=DograhOpenAILiveLLMService.Settings(
                 model=model,
@@ -1835,6 +1834,7 @@ def create_realtime_llm_service(user_config, audio_config: "AudioConfig"):
 
         return DograhOpenAIRealtimeLLMService(
             api_key=api_key,
+            **openai_kwargs,
             settings=DograhOpenAIRealtimeLLMService.Settings(
                 model=model,
                 session_properties=SessionProperties(

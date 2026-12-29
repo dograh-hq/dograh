@@ -428,7 +428,7 @@ def render_url_template(
         authority = template_authority(url)
         host = _render_string(
             authority,
-            {"initial_context": dict(host_context or {})},
+            {"initial_context": host_context},
             value_formatter=_format_url_value,
             replace_escaped_newlines=False,
             default_tz=url_tz,

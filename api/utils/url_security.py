@@ -52,7 +52,7 @@ def hosted() -> bool:
 
 
 # Only {{initial_context.<key>}} is allowed in a hosted hostname, without filters.
-_HOST_PLACEHOLDER = re.compile(r"\{\{\s*initial_context(?:\.[A-Za-z0-9_-]+)+\s*\}\}")
+_HOST_PLACEHOLDER = re.compile(r"\{\{\s*initial_context(?:\.[^.\s|{}]+)+\s*\}\}")
 _HOST_PLACEHOLDER_MASK = "tenant"
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 

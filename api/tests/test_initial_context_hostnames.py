@@ -11,6 +11,7 @@ from api.errors import BlockedOutboundDestination
 from api.services import tool_management
 from api.services.pipecat import pre_call_fetch
 from api.services.workflow.destinations import validate_workflow_destinations
+from api.services.workflow.initial_context import run_template_context
 from api.services.workflow.tools import custom_tool
 from api.utils import url_security
 from api.utils.template_renderer import render_url_template
@@ -117,16 +118,48 @@ async def test_tool_execution_ignores_llm_and_gathered_values_for_host(monkeypat
     assert sent == [] and result["status"] == "error"
 
 
-def test_pre_call_fetch_host_reads_call_context():
-    method, url, _, _ = pre_call_fetch._build_request(
-        url=TENANT_URL,
+def _pre_call_url(url, call_context):
+    _, request_url, _, _ = pre_call_fetch._build_request(
+        url=url,
         method="GET",
         body_template=None,
         custom_headers=None,
-        render_context={"tenant": "alpha"},
-        workflow_run_id=1,
+        render_context=pre_call_fetch._render_context(call_context, 5, 77),
+        host_context=call_context,
+        workflow_run_id=77,
     )
-    assert url == "https://alpha.example-saas.com/api/v3/tickets"
+    return request_url
+
+
+def test_pre_call_fetch_host_reads_call_context():
+    assert _pre_call_url(TENANT_URL, {"tenant": "alpha"}) == (
+        "https://alpha.example-saas.com/api/v3/tickets"
+    )
+
+
+@pytest.mark.parametrize("key", ["workflow_run_id", "agent_id"])
+def test_pre_call_fetch_host_cannot_read_run_ids(key):
+    url = "https://{{initial_context.%s}}.example-saas.com/x" % key
+    with pytest.raises(ValueError, match="has no value"):
+        _pre_call_url(url, {"tenant": "alpha"})
+
+
+def test_campaign_column_lookup_is_case_insensitive():
+    run = SimpleNamespace(initial_context={"Tenant": "alpha"}, campaign_id=1)
+    initial = run_template_context(run)
+    rendered = render_url_template(
+        TENANT_URL, {"initial_context": initial}, host_context=initial
+    )
+    assert rendered == "https://alpha.example-saas.com/api/v3/tickets"
+    assert _pre_call_url(TENANT_URL, initial) == rendered
+
+
+@pytest.mark.parametrize("key", ["café", "tenant-id", "Tenant"])
+def test_initial_context_keys_match_embed_key_names(key):
+    url = "https://{{initial_context.%s}}.example-saas.com/x" % key
+    assert render(
+        url, context={"initial_context": {key: "alpha"}}, host_context={key: "alpha"}
+    ) == ("https://alpha.example-saas.com/x")
 
 
 @pytest.mark.parametrize(

@@ -111,6 +111,7 @@ def _build_request(
     custom_headers: Optional[Iterable[Any]],
     body_template: Optional[dict],
     render_context: Dict[str, Any],
+    host_context: Dict[str, Any],
     workflow_run_id: Optional[int],
 ) -> tuple[str, str, Optional[Any], httpx.Headers]:
     """Render the request from the node's templates.
@@ -123,7 +124,12 @@ def _build_request(
     if http_method not in ("GET", "POST"):
         raise ValueError(f"Unsupported pre-call fetch method {http_method!r}")
 
-    request_url = render_url_template(url, render_context, allow_missing_in_query=True)
+    request_url = render_url_template(
+        url,
+        render_context,
+        allow_missing_in_query=True,
+        host_context=host_context,
+    )
 
     payload = None
     if http_method == "POST":
@@ -213,6 +219,7 @@ async def execute_pre_call_fetch_result(
             custom_headers=custom_headers,
             body_template=body_template,
             render_context=render_context,
+            host_context=call_context_vars,
             workflow_run_id=workflow_run_id,
         )
     except Exception as e:

@@ -17,7 +17,14 @@ from api.utils.jinja_engine import (
 )
 from api.utils.template_clock import template_clock as template_clock
 from api.utils.template_clock import template_now
-from api.utils.url_security import Destination, hosted, parse_destination
+from api.utils.url_security import (
+    Destination,
+    has_templated_host,
+    hosted,
+    is_plain_rendered_host,
+    parse_destination,
+    template_authority,
+)
 
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
@@ -340,12 +347,15 @@ def render_url_template(
     context: Dict[str, Any],
     *,
     allow_missing_in_query: bool = False,
+    host_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render URL placeholders with shared template semantics and URL safety.
 
     Values are resolved by the same logic used by :func:`render_template`, then
     percent-encoded before substitution. Template variables may be used in the
-    path and query. Only OSS allows hostname substitution.
+    path and query. In hosted mode the hostname may use only
+    ``{{initial_context.<key>}}``, rendered from ``host_context``.
+    OSS renders the whole URL from ``context``.
 
     With ``allow_missing_in_query`` a variable without a value in the query
     string or fragment renders as an empty string instead of raising. The
@@ -354,6 +364,9 @@ def render_url_template(
     """
 
     configured = parse_destination(url, Destination.HTTP_TEMPLATE) if hosted() else None
+    templated_host = configured is not None and has_templated_host(url)
+    if templated_host and host_context is None:
+        raise ValueError("Hostname variables are not available for this URL.")
 
     if url.count("{{") != url.count("}}"):
         if url.count("{{") > url.count("}}"):
@@ -409,7 +422,22 @@ def render_url_template(
         default=len(url),
     )
     lenient = False
-    rendered_url = _render(url[:split_at])
+    if templated_host:
+        # Render the host from host_context only.
+        scheme, _, rest = url.partition("://")
+        authority = template_authority(url)
+        host = _render_string(
+            authority,
+            {"initial_context": host_context},
+            value_formatter=_format_url_value,
+            replace_escaped_newlines=False,
+            default_tz=url_tz,
+        )
+        rendered_url = f"{scheme}://{host}" + _render(
+            url[len(scheme) + 3 + len(authority) : split_at]
+        )
+    else:
+        rendered_url = _render(url[:split_at])
     lenient = allow_missing_in_query
     rendered_url += _render(url[split_at:])
 
@@ -418,7 +446,18 @@ def render_url_template(
 
     if configured is not None:
         rendered = parse_destination(rendered_url, Destination.HTTP)
-        if (configured.scheme, configured.netloc) != (rendered.scheme, rendered.netloc):
+        if templated_host:
+            # Host may change; scheme and port may not.
+            same_origin = (configured.scheme, configured.port) == (
+                rendered.scheme,
+                rendered.port,
+            ) and is_plain_rendered_host(rendered)
+        else:
+            same_origin = (configured.scheme, configured.netloc) == (
+                rendered.scheme,
+                rendered.netloc,
+            )
+        if not same_origin:
             raise ValueError("URL placeholders cannot change the configured origin.")
 
     original_parsed = urlparse(url)

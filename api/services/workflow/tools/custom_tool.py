@@ -439,6 +439,7 @@ async def execute_http_tool(
             render_url_template,
             url=url,
             context=url_render_context,
+            host_context=initial_context,
         )
         _rendered_url = url
     except ValueError as e:

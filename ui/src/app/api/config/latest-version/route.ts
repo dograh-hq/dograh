@@ -18,7 +18,7 @@ async function getReleases(): Promise<Releases> {
     } catch {
         // A self-hosted deployment may only allow connections to the registry.
     }
-    return registryReleases(process.env.DOGRAH_ENTERPRISE_RELEASE);
+    return registryReleases();
 }
 
 export async function GET() {

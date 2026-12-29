@@ -10,7 +10,6 @@ const request = vi.fn();
 beforeEach(() => {
     vi.resetModules();
     vi.stubGlobal("fetch", request);
-    vi.stubEnv("DOGRAH_ENTERPRISE_RELEASE", "");
     vi.stubEnv("DOGRAH_UPDATES_MODE", "online");
 });
 
@@ -39,7 +38,7 @@ describe("Release catalog", () => {
         const pair = await Promise.all([registryReleases(), registryReleases()]);
         expect(pair.map(response => response.community)).toEqual(["1.55.0", "1.55.0"]);
         expect(request).toHaveBeenCalledTimes(6);
-        expect((await registryReleases("1.9.0")).enterprise).toBe("1.9.0");
+        expect((await registryReleases()).enterprise).toBe("1.55.0");
         expect(request).toHaveBeenCalledTimes(6);
         vi.setSystemTime(Date.now() + 301_000);
         request.mockImplementation(() => new Response(null, { status: 503 }));
@@ -82,16 +81,7 @@ describe("Release catalog", () => {
         expect(request.mock.calls[0][0]).toBe("https://app.dograh.com/api/updates/v1/releases");
         expect(request).toHaveBeenCalledOnce();
         request.mockResolvedValueOnce(new Response(null, { status: 503 })).mockImplementation(registry);
-        expect(await (await localVersions()).json()).toEqual({ latest: "1.55.0", enterprise: null });
-    });
-
-    it("uses locally confirmed Enterprise releases during central outages only for shared tags", async () => {
-        request.mockImplementation((url: string | URL) => String(url).startsWith("https://app.dograh.com/")
-            ? new Response(null, { status: 503 }) : registry(url));
-        vi.stubEnv("DOGRAH_ENTERPRISE_RELEASE", "1.9.0");
-        expect(await (await localVersions()).json()).toEqual({ latest: "1.55.0", enterprise: "1.9.0" });
-        vi.stubEnv("DOGRAH_ENTERPRISE_RELEASE", "1.60.0");
-        expect((await (await localVersions()).json()).enterprise).toBeNull();
+        expect(await (await localVersions()).json()).toEqual({ latest: "1.55.0", enterprise: "1.55.0" });
     });
 
     it.each(["disabled", "bundled", "publisher"])("never makes an outbound release check in %s mode", async mode => {

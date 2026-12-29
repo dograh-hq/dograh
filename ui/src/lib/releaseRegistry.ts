@@ -47,7 +47,7 @@ async function fetchCommonTags() {
 }
 
 // Share complete public tag lists across browsers on this server. Never cache
-// bearer tokens, failed lookups, or the operator's Enterprise confirmation.
+// bearer tokens or failed lookups.
 const CACHE_MS = 5 * 60 * 1000;
 let cached: { tags: string[]; expiresAt: number } | undefined;
 let inFlight: Promise<string[]> | undefined;
@@ -61,11 +61,9 @@ async function commonTags() {
     return inFlight;
 }
 
-export async function registryReleases(confirmedEnterprise?: string): Promise<Releases> {
+export async function registryReleases(): Promise<Releases> {
     const common = await commonTags();
     const community = common[common.length - 1];
-    // The private release process finishes separately from the public build.
-    const enterprise = confirmedEnterprise && common.includes(confirmedEnterprise)
-        ? confirmedEnterprise : null;
-    return { schema_version: 1, community, enterprise };
+    // Community and Enterprise are released together from the same tag.
+    return { schema_version: 1, community, enterprise: community };
 }

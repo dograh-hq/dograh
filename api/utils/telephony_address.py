@@ -25,6 +25,9 @@ AddressType = Literal["pstn", "sip_uri", "sip_extension"]
 
 _PSTN_DIGITS_RE = re.compile(r"^\d{8,15}$")
 _PSTN_STRIP_RE = re.compile(r"[\s\-\(\)]")
+# "+" or the "00" access prefix, when a country code follows. No country code
+# starts with 0, so "+0804..." is a national number behind a stray "+".
+_INTERNATIONAL_PREFIX_RE = re.compile(r"^(?:\+|\+?00)(?=[1-9])")
 # RFC 3261 SIP URI: sip:user@host[:port][;params][?headers]
 # We only normalize scheme, host, port, and the user part (preserving case).
 _SIP_URI_RE = re.compile(
@@ -47,7 +50,9 @@ def normalize_telephony_address(
     """Normalize a telephony address into a canonical form for storage/lookup.
 
     `country_hint` is an ISO-2 country code used to disambiguate non-E.164
-    PSTN inputs (e.g. "08043071383" with hint "IN" → "+918043071383").
+    PSTN inputs (e.g. "08043071383" with hint "IN" → "+918043071383"). It is
+    not applied to a number that already carries a country code, written with
+    "+" or "00" (e.g. "00918043071383" → "+918043071383").
     """
     if raw is None:
         raise ValueError("address must not be None")
@@ -61,16 +66,18 @@ def normalize_telephony_address(
         return _normalize_sip_uri(raw)
 
     digits = _PSTN_STRIP_RE.sub("", raw)
-    if digits.startswith("+"):
-        digits = digits[1:]
+    digits, has_country_code = _INTERNATIONAL_PREFIX_RE.subn("", digits)
+    digits = digits.removeprefix("+")
     if _PSTN_DIGITS_RE.fullmatch(digits):
-        return _normalize_pstn(digits, country_hint)
+        return _normalize_pstn(digits, country_hint, bool(has_country_code))
 
     # Anything else — short numeric extension, alphanumeric username, etc.
     return NormalizedAddress(canonical=raw.lower(), address_type="sip_extension")
 
 
-def _normalize_pstn(digits: str, country_hint: Optional[str]) -> NormalizedAddress:
+def _normalize_pstn(
+    digits: str, country_hint: Optional[str], has_country_code: bool
+) -> NormalizedAddress:
     country_code: Optional[str] = None
 
     # If a country hint is given and the digits don't already start with that
@@ -78,7 +85,7 @@ def _normalize_pstn(digits: str, country_hint: Optional[str]) -> NormalizedAddre
     # zero that needs stripping (e.g. India "0xxxx" → "+91xxxx").
     if country_hint:
         dial = get_country_code(country_hint)
-        if dial:
+        if dial and (digits.startswith(dial) or not has_country_code):
             country_code = country_hint.upper()
             if not digits.startswith(dial):
                 stripped = digits.lstrip("0")

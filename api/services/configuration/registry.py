@@ -900,6 +900,10 @@ class OpenAIRealtimeLLMConfiguration(BaseLLMConfiguration):
     provider: Literal[ServiceProviders.OPENAI_REALTIME] = (
         ServiceProviders.OPENAI_REALTIME
     )
+    base_url: str = Field(
+        default="https://api.openai.com/v1",
+        description="Optional OpenAI API base URL (e.g. https://gateway.example/v1).",
+    )
     model: str = Field(
         default="gpt-realtime-2",
         description="Choose GPT-Live for full-duplex speech or a GPT-Realtime model.",

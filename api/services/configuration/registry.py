@@ -1547,16 +1547,20 @@ class GoogleTTSConfiguration(BaseTTSConfiguration):
     )
 
 
-OPENAI_TTS_MODELS = ["gpt-4o-mini-tts"]
+OPENAI_TTS_DEFAULT_MODEL = "gpt-realtime-2.1-mini"
+OPENAI_TTS_MODELS = [OPENAI_TTS_DEFAULT_MODEL]
 
 
 @register_tts(provider=OPENAI_PROVIDER)
 class OpenAITTSService(BaseTTSConfiguration):
     provider: Literal[ServiceProviders.OPENAI] = ServiceProviders.OPENAI
     model: str = Field(
-        default="gpt-4o-mini-tts",
-        description="OpenAI TTS model.",
-        json_schema_extra={"examples": OPENAI_TTS_MODELS},
+        default=OPENAI_TTS_DEFAULT_MODEL,
+        description=(
+            "OpenAI model that speaks the text. With a custom base URL, the "
+            "model name your server expects."
+        ),
+        json_schema_extra={"examples": OPENAI_TTS_MODELS, "allow_custom_input": True},
     )
     voice: str = Field(
         default="alloy",

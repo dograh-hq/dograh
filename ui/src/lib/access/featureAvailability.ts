@@ -6,7 +6,6 @@ export const DOGRAH_CLOUD_URL = "https://app.dograh.com";
  * The one place that says where a feature missing from Community can be used.
  * Lives outside `ee/` so every edition of the UI shares the same wording.
  */
-export const PAID_PLANS_LABEL = "Cloud / Enterprise";
 const PAID_PLANS = "Dograh Cloud or the Enterprise plan";
 export const AVAILABLE_ON_PAID_PLANS = `Available on ${PAID_PLANS}`;
 

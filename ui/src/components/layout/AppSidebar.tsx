@@ -64,7 +64,7 @@ import { useAppConfig } from "@/context/AppConfigContext";
 import { useLeadForms } from "@/context/LeadFormsContext";
 import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsContext";
 import { useLatestReleaseVersion } from "@/hooks/useLatestReleaseVersion";
-import { AVAILABLE_ON_PAID_PLANS, PAID_PLANS_LABEL } from "@/lib/access/featureAvailability";
+import { AVAILABLE_ON_PAID_PLANS } from "@/lib/access/featureAvailability";
 import { Feature, type FeatureName, Perm, type Permission } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
 import { accountProfile } from "@/lib/auth/profile";
@@ -317,11 +317,6 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
           >
             {item.title}
           </span>
-          {locked && !isCollapsed && (
-            <span className="shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-              {PAID_PLANS_LABEL}
-            </span>
-          )}
           {count > 0 && (
             <span
               aria-hidden

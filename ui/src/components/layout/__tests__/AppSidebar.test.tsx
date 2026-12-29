@@ -34,13 +34,13 @@ describe("Live Calls in the sidebar", () => {
         mocks.allowed = true;
     });
 
-    it("is listed with the plans that include it in Community", () => {
+    it("is listed in Community, where its page says which plans include it", () => {
         const link = liveCalls();
         expect(link?.getAttribute("href")).toBe("/live-calls");
-        expect(link?.textContent).toContain("Cloud / Enterprise");
+        expect(link?.textContent).toBe("Live Calls");
     });
 
-    it("has no plan label when the feature is on", () => {
+    it("is listed when the feature is on", () => {
         mocks.config.edition = "enterprise";
         mocks.features.add("live_calls");
         expect(liveCalls()?.textContent).toBe("Live Calls");

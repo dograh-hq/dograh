@@ -19,8 +19,9 @@ it.each([["loading or unavailable", null], ["self-hosted", { deployment_mode: "o
         expect(screen.getByRole("link", { name: "upgrade this install to Enterprise" })).toBeTruthy();
     });
 
-it("shows no upgrade message on a hosted deployment", () => {
+it("says Live Calls is unavailable, without an upgrade message, on a hosted deployment", () => {
     mocks.access = { deployment_mode: "saas" };
     render(<LiveCalls />);
+    expect(screen.getByText(/unavailable on this deployment/)).toBeTruthy();
     expect(screen.queryByText(message)).toBeNull();
 });

@@ -79,10 +79,19 @@ export function LicenseSection() {
 
 export const LiveCallsLayout: FC<{ children: ReactNode }> = ({ children }) => <>{children}</>;
 
-export const LiveCalls: FC<{ runId?: number }> = () => (
-    <PageLayout title="Live Calls" description="Listen to calls in progress, take over from the agent, or end a call.">
-        <PageSection title="Live call monitoring">
-            <EnterpriseNotice>{featureAvailability(Feature.LIVE_CALLS)}</EnterpriseNotice>
-        </PageSection>
-    </PageLayout>
-);
+export const LiveCalls: FC<{ runId?: number }> = () => {
+    const { access } = useAccess();
+    const hosted = access && access.deployment_mode !== "oss";
+
+    return (
+        <PageLayout title="Live Calls" description="Listen to calls in progress, take over from the agent, or end a call.">
+            <PageSection title="Live call monitoring">
+                {hosted ? (
+                    <p className="text-sm text-muted-foreground">Live call monitoring is unavailable on this deployment. Contact your administrator.</p>
+                ) : (
+                    <EnterpriseNotice>{featureAvailability(Feature.LIVE_CALLS)}</EnterpriseNotice>
+                )}
+            </PageSection>
+        </PageLayout>
+    );
+};

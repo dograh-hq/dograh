@@ -24,6 +24,7 @@ from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
 )
+from api.services.enterprise import OutboundPolicyError
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony.base import CallInitiationUncertainError
 from api.services.telephony.factory import get_telephony_provider_by_id
@@ -299,6 +300,12 @@ async def _execute_resolved_target(
             name=workflow_run_name,
             workflow_id=target.workflow.id,
             mode=workflow_run_mode,
+            contact_phone=request.phone_number,
+            api_context=(
+                merge_external_initial_context({}, request.initial_context)
+                if not use_draft
+                else None
+            ),
             initial_context=run_inputs.initial_context,
             user_id=api_key_created_by,
             organization_id=target.organization_id,
@@ -389,6 +396,15 @@ async def _execute_resolved_target(
             workflow_id=target.workflow.id,
             organization_id=target.organization_id,
         )
+    except OutboundPolicyError as e:
+        await mark_workflow_run_failed(
+            workflow_run.id,
+            str(e),
+            organization_id=target.organization_id,
+            error_disposition=e.disposition,
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run.id)
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except CallInitiationUncertainError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:

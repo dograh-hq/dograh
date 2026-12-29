@@ -95,3 +95,12 @@ export const LiveCalls: FC<{ runId?: number }> = () => {
         </PageLayout>
     );
 };
+
+export function Leads({ contactId }: { contactId?: string }) {
+    const notice = (
+        <PageSection title="All Leads">
+            <EnterpriseNotice>{featureAvailability(Feature.CONTACT_HUB)}</EnterpriseNotice>
+        </PageSection>
+    );
+    return contactId ? <PageLayout title="Contact">{notice}</PageLayout> : notice;
+}

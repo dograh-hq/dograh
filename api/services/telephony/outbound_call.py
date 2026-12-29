@@ -11,10 +11,17 @@ import aiohttp
 from loguru import logger
 
 from api.services.call_concurrency.rate_limiter import rate_limiter
+from api.services.enterprise import enterprise
 from api.services.telephony.base import (
     CallInitiationResult,
     CallInitiationUncertainError,
 )
+
+
+async def check_outbound_policy(organization_id: int, phone: str) -> None:
+    policy = enterprise().outbound_policy
+    if policy is not None:
+        await policy(organization_id, phone)
 
 
 @dataclass(frozen=True)
@@ -65,12 +72,15 @@ class OutboundAttempt:
         config_id: int,
         workflow_run_id: int,
         organization_id: int,
+        to_number: str,
         **kwargs,
     ):
         """Reserve capacity until a verified callback or the voice deadline."""
+        await check_outbound_policy(organization_id, to_number)
         try:
             return await self.place(
                 provider,
+                to_number=to_number,
                 workflow_run_id=workflow_run_id,
                 organization_id=organization_id,
                 **kwargs,

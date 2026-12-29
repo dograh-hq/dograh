@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ from api.db.models import (
 from api.enums import WorkflowRunState
 from api.schemas.campaign import TrafficSplitRequest
 from api.schemas.workflow import WorkflowRunResponseSchema
+from api.services.contacts import contact_directory
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
 
@@ -426,8 +428,14 @@ class CampaignClient(BaseDBClient):
         telephony_configuration_id: Optional[int] = None,
         rate_limit_per_second: int = 1,
         traffic_split: dict | None = None,
+        source_rows: Iterable[dict] | None = None,
     ) -> CampaignModel:
         """Create a new campaign"""
+        contacts = (
+            await contact_directory(organization_id)
+            if source_rows is not None
+            else None
+        )
         async with self.async_session() as session:
             # Build orchestrator_metadata with max_concurrency if provided
             orchestrator_metadata = {}
@@ -457,6 +465,9 @@ class CampaignClient(BaseDBClient):
                 rate_limit_per_second=rate_limit_per_second,
             )
             session.add(campaign)
+            if contacts and source_rows is not None:
+                await session.flush()
+                await contacts.capture_campaign(session, campaign, source_rows)
             try:
                 await session.commit()
             except Exception as e:

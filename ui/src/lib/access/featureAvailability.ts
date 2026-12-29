@@ -10,6 +10,7 @@ const PAID_PLANS = "Dograh Cloud or the Enterprise plan";
 export const AVAILABLE_ON_PAID_PLANS = `Available on ${PAID_PLANS}`;
 
 const SUBJECTS = {
+    [Feature.CONTACT_HUB]: "Lead management",
     [Feature.LIVE_CALLS]: "Live call monitoring",
     [Feature.MULTI_WORKSPACE]: "Creating additional workspaces",
     [Feature.MEMBER_INVITES]: "Inviting members",

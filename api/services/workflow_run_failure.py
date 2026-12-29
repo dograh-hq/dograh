@@ -46,6 +46,7 @@ async def mark_workflow_run_failed(
     workflow_run_id: int,
     error_message: str,
     *,
+    error_disposition: str = TelephonyCallStatus.ERROR.value,
     only_if_unfinished: bool = True,
     expected_voice_deadline: datetime | None = None,
     expected_call_id: str | None = None,
@@ -63,8 +64,11 @@ async def mark_workflow_run_failed(
     # When a callback exited before finishing an unconnected call, deliver
     # the provider's outcome, without fabricating a pipeline error.
     if provider_status is None:
-        disposition = TelephonyCallStatus.ERROR.value
-        context = {"error": error_message, "call_status": disposition}
+        disposition = error_disposition
+        context = {
+            "error": error_message,
+            "call_status": TelephonyCallStatus.ERROR.value,
+        }
         logs = {"realtime_feedback_events": [build_run_failure_event(error_message)]}
     else:
         missed_media = provider_status == TelephonyCallStatus.COMPLETED

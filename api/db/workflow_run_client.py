@@ -38,6 +38,7 @@ from api.db.models import (
 from api.db.tenant_session import tenant_read
 from api.enums import CallType, StorageBackend, WorkflowRunMode, WorkflowRunState
 from api.schemas.workflow import WorkflowRunResponseSchema
+from api.services.contacts import contact_directory
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
 
@@ -231,10 +232,15 @@ class WorkflowRunClient(BaseDBClient):
         outbound_attempt_digest: str | None = None,
         inbound_config_scope: bool = False,
         embed: EmbedReservation | None = None,
+        contact_phone: str | None = None,
+        api_context: dict | None = None,
     ) -> WorkflowRunModel:
         """Create a run scoped to a workspace or an explicitly supplied legacy user."""
         if organization_id is None and user_id is None:
             raise ValueError("Missing workflow scope")
+        # Evaluate the licence before opening the transaction. The workflow
+        # query below verifies the workspace before any contact can be written.
+        contacts = await contact_directory(organization_id) if contact_phone else None
         async with self.async_session() as session:
             workflow_query = (
                 select(WorkflowModel)
@@ -364,6 +370,15 @@ class WorkflowRunClient(BaseDBClient):
                         origin=embed.origin,
                         expires_at=embed.expires_at,
                     )
+                )
+            if contacts and contact_phone:
+                await session.flush()
+                await contacts.capture_call(
+                    session,
+                    workflow.organization_id,
+                    new_run,
+                    contact_phone,
+                    api_context,
                 )
             try:
                 await session.commit()
@@ -1111,6 +1126,7 @@ class WorkflowRunClient(BaseDBClient):
         called_number: str,
     ) -> bool:
         """Attach a single attempt to a caller-supplied run before dispatch."""
+        contacts = await contact_directory(organization_id)
         async with self.async_session() as session:
             run = await self._lock_outbound_start(
                 session,
@@ -1136,6 +1152,10 @@ class WorkflowRunClient(BaseDBClient):
                 "provider": provider,
             }
             run.voice_recovery_at = datetime.now(UTC) + VOICE_RECOVERY_GRACE
+            if contacts:
+                await contacts.capture_call(
+                    session, organization_id, run, called_number, None
+                )
             await session.commit()
             return True
 

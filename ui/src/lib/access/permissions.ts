@@ -38,6 +38,7 @@ export const Feature = {
     SSO_OIDC: "sso_oidc",
     AUDIT_LOG: "audit_log",
     CUSTOM_ROLES: "custom_roles",
+    CONTACT_HUB: "contact_hub",
 } as const;
 
 export type FeatureName = (typeof Feature)[keyof typeof Feature];

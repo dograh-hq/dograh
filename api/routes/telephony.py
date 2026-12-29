@@ -33,6 +33,7 @@ from api.services.call_concurrency import (
     WorkflowRunSlotAlreadyBoundError,
     call_concurrency,
 )
+from api.services.enterprise import OutboundPolicyError
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony import ws_auth
 from api.services.telephony.base import CallInitiationUncertainError
@@ -215,6 +216,7 @@ async def initiate_call(
                 workflow_run_mode,
                 user_id=user.id,
                 call_type=CallType.OUTBOUND,
+                contact_phone=phone_number,
                 initial_context=run_inputs.initial_context,
                 organization_id=user.selected_organization_id,
                 recoverable_voice=True,
@@ -313,6 +315,15 @@ async def initiate_call(
             from_number=from_number,
             **keywords,
         )
+    except OutboundPolicyError as e:
+        await mark_workflow_run_failed(
+            workflow_run_id,
+            str(e),
+            organization_id=user.selected_organization_id,
+            error_disposition=e.disposition,
+        )
+        await call_concurrency.release_workflow_run_slot(workflow_run_id)
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except CallInitiationUncertainError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:

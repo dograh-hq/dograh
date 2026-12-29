@@ -35,6 +35,7 @@ class Feature(str, Enum):
     SSO_OIDC = "sso_oidc"
     AUDIT_LOG = "audit_log"
     CUSTOM_ROLES = "custom_roles"
+    CONTACT_HUB = "contact_hub"
 
 
 FEATURE_LABELS: dict[Feature, str] = {
@@ -45,6 +46,7 @@ FEATURE_LABELS: dict[Feature, str] = {
     Feature.SSO_OIDC: "Single sign-on",
     Feature.AUDIT_LOG: "Audit log",
     Feature.CUSTOM_ROLES: "Custom roles",
+    Feature.CONTACT_HUB: "Contact Hub",
 }
 
 

@@ -14,6 +14,7 @@ from api.services.call_concurrency import (
     WorkflowRunSlotAlreadyBoundError,
     call_concurrency,
 )
+from api.services.contacts import inbound_lead_context
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.telephony.base import NormalizedInboundData
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
@@ -104,17 +105,28 @@ async def admit_inbound_call(
     try:
         inputs = await prepare_workflow_run_inputs(db, workflow)
         context = await prepare_context(inputs.definition_id) if prepare_context else {}
+        direction = call.initial_context.get("direction") or "inbound"
+        phone = call.initial_context.get(
+            "caller_number" if direction == "inbound" else "called_number"
+        )
+        lead = (
+            await inbound_lead_context(organization_id, workflow.id, phone)
+            if direction == "inbound" and phone
+            else {}
+        )
         run = await db.create_workflow_run(
             name or f"WR-TEL-IN-{uuid.uuid4().int % 100000000:08d}",
             workflow.id,
             call.provider,
             user_id=workflow.user_id,
             call_type=CallType.INBOUND,
+            contact_phone=phone,
             initial_context={
                 **context,
+                **lead,
                 **call.initial_context,
                 # An externally initiated agent stream can carry an outbound call.
-                "direction": call.initial_context.get("direction") or "inbound",
+                "direction": direction,
                 "provider": call.provider,
             },
             gathered_context={**call.gathered_context, "call_id": call.call_id},

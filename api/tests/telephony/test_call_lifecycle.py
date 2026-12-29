@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi import HTTPException
 
+from api.services.enterprise import enterprise
 from api.services.telephony import inbound_call, registry
 from api.services.telephony.base import (
     CallInitiationResult,
@@ -18,12 +19,19 @@ from api.services.telephony.base import (
 from api.services.telephony.outbound_call import OutboundAttempt
 
 
+@pytest.fixture
+def allowed_destination(monkeypatch):
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(enterprise(), "outbound_policy", check)
+    return check
+
+
 @pytest.mark.parametrize("supports_id", [True, False])
 @pytest.mark.parametrize(
     "error", [TimeoutError, ConnectionResetError, asyncio.CancelledError]
 )
 async def test_interrupted_placement_keeps_capacity_and_records_deadline(
-    supports_id, error
+    supports_id, error, allowed_destination
 ):
     db = AsyncMock()
     provider = SimpleNamespace(
@@ -44,7 +52,9 @@ async def test_interrupted_placement_keeps_capacity_and_records_deadline(
             workflow_run_id=101,
             organization_id=5,
             config_id=22,
+            to_number="+12025550143",
         )
+    allowed_destination.assert_awaited_once_with(5, "+12025550143")
     kwargs = provider.initiate_call.await_args.kwargs
     if supports_id:
         assert kwargs["attempt_id"] == attempt.token
@@ -59,7 +69,7 @@ async def test_interrupted_placement_keeps_capacity_and_records_deadline(
     provider.initiate_call.assert_awaited_once()
 
 
-async def test_outbound_rejection_is_distinct_from_a_missing_id():
+async def test_outbound_rejection_is_distinct_from_a_missing_id(allowed_destination):
     attempt = OutboundAttempt()
     db = AsyncMock()
     provider = SimpleNamespace(
@@ -68,7 +78,9 @@ async def test_outbound_rejection_is_distinct_from_a_missing_id():
             side_effect=[HTTPException(403), CallInitiationResult("", "queued")]
         ),
     )
-    settings = dict(workflow_run_id=9, organization_id=5, config_id=2)
+    settings = dict(
+        workflow_run_id=9, organization_id=5, config_id=2, to_number="+12025550143"
+    )
     with pytest.raises(HTTPException):
         await attempt.place_interactive(db, provider, **settings)
     db.record_uncertain_outbound_call.assert_not_awaited()
@@ -354,3 +366,37 @@ async def test_terminal_carrier_record_requires_exact_id_and_destination(name, r
     assert parsed.confirms("abc", "+15551234567")
     assert not parsed.confirms("xyz", "+15551234567")
     assert not parsed.confirms("abc", "+15551234568")
+
+
+@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+async def test_shared_admission_only_enriches_inbound_callers(monkeypatch, direction):
+    lookup = AsyncMock(return_value={"lead_first_name": "Ada"})
+    monkeypatch.setattr(inbound_call, "inbound_lead_context", lookup)
+    monkeypatch.setattr(inbound_call, "call_concurrency", AsyncMock())
+    monkeypatch.setattr(
+        inbound_call,
+        "authorize_workflow_run_start",
+        AsyncMock(return_value=SimpleNamespace(has_quota=True)),
+    )
+    db = AsyncMock()
+    db.create_workflow_run.return_value = SimpleNamespace(id=34)
+    workflow = SimpleNamespace(id=42, user_id=3, organization_id=5)
+    call = inbound_call.InboundCall(
+        "example",
+        "carrier",
+        {
+            "caller_number": "+12025550143",
+            "called_number": "+12025550144",
+            "direction": direction,
+        },
+    )
+    async with inbound_call.admit_inbound_call(db, workflow, 5, call):
+        values = db.create_workflow_run.await_args.kwargs
+        if direction == "inbound":
+            lookup.assert_awaited_once_with(5, 42, "+12025550143")
+            assert values["contact_phone"] == "+12025550143"
+            assert values["initial_context"]["lead_first_name"] == "Ada"
+        else:
+            lookup.assert_not_awaited()
+            assert values["contact_phone"] == "+12025550144"
+            assert "lead_first_name" not in values["initial_context"]

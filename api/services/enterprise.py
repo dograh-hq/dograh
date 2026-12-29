@@ -10,7 +10,7 @@ every enterprise feature is simply off.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol
@@ -19,8 +19,11 @@ from fastapi import APIRouter
 from loguru import logger
 
 if TYPE_CHECKING:
+    from arq.cron import CronJob
+    from arq.worker import Function
     from pipecat.processors.frame_processor import FrameProcessor
 
+    from api.db.models import CampaignModel, WorkflowRunModel
     from api.services.entitlements import LicenseStatus
     from api.services.pipecat.audio_bridge import CallAudioBridge
     from api.services.pipecat.call_audio_buffer import CallAudioBufferProcessor
@@ -42,11 +45,48 @@ class CallObserver(Protocol):
     ) -> Callable[[], None] | None: ...
 
 
+class OutboundPolicyError(Exception):
+    """A pre-dial decision with a caller-safe message and a run disposition."""
+
+    def __init__(self, message: str, *, status_code: int, disposition: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.disposition = disposition
+
+
+class ContactDirectory(Protocol):
+    """Only authenticated inputs cross this boundary. Writes share the caller's transaction."""
+
+    async def capture_call(
+        self,
+        session,
+        organization_id: int,
+        run: WorkflowRunModel,
+        phone: str,
+        api_context: dict | None,
+    ) -> None: ...
+
+    async def capture_campaign(
+        self,
+        session,
+        campaign: CampaignModel,
+        rows: Iterable[dict],
+    ) -> None: ...
+
+    async def lookup(
+        self, organization_id: int, workflow_id: int, phone: str
+    ) -> dict: ...
+
+
 @dataclass
 class EnterpriseRegistry:
     license_provider: LicenseProvider | None = None
     routers: list[APIRouter] = field(default_factory=list)
     cloud_build: bool = False
+    contacts: ContactDirectory | None = None
+    outbound_policy: Callable[[int, str], Awaitable[None]] | None = None
+    worker_functions: list[Function] = field(default_factory=list)
+    cron_jobs: list[CronJob] = field(default_factory=list)
     create_call_observer: (
         Callable[
             [CallAudioBridge, PipecatEngine, CallAudioBufferProcessor], CallObserver

@@ -601,6 +601,14 @@ async def create_campaign(
         circuit_breaker_config = request.circuit_breaker.model_dump()
 
     campaign = await db_client.create_campaign(
+        source_rows=(
+            (
+                dict(zip(validation_result.headers, row))
+                for row in validation_result.rows
+            )
+            if validation_result.headers and validation_result.rows
+            else None
+        ),
         name=request.name,
         workflow_id=workflow_id,
         traffic_split=split,

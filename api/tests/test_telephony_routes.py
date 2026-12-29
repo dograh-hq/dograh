@@ -10,6 +10,14 @@ from api.errors.telephony_errors import TelephonyError
 from api.routes.telephony import _handle_telephony_websocket, handle_inbound_run, router
 from api.services.auth.depends import get_user
 from api.services.call_concurrency import CallConcurrencyLimitError
+from api.services.enterprise import OutboundPolicyError, enterprise
+
+
+@pytest.fixture(autouse=True)
+def outbound_policy(monkeypatch):
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(enterprise(), "outbound_policy", check)
+    return check
 
 
 def _make_test_app() -> FastAPI:
@@ -125,11 +133,20 @@ def test_initiate_call_rejects_incomplete_setup_before_run_creation():
 
 
 @pytest.mark.parametrize(
-    "outcome", ["success", "uncertain", "auth_error", "metadata_error"]
+    "outcome",
+    ["success", "uncertain", "auth_error", "metadata_error", "blocked", "unavailable"],
 )
-def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(outcome):
+def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(
+    outcome, outbound_policy
+):
     from fastapi import HTTPException
 
+    if outcome in ("blocked", "unavailable"):
+        outbound_policy.side_effect = OutboundPolicyError(
+            "Rejected",
+            status_code=409 if outcome == "blocked" else 503,
+            disposition=outcome,
+        )
     uncertain = outcome == "uncertain"
     from api.services.telephony.base import CallInitiationUncertainError
 
@@ -216,6 +233,13 @@ def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(outcome):
         }
         mock_concurrency.release_workflow_run_slot.assert_not_awaited()
         fail.assert_not_awaited()
+    if outcome in ("blocked", "unavailable"):
+        assert response.status_code == (409 if outcome == "blocked" else 503)
+        assert response.json()["detail"] == "Rejected"
+        provider.initiate_call.assert_not_awaited()
+        mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
+        fail.assert_awaited_once()
+        return
     if uncertain:
         assert response.status_code == 502
         update = mock_db.record_uncertain_outbound_call.await_args

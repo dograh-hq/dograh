@@ -1981,3 +1981,185 @@ class KnowledgeBaseChunkModel(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
     )
+
+
+class LeadContactModel(Base):
+    """A dialable address, not proof of a person's identity."""
+
+    __tablename__ = "lead_contacts"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    phone = Column(Text, nullable=False)
+    first_source = Column(String, nullable=False)
+    last_call_at = Column(DateTime(timezone=True))
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    __table_args__ = (UniqueConstraint("organization_id", "phone"),)
+
+
+class LeadCallModel(Base):
+    """One contact per admitted call. No changes to historical workflow runs."""
+
+    __tablename__ = "lead_calls"
+    workflow_run_id = Column(
+        Integer, ForeignKey("workflow_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    contact_id = Column(Integer, ForeignKey("lead_contacts.id"), nullable=False)
+    __table_args__ = (Index("ix_lead_calls_contact", "contact_id", "workflow_run_id"),)
+
+
+class LeadListModel(Base):
+    """Each list owns its matching rule. A CRM connection owns one list."""
+
+    __tablename__ = "lead_lists"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    name = Column(Text, nullable=False)
+    source = Column(String, nullable=False)
+    match_field = Column(String(256), nullable=False)
+    integration_id = Column(
+        Integer, ForeignKey("lead_syncs.integration_id"), unique=True
+    )
+    __table_args__ = (UniqueConstraint("organization_id", "name"),)
+
+
+class LeadRecordModel(Base):
+    """Current account or list entry. Membership is the distinct (list, contact) pair."""
+
+    __tablename__ = "lead_records"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    list_id = Column(Integer, ForeignKey("lead_lists.id"), nullable=False)
+    # Null for a CRM tombstone. Keep the key and version to reject stale updates.
+    contact_id = Column(Integer, ForeignKey("lead_contacts.id"))
+    record_key = Column(Text, nullable=False)
+    fields = Column(JSONB, nullable=False)
+    confirmed_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    __table_args__ = (
+        UniqueConstraint("list_id", "record_key"),
+        Index("ix_lead_records_directory", "organization_id", "contact_id", "list_id"),
+        Index("ix_lead_records_lookup", "list_id", "contact_id"),
+    )
+
+
+class LeadImportModel(Base):
+    """One deliberate upload. Retrying its request cannot refresh or reapply it."""
+
+    __tablename__ = "lead_imports"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    list_id = Column(Integer, ForeignKey("lead_lists.id"), nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    request_id = Column(String(36), nullable=False)
+    digest = Column(String(64), nullable=False)
+    policy = Column(String, nullable=False)
+    counts = Column(JSONB, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "request_id"),)
+
+
+class LeadSubmissionModel(Base):
+    """Immutable mapped input, including historical versions of a list record."""
+
+    __tablename__ = "lead_submissions"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    record_id = Column(Integer, ForeignKey("lead_records.id"), nullable=False)
+    contact_id = Column(Integer, ForeignKey("lead_contacts.id"), nullable=False)
+    import_id = Column(Integer, ForeignKey("lead_imports.id"))
+    campaign_id = Column(Integer, ForeignKey("campaigns.id", ondelete="SET NULL"))
+    row_number = Column(Integer)
+    workflow_run_id = Column(
+        Integer, ForeignKey("workflow_runs.id", ondelete="SET NULL"), unique=True
+    )
+    fields = Column(JSONB, nullable=False)
+    outcome = Column(String, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "row_number"),
+        UniqueConstraint("import_id", "row_number"),
+        Index("ix_lead_history_contact", "organization_id", "contact_id", "id"),
+        Index("ix_lead_history_record", "record_id", "id"),
+    )
+
+
+class LeadSuppressionModel(Base):
+    """One opt-out interval and its optional release."""
+
+    __tablename__ = "lead_suppressions"
+    id = Column(Integer, primary_key=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    phone = Column(Text, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    reason = Column(Text, nullable=False)
+    released_at = Column(DateTime(timezone=True))
+    released_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    release_reason = Column(Text)
+    __table_args__ = (
+        Index(
+            "uq_lead_active_dnd",
+            "organization_id",
+            "phone",
+            unique=True,
+            postgresql_where=text("released_at IS NULL"),
+        ),
+    )
+
+
+class LeadLookupModel(Base):
+    __tablename__ = "lead_lookups"
+    workflow_id = Column(
+        Integer, ForeignKey("workflows.id", ondelete="CASCADE"), primary_key=True
+    )
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    list_id = Column(Integer, ForeignKey("lead_lists.id"))
+    fields = Column(JSONB, nullable=False)
+    max_age_days = Column(Integer, nullable=False)
+
+
+class LeadSyncModel(Base):
+    """Explicit opt-in. The integration owns the account, credentials and workspace."""
+
+    __tablename__ = "lead_syncs"
+    integration_id = Column(Integer, ForeignKey("integrations.id"), primary_key=True)
+    mapping = Column(JSONB, nullable=False)
+    cursor = Column(JSONB, nullable=False, default=dict)
+    next_run_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+    lease = Column(String(36))
+    failures = Column(Integer, nullable=False, default=0)
+    last_pulled_at = Column(DateTime(timezone=True))
+
+
+class LeadPushModel(Base):
+    """One explicit write at a time per record and destination. Retain its ID after delivery."""
+
+    __tablename__ = "lead_pushes"
+    integration_id = Column(
+        Integer, ForeignKey("lead_syncs.integration_id"), primary_key=True
+    )
+    lead_id = Column(Integer, ForeignKey("lead_records.id"), primary_key=True)
+    external_id = Column(String(256))
+    expected_updated_at = Column(DateTime(timezone=True))
+    request_id = Column(String(36), nullable=False)
+    payload = Column(JSONB(none_as_null=True))
+    status = Column(String, nullable=False)
+    __table_args__ = (
+        Index(
+            "ix_lead_pending_push",
+            "integration_id",
+            "lead_id",
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )

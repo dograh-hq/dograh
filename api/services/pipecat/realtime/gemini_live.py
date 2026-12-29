@@ -263,6 +263,10 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
             self._node_transition_context_received = False
             self._node_transition_context_seed_started = False
             return
+        # The transition can run before Gemini's turn_complete, which the old
+        # session will now never send. Close that reply here, or the next one
+        # gets no start boundary and nothing downstream sees it as a new reply.
+        await self._end_cut_off_bot_turn()
         await self._connect(session_resumption_handle=None)
 
     # ------------------------------------------------------------------

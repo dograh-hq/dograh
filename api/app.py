@@ -211,6 +211,11 @@ def _add_public_embed_cors_middleware() -> None:
 
 _add_public_embed_cors_middleware()
 
+if DEPLOYMENT_MODE != "oss":
+    from api.utils.refused_requests import RefusedRequestLogMiddleware
+
+    app.add_middleware(RefusedRequestLogMiddleware)
+
 api_router = APIRouter(dependencies=[Depends(audit_context)])
 
 # include subrouters here

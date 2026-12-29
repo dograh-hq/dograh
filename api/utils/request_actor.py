@@ -10,12 +10,13 @@ def set_actor(user) -> None:
 
     Only logs use this, so an incomplete user must not fail the request.
     """
-    _actor.set(
-        {
-            "account_id": getattr(user, "provider_id", None),
-            "organization_id": getattr(user, "selected_organization_id", None),
-        }
-    )
+    actor = {
+        "account_id": getattr(user, "provider_id", None),
+        "organization_id": getattr(user, "selected_organization_id", None),
+    }
+    if (api_key_id := getattr(user, "api_key_id", None)) is not None:
+        actor["api_key_id"] = api_key_id
+    _actor.set(actor)
 
 
 def clear_actor() -> None:

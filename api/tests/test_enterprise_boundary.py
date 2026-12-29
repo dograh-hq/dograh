@@ -8,7 +8,7 @@ build without it must still import and run. Core code reaches it only through
 import ast
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -132,7 +132,7 @@ def test_hosted_build_requires_the_pinned_package(monkeypatch):
     monkeypatch.setattr(seam.importlib, "import_module", load)
     assert seam.hosted_routers() == [router]
     assert seam.hosted_middleware() == [middleware]
-    load.assert_called_with("dograh_cloud")
+    assert load.call_args_list == [call("dograh_cloud")] * 2
     load.side_effect = ModuleNotFoundError(name="dograh_cloud")
     with pytest.raises(ModuleNotFoundError):
         seam.hosted_routers()

@@ -893,6 +893,9 @@ class FolderModel(Base):
 
 class WorkflowModel(Base):
     __tablename__ = "workflows"
+    __table_args__ = (
+        Index("uq_workflows_workspace_workflow", "organization_id", "id", unique=True),
+    )
     id = Column(Integer, primary_key=True, index=True)
     workflow_uuid = Column(
         String(36),
@@ -1084,7 +1087,7 @@ class WorkflowRunModel(Base):
             text("(gathered_context->>'call_id')"),
             postgresql_where=text("gathered_context->>'call_id' IS NOT NULL"),
         ),
-        Index("idx_workflow_runs_workflow_id", "workflow_id"),
+        Index("uq_workflow_runs_workflow_run", "workflow_id", "id", unique=True),
         Index("idx_workflow_runs_campaign_id", "campaign_id"),
         # Campaign claim returns look runs up by queue row (see migration
         # eac3f1de7658, which builds it concurrently).
@@ -2095,15 +2098,30 @@ class LeadCallModel(Base):
     """Shared calls can be found by number without guessing who answered."""
 
     __tablename__ = "lead_calls"
-    workflow_run_id = Column(
-        Integer, ForeignKey("workflow_runs.id", ondelete="CASCADE"), primary_key=True
-    )
-    # A database trigger checks phone ownership against the run's workflow
-    # because workflow_runs has no organization_id of its own.
-    phone_id = Column(Integer, ForeignKey("lead_phones.id"), nullable=False)
+    workflow_run_id = Column(Integer, primary_key=True)
+    workflow_id = Column(Integer, nullable=False)
+    organization_id = Column(Integer, nullable=False)
+    phone_id = Column(Integer, nullable=False)
     link_id = Column(Integer)
     __table_args__ = (
+        # Keep a run attached to its workflow and bind both sides of the
+        # call to the same workspace, including when a parent is updated.
+        ForeignKeyConstraint(
+            ["workflow_id", "workflow_run_id"],
+            ["workflow_runs.workflow_id", "workflow_runs.id"],
+            ondelete="CASCADE",
+            onupdate="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "workflow_id"],
+            ["workflows.organization_id", "workflows.id"],
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "phone_id"],
+            ["lead_phones.organization_id", "lead_phones.id"],
+        ),
         _lead_phone_link_fk(),
+        Index("ix_lead_calls_workspace_workflow", "organization_id", "workflow_id"),
         Index("ix_lead_calls_phone", "phone_id", "workflow_run_id"),
         Index("ix_lead_calls_link", "link_id", "workflow_run_id"),
     )

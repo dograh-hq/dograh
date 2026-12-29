@@ -20,6 +20,12 @@ export function useUpdateStatus(enabled: boolean) {
     const pathname = usePathname();
     const active = enabled && !loading && !!user?.id && pathname !== "/updates" && pathname !== "/after-sign-in";
     const [status, setStatus] = useState<ProductUpdateStatus>();
+    // Never show one account's updates to the next.
+    const [statusUserId, setStatusUserId] = useState(user?.id);
+    if (statusUserId !== user?.id) {
+        setStatusUserId(user?.id);
+        setStatus(undefined);
+    }
 
     useEffect(() => {
         if (!active) {

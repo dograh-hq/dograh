@@ -10,6 +10,7 @@ import {
 import type { OnboardingStateUpdate, ProductUpdateAcknowledgement } from '@/client/types.gen';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 
 export type TooltipKey = 'web_call' | 'customize_workflow';
 export type OnboardingActionKey = 'web_call_started' | `model_setup_dismissed:${string}`;
@@ -162,7 +163,7 @@ export const OnboardingProvider = ({ children }: { children: React.ReactNode }) 
         try {
             const { data, error } = await acknowledgeProductUpdatesApiV1UpdatesAcknowledgePost({ body, signal });
             if (signal.aborted) return;
-            if (error || !data) throw new Error(detailFromError(error, 'Could not save update status.'));
+            if (error || !data) throw new Error(detailFromError(error, uiText("Could not save update status.")));
             setState(prev => absorb(prev, data));
         } catch (error) {
             // Account changes cancel pending token lookups and fetches. Avoid

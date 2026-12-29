@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { resolveBrowserBackendUrl } from "@/lib/apiClient";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 
 const MCP_PATH = "/api/v1/mcp/";
 
@@ -26,12 +27,12 @@ export function MCPSection() {
       ? [
           {
             key: "tunnel",
-            label: "Public URL (Cloudflare tunnel)",
+            label: uiText("Public URL (Cloudflare tunnel)"),
             url: `${tunnelUrl}${MCP_PATH}`,
           },
         ]
       : []),
-    { key: "backend", label: "Backend URL", url: `${backendUrl}${MCP_PATH}` },
+    { key: "backend", label: uiText("Backend URL"), url: `${backendUrl}${MCP_PATH}` },
   ];
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -45,23 +46,22 @@ export function MCPSection() {
         2000,
       );
     } catch {
-      toast.error("Failed to copy MCP endpoint");
+      toast.error(uiText("Failed to copy MCP endpoint"));
     }
   };
 
   return (
     <div className="grid gap-6">
       <div className="grid gap-2">
-        <Label>MCP Endpoint</Label>
+        <Label>{uiText("MCP Endpoint")}</Label>
         <p className="text-xs text-muted-foreground">
-          Connect an MCP-compatible AI assistant to this URL over Streamable
-          HTTP. Requires an API key in the X-API-Key header.{" "}
+          {uiText("Connect an MCP-compatible AI assistant to this URL over Streamable HTTP. Requires an API key in the X-API-Key header.")}{" "}
           <Link
             href="/api-keys"
             target="_blank"
             className="text-primary underline hover:no-underline"
           >
-            Get your API key
+            {uiText("Get your API key")}
           </Link>
         </p>
         <div className="grid gap-3">
@@ -94,22 +94,20 @@ export function MCPSection() {
         </div>
         {tunnelUrl && (
           <p className="text-xs text-muted-foreground">
-            Use the public URL from externally-hosted assistants; the backend URL
-            works from the deployment&apos;s own network.
+            {uiText("Use the public URL from externally-hosted assistants; the backend URL works from the deployment's own network.")}
           </p>
         )}
       </div>
 
       <p className="text-xs text-muted-foreground">
-        For step-by-step setup with Claude Code, Claude Desktop, Cursor, and
-        other clients, see the{" "}
+        {uiText("For step-by-step setup with Claude Code, Claude Desktop, Cursor, and other clients, see the")}{" "}
         <Link
           href="https://docs.dograh.com/integrations/mcp"
           target="_blank"
           rel="noopener noreferrer"
           className="text-primary underline hover:no-underline"
         >
-          MCP integration guide
+          {uiText("MCP integration guide")}
         </Link>
         .
       </p>

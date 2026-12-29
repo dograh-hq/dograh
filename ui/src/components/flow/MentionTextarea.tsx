@@ -11,6 +11,7 @@ import {
 
 import type { RecordingResponseSchema } from "@/client/types.gen";
 import { getCaretCoordinates } from "@/lib/caretPosition";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 export interface MentionItem {
@@ -55,7 +56,7 @@ export const JINJA_SNIPPETS: JinjaSnippetItem[] = [
         id: "if",
         title: "{% if condition %}",
         badge: "Condition",
-        description: "Branch prompt instructions based on a variable",
+        description: uiText("Branch prompt instructions based on a variable"),
         snippet: "{% if condition %}\n  \n{% endif %}",
         cursorOffset: 6,
         selectionLength: 9, // highlights 'condition'
@@ -64,7 +65,7 @@ export const JINJA_SNIPPETS: JinjaSnippetItem[] = [
         id: "if_else",
         title: "{% if ... else %}",
         badge: "Branch",
-        description: "Two-way condition with fallback instructions",
+        description: uiText("Two-way condition with fallback instructions"),
         snippet: "{% if condition %}\n  \n{% else %}\n  \n{% endif %}",
         cursorOffset: 6,
         selectionLength: 9, // highlights 'condition'
@@ -73,7 +74,7 @@ export const JINJA_SNIPPETS: JinjaSnippetItem[] = [
         id: "if_elif",
         title: "{% if ... elif ... else %}",
         badge: "Multi-branch",
-        description: "Multi-way conditional decision tree",
+        description: uiText("Multi-way conditional decision tree"),
         snippet: "{% if condition %}\n  \n{% elif other_condition %}\n  \n{% else %}\n  \n{% endif %}",
         cursorOffset: 6,
         selectionLength: 9, // highlights 'condition'
@@ -501,14 +502,14 @@ export function MentionTextarea({
                     <div className="flex items-center justify-between border-b border-border/60 bg-muted/40 px-3 py-2 text-xs">
                         <div className="flex items-center gap-1.5 font-semibold text-foreground">
                             <Sparkles className="h-3.5 w-3.5 text-purple-500" />
-                            <span>Jinja Logic Blocks</span>
+                            <span>{uiText("Jinja Logic Blocks")}</span>
                         </div>
                         <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
                             <kbd className="rounded border border-border/60 bg-background/80 px-1 py-0.5 font-mono">
                                 ↑↓
                             </kbd>
                             <kbd className="rounded border border-border/60 bg-background/80 px-1 py-0.5 font-mono">
-                                ↵ Insert
+                                {uiText("↵ Insert")}
                             </kbd>
                             <kbd className="rounded border border-border/60 bg-background/80 px-1 py-0.5 font-mono">
                                 Esc
@@ -576,9 +577,9 @@ export function MentionTextarea({
                     {selectedJinjaSnippet && (
                         <div className="border-t border-border/60 bg-muted/20 px-3 py-2">
                             <div className="flex items-center justify-between pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                                <span>Snippet Preview</span>
+                                <span>{uiText("Snippet Preview")}</span>
                                 <span className="text-[10px] text-muted-foreground/70 font-mono">
-                                    auto-selects placeholder
+                                    {uiText("auto-selects placeholder")}
                                 </span>
                             </div>
                             <pre className="overflow-x-auto rounded-md border border-border/50 bg-background/90 p-2 font-mono text-[11px] leading-relaxed text-foreground/90">
@@ -605,14 +606,14 @@ export function MentionTextarea({
                     <div className="flex items-center justify-between border-b border-border/60 bg-muted/40 px-3 py-2 text-xs">
                         <div className="flex items-center gap-1.5 font-semibold text-foreground">
                             <Mic className="h-3.5 w-3.5 text-blue-500" />
-                            <span>Audio Recordings</span>
+                            <span>{uiText("Audio Recordings")}</span>
                         </div>
                         <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
                             <kbd className="rounded border border-border/60 bg-background/80 px-1 py-0.5 font-mono">
                                 ↑↓
                             </kbd>
                             <kbd className="rounded border border-border/60 bg-background/80 px-1 py-0.5 font-mono">
-                                ↵ Insert
+                                {uiText("↵ Insert")}
                             </kbd>
                         </div>
                     </div>
@@ -662,7 +663,7 @@ export function MentionTextarea({
                         }}
                         className="absolute z-50 w-80 rounded-xl border border-border/80 bg-popover/98 text-popover-foreground shadow-2xl backdrop-blur-md p-3 text-xs text-muted-foreground"
                     >
-                        No recordings found. Upload recordings via the Recordings panel.
+                        {uiText("No recordings found. Upload recordings via the Recordings panel.")}
                     </div>
                 )}
         </div>

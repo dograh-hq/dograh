@@ -30,6 +30,7 @@ import { useAuth } from '@/lib/auth';
 import { formatDateTime, getLocalTimezone } from '@/lib/dateTime';
 import { usageFilterAttributes, withDispositionCodeOptions } from '@/lib/filterAttributes';
 import { decodeFiltersFromURL, encodeFiltersToURL } from '@/lib/filters';
+import { uiText } from "@/lib/uiText";
 import type { ActiveFilter, DateRangeValue, FilterAttribute, NumberFilterOption } from '@/types/filters';
 
 const buildUsageFilterAttributes = (
@@ -44,11 +45,11 @@ const buildUsageFilterAttributes = (
 
         return {
             ...attribute,
-            label: 'Agent',
+            label: uiText("Agent"),
             type: 'numberSelect',
             config: {
                 ...attribute.config,
-                placeholder: 'Select an agent',
+                placeholder: uiText("Select an agent"),
                 numberSelectLabel: 'Agent',
                 ...(agentOptions || isLoadingAgentOptions
                     ? {
@@ -213,7 +214,7 @@ export default function UsagePage() {
                 },
             });
             if (response.error) {
-                throw new Error(detailFromError(response.error, 'Failed to load agents'));
+                throw new Error(detailFromError(response.error, uiText("Failed to load agents")));
             }
 
             const options = [...(response.data ?? [])]
@@ -221,7 +222,7 @@ export default function UsagePage() {
                     a.name.localeCompare(b.name) || a.id - b.id
                 ))
                 .map((workflow: WorkflowSummaryResponse) => ({
-                    label: `${workflow.name || 'Untitled Agent'} (#${workflow.id})`,
+                    label: `${workflow.name || uiText("Untitled Agent")} (#${workflow.id})`,
                     value: workflow.id,
                 }));
             setAgentFilterOptions(options);
@@ -271,11 +272,11 @@ export default function UsagePage() {
                 a.remove();
                 window.URL.revokeObjectURL(url);
             } else {
-                toast.error('Failed to download report');
+                toast.error(uiText("Failed to download report"));
             }
         } catch (error) {
             console.error('Failed to download usage report:', error);
-            toast.error('Failed to download report');
+            toast.error(uiText("Failed to download report"));
         } finally {
             setIsDownloadingReport(false);
         }
@@ -294,7 +295,7 @@ export default function UsagePage() {
                 },
             });
             if (response.error) {
-                throw new Error('Failed to save timezone');
+                throw new Error(uiText("Failed to save timezone"));
             }
             setPreferences(response.data || { ...preferences, timezone: tzValue });
         } catch (error) {
@@ -440,8 +441,8 @@ export default function UsagePage() {
     };
 
     return (
-        <PageLayout title="Agent Runs"
-            description="See all your Agent Runs across all Voice Agents. You can use filters to filter out required Agent Runs."
+        <PageLayout title={uiText("Agent Runs")}
+            description={uiText("See all your Agent Runs across all Voice Agents. You can use filters to filter out required Agent Runs.")}
             actions={<div className="flex items-center gap-2">
                 <Globe className="h-4 w-4 text-muted-foreground" />
                 <div className="w-[260px] sm:w-[300px]">
@@ -450,7 +451,7 @@ export default function UsagePage() {
                         value={selectedTimezone}
                         onChange={handleTimezoneChange}
                         isDisabled={savingTimezone || preferencesLoading}
-                        placeholder={preferencesLoading ? "Loading..." : "Select timezone"}
+                        placeholder={preferencesLoading ? uiText("Loading...") : uiText("Select timezone")}
                         styles={{
                             control: (base, state) => ({
                                 ...base,
@@ -526,7 +527,7 @@ export default function UsagePage() {
             )}
 
             {/* Usage History */}
-            <PageSection title="All Runs" description="Every agent run across your organization, with usage details"
+            <PageSection title={uiText("All Runs")} description={uiText("Every agent run across your organization, with usage details")}
                 toolbar={<div className="space-y-3">
                     <FilterBuilder
                         availableAttributes={availableUsageFilterAttributes}
@@ -545,7 +546,7 @@ export default function UsagePage() {
                                 disabled={isDownloadingReport}
                             >
                                 <Download className="h-4 w-4 mr-2" />
-                                {isDownloadingReport ? 'Preparing...' : 'Download Filtered Results'}
+                                {isDownloadingReport ? uiText("Preparing...") : uiText("Download Filtered Results")}
                             </Button>
                         </div>
                     )}
@@ -563,18 +564,18 @@ export default function UsagePage() {
                             <Table>
                                 <TableHeader>
                                     <TableRow className="bg-muted/50">
-                                        <TableHead className="font-semibold">Run ID</TableHead>
-                                        <TableHead className="font-semibold">Agent Name</TableHead>
-                                        <TableHead className="font-semibold">Call Type</TableHead>
-                                        <TableHead className="font-semibold">Phone Number</TableHead>
-                                        <TableHead className="font-semibold">Disposition</TableHead>
-                                        <TableHead className="font-semibold">Date</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Run ID")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Agent Name")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Call Type")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Phone Number")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Disposition")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Date")}</TableHead>
                                         <TableHead
                                             className="font-semibold text-right cursor-pointer hover:bg-muted/50 select-none"
                                             onClick={() => handleSort('duration')}
                                         >
                                             <div className="flex items-center justify-end gap-1">
-                                                Duration
+                                                {uiText("Duration")}
                                                 {sortBy === 'duration' ? (
                                                     sortOrder === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />
                                                 ) : (
@@ -583,9 +584,9 @@ export default function UsagePage() {
                                             </div>
                                         </TableHead>
                                         {organizationPricing?.price_per_second_usd && (
-                                            <TableHead className="font-semibold text-right">Cost (USD)</TableHead>
+                                            <TableHead className="font-semibold text-right">{uiText("Cost (USD)")}</TableHead>
                                         )}
-                                        <TableHead className="font-semibold">Actions</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Actions")}</TableHead>
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
@@ -599,7 +600,7 @@ export default function UsagePage() {
                                             >
                                                 #{run.id}
                                             </TableCell>
-                                            <TableCell>{run.workflow_name || 'Unknown'}</TableCell>
+                                            <TableCell>{run.workflow_name || uiText("Unknown")}</TableCell>
                                             <TableCell>
                                                 <CallTypeCell mode={run.mode} callType={run.call_type} />
                                             </TableCell>
@@ -647,8 +648,8 @@ export default function UsagePage() {
                         {appliedFilters.length > 0 && (
                             <div className="mt-4 p-3 bg-muted rounded-md">
                                 <p className="text-sm text-muted-foreground">
-                                    Total for filtered period: <span className="font-semibold text-foreground">
-                                        {usageHistory.total_dograh_tokens.toLocaleString()} Dograh Tokens
+                                    {uiText("Total for filtered period:")} <span className="font-semibold text-foreground">
+                                        {usageHistory.total_dograh_tokens.toLocaleString()} {uiText("Dograh Tokens")}
                                     </span>
                                     {' • '}
                                     <span className="font-semibold text-foreground">
@@ -662,7 +663,7 @@ export default function UsagePage() {
                         {usageHistory.total_pages > 1 && (
                             <div className="flex items-center justify-between mt-6">
                                 <p className="text-sm text-muted-foreground">
-                                    Page {usageHistory.page} of {usageHistory.total_pages} ({usageHistory.total_count} total runs)
+                                    {uiText("Page")} {usageHistory.page} {uiText("of")} {usageHistory.total_pages} ({usageHistory.total_count} {uiText("total runs)")}
                                 </p>
                                 <div className="flex gap-2">
                                     <Button
@@ -672,7 +673,7 @@ export default function UsagePage() {
                                         disabled={currentPage === 1}
                                     >
                                         <ChevronLeft className="h-4 w-4" />
-                                        Previous
+                                        {uiText("Previous")}
                                     </Button>
                                     <Button
                                         variant="outline"
@@ -680,7 +681,7 @@ export default function UsagePage() {
                                         onClick={() => handlePageChange(currentPage + 1)}
                                         disabled={currentPage === usageHistory.total_pages}
                                     >
-                                        Next
+                                        {uiText("Next")}
                                         <ChevronRight className="h-4 w-4" />
                                     </Button>
                                 </div>
@@ -688,7 +689,7 @@ export default function UsagePage() {
                         )}
                     </>
                 ) : (
-                    <p className="text-center py-8 text-muted-foreground">No runs found</p>
+                    <p className="text-center py-8 text-muted-foreground">{uiText("No runs found")}</p>
                 )}
             </PageSection>
 

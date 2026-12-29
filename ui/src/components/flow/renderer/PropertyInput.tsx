@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usesJinja, validatePromptSyntax } from "@/lib/jinjaValidator";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 import { evaluateDisplayOptions } from "./displayOptions";
@@ -125,7 +126,7 @@ export function PropertyInput({ spec, value, onChange, context }: PropertyInputP
             const exhaustiveCheck: never = spec.type;
             return (
                 <div className="text-xs text-destructive">
-                    Unknown property type: {String(exhaustiveCheck)}
+                    {uiText("Unknown property type:")} {String(exhaustiveCheck)}
                 </div>
             );
         }
@@ -358,7 +359,7 @@ function FixedCollectionWidget({
                     </div>
                 ))}
                 <Button variant="outline" size="sm" className="w-fit" onClick={handleAdd}>
-                    <PlusIcon className="w-4 h-4 mr-1" /> Add
+                    <PlusIcon className="w-4 h-4 mr-1" /> {uiText("Add")}
                 </Button>
             </div>
         </div>
@@ -457,7 +458,7 @@ function MentionWidget({
                                 )}
                             >
                                 <PenLine className="h-3 w-3" />
-                                <span>Write</span>
+                                <span>{uiText("Write")}</span>
                             </button>
                             <button
                                 type="button"
@@ -470,7 +471,7 @@ function MentionWidget({
                                 )}
                             >
                                 <Eye className="h-3 w-3" />
-                                <span>Preview</span>
+                                <span>{uiText("Preview")}</span>
                             </button>
                         </div>
                     </div>
@@ -479,7 +480,7 @@ function MentionWidget({
                 {/* Subheading / Description stacked cleanly under label */}
                 <p className="text-xs text-muted-foreground leading-normal">
                     {spec.description}
-                    {" "}Optional Jinja blocks start with <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code>. For a standalone filter, use parentheses, e.g. <code>{"{{ name | upper() }}"}</code>.
+                    {" "}{uiText("Optional Jinja blocks start with")} <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground border border-border/50">{"{%"}</code>{uiText(". For a standalone filter, use parentheses, e.g.")} <code>{"{{ name | upper() }}"}</code>.
                 </p>
             </div>
 
@@ -496,14 +497,14 @@ function MentionWidget({
                         <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono px-0.5">
                             <span className="flex items-center gap-1.5 text-purple-600 dark:text-purple-400">
                                 <Sparkles className="h-3 w-3 shrink-0" />
-                                Jinja template active — type <kbd className="px-1 py-0.5 bg-muted rounded border border-border/60">{"{%"}</kbd> for snippets
+                                {uiText("Jinja template active — type")} <kbd className="px-1 py-0.5 bg-muted rounded border border-border/60">{"{%"}</kbd> {uiText("for snippets")}
                             </span>
                             <button
                                 type="button"
                                 onClick={() => setViewMode("preview")}
                                 className="text-primary hover:underline cursor-pointer"
                             >
-                                Preview prompt →
+                                {uiText("Preview prompt →")}
                             </button>
                         </div>
                     )}

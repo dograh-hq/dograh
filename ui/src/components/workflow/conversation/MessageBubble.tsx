@@ -2,6 +2,7 @@
 
 import { Brain } from "lucide-react";
 
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 interface MessageBubbleProps {
@@ -30,7 +31,7 @@ export function MessageBubble({
                 {!isUser && reasoningDurationMs !== undefined ? (
                     <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
                         <Brain className="h-3 w-3" />
-                        <span className="font-medium">Reasoning Delay:</span>
+                        <span className="font-medium">{uiText("Reasoning Delay:")}</span>
                         <span>{Math.round(reasoningDurationMs)}ms</span>
                     </div>
                 ) : null}
@@ -53,7 +54,7 @@ export function MessageBubble({
                                 isUser ? "text-primary-foreground/70" : "text-muted-foreground",
                             )}
                         >
-                            speaking...
+                            {uiText("speaking...")}
                         </div>
                     ) : null}
                 </div>

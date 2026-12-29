@@ -17,6 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { formatDateTime } from '@/lib/dateTime';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 import DocumentEditor, { isEditableDocument } from './DocumentEditor';
 
@@ -56,12 +57,12 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
       });
 
       if (response.error || !response.data) {
-        throw new Error('Failed to fetch documents');
+        throw new Error(uiText("Failed to fetch documents"));
       }
 
       setDocuments(response.data.documents);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch documents');
+      setError(err instanceof Error ? err.message : uiText("Failed to fetch documents"));
       logger.error('Error fetching documents:', err);
     } finally {
       setIsLoading(false);
@@ -109,13 +110,13 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
       });
 
       if (response.error) {
-        throw new Error('Failed to delete document');
+        throw new Error(uiText("Failed to delete document"));
       }
 
       toast.success(`Deleted "${filename}"`);
       fetchDocuments();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete document');
+      toast.error(err instanceof Error ? err.message : uiText("Failed to delete document"));
       logger.error('Error deleting document:', err);
     }
   };
@@ -126,26 +127,26 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
     if (doc.has_live_content && isBusy(doc)) {
       return (
         <Badge variant="secondary" className="animate-pulse">
-          Updating
+          {uiText("Updating")}
         </Badge>
       );
     }
     if (doc.has_live_content && doc.processing_status === 'failed') {
-      return <Badge variant="destructive">Update failed</Badge>;
+      return <Badge variant="destructive">{uiText("Update failed")}</Badge>;
     }
     switch (doc.processing_status) {
       case 'completed':
-        return <Badge className="bg-green-500">Completed</Badge>;
+        return <Badge className="bg-green-500">{uiText("Completed")}</Badge>;
       case 'processing':
         return (
           <Badge variant="secondary" className="animate-pulse">
-            Processing
+            {uiText("Processing")}
           </Badge>
         );
       case 'pending':
-        return <Badge variant="outline">Pending</Badge>;
+        return <Badge variant="outline">{uiText("Pending")}</Badge>;
       case 'failed':
-        return <Badge variant="destructive">Failed</Badge>;
+        return <Badge variant="destructive">{uiText("Failed")}</Badge>;
       default:
         return <Badge variant="outline">{doc.processing_status}</Badge>;
     }
@@ -194,7 +195,7 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search documents..."
+            placeholder={uiText("Search documents...")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="pl-10"
@@ -216,8 +217,8 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
           <FileText className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
           <p className="text-muted-foreground">
             {searchQuery
-              ? 'No documents match your search'
-              : 'No documents uploaded yet'}
+              ? uiText("No documents match your search")
+              : uiText("No documents uploaded yet")}
           </p>
         </div>
       ) : (
@@ -253,26 +254,26 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
                     <span className="font-medium truncate">{doc.filename}</span>
                     {getStatusBadge(doc)}
                     {doc.retrieval_mode === 'full_document' ? (
-                      <Badge variant="outline" className="text-xs">Full Document</Badge>
+                      <Badge variant="outline" className="text-xs">{uiText("Full Document")}</Badge>
                     ) : (
-                      <Badge variant="outline" className="text-xs">Chunked</Badge>
+                      <Badge variant="outline" className="text-xs">{uiText("Chunked")}</Badge>
                     )}
                   </div>
                   <div className="flex items-center gap-4 text-sm text-muted-foreground">
                     <span>{formatFileSize(doc.file_size_bytes)}</span>
                     {doc.processing_status === 'completed' && doc.retrieval_mode !== 'full_document' && (
-                      <span>{doc.total_chunks} chunks</span>
+                      <span>{doc.total_chunks} {uiText("chunks")}</span>
                     )}
                     <span>{formatDateTime(doc.created_at, organizationTimezone)}</span>
                   </div>
                   {doc.has_live_content && isBusy(doc) && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      Agents keep using the previous version until the update finishes.
+                      {uiText("Agents keep using the previous version until the update finishes.")}
                     </p>
                   )}
                   {doc.processing_error && (
                     <p className="text-xs text-destructive mt-1">
-                      Error: {doc.processing_error}
+                      {uiText("Error:")} {doc.processing_error}
                       {doc.has_live_content && ' Agents are still using the previous version.'}
                     </p>
                   )}
@@ -281,7 +282,7 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
                    typeof doc.docling_metadata === 'object' &&
                    'duplicate_of' in doc.docling_metadata && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      Duplicate of another document
+                      {uiText("Duplicate of another document")}
                     </p>
                   )}
                 </div>
@@ -296,7 +297,7 @@ export default function DocumentList({ refreshTrigger }: DocumentListProps) {
                     size="sm"
                     onClick={() => setEditingDoc(doc)}
                     disabled={isBusy(doc)}
-                    title={isBusy(doc) ? 'Available once processing finishes' : 'Edit'}
+                    title={isBusy(doc) ? uiText("Available once processing finishes") : uiText("Edit")}
                   >
                     <Pencil className="w-4 h-4" />
                   </Button>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uiText } from "@/lib/uiText";
 import { NumberValue } from "@/types/filters";
 
 interface NumberFilterProps {
@@ -18,7 +19,7 @@ export const NumberFilter: React.FC<NumberFilterProps> = ({
   value,
   onChange,
   error,
-  placeholder = "Enter value",
+  placeholder = uiText("Enter value"),
   min,
   max,
   step = 1,
@@ -49,7 +50,7 @@ export const NumberFilter: React.FC<NumberFilterProps> = ({
   return (
     <div className="space-y-2">
       <div className="space-y-2">
-        <Label htmlFor="number-filter">Value</Label>
+        <Label htmlFor="number-filter">{uiText("Value")}</Label>
         <Input
           id="number-filter"
           type="number"

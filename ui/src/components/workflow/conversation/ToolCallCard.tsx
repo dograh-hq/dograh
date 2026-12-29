@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 import type { ToolCallStatus } from "./types";
@@ -44,7 +45,7 @@ export function ToolCallCard({
                 {reasoningDurationMs !== undefined ? (
                     <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
                         <Brain className="h-3 w-3" />
-                        <span className="font-medium">Reasoning Delay:</span>
+                        <span className="font-medium">{uiText("Reasoning Delay:")}</span>
                         <span>{Math.round(reasoningDurationMs)}ms</span>
                     </div>
                 ) : null}
@@ -87,7 +88,7 @@ export function ToolCallCard({
                                                     open && "rotate-90",
                                                 )}
                                             />
-                                            Details
+                                            {uiText("Details")}
                                         </button>
                                     </CollapsibleTrigger>
                                 </div>
@@ -100,7 +101,7 @@ export function ToolCallCard({
                                 {hasArguments ? (
                                     <div className="space-y-1">
                                         <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-                                            Arguments
+                                            {uiText("Arguments")}
                                         </p>
                                         <pre className="overflow-x-auto rounded-xl bg-background/70 p-3 text-xs leading-5 text-foreground">
                                             {formatConversationValue(argumentsValue)}
@@ -110,7 +111,7 @@ export function ToolCallCard({
                                 {hasResult ? (
                                     <div className="space-y-1">
                                         <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-                                            Result
+                                            {uiText("Result")}
                                         </p>
                                         <pre className="overflow-x-auto rounded-xl bg-background/70 p-3 text-xs leading-5 text-foreground">
                                             {formatConversationValue(resultValue)}

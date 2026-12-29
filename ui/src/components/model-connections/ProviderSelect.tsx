@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { uiText } from "@/lib/uiText";
 
 import { ConnectionEditor } from "./ConnectionEditor";
 import type { ModelConnectionCatalog, ProviderConnection, ServiceRole } from "./types";
@@ -81,7 +82,7 @@ export function AddProviderDialog({ open, onOpenChange, title, catalog, provider
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
             <DialogHeader>
                 <DialogTitle>{title}</DialogTitle>
-                <DialogDescription>Connect an account with its API key. It is saved to Providers, so other agents can use it.</DialogDescription>
+                <DialogDescription>{uiText("Connect an account with its API key. It is saved to Providers, so other agents can use it.")}</DialogDescription>
             </DialogHeader>
             <ConnectionEditor embedded catalog={catalog} providerKeys={providerKeys} role={role} onSaved={async (_, connection) => onSaved(connection)} />
         </DialogContent>

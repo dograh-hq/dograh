@@ -30,6 +30,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 interface PhoneNumberDialogProps {
   open: boolean;
@@ -60,7 +61,7 @@ const ADDRESS_BARE_DIGITS_RE = /^\d{8,15}$/;
 
 function validateAddress(rawAddress: string, countryCode: string): string | null {
   const trimmed = rawAddress.trim();
-  if (!trimmed) return "Address is required";
+  if (!trimmed) return uiText("Address is required");
   if (/^sips?:/i.test(trimmed)) return null;
   const stripped = trimmed.replace(ADDRESS_FORMAT_STRIP_RE, "");
   if (ADDRESS_E164_RE.test(stripped)) return null;
@@ -167,9 +168,9 @@ export function PhoneNumberDialog({
             },
           },
         );
-        if (res.error) throw new Error(detailFromError(res.error, "Failed to save phone number"));
+        if (res.error) throw new Error(detailFromError(res.error, uiText("Failed to save phone number")));
         providerSync = res.data?.provider_sync;
-        toast.success("Phone number updated");
+        toast.success(uiText("Phone number updated"));
       } else {
         const res = await createPhoneNumberApiV1OrganizationsTelephonyConfigsConfigIdPhoneNumbersPost(
           {
@@ -186,20 +187,20 @@ export function PhoneNumberDialog({
             },
           },
         );
-        if (res.error) throw new Error(detailFromError(res.error, "Failed to save phone number"));
+        if (res.error) throw new Error(detailFromError(res.error, uiText("Failed to save phone number")));
         providerSync = res.data?.provider_sync;
-        toast.success("Phone number added");
+        toast.success(uiText("Phone number added"));
       }
       if (providerSync && !providerSync.ok) {
         toast.warning(
           providerSync.message ??
-            "Saved, but failed to sync inbound webhook to the provider.",
+            uiText("Saved, but failed to sync inbound webhook to the provider."),
         );
       }
       onOpenChange(false);
       onSaved();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save phone number");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to save phone number"));
     } finally {
       setSubmitting(false);
     }
@@ -210,7 +211,7 @@ export function PhoneNumberDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {isEdit ? "Edit phone number" : "Add phone number"}
+            {isEdit ? uiText("Edit phone number") : uiText("Add phone number")}
           </DialogTitle>
           <DialogDescription>
             PSTN numbers (E.164), SIP URIs (sip:user@host), and SIP extensions are all supported.
@@ -219,7 +220,7 @@ export function PhoneNumberDialog({
 
         <div className="space-y-4">
           <div className="space-y-1">
-            <Label htmlFor="pn-address">Address</Label>
+            <Label htmlFor="pn-address">{uiText("Address")}</Label>
             <Input
               id="pn-address"
               placeholder="+19781899185, sip:101@asterisk.local, or 101"
@@ -234,20 +235,19 @@ export function PhoneNumberDialog({
             )}
             {isEdit && (
               <p className="text-xs text-muted-foreground">
-                Address cannot be changed. Delete this number and create a new one to
-                change it.
+                {uiText("Address cannot be changed. Delete this number and create a new one to change it.")}
               </p>
             )}
             {isEdit && (
               <p className="text-xs text-muted-foreground">
-                Stored as <code>{existing?.address_normalized}</code> ({existing?.address_type})
+                {uiText("Stored as")} <code>{existing?.address_normalized}</code> ({existing?.address_type})
               </p>
             )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label htmlFor="pn-country">Country (ISO-2)</Label>
+              <Label htmlFor="pn-country">{uiText("Country (ISO-2)")}</Label>
               <Input
                 id="pn-country"
                 placeholder="US"
@@ -257,10 +257,10 @@ export function PhoneNumberDialog({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="pn-label">Label</Label>
+              <Label htmlFor="pn-label">{uiText("Label")}</Label>
               <Input
                 id="pn-label"
-                placeholder="e.g. Boston caller ID"
+                placeholder={uiText("e.g. Boston caller ID")}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
               />
@@ -268,13 +268,13 @@ export function PhoneNumberDialog({
           </div>
 
           <div className="space-y-1">
-            <Label htmlFor="pn-workflow">Inbound workflow</Label>
+            <Label htmlFor="pn-workflow">{uiText("Inbound workflow")}</Label>
             <Select value={inboundWorkflowId} onValueChange={setInboundWorkflowId}>
               <SelectTrigger id="pn-workflow">
-                <SelectValue placeholder="(none)" />
+                <SelectValue placeholder={uiText("(none)")} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NO_WORKFLOW}>(none)</SelectItem>
+                <SelectItem value={NO_WORKFLOW}>{uiText("(none)")}</SelectItem>
                 {workflows.map((w) => (
                   <SelectItem key={w.id} value={String(w.id)}>
                     #{w.id} - {w.name}
@@ -290,40 +290,40 @@ export function PhoneNumberDialog({
 
           {trunks.length > 0 && (
             <div className="space-y-1">
-              <Label htmlFor="pn-trunk">Outbound trunk</Label>
+              <Label htmlFor="pn-trunk">{uiText("Outbound trunk")}</Label>
               <Select value={trunkId} onValueChange={setTrunkId}>
                 <SelectTrigger id="pn-trunk">
-                  <SelectValue placeholder="(none)" />
+                  <SelectValue placeholder={uiText("(none)")} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NO_TRUNK}>(none)</SelectItem>
+                  <SelectItem value={NO_TRUNK}>{uiText("(none)")}</SelectItem>
                   {trunks.map((trunk) => (
                     <SelectItem key={trunk.id} value={String(trunk.id)}>
                       {trunk.name}
-                      {trunk.enabled ? "" : " (disabled)"}
+                      {trunk.enabled ? "" : uiText(" (disabled)")}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
                 {trunks.length > 1
-                  ? "Calls from this number leave on this trunk. Pick the one whose carrier authorised the number — carriers reject a caller ID they do not own."
-                  : "Calls from this number leave on this trunk. With a single trunk Dograh falls back to it anyway."}
+                  ? uiText("Calls from this number leave on this trunk. Pick the one whose carrier authorised the number — carriers reject a caller ID they do not own.")
+                  : uiText("Calls from this number leave on this trunk. With a single trunk Dograh falls back to it anyway.")}
               </p>
             </div>
           )}
 
           <div className="flex items-center justify-between rounded border p-3">
-            <Label className="text-sm">Active</Label>
+            <Label className="text-sm">{uiText("Active")}</Label>
             <Switch checked={isActive} onCheckedChange={setIsActive} />
           </div>
 
           {!isEdit && supportsOutbound && (
             <div className="flex items-center justify-between rounded border p-3">
               <div>
-                <Label className="text-sm">Default caller ID for this configuration</Label>
+                <Label className="text-sm">{uiText("Default caller ID for this configuration")}</Label>
                 <p className="text-xs text-muted-foreground">
-                  Used as the from-number for test calls when set.
+                  {uiText("Used as the from-number for test calls when set.")}
                 </p>
               </div>
               <Switch
@@ -336,13 +336,13 @@ export function PhoneNumberDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
-            Cancel
+            {uiText("Cancel")}
           </Button>
           <Button
             onClick={handleSubmit}
             disabled={submitting || (!isEdit && !!addressError)}
           >
-            {submitting ? "Saving..." : isEdit ? "Save changes" : "Add"}
+            {submitting ? uiText("Saving...") : isEdit ? uiText("Save changes") : uiText("Add")}
           </Button>
         </DialogFooter>
       </DialogContent>

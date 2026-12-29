@@ -26,6 +26,7 @@ import { useAccess } from '@/context/AccessContext';
 import { Perm } from '@/lib/access/permissions';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 import { createUuid } from '@/lib/uuid';
 
 type WorkflowBuilderProps = {
@@ -137,8 +138,8 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     const authorized = async (signal?: AbortSignal) => ({ signal, headers: { Authorization: `Bearer ${await getAccessToken()}` } });
     const openForAgent = async (fresh: boolean, signal?: AbortSignal) => {
         const result = await openWorkflowBuilderSessionApiV1WorkflowBuilderWorkflowWorkflowIdSessionPost({ path: { workflow_id: workflowId! }, query: fresh ? { new: true } : undefined, ...await authorized(signal) });
-        if (result.error) throw new Error(detailFromError(result.error, 'Could not restore this conversation.'));
-        if (!result.data) throw new Error('Could not restore this conversation.');
+        if (result.error) throw new Error(detailFromError(result.error, uiText("Could not restore this conversation.")));
+        if (!result.data) throw new Error(uiText("Could not restore this conversation."));
         return result.data;
     };
 
@@ -157,8 +158,8 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     if (workflowId && !past) data = await openForAgent(false, controller.signal);
                     else {
                         const result = await getBuilderSessionApiV1WorkflowBuilderSessionIdGet({ path: { session_id: id! }, ...await authorized(controller.signal) });
-                        if (result.error) throw Object.assign(new Error(detailFromError(result.error, 'Could not restore this conversation.')), { status: result.response?.status });
-                        if (!result.data) throw new Error('Could not restore this conversation.');
+                        if (result.error) throw Object.assign(new Error(detailFromError(result.error, uiText("Could not restore this conversation."))), { status: result.response?.status });
+                        if (!result.data) throw new Error(uiText("Could not restore this conversation."));
                         data = result.data;
                     }
                     if (!controller.signal.aborted) {
@@ -173,7 +174,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     // conversation stays remembered for the next try.
                     const gone = (err as { status?: number } | null)?.status === 404;
                     if (assistant && !workflowId && !past && gone) { setSessionParam(null); setSessionId(createUuid()); }
-                    else setError({ message: err instanceof Error ? err.message : 'Could not restore this conversation.' });
+                    else setError({ message: err instanceof Error ? err.message : uiText("Could not restore this conversation.") });
                 }
                 finally { if (!controller.signal.aborted) setRestoring(false); }
             })();
@@ -255,7 +256,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
         try {
             const fresh = await openForAgent(true);
             setSession(fresh); setSessionId(fresh.id); setViewing(null);
-        } catch (err) { setError({ message: err instanceof Error ? err.message : 'Could not start a new conversation.' }); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : uiText("Could not start a new conversation.") }); }
         finally { setRestoring(false); }
     };
     const showConversation = (target: BuilderConversation) => {
@@ -273,12 +274,12 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
         setRestoring(true); setError(null);
         try {
             const result = await continueBuilderConversationApiV1WorkflowBuilderSessionIdContinuePost({ path: { session_id: session.id }, ...await authorized() });
-            if (result.error) throw new Error(detailFromError(result.error, 'Could not continue this conversation.'));
-            if (!result.data) throw new Error('Could not continue this conversation.');
+            if (result.error) throw new Error(detailFromError(result.error, uiText("Could not continue this conversation.")));
+            if (!result.data) throw new Error(uiText("Could not continue this conversation."));
             reset();
             if (!workflowId) setSessionParam(result.data.id);
             setSession(result.data); setSessionId(result.data.id); setViewing(null);
-        } catch (err) { setError({ message: err instanceof Error ? err.message : 'Could not continue this conversation.' }); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : uiText("Could not continue this conversation.") }); }
         finally { setRestoring(false); }
     };
     // Undo the builder's latest edit, or put the agent back as it was before a
@@ -294,7 +295,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             await onSaved?.();
             setStatus(kind === 'undo' ? 'Undid the last change.' : 'Restored the agent.');
             setRestoreAttempt(value => value + 1);
-        } catch (err) { setError({ message: err instanceof Error ? err.message : 'Could not change the agent.' }); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : uiText("Could not change the agent.") }); }
         finally { setSaving(false); }
     };
     const persistProposal = async (builtSession: BuilderSession, signal?: AbortSignal) => {
@@ -304,8 +305,8 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             body: { checkpoint: builtSession.checkpoint!, workflow_id: workflowId },
             signal, headers: { Authorization: `Bearer ${token}` },
         });
-        if (result.error) throw new Error(detailFromError(result.error, 'Could not apply your agent changes. Please try again.'));
-        if (!result.data) throw new Error('The server did not return a workflow.');
+        if (result.error) throw new Error(detailFromError(result.error, uiText("Could not apply your agent changes. Please try again.")));
+        if (!result.data) throw new Error(uiText("The server did not return a workflow."));
         return result.data.workflow_id;
     };
     const send = async (content: TurnContent = {}) => {
@@ -341,7 +342,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                 target = await openForAgent(false); targetId = target.id;
                 shownInterrupts.current.clear();
                 setSession(target); setSessionId(targetId);
-            } catch (err) { setOptimisticMessage(''); setError({ message: err instanceof Error ? err.message : 'Could not start a new conversation.' }); return; }
+            } catch (err) { setOptimisticMessage(''); setError({ message: err instanceof Error ? err.message : uiText("Could not start a new conversation.") }); return; }
         }
         if (!workflowId) setSessionParam(targetId);
         await execution.start(targetId, {
@@ -362,37 +363,37 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             // From here the conversation belongs to the new agent's editor.
             if (assistant) setSessionParam(null);
             router.push(`/workflow/${id}?view=builder`);
-        } catch (err) { setError({ message: err instanceof Error ? err.message : 'Could not prepare the agent.' }); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : uiText("Could not prepare the agent.") }); }
         finally { setSaving(false); }
     };
-    if (!authLoading && !user) return <p className="p-6">Sign in to build an agent. <Link href="/handler/sign-in" className="underline">Sign in</Link></p>;
+    if (!authLoading && !user) return <p className="p-6">{uiText("Sign in to build an agent.")} <Link href="/handler/sign-in" className="underline">{uiText("Sign in")}</Link></p>;
     return <div className="flex min-h-full flex-1 flex-col">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
-            <div><h1 className="text-xl font-semibold tracking-tight">{assistant ? 'Dograh assistant' : workflowId ? 'Agent builder' : 'Create an agent'}</h1><p className="mt-1 text-sm text-muted-foreground">{assistant ? 'Ask about your agents, calls and setup, or describe what you need.' : workflowId ? 'Describe a change, then test your updated agent.' : 'Describe what you need. Build and refine it together.'}</p></div>
+            <div><h1 className="text-xl font-semibold tracking-tight">{assistant ? uiText("Dograh assistant") : workflowId ? uiText("Agent builder") : uiText("Create an agent")}</h1><p className="mt-1 text-sm text-muted-foreground">{assistant ? uiText("Ask about your agents, calls and setup, or describe what you need.") : workflowId ? uiText("Describe a change, then test your updated agent.") : uiText("Describe what you need. Build and refine it together.")}</p></div>
             {!!user && <div className="flex items-center gap-2">
                 <ConversationHistory workflowId={workflowId} currentId={sessionId} disabled={busy || saving} getAccessToken={getAccessToken} onOpen={showConversation}
                     onOpened={() => posthog.capture(PostHogEvent.BUILDER_HISTORY_OPENED, { mode: workflowId ? 'edit' : 'create' })}
                     onDeleted={id => { if (id === sessionId) void newConversation(); }} />
-                {(!isStarting || readOnly) && <Button variant="outline" size="sm" onClick={() => void newConversation()} disabled={busy || saving || restoring}><Plus className="mr-2 h-4 w-4" />New conversation</Button>}
+                {(!isStarting || readOnly) && <Button variant="outline" size="sm" onClick={() => void newConversation()} disabled={busy || saving || restoring}><Plus className="mr-2 h-4 w-4" />{uiText("New conversation")}</Button>}
             </div>}
         </header>
-        {disabled && <p role="status" className="mb-4 rounded-md border bg-muted p-3 text-sm">Save your canvas changes before continuing in the builder.</p>}
+        {disabled && <p role="status" className="mb-4 rounded-md border bg-muted p-3 text-sm">{uiText("Save your canvas changes before continuing in the builder.")}</p>}
         <div className={`mx-auto grid w-full max-w-3xl flex-1 ${isStarting ? 'content-center' : ''}`}>
             <section className={`flex min-w-0 flex-col ${isStarting ? '' : 'min-h-[650px] rounded-2xl border bg-muted/20'}`}>
                 {readOnly && conversation && <div role="status" className="m-4 space-y-3 rounded-xl border bg-background p-4 text-sm md:mx-7">
-                    <p><span className="font-medium">{conversation.title}</span><span className="text-muted-foreground"> · ended {formatConversationDate(conversation.last_activity_at)} · {conversation.changes_summary ?? 'No changes'}</span></p>
-                    <p className="text-muted-foreground">This conversation is read-only. Continue from it to start a new conversation that begins with its summary.</p>
+                    <p><span className="font-medium">{conversation.title}</span><span className="text-muted-foreground"> {uiText("· ended")} {formatConversationDate(conversation.last_activity_at)} · {conversation.changes_summary ?? uiText("No changes")}</span></p>
+                    <p className="text-muted-foreground">{uiText("This conversation is read-only. Continue from it to start a new conversation that begins with its summary.")}</p>
                     <div className="flex flex-wrap gap-2">
-                        <Button size="sm" disabled={locked} onClick={() => void continueFromThis()}>Continue from this</Button>
-                        {workflowId && conversation.can_restore && <Button size="sm" variant="outline" disabled={locked} onClick={() => void revert('restore')}><RotateCcw className="mr-2 h-3 w-3" />Restore the agent to before this conversation</Button>}
-                        {workflowId && viewing && <Button size="sm" variant="ghost" disabled={busy || saving} onClick={backToCurrent}>Back to current conversation</Button>}
+                        <Button size="sm" disabled={locked} onClick={() => void continueFromThis()}>{uiText("Continue from this")}</Button>
+                        {workflowId && conversation.can_restore && <Button size="sm" variant="outline" disabled={locked} onClick={() => void revert('restore')}><RotateCcw className="mr-2 h-3 w-3" />{uiText("Restore the agent to before this conversation")}</Button>}
+                        {workflowId && viewing && <Button size="sm" variant="ghost" disabled={busy || saving} onClick={backToCurrent}>{uiText("Back to current conversation")}</Button>}
                     </div>
                 </div>}
                 <div className={isStarting ? 'space-y-5 px-4 pb-6 text-center' : 'max-h-[65vh] min-h-[380px] flex-1 space-y-5 overflow-y-auto p-5 md:p-7'} aria-live="polite">
-                    {restoring ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Restoring conversation…</div> : isStarting && !showDograhGate && <div>
-                        <h2 className="text-2xl font-medium tracking-tight">{assistant ? 'How can I help?' : workflowId ? 'What would you like to change?' : 'What should your agent do?'}</h2>
-                        <p className="mt-3 text-sm leading-6 text-muted-foreground">{assistant ? (workflowId ? 'Ask about this agent and its calls, or describe a change.' : 'Ask about your agents, calls and setup, or start building.') : workflowId ? 'Start a conversation to refine this agent. The builder will use your current saved workflow.' : 'Describe who it should speak with and what it needs to do.'}</p>
-                        {!!starters.length && <div className="mt-5 flex flex-wrap justify-center gap-2" aria-label="Ways to start">
+                    {restoring ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{uiText("Restoring conversation…")}</div> : isStarting && !showDograhGate && <div>
+                        <h2 className="text-2xl font-medium tracking-tight">{assistant ? uiText("How can I help?") : workflowId ? uiText("What would you like to change?") : uiText("What should your agent do?")}</h2>
+                        <p className="mt-3 text-sm leading-6 text-muted-foreground">{assistant ? (workflowId ? uiText("Ask about this agent and its calls, or describe a change.") : uiText("Ask about your agents, calls and setup, or start building.")) : workflowId ? uiText("Start a conversation to refine this agent. The builder will use your current saved workflow.") : uiText("Describe who it should speak with and what it needs to do.")}</p>
+                        {!!starters.length && <div className="mt-5 flex flex-wrap justify-center gap-2" aria-label={uiText("Ways to start")}>
                             {starters.map(starter => 'href' in starter
                                 ? <Button key={starter.label} variant="outline" size="sm" asChild><Link href={starter.href}>{starter.label}</Link></Button>
                                 : <Button key={starter.label} variant="outline" size="sm" disabled={locked || checkingDograh} onClick={() => void send({ message: starter.message, capability: starter.capability })}>{starter.label}</Button>)}
@@ -400,12 +401,12 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     </div>}
                     {!restoring && !readOnly && !messages?.length && session?.previous && <PreviousConversationCard previous={session.previous} disabled={locked} getAccessToken={getAccessToken} onOpen={() => showConversation(session.previous!)} />}
                     {messages?.map(message => message.card?.kind === 'brief'
-                        ? <article key={message.id} aria-label="Agreed requirements" className="min-w-0 space-y-4 rounded-xl border bg-background p-4 text-sm leading-5 sm:p-5"><BriefSummary brief={message.card.brief as CallBrief} /></article>
+                        ? <article key={message.id} aria-label={uiText("Agreed requirements")} className="min-w-0 space-y-4 rounded-xl border bg-background p-4 text-sm leading-5 sm:p-5"><BriefSummary brief={message.card.brief as CallBrief} /></article>
                         : <div key={message.id} className={message.role === 'user' ? 'ml-8 rounded-2xl bg-muted px-4 py-3' : 'pr-5'}>
-                            <div className="mb-1.5 text-xs font-medium text-muted-foreground">{message.role === 'user' ? 'You' : 'Dograh'}</div>
+                            <div className="mb-1.5 text-xs font-medium text-muted-foreground">{message.role === 'user' ? uiText("You") : 'Dograh'}</div>
                             <div className="whitespace-pre-wrap text-sm leading-6">{message.role === 'assistant' ? renderReply(message.content) : message.content}</div>
                             {message.receipt && <p className="mt-2 text-xs text-muted-foreground" data-testid="receipt">{message.receipt}</p>}
-                            {message.id === lastAssistant && workflowId && conversation?.can_undo && !readOnly && !busy && !awaitingUser && <Button variant="ghost" size="sm" className="mt-1 -ml-2 h-7 text-xs" disabled={locked} onClick={() => void revert('undo')}><Undo2 className="mr-1 h-3 w-3" />Undo this change</Button>}
+                            {message.id === lastAssistant && workflowId && conversation?.can_undo && !readOnly && !busy && !awaitingUser && <Button variant="ghost" size="sm" className="mt-1 -ml-2 h-7 text-xs" disabled={locked} onClick={() => void revert('undo')}><Undo2 className="mr-1 h-3 w-3" />{uiText("Undo this change")}</Button>}
                         </div>)}
                     {optimisticMessage && <div className="ml-8 rounded-2xl bg-muted px-4 py-3 text-sm">{optimisticMessage}</div>}
                     {!readOnly && !!pendingQuestions.length && <QuestionCards key={pendingQuestions.map(item => item.id).join(':')} pending={pendingQuestions} disabled={busy || saving || disabled} onSubmit={answers => void send({ answers })}
@@ -414,21 +415,21 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     {!readOnly && pendingApproval && <ApprovalCard key={pendingApproval.id} interrupt={pendingApproval} disabled={locked} onSubmit={tool_approval => void send({ tool_approval })} />}
                     {busy && !execution.disconnected && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{status}</div>}
                     {busy && <div className="flex gap-2">
-                        {execution.disconnected && <Button variant="outline" size="sm" onClick={execution.reconnect}>Reconnect</Button>}
-                        <Button variant="outline" size="sm" disabled={execution.stopping} onClick={() => { posthog.capture(PostHogEvent.BUILDER_CANCELLED, { mode: workflowId ? 'edit' : 'create', session_id: sessionId }); void execution.stop(); }}><Square className="mr-2 h-3 w-3" />{execution.stopping ? 'Stopping…' : 'Stop'}</Button>
+                        {execution.disconnected && <Button variant="outline" size="sm" onClick={execution.reconnect}>{uiText("Reconnect")}</Button>}
+                        <Button variant="outline" size="sm" disabled={execution.stopping} onClick={() => { posthog.capture(PostHogEvent.BUILDER_CANCELLED, { mode: workflowId ? 'edit' : 'create', session_id: sessionId }); void execution.stop(); }}><Square className="mr-2 h-3 w-3" />{execution.stopping ? uiText("Stopping…") : uiText("Stop")}</Button>
                     </div>}
                     {error && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
                         {needsBillingAdmin
-                            ? 'Ask a workspace admin to connect the Dograh account in Billing.'
+                            ? uiText("Ask a workspace admin to connect the Dograh account in Billing.")
                             : needsCredits && !canViewBilling
                                 ? `${error.message} Ask a workspace admin to add credits.`
                                 : error.message}
-                        {!sessionId && !restoring && <Button variant="outline" size="sm" onClick={() => setRestoreAttempt(value => value + 1)}>Retry restoring conversation</Button>}
-                        {error.message.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>Start a new conversation</Button>}
-                        {needsCredits && canViewBilling && <Link href="/billing" target="_blank" rel="noopener noreferrer" className="mt-2 block font-medium underline">Open Billing page</Link>}
-                        {setupHref && !needsBillingAdmin && <Link href={setupHref} className="mt-2 block font-medium underline">Manage connection</Link>}
+                        {!sessionId && !restoring && <Button variant="outline" size="sm" onClick={() => setRestoreAttempt(value => value + 1)}>{uiText("Retry restoring conversation")}</Button>}
+                        {error.message.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>{uiText("Start a new conversation")}</Button>}
+                        {needsCredits && canViewBilling && <Link href="/billing" target="_blank" rel="noopener noreferrer" className="mt-2 block font-medium underline">{uiText("Open Billing page")}</Link>}
+                        {setupHref && !needsBillingAdmin && <Link href={setupHref} className="mt-2 block font-medium underline">{uiText("Manage connection")}</Link>}
                     </div>}
-                    {!busy && !awaitingUser && !readOnly && !showDograhGate && session?.can_continue && <Button variant="outline" disabled={disabled || saving || checkingDograh} onClick={() => void send()}>Resume building</Button>}
+                    {!busy && !awaitingUser && !readOnly && !showDograhGate && session?.can_continue && <Button variant="outline" disabled={disabled || saving || checkingDograh} onClick={() => void send()}>{uiText("Resume building")}</Button>}
                     <div ref={bottom} />
                 </div>
                 {!!session && !restoring && <BuilderMemoryPanel workflowId={workflowId} checklist={session.checklist ?? []} notes={session.notes ?? {}} disabled={locked || readOnly} getAccessToken={getAccessToken}
@@ -437,18 +438,18 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                 {!workflowId && !readOnly && session?.proposal && <div className="px-5 pt-4 md:px-7">
                     <Button onClick={() => void testAgent()} disabled={disabled || busy || saving || restoring || awaitingUser || !!session.can_continue || !session.checkpoint}>
                         {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Play className="mr-2 h-4 w-4" />}
-                        {saving ? 'Preparing agent…' : 'Test agent'}
+                        {saving ? uiText("Preparing agent…") : uiText("Test agent")}
                     </Button>
                 </div>}
                 {showDograhGate ? <div className={isStarting ? '' : 'm-4'}>
                     <BuilderDograhGate reason={dograh.status as 'missing' | 'invalid'} offerBlankCanvas={!workflowId && !assistant} onConnected={onDograhConnected} />
                 </div> : !readOnly && <form className={`rounded-xl border bg-background p-3 ${isStarting ? 'shadow-sm' : 'm-4'}`} onSubmit={event => { event.preventDefault(); if (input.trim()) void send({ message: input.trim() }); }}>
                     <div className="relative">
-                        <Textarea ref={composer} aria-label="Describe your agent or request a change" placeholder={showAnimatedPlaceholder ? '' : pendingBrief ? 'Review the requirements above to continue…' : pendingApproval ? 'Review the change above to continue…' : pendingQuestions.length ? 'Answer the questions above to continue…' : assistant && !session?.proposal ? 'Ask a question or describe what you need…' : workflowId || session?.proposal ? 'Ask for a change to your agent…' : 'Build me an agent that…'} className="min-h-[80px] resize-none border-0 shadow-none focus-visible:ring-0" value={input} maxLength={12000} disabled={busy || saving || restoring || awaitingUser || disabled || !sessionId}
+                        <Textarea ref={composer} aria-label={uiText("Describe your agent or request a change")} placeholder={showAnimatedPlaceholder ? '' : pendingBrief ? uiText("Review the requirements above to continue…") : pendingApproval ? uiText("Review the change above to continue…") : pendingQuestions.length ? uiText("Answer the questions above to continue…") : assistant && !session?.proposal ? uiText("Ask a question or describe what you need…") : workflowId || session?.proposal ? uiText("Ask for a change to your agent…") : uiText("Build me an agent that…")} className="min-h-[80px] resize-none border-0 shadow-none focus-visible:ring-0" value={input} maxLength={12000} disabled={busy || saving || restoring || awaitingUser || disabled || !sessionId}
                             onChange={event => { if (event.target.value !== '') hasTyped.current = true; setInput(event.target.value); }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (input.trim()) void send({ message: input.trim() }); } }} />
                         <BuilderPromptPlaceholder examples={BUILDER_STARTERS} active={showAnimatedPlaceholder} />
                     </div>
-                    <div className="flex items-center justify-between"><span className="pl-3 text-xs text-muted-foreground">Shift + Enter for a new line</span><Button type="submit" size="icon" aria-label="Send message" disabled={!input.trim() || !sessionId || busy || saving || restoring || disabled || authLoading || !user || awaitingUser || checkingDograh}><ArrowUp className="h-4 w-4" /></Button></div>
+                    <div className="flex items-center justify-between"><span className="pl-3 text-xs text-muted-foreground">{uiText("Shift + Enter for a new line")}</span><Button type="submit" size="icon" aria-label={uiText("Send message")} disabled={!input.trim() || !sessionId || busy || saving || restoring || disabled || authLoading || !user || awaitingUser || checkingDograh}><ArrowUp className="h-4 w-4" /></Button></div>
                 </form>}
             </section>
         </div>

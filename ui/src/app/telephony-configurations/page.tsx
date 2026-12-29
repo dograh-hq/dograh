@@ -46,6 +46,7 @@ import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsCon
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 
 export default function TelephonyConfigurationsPage() {
   const { user, getAccessToken, loading: authLoading } = useAuth();
@@ -76,7 +77,7 @@ export default function TelephonyConfigurationsPage() {
       if (res.error) throw new Error(detailFromError(res.error));
       setItems(res.data?.configurations ?? []);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load configurations");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to load configurations"));
     } finally {
       setLoading(false);
     }
@@ -113,7 +114,7 @@ export default function TelephonyConfigurationsPage() {
       setEditTarget(res.data ?? null);
       setEditOpen(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load configuration");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to load configuration"));
     }
   };
 
@@ -130,7 +131,7 @@ export default function TelephonyConfigurationsPage() {
       toast.success(`${item.name} is now the default outbound configuration`);
       fetchItems();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to set default");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to set default"));
     }
   };
 
@@ -148,7 +149,7 @@ export default function TelephonyConfigurationsPage() {
       fetchItems();
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to reactivate configuration",
+        err instanceof Error ? err.message : uiText("Failed to reactivate configuration"),
       );
     }
   };
@@ -164,43 +165,40 @@ export default function TelephonyConfigurationsPage() {
         },
       );
       if (res.error) throw new Error(detailFromError(res.error));
-      toast.success("Configuration deleted");
+      toast.success(uiText("Configuration deleted"));
       setDeleteTarget(null);
       fetchItems();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete configuration");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to delete configuration"));
     }
   };
 
   return (
     <>
-      <PageLayout title="Telephony configurations" description={<>Connect one or more telephony provider accounts. Each campaign uses one
-        configuration; inbound calls are routed to the right one by account ID.{" "}
+      <PageLayout title={uiText("Telephony configurations")} description={<>{uiText("Connect one or more telephony provider accounts. Each campaign uses one configuration; inbound calls are routed to the right one by account ID.")}{" "}
         <a
           href="https://docs.dograh.com/integrations/telephony/overview"
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-0.5 underline"
         >
-          Learn more <ExternalLink className="h-3 w-3" />
+          {uiText("Learn more")} <ExternalLink className="h-3 w-3" />
         </a></>}>
         {telnyxMissingWebhookPublicKeyCount > 0 && (
           <div className="rounded-md border border-amber-300 bg-amber-50 p-4 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
             <div className="flex items-start gap-3">
               <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
               <div className="space-y-1 text-sm">
-                <p className="font-medium">Webhook public key not configured</p>
+                <p className="font-medium">{uiText("Webhook public key not configured")}</p>
                 <p>
                   {telnyxMissingWebhookPublicKeyCount === 1
-                    ? "1 Telnyx configuration is"
+                    ? uiText("1 Telnyx configuration is")
                     : `${telnyxMissingWebhookPublicKeyCount} Telnyx configurations are`}{" "}
-                  missing a webhook public key. Without it, Telnyx call status
-                  updates and inbound calls are being rejected. Copy your
-                  public key from{" "}
+                  {uiText("missing a webhook public key. Without it, Telnyx call status updates and inbound calls are being rejected. Copy your public key from")}{" "}
                   <span className="whitespace-nowrap">
                     Mission Control Portal → Keys &amp; Credentials → Public Key
                   </span>{" "}
-                  and paste it into the affected Telnyx configuration below.
+                  {uiText("and paste it into the affected Telnyx configuration below.")}
                 </p>
               </div>
             </div>
@@ -212,24 +210,21 @@ export default function TelephonyConfigurationsPage() {
             <div className="flex items-start gap-3">
               <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
               <div className="space-y-1 text-sm">
-                <p className="font-medium">Signature secret not configured</p>
+                <p className="font-medium">{uiText("Signature secret not configured")}</p>
                 <p>
                   {vonageMissingSignatureSecretCount === 1
-                    ? "1 Vonage configuration is"
+                    ? uiText("1 Vonage configuration is")
                     : `${vonageMissingSignatureSecretCount} Vonage configurations are`}{" "}
-                  missing a signature secret. Without it, Vonage signed webhooks
-                  are rejected, so inbound calls and call status updates will not
-                  work. Copy the signature secret from your Vonage account and
-                  paste it into the affected Vonage configuration below.
+                  {uiText("missing a signature secret. Without it, Vonage signed webhooks are rejected, so inbound calls and call status updates will not work. Copy the signature secret from your Vonage account and paste it into the affected Vonage configuration below.")}
                 </p>
               </div>
             </div>
           </div>
         )}
 
-        <PageSection title="Your Configurations"
-          description="Manage telephony provider accounts and their phone numbers."
-          actions={<Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" />Add configuration</Button>}>
+        <PageSection title={uiText("Your Configurations")}
+          description={uiText("Manage telephony provider accounts and their phone numbers.")}
+          actions={<Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" />{uiText("Add configuration")}</Button>}>
           {loading ? (
             <div className="space-y-4">
               <Skeleton className="h-24 w-full" />
@@ -237,9 +232,9 @@ export default function TelephonyConfigurationsPage() {
             </div>
           ) : items.length === 0 ? (
             <div className="py-12 text-center">
-              <p className="mb-2 font-medium">No telephony configurations yet</p>
-              <p className="mb-4 text-sm text-muted-foreground">Add one to enable outbound calls and receive inbound calls.</p>
-              <Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" />Add configuration</Button>
+              <p className="mb-2 font-medium">{uiText("No telephony configurations yet")}</p>
+              <p className="mb-4 text-sm text-muted-foreground">{uiText("Add one to enable outbound calls and receive inbound calls.")}</p>
+              <Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" />{uiText("Add configuration")}</Button>
             </div>
           ) : (
             <div className="space-y-4">
@@ -256,11 +251,11 @@ export default function TelephonyConfigurationsPage() {
                         {item.is_default_outbound && (
                           <Badge className="gap-1">
                             <Star className="h-3 w-3 fill-current" />
-                            Default
+                            {uiText("Default")}
                           </Badge>
                         )}
                         {item.inactive && (
-                          <Badge variant="destructive">Inactive</Badge>
+                          <Badge variant="destructive">{uiText("Inactive")}</Badge>
                         )}
                         {!item.inactive &&
                           item.supports_outbound !== false &&
@@ -270,17 +265,17 @@ export default function TelephonyConfigurationsPage() {
                             className="gap-1 border-amber-400 text-amber-700 dark:border-amber-700 dark:text-amber-400"
                           >
                             <AlertTriangle className="h-3 w-3" />
-                            Setup incomplete
+                            {uiText("Setup incomplete")}
                           </Badge>
                         )}
                       </div>
                       <span className="text-sm text-muted-foreground">
-                        {item.phone_number_count} phone{" "}
-                        {item.phone_number_count === 1 ? "number" : "numbers"}
+                        {item.phone_number_count} {uiText("phone")}{" "}
+                        {item.phone_number_count === 1 ? uiText("number") : uiText("numbers")}
                       </span>
                       {item.inactive && (
                         <span className="text-sm text-destructive">
-                          Disabled after repeated connection failures
+                          {uiText("Disabled after repeated connection failures")}
                           {item.inactive_reason ? `: ${item.inactive_reason}` : ""}
                         </span>
                       )}
@@ -295,13 +290,13 @@ export default function TelephonyConfigurationsPage() {
                           e.preventDefault();
                           e.stopPropagation();
                           copyTextToClipboard(String(item.id))
-                            .then(() => toast.success("Configuration ID copied"))
-                            .catch(() => toast.error("Failed to copy ID"));
+                            .then(() => toast.success(uiText("Configuration ID copied")))
+                            .catch(() => toast.error(uiText("Failed to copy ID")));
                         }}
-                        title="Click to copy"
+                        title={uiText("Click to copy")}
                         className="inline-flex items-center gap-1 self-start rounded font-mono text-xs text-muted-foreground hover:text-foreground"
                       >
-                        <span className="truncate">Configuration ID: {item.id}</span>
+                        <span className="truncate">{uiText("Configuration ID:")} {item.id}</span>
                         <Copy className="h-3 w-3 shrink-0" />
                       </button>
                     </div>
@@ -312,10 +307,10 @@ export default function TelephonyConfigurationsPage() {
                         variant="outline"
                         size="sm"
                         onClick={() => onReactivate(item)}
-                        title="Reconnect this configuration now"
+                        title={uiText("Reconnect this configuration now")}
                       >
                         <RotateCcw className="h-4 w-4 mr-1" />
-                        Reactivate
+                        {uiText("Reactivate")}
                       </Button>
                     )}
                     {!item.is_default_outbound && item.supports_outbound !== false && (
@@ -323,7 +318,7 @@ export default function TelephonyConfigurationsPage() {
                         variant="ghost"
                         size="sm"
                         onClick={() => onSetDefault(item)}
-                        title="Set as default outbound"
+                        title={uiText("Set as default outbound")}
                       >
                         <Star className="h-4 w-4" />
                       </Button>
@@ -332,7 +327,7 @@ export default function TelephonyConfigurationsPage() {
                       variant="ghost"
                       size="sm"
                       onClick={() => onEdit(item)}
-                      title="Edit"
+                      title={uiText("Edit")}
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
@@ -340,7 +335,7 @@ export default function TelephonyConfigurationsPage() {
                       variant="ghost"
                       size="sm"
                       onClick={() => setDeleteTarget(item)}
-                      title="Delete"
+                      title={uiText("Delete")}
                     >
                       <Trash2 className="h-4 w-4 text-destructive" />
                     </Button>
@@ -349,7 +344,7 @@ export default function TelephonyConfigurationsPage() {
                         href={`/telephony-configurations/${item.id}`}
                         aria-label={`Manage phone numbers for ${item.name}`}
                       >
-                        Manage Phone Numbers
+                        {uiText("Manage Phone Numbers")}
                         <ChevronRight className="h-4 w-4" />
                       </Link>
                     </Button>
@@ -381,16 +376,14 @@ export default function TelephonyConfigurationsPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete configuration?</AlertDialogTitle>
+            <AlertDialogTitle>{uiText("Delete configuration?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteTarget?.name} and all of its phone numbers will be removed. Any
-              campaigns that reference this configuration will block the deletion until
-              they are reassigned.
+              {deleteTarget?.name} {uiText("and all of its phone numbers will be removed. Any campaigns that reference this configuration will block the deletion until they are reassigned.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={onConfirmDelete}>Delete</AlertDialogAction>
+            <AlertDialogCancel>{uiText("Cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={onConfirmDelete}>{uiText("Delete")}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

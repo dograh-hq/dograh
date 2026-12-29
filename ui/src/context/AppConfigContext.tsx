@@ -5,6 +5,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useState 
 import { client } from '@/client/client.gen';
 import { resolveBrowserBackendUrl } from '@/lib/apiClient';
 import type { ReleaseEdition } from "@/lib/releaseVersion";
+import { uiText } from "@/lib/uiText";
 
 type BackendStatus = 'reachable' | 'unreachable';
 
@@ -50,7 +51,7 @@ const defaultConfig: AppConfig = {
     backendUrl: process.env.NEXT_PUBLIC_BACKEND_URL || 'unknown',
     backendMessage: process.env.NEXT_PUBLIC_BACKEND_URL
         ? `Unable to verify backend health at ${process.env.NEXT_PUBLIC_BACKEND_URL}.`
-        : 'Unable to verify backend health.',
+        : uiText("Unable to verify backend health."),
 };
 
 const AppConfigContext = createContext<AppConfigContextType>({

@@ -68,6 +68,7 @@ import { AVAILABLE_ON_PAID_PLANS } from "@/lib/access/featureAvailability";
 import { Feature, type FeatureName, Perm, type Permission } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
 import { accountProfile } from "@/lib/auth/profile";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 type SidebarNavItem = {
@@ -89,77 +90,77 @@ type SidebarNavSection = {
   items: SidebarNavItem[];
 };
 
-const TELEPHONY_WARNING_COPY = "Action required";
+const TELEPHONY_WARNING_COPY = uiText("Action required");
 
 const NAV_SECTIONS: SidebarNavSection[] = [
   {
     items: [
       {
-        title: "Overview",
+        title: uiText("Overview"),
         url: "/overview",
         icon: Home,
       },
       {
-        title: "What’s new",
+        title: uiText("What’s new"),
         url: "/updates",
         icon: Newspaper,
       },
     ],
   },
   {
-    label: "BUILD",
+    label: uiText("BUILD"),
     items: [
       {
-        title: "Voice Agents",
+        title: uiText("Voice Agents"),
         url: "/workflow",
         permission: Perm.WORKFLOWS_READ,
         icon: Workflow,
       },
       {
-        title: "Providers",
+        title: uiText("Providers"),
         url: "/provider-connections",
         permission: Perm.CREDENTIALS_MANAGE,
         icon: Plug,
       },
       {
-        title: "Telephony",
+        title: uiText("Telephony"),
         url: "/telephony-configurations",
         permission: Perm.TELEPHONY_MANAGE,
         icon: Phone,
         showsTelephonyWarning: true,
       },
       {
-        title: "Tools",
+        title: uiText("Tools"),
         url: "/tools",
         permission: Perm.WORKFLOWS_READ,
         icon: Wrench,
       },
       {
-        title: "Credentials",
+        title: uiText("Credentials"),
         url: "/credentials",
         permission: Perm.CREDENTIALS_MANAGE,
         icon: ShieldCheck,
       },
       {
-        title: "Files",
+        title: uiText("Files"),
         url: "/files",
         permission: Perm.WORKFLOWS_READ,
         icon: Database,
       },
       {
-        title: "Campaigns",
+        title: uiText("Campaigns"),
         url: "/campaigns",
         permission: Perm.CAMPAIGNS_READ,
         icon: Megaphone,
       },
       {
-        title: "Recordings",
+        title: uiText("Recordings"),
         url: "/recordings",
         permission: Perm.WORKFLOWS_READ,
         icon: AudioLines,
       },
       {
-        title: "Developers",
+        title: uiText("Developers"),
         url: "/api-keys",
         permission: Perm.API_KEYS_MANAGE,
         icon: Key,
@@ -167,35 +168,35 @@ const NAV_SECTIONS: SidebarNavSection[] = [
     ],
   },
   {
-    label: "MANAGE",
+    label: uiText("MANAGE"),
     items: [
       {
-        title: "Live Calls",
+        title: uiText("Live Calls"),
         url: "/live-calls",
         permission: Perm.CALLS_LISTEN,
         feature: Feature.LIVE_CALLS,
         icon: Headphones,
       },
       {
-        title: "Agent Runs",
+        title: uiText("Agent Runs"),
         url: "/usage",
         permission: Perm.CALLS_READ,
         icon: TrendingUp,
       },
       {
-        title: "Billing",
+        title: uiText("Billing"),
         url: "/billing",
         permission: Perm.BILLING_READ,
         icon: CircleDollarSign,
       },
       {
-        title: "Reports",
+        title: uiText("Reports"),
         url: "/reports",
         permission: Perm.CALLS_READ,
         icon: FileText,
       },
       {
-        title: "Workspace",
+        title: uiText("Workspace"),
         url: "/workspace",
         icon: Users,
       },
@@ -273,7 +274,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
     };
     const warningIndicator = (
       <AlertTriangle
-        aria-label="Action required on a telephony configuration"
+        aria-label={uiText("Action required on a telephony configuration")}
         className={cn(
           "text-amber-500",
           isCollapsed ? "absolute -right-0.5 -top-0.5 h-3 w-3" : "ml-auto h-3.5 w-3.5"
@@ -365,7 +366,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
     <Button
       variant="ghost"
       size="icon"
-      aria-label="Account menu"
+      aria-label={uiText("Account menu")}
       className="h-7 w-7 shrink-0 cursor-pointer rounded-full border border-border/80 bg-muted/40 hover:bg-muted/60"
     >
       <span className="text-xs font-medium">{userInitials}</span>
@@ -381,13 +382,13 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
           size="icon"
           className="h-7 w-7 rounded-full"
           onClick={() => openHireExpert("sidebar")}
-          aria-label="Hire an Expert"
+          aria-label={uiText("Hire an Expert")}
         >
           <UserRound className="h-3.5 w-3.5" />
         </Button>
       </TooltipTrigger>
       <TooltipContent side="right">
-        <p>Hire an Expert</p>
+        <p>{uiText("Hire an Expert")}</p>
       </TooltipContent>
     </Tooltip>
   ) : (
@@ -397,7 +398,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
       onClick={() => openHireExpert("sidebar")}
     >
       <UserRound className="h-3.5 w-3.5" />
-      Hire an Expert
+      {uiText("Hire an Expert")}
     </Button>
   );
 
@@ -425,11 +426,11 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="inline-flex items-center rounded-md border bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
-                    Latest
+                    {uiText("Latest")}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
-                  <p>You&apos;re running the latest release</p>
+                  <p>{uiText("You're running the latest release")}</p>
                 </TooltipContent>
               </Tooltip>
             )}
@@ -495,12 +496,12 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
                 className={cn("flex items-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-amber-800 hover:bg-amber-100/70 dark:text-amber-300 dark:hover:bg-amber-950", isCollapsed && "justify-center")}
               >
                 <ArrowUpCircle className="size-4 shrink-0" />
-                {!isCollapsed && <span>Update to v{latestRelease}</span>}
+                {!isCollapsed && <span>{uiText("Update to v")}{latestRelease}</span>}
               </a>
             </TooltipTrigger>
             <TooltipContent side={isCollapsed ? "right" : "top"}>
-              <p>Update Dograh to v{latestRelease}</p>
-              <p>UI v{versionInfo?.ui} · API v{versionInfo?.api}</p>
+              <p>{uiText("Update Dograh to v")}{latestRelease}</p>
+              <p>{uiText("UI v")}{versionInfo?.ui} · API v{versionInfo?.api}</p>
             </TooltipContent>
           </Tooltip>
         )}
@@ -531,18 +532,18 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
                 <DropdownMenuItem asChild className="cursor-pointer">
                   <Link href="/account-settings" onClick={handleMobileNavClick}>
                     <UserRound className="mr-2 h-4 w-4" />
-                    Account Settings
+                    {uiText("Account Settings")}
                   </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild className="cursor-pointer">
                   <Link href="/settings" onClick={handleMobileNavClick}>
                     <Settings className="mr-2 h-4 w-4" />
-                    Platform Settings
+                    {uiText("Platform Settings")}
                   </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
                   <LogOut className="mr-2 h-4 w-4" />
-                  Sign out
+                  {uiText("Sign out")}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -560,7 +561,7 @@ export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatu
                 </div>
               </TooltipTrigger>
               <TooltipContent side={isCollapsed ? "right" : "top"}>
-                <p>Toggle theme</p>
+                <p>{uiText("Toggle theme")}</p>
               </TooltipContent>
             </Tooltip>
           </div>

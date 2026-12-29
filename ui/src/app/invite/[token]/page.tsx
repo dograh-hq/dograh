@@ -1,7 +1,8 @@
 import { BrandLogo } from "@/components/BrandLogo";
 import { AcceptInvitation } from "@/ee";
+import { uiText } from "@/lib/uiText";
 
-export const metadata = { title: "Workspace invitation · Dograh" };
+export const metadata = { title: uiText("Workspace invitation · Dograh") };
 
 export default async function InvitePage({ params }: { params: Promise<{ token: string }> }) {
     const { token } = await params;

@@ -8,6 +8,7 @@ import { duplicateWorkflowTemplateApiV1WorkflowTemplatesDuplicatePost } from '@/
 import { Button } from "@/components/ui/button";
 import { useAuth } from '@/lib/auth';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 interface DuplicateWorkflowTemplateProps {
     id: number;
@@ -74,7 +75,7 @@ export function DuplicateWorkflowTemplate({ id, title, description, serverAccess
                     disabled={isLoading}
                 >
                     <Copy className="w-4 h-4 mr-2" />
-                    {isLoading ? 'Creating...' : 'Duplicate Workflow Template'}
+                    {isLoading ? uiText("Creating...") : uiText("Duplicate Workflow Template")}
                 </Button>
             </div>
         </div>

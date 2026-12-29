@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { uiText } from "@/lib/uiText";
 
 interface DispositionData {
   disposition: string;
@@ -44,8 +45,8 @@ export function DispositionChart({ data }: DispositionChartProps) {
       return (
         <div className="bg-background border rounded-lg shadow-lg p-3">
           <p className="font-semibold">{data.disposition}</p>
-          <p className="text-sm">Count: {data.count}</p>
-          <p className="text-sm">{data.percentage}% of total</p>
+          <p className="text-sm">{uiText("Count:")} {data.count}</p>
+          <p className="text-sm">{data.percentage}{uiText("% of total")}</p>
         </div>
       );
     }
@@ -55,12 +56,12 @@ export function DispositionChart({ data }: DispositionChartProps) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Disposition Distribution</CardTitle>
+        <CardTitle>{uiText("Disposition Distribution")}</CardTitle>
       </CardHeader>
       <CardContent>
         {data.length === 0 ? (
           <div className="h-[300px] flex items-center justify-center text-muted-foreground">
-            No disposition data available
+            {uiText("No disposition data available")}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height={300}>

@@ -5,6 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { type EventBannerEvent, events } from "@/config/event-banner.config";
+import { uiText } from "@/lib/uiText";
 
 // Site-wide event announcement bar, ported from the dograh.com landing page.
 // Sits ABOVE the app chrome in the root layout and is sticky at top-0, so the
@@ -147,8 +148,8 @@ export function EventBanner() {
                       that the full label costs the title characters. Below 640
                       the bar is two lines and has the room. A custom eyebrow
                       has no short form, so it renders as given everywhere. */}
-                  <span className="hidden sm:inline md:hidden">Live</span>
-                  <span className="sm:hidden md:inline">Live virtual session</span>
+                  <span className="hidden sm:inline md:hidden">{uiText("Live")}</span>
+                  <span className="sm:hidden md:inline">{uiText("Live virtual session")}</span>
                 </>
               )}
             </span>
@@ -201,7 +202,7 @@ export function EventBanner() {
           }
           listeners.forEach((l) => l());
         }}
-        aria-label="Dismiss event announcement"
+        aria-label={uiText("Dismiss event announcement")}
         className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cta sm:right-3"
       >
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">

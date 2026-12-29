@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
+import { uiText } from "@/lib/uiText";
 
 export function BackButton() {
   const router = useRouter();
@@ -27,7 +28,7 @@ export function BackButton() {
       className="-ml-2 gap-2 text-muted-foreground hover:text-foreground"
     >
       <ArrowLeft className="h-4 w-4" />
-      Go Back
+      {uiText("Go Back")}
     </Button>
   );
 }

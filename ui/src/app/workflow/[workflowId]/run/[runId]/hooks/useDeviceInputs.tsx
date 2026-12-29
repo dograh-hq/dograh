@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { uiText } from "@/lib/uiText";
+
 export const useDeviceInputs = () => {
     const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
     const [selectedAudioInput, setSelectedAudioInput] = useState('');
@@ -16,7 +18,7 @@ export const useDeviceInputs = () => {
                 setSelectedAudioInput(defaultAudioInput.deviceId);
             }
         } catch {
-            setPermissionError('Could not enumerate devices');
+            setPermissionError(uiText("Could not enumerate devices"));
         }
     }, []);
 

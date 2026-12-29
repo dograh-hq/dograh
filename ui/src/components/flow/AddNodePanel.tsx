@@ -5,6 +5,7 @@ import { useEffect, useMemo } from 'react';
 import type { NodeSpec } from '@/client/types.gen';
 import { useNodeSpecs } from '@/components/flow/renderer';
 import { Button } from '@/components/ui/button';
+import { uiText } from "@/lib/uiText";
 
 import { FlowNode, NodeType } from './types';
 
@@ -18,13 +19,13 @@ type AddNodePanelProps = {
 // Section matching and rendering order. Webhook and QA remain integration
 // specs in the API, but are displayed in their own sections in this panel.
 const SECTIONS: Array<{ title: string; matches: (spec: NodeSpec) => boolean }> = [
-    { title: 'Triggers', matches: (spec) => spec.category === 'trigger' },
-    { title: 'Agent Nodes', matches: (spec) => spec.category === 'call_node' },
-    { title: 'Global Nodes', matches: (spec) => spec.category === 'global_node' },
+    { title: uiText("Triggers"), matches: (spec) => spec.category === 'trigger' },
+    { title: uiText("Agent Nodes"), matches: (spec) => spec.category === 'call_node' },
+    { title: uiText("Global Nodes"), matches: (spec) => spec.category === 'global_node' },
     { title: 'Webhook', matches: (spec) => spec.name === 'webhook' },
     { title: 'QA', matches: (spec) => spec.name === 'qa' },
     {
-        title: 'Integrations',
+        title: uiText("Integrations"),
         matches: (spec) =>
             spec.category === 'integration' && spec.name !== 'webhook' && spec.name !== 'qa',
     },
@@ -132,7 +133,7 @@ export default function AddNodePanel({ isOpen, onNodeSelect, onClose, nodes }: A
             <div className="p-4 h-full overflow-y-auto">
                 <div className="flex justify-between items-center mb-6">
                     <div className="flex flex-col gap-1">
-                        <h2 className="text-lg font-semibold">Add New Node</h2>
+                        <h2 className="text-lg font-semibold">{uiText("Add New Node")}</h2>
                         <a
                             href="https://docs.dograh.com/voice-agent/introduction"
                             target="_blank"
@@ -140,7 +141,7 @@ export default function AddNodePanel({ isOpen, onNodeSelect, onClose, nodes }: A
                             className="text-xs text-muted-foreground hover:text-primary flex items-center gap-1 transition-colors"
                         >
                             <ExternalLink className="w-3 h-3" />
-                            View Nodes Documentation
+                            {uiText("View Nodes Documentation")}
                         </a>
                     </div>
                     <Button variant="ghost" size="icon" onClick={onClose}>

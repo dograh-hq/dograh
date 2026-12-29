@@ -8,6 +8,7 @@ import { DograhAccountConnectFlow } from '@/components/model-connections/DograhA
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { uiText } from "@/lib/uiText";
 
 export type ModelSetupChoice = 'dograh' | 'own_keys' | 'skipped';
 
@@ -41,10 +42,9 @@ export function ModelSetupModal({ open, reconnect, onConnected, onDone, onCancel
         {/* Clicking outside must not throw away a connection in progress. */}
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[600px]" onInteractOutside={event => event.preventDefault()}>
             <DialogHeader>
-                <DialogTitle>Set up AI models</DialogTitle>
+                <DialogTitle>{uiText("Set up AI models")}</DialogTitle>
                 <DialogDescription>
-                    Your agents need large language models to hold a conversation.
-                    Choose where this installation gets them. You can change it later in Billing or Providers.
+                    {uiText("Your agents need large language models to hold a conversation. Choose where this installation gets them. You can change it later in Billing or Providers.")}
                 </DialogDescription>
             </DialogHeader>
 
@@ -52,21 +52,21 @@ export function ModelSetupModal({ open, reconnect, onConnected, onDone, onCancel
                 <div className="flex items-start gap-3">
                     <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
                     <div>
-                        <p className="font-medium">Dograh models connected</p>
-                        <p className="mt-1 text-sm text-muted-foreground">Dograh models and the agent builder are ready to use.</p>
+                        <p className="font-medium">{uiText("Dograh models connected")}</p>
+                        <p className="mt-1 text-sm text-muted-foreground">{uiText("Dograh models and the agent builder are ready to use.")}</p>
                     </div>
                 </div>
-                <Button onClick={() => finish('dograh')}>Continue<ArrowRight className="h-4 w-4" /></Button>
+                <Button onClick={() => finish('dograh')}>{uiText("Continue")}<ArrowRight className="h-4 w-4" /></Button>
             </div> : <div className="space-y-4">
                 <section aria-labelledby="model-setup-dograh" className="space-y-3 rounded-lg border border-primary/40 p-4">
                     <div>
                         <div className="flex items-center gap-2">
-                            <h3 id="model-setup-dograh" className="font-medium">{reconnect ? 'Reconnect Dograh models' : 'Dograh models'}</h3>
-                            <Badge variant="secondary">Recommended</Badge>
+                            <h3 id="model-setup-dograh" className="font-medium">{reconnect ? uiText("Reconnect Dograh models") : uiText("Dograh models")}</h3>
+                            <Badge variant="secondary">{uiText("Recommended")}</Badge>
                         </div>
                         <p className="mt-1 text-sm text-muted-foreground">{reconnect
-                            ? "Dograh no longer accepts this installation's key. Reconnect to keep using Dograh models and the agent builder."
-                            : 'Use Dograh hosted AI Models. Dograh provides complementary signup credits.'}</p>
+                            ? uiText("Dograh no longer accepts this installation's key. Reconnect to keep using Dograh models and the agent builder.")
+                            : uiText("Use Dograh hosted AI Models. Dograh provides complementary signup credits.")}</p>
                     </div>
                     <DograhAccountConnectFlow
                         onPendingChange={setPending}
@@ -75,18 +75,17 @@ export function ModelSetupModal({ open, reconnect, onConnected, onDone, onCancel
 
                 <section aria-labelledby="model-setup-own-keys" className="space-y-3 rounded-lg border p-4">
                     <div>
-                        <h3 id="model-setup-own-keys" className="font-medium">Your own provider keys</h3>
+                        <h3 id="model-setup-own-keys" className="font-medium">{uiText("Your own provider keys")}</h3>
                         <p className="mt-1 text-sm text-muted-foreground">
-                            Use API keys from LLM, voice and transcription providers you already have.
-                            Build agents on the canvas without Dograh registration. The natural-language agent builder uses Dograh-managed services.
+                            {uiText("Use API keys from LLM, voice and transcription providers you already have. Build agents on the canvas without Dograh registration. The natural-language agent builder uses Dograh-managed services.")}
                         </p>
                     </div>
-                    <Button variant="outline" disabled={pending} onClick={() => finish('own_keys', '/provider-connections/new')}>Add provider keys</Button>
+                    <Button variant="outline" disabled={pending} onClick={() => finish('own_keys', '/provider-connections/new')}>{uiText("Add provider keys")}</Button>
                 </section>
             </div>}
 
             {!connected && <DialogFooter>
-                <Button variant="ghost" disabled={pending} onClick={() => finish('skipped')}>Skip for now</Button>
+                <Button variant="ghost" disabled={pending} onClick={() => finish('skipped')}>{uiText("Skip for now")}</Button>
             </DialogFooter>}
         </DialogContent>
     </Dialog>;

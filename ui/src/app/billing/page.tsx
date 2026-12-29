@@ -44,11 +44,12 @@ import { useAuth } from "@/lib/auth";
 import { getBillingActivity, getBillingDateRange, getBillingPeriod } from "@/lib/billingFilters";
 import { formatDateTime } from "@/lib/dateTime";
 import { trackMetaInitiateCheckout } from "@/lib/metaPixel";
+import { uiText } from "@/lib/uiText";
 
 import { BillingLedgerFilters } from "./BillingLedgerFilters";
 
 const LEDGER_PAGE_SIZE = 50;
-const PAGE_DESCRIPTION = "Credits, balance, and usage for this workspace.";
+const PAGE_DESCRIPTION = uiText("Credits, balance, and usage for this workspace.");
 
 const formatCredits = (value: number | null | undefined) => (
     (value ?? 0).toLocaleString(undefined, {
@@ -58,12 +59,12 @@ const formatCredits = (value: number | null | undefined) => (
 );
 
 const metricLabels: Record<string, string> = {
-    agent_builder: "Agent Builder",
-    ai_message: "AI messages",
-    llm_tokens: "LLM usage",
-    llm_provider_cost: "LLM usage",
-    voice_minutes: "Voice usage",
-    platform_usage: "Platform usage",
+    agent_builder: uiText("Agent Builder"),
+    ai_message: uiText("AI messages"),
+    llm_tokens: uiText("LLM usage"),
+    llm_provider_cost: uiText("LLM usage"),
+    voice_minutes: uiText("Voice usage"),
+    platform_usage: uiText("Platform usage"),
 };
 
 const formatTitleCase = (value: string | null | undefined) => (
@@ -76,11 +77,11 @@ const getLedgerEntryLabel = (entry: MpsCreditLedgerEntryResponse) => {
     }
 
     if (entry.entry_type === "grant") {
-        return "Credit grant";
+        return uiText("Credit grant");
     }
 
     if (entry.entry_type === "purchase") {
-        return "Credit purchase";
+        return uiText("Credit purchase");
     }
 
     return formatTitleCase(entry.entry_type);
@@ -116,8 +117,8 @@ function WorkspaceCreditsNote({ workspaceName, empty }: { workspaceName: string 
             <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                 <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                 <div className="text-sm text-amber-900 dark:text-amber-200">
-                    <p className="font-medium">{workspaceName ? `${workspaceName} has no credits` : "This workspace has no credits"}</p>
-                    <p className="mt-1">Credits aren&apos;t shared between workspaces, so credits in your other workspaces can&apos;t be used here. Add credits to this workspace to run calls or agent builder in it.</p>
+                    <p className="font-medium">{workspaceName ? `${workspaceName} has no credits` : uiText("This workspace has no credits")}</p>
+                    <p className="mt-1">{uiText("Credits aren't shared between workspaces, so credits in your other workspaces can't be used here. Add credits to this workspace to run calls or agent builder in it.")}</p>
                 </div>
             </div>
         );
@@ -126,8 +127,8 @@ function WorkspaceCreditsNote({ workspaceName, empty }: { workspaceName: string 
         <div className="flex gap-3 rounded-lg border p-4">
             <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-muted-foreground" />
             <div className="text-sm text-muted-foreground">
-                <p className="font-medium text-foreground">Credits are per workspace</p>
-                <p className="mt-1">This balance can only be used in {name}. Credits aren&apos;t shared between workspaces, so add credits to each workspace you run calls in.</p>
+                <p className="font-medium text-foreground">{uiText("Credits are per workspace")}</p>
+                <p className="mt-1">{uiText("This balance can only be used in")} {name}{uiText(". Credits aren't shared between workspaces, so add credits to each workspace you run calls in.")}</p>
             </div>
         </div>
     );
@@ -227,14 +228,14 @@ export default function BillingPage() {
                 });
 
                 if (response.error) {
-                    throw new Error(detailFromError(response.error, "Failed to fetch billing credits"));
+                    throw new Error(detailFromError(response.error, uiText("Failed to fetch billing credits")));
                 }
 
                 if (!controller.signal.aborted) setCredits(response.data ?? null);
             } catch (error) {
                 if (controller.signal.aborted) return;
                 console.error("Failed to fetch billing credits:", error);
-                const message = error instanceof Error ? error.message : "Failed to fetch billing credits";
+                const message = error instanceof Error ? error.message : uiText("Failed to fetch billing credits");
                 setFetchError(message);
                 toast.error(message);
             } finally {
@@ -285,27 +286,27 @@ export default function BillingPage() {
         setPurchasing(true);
         try {
             const response = await createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost();
-            if (response.error) throw new Error(detailFromError(response.error, "Unable to open checkout"));
+            if (response.error) throw new Error(detailFromError(response.error, uiText("Unable to open checkout")));
             const checkoutUrl = response.data?.checkout_url;
             if (!checkoutUrl) {
-                throw new Error("Missing checkout URL");
+                throw new Error(uiText("Missing checkout URL"));
             }
             window.location.href = checkoutUrl;
         } catch (error) {
             console.error("Failed to create credit purchase URL:", error);
-            toast.error(error instanceof Error ? error.message : "Failed to open checkout");
+            toast.error(error instanceof Error ? error.message : uiText("Failed to open checkout"));
             setPurchasing(false);
         }
     };
 
     if ((loading && !credits && !fetchError) || auth.loading || configLoading || orgLoading || checkingDograh) {
         if (isOssMode && !connectedAccount && (checkingDograh || keyNeedsConnection)) {
-            return <PageLayout title="Billing" width="narrow">
+            return <PageLayout title={uiText("Billing")} width="narrow">
                 <Skeleton className="h-64 rounded-xl" />
             </PageLayout>;
         }
         return (
-            <PageLayout title="Billing" description={PAGE_DESCRIPTION}>
+            <PageLayout title={uiText("Billing")} description={PAGE_DESCRIPTION}>
                 <div className="grid gap-4 md:grid-cols-2">
                     <Skeleton className="h-36 rounded-lg" />
                     <Skeleton className="h-36 rounded-lg" />
@@ -321,18 +322,18 @@ export default function BillingPage() {
     const refreshIcon = <RefreshCw className={refreshing ? "animate-spin" : ""} />;
     const refreshButton = <Button variant="outline" onClick={handleRefresh} disabled={refreshDisabled}>
         {refreshIcon}
-        Refresh
+        {uiText("Refresh")}
     </Button>;
 
     if (isOssMode && fetchError) {
-        return <PageLayout title="Billing" description={PAGE_DESCRIPTION} actions={refreshButton}>
+        return <PageLayout title={uiText("Billing")} description={PAGE_DESCRIPTION} actions={refreshButton}>
             <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{fetchError}</p>
         </PageLayout>;
     }
 
     const connectionSetup = keyNeedsConnection && can(Perm.CREDENTIALS_MANAGE)
         ? <DograhAccountConnectFlow onPendingChange={setConnectionPending} onConnected={async () => {
-            toast.success("Dograh account connected");
+            toast.success(uiText("Dograh account connected"));
             // The previous response may be empty or belong to a different account.
             setCredits(null);
             setLoading(true);
@@ -341,30 +342,30 @@ export default function BillingPage() {
         : null;
     if (needsDograhConnection) {
         const reconnect = dograh.status === "invalid";
-        return <PageLayout title="Billing" width="narrow">
+        return <PageLayout title={uiText("Billing")} width="narrow">
             <Card role="region" aria-labelledby="billing-connection-title">
                 <CardHeader className="flex-row items-start justify-between gap-3 space-y-0">
                     <div className="space-y-2">
                         <h2 id="billing-connection-title" className="text-xl font-semibold tracking-tight">
-                            {reconnect ? "Reconnect your Dograh account" : "Connect your Dograh account"}
+                            {reconnect ? uiText("Reconnect your Dograh account") : uiText("Connect your Dograh account")}
                         </h2>
                         <CardDescription>
-                            {reconnect && "Your Dograh service key is no longer valid. "}
+                            {reconnect && uiText("Your Dograh service key is no longer valid. ")}
                             {connectionSetup
-                                ? "Verify your email to use Dograh models, track usage, and add credits for this workspace."
-                                : "Ask a workspace admin to connect Dograh so you can view usage and credits here."}
+                                ? uiText("Verify your email to use Dograh models, track usage, and add credits for this workspace.")
+                                : uiText("Ask a workspace admin to connect Dograh so you can view usage and credits here.")}
                         </CardDescription>
                     </div>
-                    <Button variant="ghost" size="icon" aria-label="Refresh" title="Refresh connection status"
+                    <Button variant="ghost" size="icon" aria-label={uiText("Refresh")} title={uiText("Refresh connection status")}
                         className="-mr-2 -mt-1 text-muted-foreground" onClick={handleRefresh} disabled={refreshDisabled}>
                         {refreshIcon}
                     </Button>
                 </CardHeader>
                 {connectionSetup && <CardContent>{connectionSetup}</CardContent>}
                 {!connectionPending && <CardFooter className="flex-wrap gap-x-4 gap-y-1 border-t py-4 text-sm">
-                    <p className="text-muted-foreground">If you use your own API keys, your providers bill you directly.</p>
+                    <p className="text-muted-foreground">{uiText("If you use your own API keys, your providers bill you directly.")}</p>
                     {connectionSetup && <Link href="/provider-connections" className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline">
-                        Manage provider keys <ArrowRight aria-hidden="true" className="size-4" />
+                        {uiText("Manage provider keys")} <ArrowRight aria-hidden="true" className="size-4" />
                     </Link>}
                 </CardFooter>}
             </Card>
@@ -372,13 +373,13 @@ export default function BillingPage() {
     }
 
     return (
-        <PageLayout title="Billing" description={PAGE_DESCRIPTION}
+        <PageLayout title={uiText("Billing")} description={PAGE_DESCRIPTION}
             actions={<>{refreshButton}
                 {showPlans && (
                     <Button variant="outline" asChild>
                         <Link href="/billing/plans">
                             <Tag className="h-4 w-4 mr-2" />
-                            Plans &amp; pricing
+                            {uiText("Plans & pricing")}
                         </Link>
                     </Button>
                 )}
@@ -386,18 +387,18 @@ export default function BillingPage() {
                     <Button variant="outline" asChild>
                         <Link href="/billing/invoices">
                             <FileText className="h-4 w-4 mr-2" />
-                            Invoices
+                            {uiText("Invoices")}
                         </Link>
                     </Button>
                 )}
                 {canPurchaseCredits && (
                     <Button onClick={handlePurchaseCredits} disabled={purchasing}>
                         <CreditCard className="h-4 w-4 mr-2" />
-                        {purchasing ? "Opening..." : "Add Credits"}
+                        {purchasing ? uiText("Opening...") : uiText("Add Credits")}
                     </Button>
                 )}</>}>
             {isOssMode && dograh.status === "unknown" && (
-                <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">We couldn&apos;t verify your Dograh connection. Refresh to check again before adding credits.</p>
+                <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">{uiText("We couldn't verify your Dograh connection. Refresh to check again before adding credits.")}</p>
             )}
             {isOssMode && billingConnected && (
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
@@ -405,16 +406,16 @@ export default function BillingPage() {
                     <div className="min-w-0 text-sm text-amber-900 dark:text-amber-200">
                         <p className="font-medium">{connectedAccount
                             ? `Balance of your connected Dograh account${connectedAccountName ? ` (${connectedAccountName})` : ""}`
-                            : "Credits for Dograh-managed models"}</p>
+                            : uiText("Credits for Dograh-managed models")}</p>
                         {connectedAccount && (
-                            <p className="mt-1">Calls are charged to the Dograh key in their model configuration. Usage on a key from a different account does not appear in this balance.</p>
+                            <p className="mt-1">{uiText("Calls are charged to the Dograh key in their model configuration. Usage on a key from a different account does not appear in this balance.")}</p>
                         )}
-                        <p className="mt-1">Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance.</p>
+                        <p className="mt-1">{uiText("Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance.")}</p>
                         {connectionSetup && <details className="mt-3">
                             <summary className="cursor-pointer font-medium">
-                                {dograh.status === "invalid" ? "Reconnect Dograh models" : "Set up Dograh models"}
+                                {dograh.status === "invalid" ? uiText("Reconnect Dograh models") : uiText("Set up Dograh models")}
                             </summary>
-                            <p className="my-3">Billing is connected. Verify your email to use Dograh models in this workspace.</p>
+                            <p className="my-3">{uiText("Billing is connected. Verify your email to use Dograh models in this workspace.")}</p>
                             {connectionSetup}
                         </details>}
                     </div>
@@ -430,7 +431,7 @@ export default function BillingPage() {
             <div className="grid gap-4 md:grid-cols-2">
                 <Card>
                     <CardHeader className="pb-2">
-                        <CardDescription>{isOssMode ? "Credits remaining" : "Credit balance"}</CardDescription>
+                        <CardDescription>{isOssMode ? uiText("Credits remaining") : uiText("Credit balance")}</CardDescription>
                         <CardTitle className="flex items-center gap-2 text-3xl">
                             <CircleDollarSign className="h-6 w-6 text-muted-foreground" />
                             {formatCredits(remainingCredits)}
@@ -438,20 +439,20 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = USD $0.01` : "1 credit = USD $0.01"}
+                            {!isOssMode && workspaceName ? `For ${workspaceName} · 1 credit = USD $0.01` : uiText("1 credit = USD $0.01")}
                         </p>
                     </CardContent>
                 </Card>
 
                 <Card>
                     <CardHeader className="pb-2">
-                        <CardDescription>{isOssMode ? "Credits used" : "All-time credits used"}</CardDescription>
+                        <CardDescription>{isOssMode ? uiText("Credits used") : uiText("All-time credits used")}</CardDescription>
                         <CardTitle className="text-3xl">{formatCredits(usedCredits)}</CardTitle>
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {!isOssMode ? "Total ledger debits" : connectedAccount
-                                ? "Usage on your connected Dograh account" : "Usage for your configured Dograh Service Key"}
+                            {!isOssMode ? uiText("Total ledger debits") : connectedAccount
+                                ? uiText("Usage on your connected Dograh account") : uiText("Usage for your configured Dograh Service Key")}
                         </p>
                     </CardContent>
                 </Card>
@@ -460,13 +461,13 @@ export default function BillingPage() {
             {!isOssMode ? (
                 <Card>
                     <CardHeader>
-                        <CardTitle>Credit Ledger</CardTitle>
+                        <CardTitle>{uiText("Credit Ledger")}</CardTitle>
                         {!loading && !fetchError && credits?.filtered_debits_credits != null && (
                             <p className="text-sm text-muted-foreground">
-                                {formatCredits(credits.filtered_debits_credits)} credits used across matching entries
+                                {formatCredits(credits.filtered_debits_credits)} {uiText("credits used across matching entries")}
                             </p>
                         )}
-                        <CardDescription>Filter credits and usage by date, or view all activity.</CardDescription>
+                        <CardDescription>{uiText("Filter credits and usage by date, or view all activity.")}</CardDescription>
                     </CardHeader>
                     <CardContent>
                         <BillingLedgerFilters
@@ -484,12 +485,12 @@ export default function BillingPage() {
                                 <Table>
                                     <TableHeader>
                                         <TableRow className="bg-muted/50">
-                                            <TableHead>Date</TableHead>
-                                            <TableHead>Activity</TableHead>
-                                            <TableHead>Origin</TableHead>
-                                            <TableHead>Run</TableHead>
-                                            <TableHead className="text-right">Credits added / used</TableHead>
-                                            <TableHead className="text-right">Balance</TableHead>
+                                            <TableHead>{uiText("Date")}</TableHead>
+                                            <TableHead>{uiText("Activity")}</TableHead>
+                                            <TableHead>{uiText("Origin")}</TableHead>
+                                            <TableHead>{uiText("Run")}</TableHead>
+                                            <TableHead className="text-right">{uiText("Credits added / used")}</TableHead>
+                                            <TableHead className="text-right">{uiText("Balance")}</TableHead>
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -543,13 +544,13 @@ export default function BillingPage() {
                             </div>
                         ) : (
                             <div className="rounded-lg border border-dashed p-8 text-center text-muted-foreground">
-                                No entries match these filters.
+                                {uiText("No entries match these filters.")}
                             </div>
                         )}
                         {!loading && !fetchError && ledgerTotalPages > 1 && (
                             <div className="flex items-center justify-between mt-6">
                                 <p className="text-sm text-muted-foreground">
-                                    Page {ledgerPage} of {ledgerTotalPages} ({ledgerTotalCount} matching entries)
+                                    {uiText("Page")} {ledgerPage} {uiText("of")} {ledgerTotalPages} ({ledgerTotalCount} {uiText("matching entries)")}
                                 </p>
                                 <div className="flex gap-2">
                                     <Button
@@ -559,7 +560,7 @@ export default function BillingPage() {
                                         disabled={ledgerPage <= 1 || loading}
                                     >
                                         <ChevronLeft className="h-4 w-4" />
-                                        Previous
+                                        {uiText("Previous")}
                                     </Button>
                                     <Button
                                         variant="outline"
@@ -567,7 +568,7 @@ export default function BillingPage() {
                                         onClick={() => handlePageChange(ledgerPage + 1)}
                                         disabled={ledgerPage >= ledgerTotalPages || loading}
                                     >
-                                        Next
+                                        {uiText("Next")}
                                         <ChevronRight className="h-4 w-4" />
                                     </Button>
                                 </div>
@@ -578,13 +579,13 @@ export default function BillingPage() {
             ) : (
                 <Card>
                     <CardHeader>
-                        <CardTitle>Credit Usage</CardTitle>
+                        <CardTitle>{uiText("Credit Usage")}</CardTitle>
                     </CardHeader>
                     <CardContent className="space-y-4">
                         <Progress value={usagePercent} />
                         <div className="flex justify-between text-sm text-muted-foreground">
-                            <span>{usagePercent}% used</span>
-                            <span>{formatCredits(remainingCredits)} of {formatCredits(totalQuota)} remaining</span>
+                            <span>{usagePercent}{uiText("% used")}</span>
+                            <span>{formatCredits(remainingCredits)} {uiText("of")} {formatCredits(totalQuota)} {uiText("remaining")}</span>
                         </div>
                     </CardContent>
                 </Card>

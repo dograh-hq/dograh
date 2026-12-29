@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { VoiceSelector } from "@/components/VoiceSelector";
 import { VoiceSelectorModal } from "@/components/VoiceSelectorModal";
 import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
+import { uiText } from "@/lib/uiText";
 
 import { fieldForModel, isFieldVisible, resolveFieldSchema, schemaDefaults } from "./configuration";
 import { ConfigurationSelect } from "./ConfigurationSelect";
@@ -40,7 +41,7 @@ function JsonInput({ id, value, onChange, required }: { id: string; value: unkno
             const parsed = next.trim() ? JSON.parse(next) : undefined;
             event.target.setCustomValidity("");
             onChange(parsed);
-        } catch { event.target.setCustomValidity("Enter valid JSON."); }
+        } catch { event.target.setCustomValidity(uiText("Enter valid JSON.")); }
     }} />;
 }
 
@@ -58,7 +59,7 @@ function StringListInput({ id, name, values, onChange, secret, required, provide
                 onClick={() => onChange(values.filter((_, i) => i !== index))}><X className="h-4 w-4" /></Button>}
         </div>)}
         <Button type="button" variant="outline" size="sm" onClick={() => onChange([...values, ""])}>
-            <Plus className="h-4 w-4" />Add {label}
+            <Plus className="h-4 w-4" />{uiText("Add")} {label}
         </Button>
     </div>;
 }
@@ -105,13 +106,13 @@ function ValueInput({ id, name, schema, value, onChange, secret, required, provi
     if (numeric && !enumerated) {
         return <Input id={id} type="number" value={value == null ? "" : String(value)} required={required && !nullable}
             min={schema.minimum ?? numeric.minimum} max={schema.maximum ?? numeric.maximum}
-            step={numeric.type === "integer" ? 1 : "any"} placeholder={nullable ? "Provider default" : undefined}
+            step={numeric.type === "integer" ? 1 : "any"} placeholder={nullable ? uiText("Provider default") : undefined}
             onChange={event => onChange(event.target.value === "" ? (nullable ? null : undefined) : Number(event.target.value))} />;
     }
     if (concrete.type === "boolean") {
         return <ConfigurationSelect id={id} value={value == null ? (nullable ? PROVIDER_DEFAULT : "") : String(value)}
             onValueChange={next => onChange(next === PROVIDER_DEFAULT ? null : next === "true")}
-            options={[...(nullable ? [{ value: PROVIDER_DEFAULT, label: "Provider default" }] : []), { value: "true", label: "Enabled" }, { value: "false", label: "Disabled" }]} />;
+            options={[...(nullable ? [{ value: PROVIDER_DEFAULT, label: uiText("Provider default") }] : []), { value: "true", label: uiText("Enabled") }, { value: "false", label: uiText("Disabled") }]} />;
     }
     if (concrete.type === "object" || concrete.properties) return <JsonInput id={id} value={value} onChange={onChange} required={required} />;
     if (schema.multiline) return <Textarea id={id} rows={4} required={required} autoComplete="off" spellCheck={false} className="font-mono text-xs"
@@ -128,19 +129,19 @@ function ValueInput({ id, name, schema, value, onChange, secret, required, provi
                     : <VoiceSelector id={id} provider={provider} providerConnectionUuid={providerConnectionUuid} connectionRevision={connectionRevision} value={current} onChange={onChange} model={model} language={language} staticVoices={staticVoices} />)
                 : <ConfigurationSelect id={id} value={value == null && nullable ? PROVIDER_DEFAULT : current} required={required}
                     placeholder={`Select ${name.replaceAll("_", " ")}`} onValueChange={next => onChange(next === PROVIDER_DEFAULT ? null : numeric ? Number(next) : next)}
-                    options={[...(nullable ? [{ value: PROVIDER_DEFAULT, label: "Provider default" }] : []),
+                    options={[...(nullable ? [{ value: PROVIDER_DEFAULT, label: uiText("Provider default") }] : []),
                         ...[...(options || []), ...(!schema.allow_custom_input && current && !options?.includes(current) ? [current] : [])].map(option => ({ value: option, label: optionLabel(name, option, schema) }))]} />}
             {schema.allow_custom_input && <div className="flex items-center gap-2">
                 <Checkbox id={`${id}-custom`} checked={Boolean(customInput)} onCheckedChange={checked => {
                     setCustom(checked === true);
                     if (!checked && !voiceCatalog) onChange(options?.[0]);
                 }} />
-                <Label htmlFor={`${id}-custom`} className="cursor-pointer text-sm font-normal">Enter Custom Value</Label>
+                <Label htmlFor={`${id}-custom`} className="cursor-pointer text-sm font-normal">{uiText("Enter Custom Value")}</Label>
             </div>}
         </div>;
     }
     return <Input id={id} type={secret ? "password" : "text"} value={value == null ? "" : String(value)} required={required}
-        autoComplete={secret ? "new-password" : "off"} placeholder={secret && credentialLabel(name, provider) ? `Enter ${credentialLabel(name, provider)}` : nullable ? "Provider default" : undefined}
+        autoComplete={secret ? "new-password" : "off"} placeholder={secret && credentialLabel(name, provider) ? `Enter ${credentialLabel(name, provider)}` : nullable ? uiText("Provider default") : undefined}
         onChange={event => onChange(event.target.value || (nullable ? null : ""))} />;
 }
 
@@ -178,19 +179,19 @@ export function SchemaFields({ schema, values, onChange, secret = false, configu
                     value={Object.hasOwn(resolvedValues, name) ? resolvedValues[name] : field.default} secret={secret}
                     required={Boolean(schema.required?.includes(name))} onChange={value => onChange(name, value)} />
                     : <div className="flex h-10 items-center justify-between rounded-md border px-3 text-sm">
-                        <span className="text-muted-foreground">{removing ? "Will be removed" : "Configured"}</span>
-                        {removing ? <Button type="button" size="sm" variant="ghost" onClick={() => onChange(name, undefined)}>Keep existing credential</Button> : <div className="flex">
-                            {!schema.required?.includes(name) && <Button type="button" size="sm" variant="ghost" onClick={() => onChange(name, null)}>Remove</Button>}
-                            <Button type="button" size="sm" variant="ghost" onClick={() => setReplacing(previous => [...previous, name])}>Replace</Button>
+                        <span className="text-muted-foreground">{removing ? uiText("Will be removed") : uiText("Configured")}</span>
+                        {removing ? <Button type="button" size="sm" variant="ghost" onClick={() => onChange(name, undefined)}>{uiText("Keep existing credential")}</Button> : <div className="flex">
+                            {!schema.required?.includes(name) && <Button type="button" size="sm" variant="ghost" onClick={() => onChange(name, null)}>{uiText("Remove")}</Button>}
+                            <Button type="button" size="sm" variant="ghost" onClick={() => setReplacing(previous => [...previous, name])}>{uiText("Replace")}</Button>
                         </div>}
                     </div>}
                 {configured && editing && <button type="button" className="text-xs underline" onClick={() => {
                     setReplacing(previous => previous.filter(field => field !== name));
                     onChange(name, undefined);
-                }}>Keep existing credential</button>}
+                }}>{uiText("Keep existing credential")}</button>}
                 {(field.description || field.docs_url) && <p className="text-xs text-muted-foreground">{field.description}{" "}
                     {field.docs_url && <a href={field.docs_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">
-                        {field.docs_label || "Learn more"}<ExternalLink className="h-3 w-3" />
+                        {field.docs_label || uiText("Learn more")}<ExternalLink className="h-3 w-3" />
                     </a>}
                 </p>}
             </div>;

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useOnboarding } from "@/context/OnboardingContext";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 export function useUpdateStatus(enabled: boolean) {
@@ -93,7 +94,7 @@ function BatchNotice({ id, count, title }: { id: number; count: number; title?: 
         try {
             await recordProductUpdates({ action, through_id: id });
         } catch {
-            toast.error(action === "seen" ? "Could not mark updates as seen. Please try again." : "Could not dismiss updates. Please try again.");
+            toast.error(action === "seen" ? uiText("Could not mark updates as seen. Please try again.") : uiText("Could not dismiss updates. Please try again."));
         } finally {
             setSaving(false);
         }
@@ -101,7 +102,7 @@ function BatchNotice({ id, count, title }: { id: number; count: number; title?: 
 
     return (
         <aside
-            aria-label="New product updates"
+            aria-label={uiText("New product updates")}
             onKeyDown={event => {
                 if (event.key === "Escape" && !saving) void acknowledge("dismiss");
             }}
@@ -117,17 +118,17 @@ function BatchNotice({ id, count, title }: { id: number; count: number; title?: 
                     <Newspaper aria-hidden className="size-[18px]" />
                 </span>
                 <div role="status" className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold">{count} new {count === 1 ? "update" : "updates"}</p>
+                    <p className="text-sm font-semibold">{count} {uiText("new")} {count === 1 ? uiText("update") : uiText("updates")}</p>
                     <p className="mt-1 line-clamp-2 text-sm leading-5 text-muted-foreground [overflow-wrap:anywhere]">{title}</p>
                 </div>
-                <Button variant="ghost" size="icon" className="-mt-2 -mr-2 size-8 text-muted-foreground" aria-label="Dismiss updates notice"
+                <Button variant="ghost" size="icon" className="-mt-2 -mr-2 size-8 text-muted-foreground" aria-label={uiText("Dismiss updates notice")}
                     disabled={saving} onClick={() => acknowledge("dismiss")}><X /></Button>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-1.5 min-[380px]:ml-12">
                 <Button size="sm" className="bg-cta text-cta-foreground hover:bg-cta/90 max-md:text-[13px]" asChild>
-                    <Link href="/updates">See what’s new <ArrowRight /></Link>
+                    <Link href="/updates">{uiText("See what’s new")} <ArrowRight /></Link>
                 </Button>
-                <Button variant="ghost" size="sm" className="px-2 text-muted-foreground max-md:text-[13px]" disabled={saving} onClick={() => acknowledge("seen")}>Mark as seen</Button>
+                <Button variant="ghost" size="sm" className="px-2 text-muted-foreground max-md:text-[13px]" disabled={saving} onClick={() => acknowledge("seen")}>{uiText("Mark as seen")}</Button>
             </div>
         </aside>
     );

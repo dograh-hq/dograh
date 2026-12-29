@@ -30,6 +30,7 @@ import { useAccess } from "@/context/AccessContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { Perm } from "@/lib/access/permissions";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 import type { WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
 
 import type { PublishDraft, ReviewModelConnections } from "../utils/publishReview";
@@ -134,9 +135,9 @@ export const WorkflowEditorHeader = ({
             path: { workflow_id: workflowId },
         });
         toast.promise(promise, {
-            loading: "Duplicating workflow...",
-            success: "Workflow duplicated successfully",
-            error: "Failed to duplicate workflow",
+            loading: uiText("Duplicating workflow..."),
+            success: uiText("Workflow duplicated successfully"),
+            error: uiText("Failed to duplicate workflow"),
         });
         try {
             const { data } = await promise;
@@ -150,14 +151,14 @@ export const WorkflowEditorHeader = ({
 
     const handleCopyAgentUuid = async () => {
         if (!workflowUuid) {
-            toast.error("Agent UUID not available");
+            toast.error(uiText("Agent UUID not available"));
             return;
         }
         try {
             await copyTextToClipboard(workflowUuid);
-            toast.success("Agent UUID copied");
+            toast.success(uiText("Agent UUID copied"));
         } catch {
-            toast.error("Failed to copy Agent UUID");
+            toast.error(uiText("Failed to copy Agent UUID"));
         }
     };
 
@@ -198,7 +199,7 @@ export const WorkflowEditorHeader = ({
         if (rename.kind !== "editing") return;
         const trimmed = rename.draft.trim();
         if (trimmed.length === 0) {
-            setRename({ ...rename, error: "Name cannot be empty" });
+            setRename({ ...rename, error: uiText("Name cannot be empty") });
             return;
         }
         if (trimmed === workflowName) {
@@ -214,7 +215,7 @@ export const WorkflowEditorHeader = ({
         } catch {
             // Roll back: keep user's typed value, reopen the input, focus it,
             // surface a sonner toast (matches existing duplicate/publish failure pattern).
-            toast.error("Failed to rename workflow");
+            toast.error(uiText("Failed to rename workflow"));
             setRename({ kind: "editing", draft: trimmed, error: null });
             setTimeout(() => nameInputRef.current?.focus(), 0);
         }
@@ -250,7 +251,7 @@ export const WorkflowEditorHeader = ({
                     size="icon"
                     onClick={toggleSidebar}
                     className="size-8 rounded-lg text-muted-foreground md:hidden"
-                    aria-label="Open menu"
+                    aria-label={uiText("Open menu")}
                 >
                     <Menu className="size-5" />
                 </Button>
@@ -258,7 +259,7 @@ export const WorkflowEditorHeader = ({
                     variant="ghost"
                     size="icon"
                     onClick={handleBack}
-                    aria-label="Back to voice agents"
+                    aria-label={uiText("Back to voice agents")}
                     className="size-8 rounded-lg text-muted-foreground"
                 >
                     <ArrowLeft className="size-5" />
@@ -282,7 +283,7 @@ export const WorkflowEditorHeader = ({
                                 disabled={rename.kind === "saving"}
                                 autoFocus
                                 onFocus={(e) => e.currentTarget.select()}
-                                aria-label="Workflow name"
+                                aria-label={uiText("Workflow name")}
                                 aria-invalid={rename.kind === "editing" && rename.error !== null}
                                 className="h-8 max-w-xs text-base font-medium"
                             />
@@ -305,7 +306,7 @@ export const WorkflowEditorHeader = ({
                                     variant="ghost"
                                     size="icon"
                                     onClick={enterEditMode}
-                                    aria-label="Rename workflow"
+                                    aria-label={uiText("Rename workflow")}
                                     className="size-8 rounded-lg text-muted-foreground"
                                 >
                                     <Pencil className="size-4" />
@@ -322,7 +323,7 @@ export const WorkflowEditorHeader = ({
                     <div className="flex items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-sm text-blue-800 dark:text-blue-300">
                         <Eye className="size-4" />
                         <span>
-                            {isViewingHistoricalVersion && activeVersionLabel && `Viewing ${activeVersionLabel} - `}Read only
+                            {isViewingHistoricalVersion && activeVersionLabel && `Viewing ${activeVersionLabel} - `}{uiText("Read only")}
                         </span>
                     </div>
                 )}
@@ -330,7 +331,7 @@ export const WorkflowEditorHeader = ({
                 {/* Back to Draft button when viewing history */}
                 {isViewingHistoricalVersion && (
                     <Button onClick={onBackToDraft} variant="cta">
-                        Back to Draft
+                        {uiText("Back to Draft")}
                     </Button>
                 )}
 
@@ -338,7 +339,7 @@ export const WorkflowEditorHeader = ({
                 <Button
                     variant="outline"
                     onClick={onHistoryClick}
-                    aria-label={activeVersionLabel ? `Version history, ${activeVersionLabel}` : "Version history"}
+                    aria-label={activeVersionLabel ? `Version history, ${activeVersionLabel}` : uiText("Version history")}
                     className="max-lg:px-2"
                 >
                     <History className="size-4" />
@@ -349,9 +350,9 @@ export const WorkflowEditorHeader = ({
 
                 {/* Unsaved changes indicator (hidden when viewing history) */}
                 {hasUnsavedEdits && !isViewingHistoricalVersion && (
-                    <div role="status" title="Unsaved changes" className="flex items-center gap-2 rounded-md text-amber-800 dark:text-amber-400 lg:border lg:border-amber-500/30 lg:bg-amber-500/10 lg:px-3 lg:py-1.5">
+                    <div role="status" title={uiText("Unsaved changes")} className="flex items-center gap-2 rounded-md text-amber-800 dark:text-amber-400 lg:border lg:border-amber-500/30 lg:bg-amber-500/10 lg:px-3 lg:py-1.5">
                         <div className="size-2 rounded-full bg-current" />
-                        <span className="sr-only text-sm lg:not-sr-only">Unsaved changes</span>
+                        <span className="sr-only text-sm lg:not-sr-only">{uiText("Unsaved changes")}</span>
                     </div>
                 )}
 
@@ -363,7 +364,7 @@ export const WorkflowEditorHeader = ({
                                 <div className="size-2 animate-pulse rounded-full bg-current" />
                                 <AlertCircle className="size-4" />
                                 <span className="text-sm">
-                                    {workflowValidationErrors.length} {workflowValidationErrors.length === 1 ? "error" : "errors"}
+                                    {workflowValidationErrors.length} {workflowValidationErrors.length === 1 ? uiText("error") : uiText("errors")}
                                 </span>
                             </button>
                         </PopoverTrigger>
@@ -372,7 +373,7 @@ export const WorkflowEditorHeader = ({
                             className="w-80 p-0"
                         >
                             <div className="border-b px-4 py-3">
-                                <h3 className="text-sm font-medium">Validation Errors</h3>
+                                <h3 className="text-sm font-medium">{uiText("Validation Errors")}</h3>
                             </div>
                             <div className="max-h-64 overflow-y-auto">
                                 {workflowValidationErrors.map((error, index) => (
@@ -385,7 +386,7 @@ export const WorkflowEditorHeader = ({
                                             <div className="flex-1 min-w-0">
                                                 {(error.kind === "node" || error.kind === "edge") && error.id && (
                                                     <p className="mb-1 text-xs text-muted-foreground">
-                                                        {error.kind === "node" ? "Node" : "Edge"}: {error.id}
+                                                        {error.kind === "node" ? uiText("Node") : uiText("Edge")}: {error.id}
                                                         {error.field && ` • ${error.field}`}
                                                     </p>
                                                 )}
@@ -424,7 +425,7 @@ export const WorkflowEditorHeader = ({
                         onClick={onPhoneCallClick}
                     >
                         <Phone className="w-4 h-4" />
-                        <span className="sr-only lg:not-sr-only">Phone Call</span>
+                        <span className="sr-only lg:not-sr-only">{uiText("Phone Call")}</span>
                     </Button>
                 )}
 
@@ -435,7 +436,7 @@ export const WorkflowEditorHeader = ({
                         onClick={onTestAgentClick}
                     >
                         <Bot className="w-4 h-4" />
-                        <span className="sr-only lg:not-sr-only">Test Agent</span>
+                        <span className="sr-only lg:not-sr-only">{uiText("Test Agent")}</span>
                     </Button>
                 )}
 
@@ -450,10 +451,10 @@ export const WorkflowEditorHeader = ({
                         {savingWorkflow ? (
                             <>
                                 <LoaderCircle className="w-4 h-4 mr-2 animate-spin" />
-                                Saving...
+                                {uiText("Saving...")}
                             </>
                         ) : (
-                            "Save"
+                            uiText("Save")
                         )}
                     </Button>
                 )}
@@ -464,7 +465,7 @@ export const WorkflowEditorHeader = ({
                         <Button
                             variant="ghost"
                             size="icon"
-                            aria-label="More options"
+                            aria-label={uiText("More options")}
                             className="text-muted-foreground"
                         >
                             <MoreVertical className="w-5 h-5" />
@@ -476,7 +477,7 @@ export const WorkflowEditorHeader = ({
                             className="cursor-pointer"
                         >
                             <History className="w-4 h-4 mr-2" />
-                            View Runs
+                            {uiText("View Runs")}
                         </DropdownMenuItem>
                         {!isViewingHistoricalVersion && canPublish && (
                             <DropdownMenuItem
@@ -484,7 +485,7 @@ export const WorkflowEditorHeader = ({
                                 className="cursor-pointer"
                             >
                                 <Link2 className="w-4 h-4 mr-2" />
-                                Share Agent
+                                {uiText("Share Agent")}
                             </DropdownMenuItem>
                         )}
                         <DropdownMenuItem
@@ -497,14 +498,14 @@ export const WorkflowEditorHeader = ({
                             ) : (
                                 <Copy className="w-4 h-4 mr-2" />
                             )}
-                            {duplicating ? "Duplicating..." : "Duplicate Workflow"}
+                            {duplicating ? uiText("Duplicating...") : uiText("Duplicate Workflow")}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={handleDownloadWorkflow}
                             className="cursor-pointer"
                         >
                             <Download className="w-4 h-4 mr-2" />
-                            Download Workflow
+                            {uiText("Download Workflow")}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={handleCopyAgentUuid}
@@ -512,7 +513,7 @@ export const WorkflowEditorHeader = ({
                             className="cursor-pointer"
                         >
                             <Clipboard className="w-4 h-4 mr-2" />
-                            Copy Agent UUID
+                            {uiText("Copy Agent UUID")}
                         </DropdownMenuItem>
                     </DropdownMenuContent>
                 </DropdownMenu>

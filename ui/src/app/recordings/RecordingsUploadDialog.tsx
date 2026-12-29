@@ -29,6 +29,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
 import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from "@/lib/directUpload";
+import { uiText } from "@/lib/uiText";
 
 interface RecordingsUploadDialogProps {
     open: boolean;
@@ -125,7 +126,7 @@ export const RecordingsUploadDialog = ({
             setPendingFiles((prev) =>
                 prev.map((p) =>
                     p.id === pendingId
-                        ? { ...p, isTranscribing: false, error: "Auto-transcription failed" }
+                        ? { ...p, isTranscribing: false, error: uiText("Auto-transcription failed") }
                         : p
                 )
             );
@@ -196,7 +197,7 @@ export const RecordingsUploadDialog = ({
                 setRecordingDuration((d) => d + 1);
             }, 1000);
         } catch {
-            setError("Microphone access denied. Please allow microphone permissions.");
+            setError(uiText("Microphone access denied. Please allow microphone permissions."));
             resetRecordingState();
         }
     };
@@ -226,7 +227,7 @@ export const RecordingsUploadDialog = ({
             });
 
             if (!uploadUrlResponse.data?.items) {
-                throw new Error("Failed to get upload URLs");
+                throw new Error(uiText("Failed to get upload URLs"));
             }
 
             const items = uploadUrlResponse.data.items;
@@ -258,7 +259,7 @@ export const RecordingsUploadDialog = ({
             onUploadComplete?.();
             onOpenChange(false);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to upload recordings");
+            setError(err instanceof Error ? err.message : uiText("Failed to upload recordings"));
         } finally {
             setUploading(false);
         }
@@ -273,11 +274,10 @@ export const RecordingsUploadDialog = ({
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
                 <DialogHeader>
-                    <DialogTitle>Upload Recordings</DialogTitle>
+                    <DialogTitle>{uiText("Upload Recordings")}</DialogTitle>
                     <DialogDescription>
-                        Upload or record audio files. Use{" "}
-                        <code className="text-xs bg-muted px-1 rounded">@</code> in
-                        prompt fields to insert them into your agents.
+                        {uiText("Upload or record audio files. Use")}{" "}
+                        <code className="text-xs bg-muted px-1 rounded">@</code> {uiText("in prompt fields to insert them into your agents.")}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -291,7 +291,7 @@ export const RecordingsUploadDialog = ({
                 <div className="space-y-3">
                     {/* Audio source: file picker or record */}
                     <div>
-                        <Label className="text-xs text-muted-foreground">Audio Files</Label>
+                        <Label className="text-xs text-muted-foreground">{uiText("Audio Files")}</Label>
                         <div className="flex gap-2">
                             <input
                                 ref={fileInputRef}
@@ -310,7 +310,7 @@ export const RecordingsUploadDialog = ({
                                 disabled={isBusy}
                             >
                                 <Upload className="w-4 h-4 mr-2 shrink-0" />
-                                <span className="text-muted-foreground">Choose audio files (max {uploadLimitLabel('recording')} each)</span>
+                                <span className="text-muted-foreground">{uiText("Choose audio files (max")} {uploadLimitLabel('recording')} {uiText("each)")}</span>
                             </Button>
                             {recordingStep === "idle" && (
                                 <Button
@@ -321,7 +321,7 @@ export const RecordingsUploadDialog = ({
                                     disabled={uploading || anyTranscribing}
                                 >
                                     <Mic className="w-4 h-4 mr-1" />
-                                    Record
+                                    {uiText("Record")}
                                 </Button>
                             )}
                         </div>
@@ -333,9 +333,9 @@ export const RecordingsUploadDialog = ({
                             {recordingStep === "naming" && (
                                 <>
                                     <div>
-                                        <Label className="text-xs text-muted-foreground">Recording Name</Label>
+                                        <Label className="text-xs text-muted-foreground">{uiText("Recording Name")}</Label>
                                         <Input
-                                            placeholder="e.g. greeting, hold-message"
+                                            placeholder={uiText("e.g. greeting, hold-message")}
                                             value={recordingFilename}
                                             onChange={(e) => setRecordingFilename(e.target.value)}
                                             autoFocus
@@ -344,10 +344,10 @@ export const RecordingsUploadDialog = ({
                                     <div className="flex gap-2">
                                         <Button size="sm" onClick={startRecording} disabled={!recordingFilename.trim()}>
                                             <Mic className="w-4 h-4 mr-1" />
-                                            Start Recording
+                                            {uiText("Start Recording")}
                                         </Button>
                                         <Button size="sm" variant="ghost" onClick={resetRecordingState}>
-                                            Cancel
+                                            {uiText("Cancel")}
                                         </Button>
                                     </div>
                                 </>
@@ -369,7 +369,7 @@ export const RecordingsUploadDialog = ({
                                         className="ml-auto"
                                     >
                                         <Square className="w-4 h-4 mr-1" />
-                                        Stop
+                                        {uiText("Stop")}
                                     </Button>
                                 </div>
                             )}
@@ -380,7 +380,7 @@ export const RecordingsUploadDialog = ({
                     {pendingFiles.length > 0 && (
                         <div className="space-y-2">
                             <Label className="text-xs text-muted-foreground">
-                                Pending ({pendingFiles.length} file{pendingFiles.length !== 1 ? "s" : ""})
+                                {uiText("Pending (")}{pendingFiles.length} {uiText("file")}{pendingFiles.length !== 1 ? "s" : ""})
                             </Label>
                             {pendingFiles.map((pf) => (
                                 <div key={pf.id} className="rounded-md border p-2 space-y-1.5 bg-muted/10">
@@ -405,7 +405,7 @@ export const RecordingsUploadDialog = ({
                                         <p className="text-xs text-destructive">{pf.error}</p>
                                     )}
                                     <Textarea
-                                        placeholder={pf.isTranscribing ? "Transcribing..." : "What does this recording say?"}
+                                        placeholder={pf.isTranscribing ? uiText("Transcribing...") : uiText("What does this recording say?")}
                                         value={pf.transcript}
                                         onChange={(e) => updateTranscript(pf.id, e.target.value)}
                                         disabled={pf.isTranscribing}
@@ -419,7 +419,7 @@ export const RecordingsUploadDialog = ({
 
                     {/* Language */}
                     <div>
-                        <Label className="text-xs text-muted-foreground">Language</Label>
+                        <Label className="text-xs text-muted-foreground">{uiText("Language")}</Label>
                         <Select value={language} onValueChange={setLanguage}>
                             <SelectTrigger className="h-9 text-sm">
                                 <SelectValue />
@@ -445,7 +445,7 @@ export const RecordingsUploadDialog = ({
                             <Upload className="w-4 h-4 mr-1" />
                         )}
                         {uploading
-                            ? "Uploading..."
+                            ? uiText("Uploading...")
                             : `Upload ${readyCount} Recording${readyCount !== 1 ? "s" : ""}`}
                     </Button>
                 </div>

@@ -5,14 +5,15 @@ import { useId, useState } from 'react';
 import type { BuilderInterrupt, BuilderToolApproval } from '@/client/types.gen';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { uiText } from "@/lib/uiText";
 
 const CATEGORY_LABELS: Record<string, string> = {
-    http_api: 'API call',
-    transfer_call: 'Call transfer',
-    transfer_agent: 'Agent transfer',
-    end_call: 'End call',
+    http_api: uiText("API call"),
+    transfer_call: uiText("Call transfer"),
+    transfer_agent: uiText("Agent transfer"),
+    end_call: uiText("End call"),
     calculator: 'Calculator',
-    mcp: 'MCP server',
+    mcp: uiText("MCP server"),
 };
 
 type Action = NonNullable<BuilderInterrupt['action']>;
@@ -20,23 +21,23 @@ type Action = NonNullable<BuilderInterrupt['action']>;
 const ACTIONS: Record<Action, { approve: string; note: string; reject: string }> = {
     create_tool: {
         approve: 'Approve & create',
-        note: 'Approving adds this tool to your account so the agent can use it.',
-        reject: 'For example, point it at a different endpoint, or leave this tool out.',
+        note: uiText("Approving adds this tool to your account so the agent can use it."),
+        reject: uiText("For example, point it at a different endpoint, or leave this tool out."),
     },
     update_tool: {
-        approve: 'Approve edit',
-        note: 'Approving updates the tool for every agent that uses it.',
-        reject: 'For example, create a separate tool instead of editing the shared one.',
+        approve: uiText("Approve edit"),
+        note: uiText("Approving updates the tool for every agent that uses it."),
+        reject: uiText("For example, create a separate tool instead of editing the shared one."),
     },
     update_agent_settings: {
-        approve: 'Approve change',
-        note: 'Approving changes these settings for this agent.',
-        reject: 'For example, keep the current voice, or try a different one.',
+        approve: uiText("Approve change"),
+        note: uiText("Approving changes these settings for this agent."),
+        reject: uiText("For example, keep the current voice, or try a different one."),
     },
     replace_agent: {
-        approve: 'Replace this agent',
-        note: 'Approving rewrites this agent. You can undo it afterwards.',
-        reject: 'For example, change only the greeting, or say you want a separate agent.',
+        approve: uiText("Replace this agent"),
+        note: uiText("Approving rewrites this agent. You can undo it afterwards."),
+        reject: uiText("For example, change only the greeting, or say you want a separate agent."),
     },
 };
 
@@ -81,10 +82,10 @@ export function ApprovalCard({ interrupt, disabled, onSubmit }: {
     const category = toolCategory(tool);
     const details = interrupt.details ?? [];
 
-    return <article className="min-w-0 space-y-4 rounded-xl border bg-background p-4 text-sm leading-5 sm:p-5" aria-label="Change awaiting approval">
+    return <article className="min-w-0 space-y-4 rounded-xl border bg-background p-4 text-sm leading-5 sm:p-5" aria-label={uiText("Change awaiting approval")}>
         <header className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-semibold break-words">{interrupt.title ?? 'Approve this change'}</h2>
+                <h2 className="font-semibold break-words">{interrupt.title ?? uiText("Approve this change")}</h2>
                 {category && <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{CATEGORY_LABELS[category] ?? category}</span>}
             </div>
             {interrupt.plain_language && <p className="whitespace-pre-wrap break-words text-muted-foreground">{interrupt.plain_language}</p>}
@@ -101,23 +102,23 @@ export function ApprovalCard({ interrupt, disabled, onSubmit }: {
             {interrupt.warning}{typeof interrupt.used_by_count === 'number' ? ` Used by ${interrupt.used_by_count} ${interrupt.used_by_count === 1 ? 'agent' : 'agents'}.` : ''}
         </div>}
         {tool && <details className="group">
-            <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">Tool definition</summary>
+            <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">{uiText("Tool definition")}</summary>
             <div className="mt-3 border-l-2 pl-3">
-                {interrupt.tool_uuid && <p className="mb-2 text-xs text-muted-foreground">Tool ID: {interrupt.tool_uuid}</p>}
+                {interrupt.tool_uuid && <p className="mb-2 text-xs text-muted-foreground">{uiText("Tool ID:")} {interrupt.tool_uuid}</p>}
                 <pre className="overflow-x-auto whitespace-pre-wrap break-words text-xs leading-5">{JSON.stringify(tool, null, 2)}</pre>
             </div>
         </details>}
         <div className="space-y-3 border-t pt-4">
             {rejecting ? <>
-                <label htmlFor={feedbackId} className="text-xs font-medium">What should change? (optional)</label>
+                <label htmlFor={feedbackId} className="text-xs font-medium">{uiText("What should change? (optional)")}</label>
                 <Textarea id={feedbackId} autoFocus value={feedback} onChange={event => setFeedback(event.target.value)} maxLength={12000} disabled={disabled} placeholder={labels.reject} />
                 <div className="flex flex-wrap gap-2">
-                    <Button type="button" disabled={disabled} onClick={() => decide('deny')}>Send feedback</Button>
-                    <Button type="button" variant="ghost" disabled={disabled} onClick={() => { setFeedback(''); setRejecting(false); }}>Cancel</Button>
+                    <Button type="button" disabled={disabled} onClick={() => decide('deny')}>{uiText("Send feedback")}</Button>
+                    <Button type="button" variant="ghost" disabled={disabled} onClick={() => { setFeedback(''); setRejecting(false); }}>{uiText("Cancel")}</Button>
                 </div>
             </> : <div className="flex flex-wrap gap-2">
                 <Button type="button" disabled={disabled} onClick={() => decide('approve')}>{labels.approve}</Button>
-                <Button type="button" variant="outline" disabled={disabled} onClick={() => setRejecting(true)}>Reject</Button>
+                <Button type="button" variant="outline" disabled={disabled} onClick={() => setRejecting(true)}>{uiText("Reject")}</Button>
             </div>}
             <p className="text-xs text-muted-foreground">{labels.note}</p>
         </div>

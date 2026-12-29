@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/select";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 interface CreateCredentialDialogProps {
     open: boolean;
@@ -46,8 +47,8 @@ const getCredentialDataFields = (type: WebhookCredentialType): CredentialField[]
     switch (type) {
         case "api_key":
             return [
-                { key: "header_name", label: "Header Name", placeholder: "X-API-Key" },
-                { key: "api_key", label: "API Key", placeholder: "your-api-key", isSecret: true },
+                { key: "header_name", label: uiText("Header Name"), placeholder: "X-API-Key" },
+                { key: "api_key", label: uiText("API Key"), placeholder: "your-api-key", isSecret: true },
             ];
         case "bearer_token":
             return [
@@ -55,13 +56,13 @@ const getCredentialDataFields = (type: WebhookCredentialType): CredentialField[]
             ];
         case "basic_auth":
             return [
-                { key: "username", label: "Username", placeholder: "username" },
-                { key: "password", label: "Password", placeholder: "password", isSecret: true },
+                { key: "username", label: uiText("Username"), placeholder: uiText("username") },
+                { key: "password", label: uiText("Password"), placeholder: uiText("password"), isSecret: true },
             ];
         case "custom_header":
             return [
-                { key: "header_name", label: "Header Name", placeholder: "X-Custom-Header" },
-                { key: "header_value", label: "Header Value", placeholder: "header-value", isSecret: true },
+                { key: "header_name", label: uiText("Header Name"), placeholder: "X-Custom-Header" },
+                { key: "header_value", label: uiText("Header Value"), placeholder: "header-value", isSecret: true },
             ];
         default:
             return [];
@@ -125,7 +126,7 @@ function CredentialDialogForm({
                 });
 
             if (response.error) {
-                setError(detailFromError(response.error, "Failed to save credential"));
+                setError(detailFromError(response.error, uiText("Failed to save credential")));
                 return;
             }
 
@@ -136,7 +137,7 @@ function CredentialDialogForm({
             }
         } catch (err) {
             setError(
-                err instanceof Error ? err.message : "Failed to save credential"
+                err instanceof Error ? err.message : uiText("Failed to save credential")
             );
         } finally {
             setIsCreating(false);
@@ -155,11 +156,11 @@ function CredentialDialogForm({
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
                 <DialogHeader>
-                    <DialogTitle>{credential ? "Edit Credential" : "Add Credential"}</DialogTitle>
+                    <DialogTitle>{credential ? uiText("Edit Credential") : uiText("Add Credential")}</DialogTitle>
                     <DialogDescription>
                         {credential
-                            ? "Update this credential. Changes apply everywhere it is used."
-                            : "Create a credential for authenticating tools and webhooks."}
+                            ? uiText("Update this credential. Changes apply everywhere it is used.")
+                            : uiText("Create a credential for authenticating tools and webhooks.")}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -172,27 +173,27 @@ function CredentialDialogForm({
 
                 <fieldset disabled={isCreating} className="min-w-0 space-y-4 py-4">
                     <div className="grid gap-2">
-                        <Label htmlFor="cred-name">Name *</Label>
+                        <Label htmlFor="cred-name">{uiText("Name *")}</Label>
                         <Input
                             id="cred-name"
                             value={name}
                             onChange={(e) => setName(e.target.value)}
-                            placeholder="My API Key"
+                            placeholder={uiText("My API Key")}
                         />
                     </div>
 
                     <div className="grid gap-2">
-                        <Label htmlFor="cred-description">Description</Label>
+                        <Label htmlFor="cred-description">{uiText("Description")}</Label>
                         <Input
                             id="cred-description"
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
-                            placeholder="Optional description"
+                            placeholder={uiText("Optional description")}
                         />
                     </div>
 
                     <div className="grid gap-2">
-                        <Label htmlFor="cred-type">Credential Type</Label>
+                        <Label htmlFor="cred-type">{uiText("Credential Type")}</Label>
                         <Select
                             disabled={!!credential || isCreating}
                             value={credentialType}
@@ -205,11 +206,11 @@ function CredentialDialogForm({
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value="none">No Authentication</SelectItem>
+                                <SelectItem value="none">{uiText("No Authentication")}</SelectItem>
                                 <SelectItem value="bearer_token">Bearer Token</SelectItem>
-                                <SelectItem value="api_key">API Key</SelectItem>
-                                <SelectItem value="basic_auth">Basic Auth</SelectItem>
-                                <SelectItem value="custom_header">Custom Header</SelectItem>
+                                <SelectItem value="api_key">{uiText("API Key")}</SelectItem>
+                                <SelectItem value="basic_auth">{uiText("Basic Auth")}</SelectItem>
+                                <SelectItem value="custom_header">{uiText("Custom Header")}</SelectItem>
                             </SelectContent>
                         </Select>
                     </div>
@@ -225,10 +226,10 @@ function CredentialDialogForm({
                                         setCredentialData({});
                                     }}
                                 />
-                                <Label htmlFor="replace-authentication">Replace authentication details</Label>
+                                <Label htmlFor="replace-authentication">{uiText("Replace authentication details")}</Label>
                             </div>
                             <p className="text-xs text-muted-foreground">
-                                Saved values are hidden. Leave this unchecked to keep them.
+                                {uiText("Saved values are hidden. Leave this unchecked to keep them.")}
                             </p>
                         </div>
                     )}
@@ -259,7 +260,7 @@ function CredentialDialogForm({
                         onClick={handleClose}
                         disabled={isCreating}
                     >
-                        Cancel
+                        {uiText("Cancel")}
                     </Button>
                     <Button
                         onClick={handleCreate}
@@ -268,10 +269,10 @@ function CredentialDialogForm({
                         {isCreating ? (
                             <>
                                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                                Saving...
+                                {uiText("Saving...")}
                             </>
                         ) : (
-                            credential ? "Save Changes" : "Create"
+                            credential ? uiText("Save Changes") : uiText("Create")
                         )}
                     </Button>
                 </DialogFooter>

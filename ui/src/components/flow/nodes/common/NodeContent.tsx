@@ -3,6 +3,7 @@ import { ReactNode } from "react";
 
 import { BaseHandle } from "@/components/flow/nodes/BaseHandle";
 import { BaseNode } from "@/components/flow/nodes/BaseNode";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 interface NodeContentProps {
@@ -25,7 +26,7 @@ interface NodeContentProps {
 }
 
 // Get badge styling based on node type
-const DEFAULT_BADGE = { label: 'Node', className: 'bg-zinc-500 text-white' };
+const DEFAULT_BADGE = { label: uiText("Node"), className: 'bg-zinc-500 text-white' };
 
 export const NodeContent = ({
     selected,

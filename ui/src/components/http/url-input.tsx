@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 
 import { Input } from "@/components/ui/input";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 // URL regex pattern that validates:
@@ -56,7 +57,7 @@ export function validateUrl(url: string): UrlValidationResult {
     const trimmedUrl = url.trim();
 
     if (!trimmedUrl) {
-        return { valid: false, error: "URL is required" };
+        return { valid: false, error: uiText("URL is required") };
     }
 
     if (!HTTP_URL_PREFIX_REGEX.test(trimmedUrl)) {
@@ -70,14 +71,14 @@ export function validateUrl(url: string): UrlValidationResult {
     if (urlWithTemplatePlaceholders.includes("{{") || urlWithTemplatePlaceholders.includes("}}")) {
         return {
             valid: false,
-            error: "Invalid URL template format",
+            error: uiText("Invalid URL template format"),
         };
     }
 
     if (!URL_REGEX.test(urlWithTemplatePlaceholders)) {
         return {
             valid: false,
-            error: "Invalid URL format",
+            error: uiText("Invalid URL format"),
         };
     }
 

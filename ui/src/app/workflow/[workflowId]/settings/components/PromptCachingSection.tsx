@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useUnsavedChanges } from "@/context/UnsavedChangesContext";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
 export function PromptCachingSection({ workflowConfigurations, onSave }: {
@@ -35,23 +36,23 @@ export function PromptCachingSection({ workflowConfigurations, onSave }: {
             };
             delete configurations.prompt_caching;
             await onSave(configurations);
-            toast.success("Prompt settings saved. Publish the agent to apply them to new calls.");
-        } catch { setError("Could not save prompt settings"); }
+            toast.success(uiText("Prompt settings saved. Publish the agent to apply them to new calls."));
+        } catch { setError(uiText("Could not save prompt settings")); }
         finally { setSaving(false); }
     };
 
     return <Card id="prompt-caching">
         <CardHeader>
-            <CardTitle className="text-base">Prompt caching</CardTitle>
-            <CardDescription>Keep shared instructions stable across calls. Dograh manages caching automatically for your provider and model.</CardDescription>
+            <CardTitle className="text-base">{uiText("Prompt caching")}</CardTitle>
+            <CardDescription>{uiText("Keep shared instructions stable across calls. Dograh manages caching automatically for your provider and model.")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
             <div className="flex items-center justify-between gap-4">
-                <Label htmlFor="optimize-prompt-caching">Optimize prompt caching</Label>
+                <Label htmlFor="optimize-prompt-caching">{uiText("Optimize prompt caching")}</Label>
                 <Switch id="optimize-prompt-caching" checked={enabled} onCheckedChange={setEnabled} disabled={authLoading || !user || saving} />
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </CardContent>
-        <CardFooter><Button onClick={save} disabled={!dirty || saving || authLoading || !user}>{saving ? "Saving…" : "Save Prompt Settings"}</Button></CardFooter>
+        <CardFooter><Button onClick={save} disabled={!dirty || saving || authLoading || !user}>{saving ? uiText("Saving…") : uiText("Save Prompt Settings")}</Button></CardFooter>
     </Card>;
 }

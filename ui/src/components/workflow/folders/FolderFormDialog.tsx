@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { uiText } from "@/lib/uiText";
 
 interface FolderFormDialogProps {
     open: boolean;
@@ -67,12 +68,12 @@ export function FolderFormDialog({
                     <DialogTitle>{title}</DialogTitle>
                 </DialogHeader>
                 <div className="space-y-2 py-2">
-                    <Label htmlFor="folder-name">Folder name</Label>
+                    <Label htmlFor="folder-name">{uiText("Folder name")}</Label>
                     <Input
                         id="folder-name"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="e.g. Sales, Support, Onboarding"
+                        placeholder={uiText("e.g. Sales, Support, Onboarding")}
                         maxLength={100}
                         autoFocus
                         onKeyDown={(e) => {
@@ -85,10 +86,10 @@ export function FolderFormDialog({
                 </div>
                 <DialogFooter>
                     <Button variant="outline" onClick={() => onOpenChange(false)}>
-                        Cancel
+                        {uiText("Cancel")}
                     </Button>
                     <Button onClick={handleSubmit} disabled={!canSubmit}>
-                        {isSubmitting ? 'Saving...' : submitLabel}
+                        {isSubmitting ? uiText("Saving...") : submitLabel}
                     </Button>
                 </DialogFooter>
             </DialogContent>

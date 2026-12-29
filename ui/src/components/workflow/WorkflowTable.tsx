@@ -42,6 +42,7 @@ import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { formatDate } from '@/lib/dateTime';
+import { uiText } from "@/lib/uiText";
 
 interface WorkflowTableProps {
     count: number;
@@ -97,10 +98,10 @@ export function WorkflowTable({
             signal,
         }).then(({ data, error }) => {
             if (signal.aborted) return;
-            if (error || !data) setError(detailFromError(error, 'Failed to load agents'));
+            if (error || !data) setError(detailFromError(error, uiText("Failed to load agents")));
             else setWorkflows(data);
         }).catch(() => {
-            if (!signal.aborted) setError('Failed to load agents');
+            if (!signal.aborted) setError(uiText("Failed to load agents"));
         });
         return () => controller.abort();
         // A move, archive or restore refreshes the section counts.
@@ -148,17 +149,17 @@ export function WorkflowTable({
                 body: { folder_id: folderId },
             });
             if (response.error) {
-                throw new Error('Failed to move agent');
+                throw new Error(uiText("Failed to move agent"));
             }
             toast.success(
-                folderId === null ? 'Moved to Uncategorized' : 'Agent moved',
+                folderId === null ? uiText("Moved to Uncategorized") : uiText("Agent moved"),
             );
             startTransition(() => {
                 router.refresh();
             });
         } catch (error) {
             console.error('Error moving workflow:', error);
-            toast.error('Failed to move agent');
+            toast.error(uiText("Failed to move agent"));
         } finally {
             setMovingWorkflowId(null);
         }
@@ -171,17 +172,17 @@ export function WorkflowTable({
                     <TableHeader>
                         <TableRow>
                             {sortableHeader('id', 'ID')}
-                            {sortableHeader('name', 'Agent Name')}
-                            {sortableHeader('created_at', 'Created At')}
-                            <TableHead className="font-semibold text-center">Total Runs</TableHead>
-                            <TableHead className="font-semibold text-right">Actions</TableHead>
+                            {sortableHeader('name', uiText("Agent Name"))}
+                            {sortableHeader('created_at', uiText("Created At"))}
+                            <TableHead className="font-semibold text-center">{uiText("Total Runs")}</TableHead>
+                            <TableHead className="font-semibold text-right">{uiText("Actions")}</TableHead>
                         </TableRow>
                     </TableHeader>
                     <TableBody>
                         {!workflows?.length && (
                             <TableRow>
                                 <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                                    {error ? <span role="alert">{error}</span> : workflows ? 'No agents found' : 'Loading agents…'}
+                                    {error ? <span role="alert">{error}</span> : workflows ? uiText("No agents found") : uiText("Loading agents…")}
                                 </TableCell>
                             </TableRow>
                         )}
@@ -227,7 +228,7 @@ export function WorkflowTable({
                                             className="flex items-center gap-2"
                                         >
                                             <Pencil size={16} />
-                                            Edit
+                                            {uiText("Edit")}
                                         </Button>
                                         {folders && (
                                             <DropdownMenu>
@@ -243,18 +244,18 @@ export function WorkflowTable({
                                                         ) : (
                                                             <FolderInput size={16} />
                                                         )}
-                                                        Move
+                                                        {uiText("Move")}
                                                     </Button>
                                                 </DropdownMenuTrigger>
                                                 <DropdownMenuContent align="end" className="w-52">
-                                                    <DropdownMenuLabel>Move to folder</DropdownMenuLabel>
+                                                    <DropdownMenuLabel>{uiText("Move to folder")}</DropdownMenuLabel>
                                                     <DropdownMenuSeparator />
                                                     <DropdownMenuItem
                                                         disabled={currentFolderId === null}
                                                         onClick={() => handleMove(workflow.id, null)}
                                                     >
                                                         <Inbox size={14} className="mr-2" />
-                                                        Uncategorized
+                                                        {uiText("Uncategorized")}
                                                         {currentFolderId === null && (
                                                             <Check size={14} className="ml-auto" />
                                                         )}
@@ -285,19 +286,19 @@ export function WorkflowTable({
                                             {loadingWorkflowId === workflow.id ? (
                                                 <>
                                                     <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                                                    {showArchived ? 'Restoring...' : 'Archiving...'}
+                                                    {showArchived ? uiText("Restoring...") : uiText("Archiving...")}
                                                 </>
                                             ) : (
                                                 <>
                                                     {showArchived ? (
                                                         <>
                                                             <RotateCcw size={16} />
-                                                            Restore
+                                                            {uiText("Restore")}
                                                         </>
                                                     ) : (
                                                         <>
                                                             <Archive size={16} />
-                                                            Archive
+                                                            {uiText("Archive")}
                                                         </>
                                                     )}
                                                 </>

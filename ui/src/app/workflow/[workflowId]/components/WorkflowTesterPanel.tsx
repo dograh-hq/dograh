@@ -15,6 +15,7 @@ import { PostHogEvent } from "@/constants/posthog-events";
 import { WORKFLOW_RUN_MODES } from "@/constants/workflowRunModes";
 import { useOnboarding } from "@/context/OnboardingContext";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import { cn, getRandomId } from "@/lib/utils";
 
 import { AiSimulatorPlaceholder } from "./workflow-tester/AiSimulatorPlaceholder";
@@ -77,7 +78,7 @@ export function WorkflowTesterPanel({
             });
 
             if (response.error || !response.data?.id) {
-                throw new Error(extractSdkErrorMessage(response.error, "Failed to create browser test run"));
+                throw new Error(extractSdkErrorMessage(response.error, uiText("Failed to create browser test run")));
             }
 
             markActionCompleted("web_call_started");
@@ -95,7 +96,7 @@ export function WorkflowTesterPanel({
     }, [isAuthenticated, disabled, ensureSetup, markActionCompleted, workflowId, workflowOrigin]);
 
     const authUnavailableReason = tokenReady && !isAuthenticated
-        ? "Authentication is required before testing can start."
+        ? uiText("Authentication is required before testing can start.")
         : null;
     const effectiveDisabledReason = disabledReason ?? authUnavailableReason;
     const testerBlocked = disabled || authUnavailableReason !== null;
@@ -146,7 +147,7 @@ export function WorkflowTesterPanel({
                                 size="icon"
                                 onClick={onClose}
                                 className="shrink-0 text-muted-foreground hover:text-foreground"
-                                aria-label="Close tester panel"
+                                aria-label={uiText("Close tester panel")}
                             >
                                 <X className="h-4 w-4" />
                             </Button>
@@ -163,7 +164,7 @@ export function WorkflowTesterPanel({
                             </div>
                         ) : !isAuthenticated ? (
                             <DisabledNotice
-                                reason={authUnavailableReason ?? "Authentication is required before browser tests can start."}
+                                reason={authUnavailableReason ?? uiText("Authentication is required before browser tests can start.")}
                             />
                         ) : voiceRunId ? (
                             <EmbeddedVoiceTester
@@ -179,8 +180,8 @@ export function WorkflowTesterPanel({
                                 {effectiveDisabledReason ? <DisabledNotice reason={effectiveDisabledReason} /> : null}
                                 <EmptyState
                                     icon={<Phone className="h-7 w-7" />}
-                                    title="Call this agent in the browser"
-                                    description="Test the agent over a voice call. Some telephony-only tools, like call transfer, are not yet supported here."
+                                    title={uiText("Call this agent in the browser")}
+                                    description={uiText("Test the agent over a voice call. Some telephony-only tools, like call transfer, are not yet supported here.")}
                                     action={
                                         <Button
                                             ref={runTestButtonRef}
@@ -246,7 +247,7 @@ export function WorkflowTesterPanel({
             <OnboardingTooltip
                 tooltipKey="web_call"
                 targetRef={runTestButtonRef}
-                title="Try Your First Web Call"
+                title={uiText("Try Your First Web Call")}
                 message="Start a browser call here to hear the agent, inspect the transcript, and validate the workflow before you customize it further."
                 showNext={false}
                 enabled={runTestTooltipEnabled}

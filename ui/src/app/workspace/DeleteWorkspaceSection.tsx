@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { detailFromError } from "@/lib/apiError";
 import { restartApp } from "@/lib/browserReload";
+import { uiText } from "@/lib/uiText";
 
 export function DeleteWorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
     const [open, setOpen] = useState(false);
@@ -38,7 +39,7 @@ export function DeleteWorkspaceSection({ workspace }: { workspace: WorkspaceSumm
         }).catch(() => null);
         if (!result || result.error) {
             setDeleting(false);
-            setError(detailFromError(result?.error, "Could not delete the workspace."));
+            setError(detailFromError(result?.error, uiText("Could not delete the workspace.")));
             return;
         }
         restartApp();
@@ -46,8 +47,8 @@ export function DeleteWorkspaceSection({ workspace }: { workspace: WorkspaceSumm
 
     return (
         <PageSection
-            title="Delete workspace"
-            description="Everyone will lose access to this workspace. Dograh will keep its workflows, call history and files."
+            title={uiText("Delete workspace")}
+            description={uiText("Everyone will lose access to this workspace. Dograh will keep its workflows, call history and files.")}
         >
             <AlertDialog open={open} onOpenChange={(next) => {
                 if (deleting) return;
@@ -56,19 +57,19 @@ export function DeleteWorkspaceSection({ workspace }: { workspace: WorkspaceSumm
                 setError(null);
             }}>
                 <AlertDialogTrigger asChild>
-                    <Button variant="destructive"><Trash2 aria-hidden />Delete workspace</Button>
+                    <Button variant="destructive"><Trash2 aria-hidden />{uiText("Delete workspace")}</Button>
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle className="break-words">Delete {workspace.name}?</AlertDialogTitle>
+                        <AlertDialogTitle className="break-words">{uiText("Delete")} {workspace.name}?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            Everyone will lose access immediately. You can’t undo this in the app.
+                            {uiText("Everyone will lose access immediately. You can’t undo this in the app.")}
                             {workspace.stack_team_id && " The Stack Auth team will remain intact."}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <div className="space-y-2">
                         <Label htmlFor="confirm-workspace" className="block break-words">
-                            Type <strong>{workspace.name}</strong> to confirm
+                            {uiText("Type")} <strong>{workspace.name}</strong> {uiText("to confirm")}
                         </Label>
                         <Input
                             id="confirm-workspace"
@@ -80,9 +81,9 @@ export function DeleteWorkspaceSection({ workspace }: { workspace: WorkspaceSumm
                         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
                     </div>
                     <AlertDialogFooter>
-                        <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+                        <AlertDialogCancel disabled={deleting}>{uiText("Cancel")}</AlertDialogCancel>
                         <Button variant="destructive" disabled={!matches || deleting} onClick={handleDelete}>
-                            {deleting ? "Deleting…" : "Confirm deletion"}
+                            {deleting ? uiText("Deleting…") : uiText("Confirm deletion")}
                         </Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>

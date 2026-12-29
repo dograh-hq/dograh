@@ -2,6 +2,7 @@
 
 import { useWorkflow } from "@/app/workflow/[workflowId]/contexts/WorkflowContext";
 import { Badge } from "@/components/ui/badge";
+import { uiText } from "@/lib/uiText";
 
 interface ToolBadgesProps {
     toolUuids: string[];
@@ -17,7 +18,7 @@ export function ToolBadges({ toolUuids, mcpToolFilters }: ToolBadgesProps) {
         return (
             <div className="flex flex-wrap gap-1">
                 <Badge variant="outline" className="text-xs">
-                    Loading...
+                    {uiText("Loading...")}
                 </Badge>
             </div>
         );
@@ -30,7 +31,7 @@ export function ToolBadges({ toolUuids, mcpToolFilters }: ToolBadgesProps) {
                 // The catalog can lag behind builder saves. Missing metadata
                 // must never remove a binding from the workflow.
                 if (!tool) {
-                    return <Badge key={uuid} variant="outline" className="text-xs" title={uuid}>Tool unavailable</Badge>;
+                    return <Badge key={uuid} variant="outline" className="text-xs" title={uuid}>{uiText("Tool unavailable")}</Badge>;
                 }
                 const isMcp = tool.category === "mcp";
                 const enabledFns = isMcp ? (mcpToolFilters?.[tool.tool_uuid] ?? []) : [];

@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 export function TelemetrySection() {
   const { user, loading: authLoading } = useAuth();
@@ -40,14 +41,14 @@ export function TelemetrySection() {
     try {
       const { data, error } = await getLangfuseCredentialsApiV1OrganizationsLangfuseCredentialsGet();
       if (error) {
-        toast.error(detailFromError(error, "Failed to load telemetry credentials"));
+        toast.error(detailFromError(error, uiText("Failed to load telemetry credentials")));
         return;
       }
       if (data) {
         setCredentials(data);
       }
     } catch {
-      toast.error("Failed to load telemetry credentials");
+      toast.error(uiText("Failed to load telemetry credentials"));
     } finally {
       setLoading(false);
     }
@@ -66,13 +67,13 @@ export function TelemetrySection() {
         },
       });
       if (error) {
-        toast.error(detailFromError(error, "Failed to save telemetry credentials"));
+        toast.error(detailFromError(error, uiText("Failed to save telemetry credentials")));
         return;
       }
-      toast.success("Telemetry credentials saved");
+      toast.success(uiText("Telemetry credentials saved"));
       await fetchCredentials();
     } catch {
-      toast.error("Failed to save telemetry credentials");
+      toast.error(uiText("Failed to save telemetry credentials"));
     } finally {
       setSaving(false);
     }
@@ -83,7 +84,7 @@ export function TelemetrySection() {
     try {
       const { error } = await deleteLangfuseCredentialsApiV1OrganizationsLangfuseCredentialsDelete();
       if (error) {
-        toast.error(detailFromError(error, "Failed to remove telemetry credentials"));
+        toast.error(detailFromError(error, uiText("Failed to remove telemetry credentials")));
         return;
       }
       setCredentials({
@@ -93,26 +94,25 @@ export function TelemetrySection() {
         project_id: "",
         configured: false,
       });
-      toast.success("Telemetry credentials removed");
+      toast.success(uiText("Telemetry credentials removed"));
     } catch {
-      toast.error("Failed to remove telemetry credentials");
+      toast.error(uiText("Failed to remove telemetry credentials"));
     } finally {
       setSaving(false);
     }
   }
 
   if (loading) {
-    return <p className="text-sm text-muted-foreground">Loading...</p>;
+    return <p className="text-sm text-muted-foreground">{uiText("Loading...")}</p>;
   }
 
   return (
     <form onSubmit={handleSave} className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        Connect your organization&apos;s Langfuse project to view traces for new runs.
-        Opening a trace requires access to that project.
+        {uiText("Connect your organization's Langfuse project to view traces for new runs. Opening a trace requires access to that project.")}
       </p>
       <div className="space-y-2">
-        <Label htmlFor="langfuse-host">Host</Label>
+        <Label htmlFor="langfuse-host">{uiText("Host")}</Label>
         <Input
           id="langfuse-host"
           placeholder="https://cloud.langfuse.com"
@@ -122,7 +122,7 @@ export function TelemetrySection() {
         />
       </div>
       <div className="space-y-2">
-        <Label htmlFor="langfuse-public-key">Public Key</Label>
+        <Label htmlFor="langfuse-public-key">{uiText("Public Key")}</Label>
         <Input
           id="langfuse-public-key"
           placeholder="pk-lf-..."
@@ -132,7 +132,7 @@ export function TelemetrySection() {
         />
       </div>
       <div className="space-y-2">
-        <Label htmlFor="langfuse-secret-key">Secret Key</Label>
+        <Label htmlFor="langfuse-secret-key">{uiText("Secret Key")}</Label>
         <Input
           id="langfuse-secret-key"
           type="password"
@@ -143,7 +143,7 @@ export function TelemetrySection() {
         />
       </div>
       <div className="space-y-2">
-        <Label htmlFor="langfuse-project-id">Project ID</Label>
+        <Label htmlFor="langfuse-project-id">{uiText("Project ID")}</Label>
         <Input
           id="langfuse-project-id"
           placeholder="cm..."
@@ -152,17 +152,16 @@ export function TelemetrySection() {
           required
         />
         <p className="text-xs text-muted-foreground">
-          Found in your Langfuse URL: /project/&lt;project-id&gt;/traces. Required to
-          build links to your traces.
+          {uiText("Found in your Langfuse URL: /project/<project-id>/traces. Required to build links to your traces.")}
         </p>
       </div>
       <div className="flex gap-2">
         <Button type="submit" disabled={saving}>
-          {saving ? "Saving..." : "Save"}
+          {saving ? uiText("Saving...") : uiText("Save")}
         </Button>
         {credentials.configured && (
           <Button type="button" variant="destructive" disabled={saving} onClick={handleDelete}>
-            Remove
+            {uiText("Remove")}
           </Button>
         )}
       </div>

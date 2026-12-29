@@ -17,6 +17,7 @@ import type {
     TransferCallConfig,
     TransferCallToolDefinition,
 } from "@/client/types.gen";
+import { uiText } from "@/lib/uiText";
 import { createUuid } from "@/lib/uuid";
 
 export type ToolCategory = "http_api" | "end_call" | "transfer_call" | "transfer_agent" | "calculator" | "native" | "integration" | "mcp";
@@ -96,72 +97,72 @@ export interface ToolCategoryConfig {
 export const TOOL_CATEGORIES: ToolCategoryConfig[] = [
     {
         value: "http_api",
-        label: "External HTTP API",
-        description: "Make HTTP requests to external APIs",
+        label: uiText("External HTTP API"),
+        description: uiText("Make HTTP requests to external APIs"),
         icon: Globe,
         iconName: "globe",
         iconColor: "#3B82F6",
     },
     {
         value: "end_call",
-        label: "End Call",
-        description: "End the call when conditions are met",
+        label: uiText("End Call"),
+        description: uiText("End the call when conditions are met"),
         icon: PhoneOff,
         iconName: "phone-off",
         iconColor: "#EF4444",
         autoFill: {
             name: "End Call",
-            description: "End the call when either user asks to disconnect the call, or when you believe its time to end the conversation",
+            description: uiText("End the call when either user asks to disconnect the call, or when you believe its time to end the conversation"),
         },
     },
     {
         value: "transfer_call",
-        label: "Transfer Call",
-        description: "Transfer the call to another phone number (Twilio, Plivo)",
+        label: uiText("Transfer Call"),
+        description: uiText("Transfer the call to another phone number (Twilio, Plivo)"),
         icon: PhoneForwarded,
         iconName: "phone-forwarded",
         iconColor: "#10B981",
         autoFill: {
             name: "Transfer Call",
-            description: "Transfer the caller to another phone number when requested",
+            description: uiText("Transfer the caller to another phone number when requested"),
         },
     },
     {
         value: "transfer_agent",
-        label: "Transfer To Agent",
-        description: "Hand the live call to another Dograh agent, without dropping the caller",
+        label: uiText("Transfer To Agent"),
+        description: uiText("Hand the live call to another Dograh agent, without dropping the caller"),
         icon: ArrowLeftRight,
         iconName: "arrow-left-right",
         iconColor: "#0EA5E9",
         autoFill: {
             name: "Transfer To Agent",
-            description: "Transfer the caller to a specialist agent when their question is outside what you handle",
+            description: uiText("Transfer the caller to a specialist agent when their question is outside what you handle"),
         },
     },
     {
         value: "calculator",
-        label: "Calculator",
-        description: "Built-in calculator for arithmetic operations",
+        label: uiText("Calculator"),
+        description: uiText("Built-in calculator for arithmetic operations"),
         icon: Calculator,
         iconName: "calculator",
         iconColor: "#F59E0B",
         autoFill: {
             name: "Calculator",
-            description: "Perform arithmetic calculations (supports +, -, *, /, **, %, and parentheses)",
+            description: uiText("Perform arithmetic calculations (supports +, -, *, /, **, %, and parentheses)"),
         },
     },
     {
         value: "mcp",
-        label: "MCP Server",
-        description: "Connect a customer MCP server; its tools become available to the agent",
+        label: uiText("MCP Server"),
+        description: uiText("Connect a customer MCP server; its tools become available to the agent"),
         icon: Puzzle,
         iconName: "puzzle",
         iconColor: "#8B5CF6",
     },
     {
         value: "native",
-        label: "Native (Coming Soon)",
-        description: "Built-in tools like call transfer, DTMF input",
+        label: uiText("Native (Coming Soon)"),
+        description: uiText("Built-in tools like call transfer, DTMF input"),
         icon: Cog,
         iconName: "cog",
         iconColor: "#6B7280",
@@ -169,8 +170,8 @@ export const TOOL_CATEGORIES: ToolCategoryConfig[] = [
     },
     {
         value: "integration",
-        label: "Integration (Coming Soon)",
-        description: "Third-party integrations like Google Calendar",
+        label: uiText("Integration (Coming Soon)"),
+        description: uiText("Third-party integrations like Google Calendar"),
         icon: Puzzle,
         iconName: "puzzle",
         iconColor: "#8B5CF6",
@@ -200,21 +201,21 @@ export function renderToolIcon(category: string, className: string = "w-5 h-5 te
 export function getToolTypeLabel(category: string): string {
     switch (category) {
         case "end_call":
-            return "End Call Tool";
+            return uiText("End Call Tool");
         case "transfer_call":
-            return "Transfer Call Tool";
+            return uiText("Transfer Call Tool");
         case "transfer_agent":
-            return "Transfer To Agent Tool";
+            return uiText("Transfer To Agent Tool");
         case "http_api":
-            return "HTTP API Tool";
+            return uiText("HTTP API Tool");
         case "calculator":
-            return "Calculator Tool";
+            return uiText("Calculator Tool");
         case "native":
-            return "Native Tool";
+            return uiText("Native Tool");
         case "integration":
-            return "Integration Tool";
+            return uiText("Integration Tool");
         case "mcp":
-            return "MCP Server Tool";
+            return uiText("MCP Server Tool");
         default:
             return "Tool";
     }

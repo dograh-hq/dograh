@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatLocalDateTime } from "@/lib/dateTime";
 import { getDatePresetValue } from "@/lib/filters";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 import { DateRangeValue } from "@/types/filters";
 
@@ -40,7 +41,7 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({
   }, [value.to]);
 
   const formatDate = (date: Date | null) => {
-    if (!date) return "Select date";
+    if (!date) return uiText("Select date");
     return formatLocalDateTime(date);
   };
 
@@ -99,7 +100,7 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({
 
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-2">
-          <Label>From</Label>
+          <Label>{uiText("From")}</Label>
           <Popover open={isFromOpen} onOpenChange={setIsFromOpen}>
             <PopoverTrigger asChild>
               <Button
@@ -122,7 +123,7 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({
               />
               {value.from && (
                 <div className="p-3 border-t">
-                  <Label htmlFor="from-time">Time</Label>
+                  <Label htmlFor="from-time">{uiText("Time")}</Label>
                   <input
                     id="from-time"
                     type="time"
@@ -138,7 +139,7 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({
         </div>
 
         <div className="space-y-2">
-          <Label>To</Label>
+          <Label>{uiText("To")}</Label>
           <Popover open={isToOpen} onOpenChange={setIsToOpen}>
             <PopoverTrigger asChild>
               <Button
@@ -162,7 +163,7 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({
               />
               {value.to && (
                 <div className="p-3 border-t">
-                  <Label htmlFor="to-time">Time</Label>
+                  <Label htmlFor="to-time">{uiText("Time")}</Label>
                   <input
                     id="to-time"
                     type="time"

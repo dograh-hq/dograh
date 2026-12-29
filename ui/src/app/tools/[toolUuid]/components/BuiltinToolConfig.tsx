@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { uiText } from "@/lib/uiText";
 
 export interface BuiltinToolConfigProps {
     name: string;
@@ -31,26 +32,26 @@ export function BuiltinToolConfig({
             <CardContent className="space-y-6">
                 {/* Tool Name */}
                 <div className="space-y-2">
-                    <Label htmlFor="tool-name">Tool Name</Label>
+                    <Label htmlFor="tool-name">{uiText("Tool Name")}</Label>
                     <Input
                         id="tool-name"
                         value={name}
                         onChange={(e) => onNameChange(e.target.value)}
-                        placeholder="Tool name"
+                        placeholder={uiText("Tool name")}
                     />
                 </div>
 
                 {/* Tool Description */}
                 <div className="space-y-2">
-                    <Label htmlFor="tool-description">Description</Label>
+                    <Label htmlFor="tool-description">{uiText("Description")}</Label>
                     <p className="text-xs text-muted-foreground">
-                        Provide a description which makes it easy for LLM to understand what this tool does
+                        {uiText("Provide a description which makes it easy for LLM to understand what this tool does")}
                     </p>
                     <Textarea
                         id="tool-description"
                         value={description}
                         onChange={(e) => onDescriptionChange(e.target.value)}
-                        placeholder="Describe what this tool does..."
+                        placeholder={uiText("Describe what this tool does...")}
                         rows={3}
                     />
                 </div>

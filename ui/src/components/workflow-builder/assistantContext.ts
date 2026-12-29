@@ -4,6 +4,7 @@
  * the conversation starts with it and no step is spent working out who should
  * take it. A choice with a link goes to the page where that job is done.
  */
+import { uiText } from "@/lib/uiText";
 export type Starter =
     | { label: string; message: string; capability: StarterSpecialist }
     | { label: string; href: string };
@@ -18,15 +19,15 @@ export type AssistantSection =
 
 /** For a conversation about one agent. */
 export const AGENT_STARTERS: Starter[] = [
-    { label: 'Look at recent calls', message: "Look at this agent's recent calls and tell me what went wrong.", capability: 'calls' },
-    { label: 'Check phone setup', message: 'Can this agent take and place phone calls? Tell me what is missing.', capability: 'telephony' },
+    { label: uiText("Look at recent calls"), message: uiText("Look at this agent's recent calls and tell me what went wrong."), capability: 'calls' },
+    { label: uiText("Check phone setup"), message: uiText("Can this agent take and place phone calls? Tell me what is missing."), capability: 'telephony' },
 ];
 
 /** For a conversation with no agent open. */
 export const ACCOUNT_STARTERS: Starter[] = [
-    { label: 'Build an agent', href: '/workflow/create' },
-    { label: 'Look at recent calls', message: "Look at my agents' recent calls and tell me what went wrong.", capability: 'calls' },
-    { label: 'Check phone setup', message: 'Is my telephony set up to take and place phone calls? Tell me what is missing.', capability: 'telephony' },
+    { label: uiText("Build an agent"), href: '/workflow/create' },
+    { label: uiText("Look at recent calls"), message: uiText("Look at my agents' recent calls and tell me what went wrong."), capability: 'calls' },
+    { label: uiText("Check phone setup"), message: uiText("Is my telephony set up to take and place phone calls? Tell me what is missing."), capability: 'telephony' },
 ];
 
 const SECTIONS: Array<[RegExp, AssistantSection]> = [

@@ -3,6 +3,8 @@
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 
+import { uiText } from "@/lib/uiText";
+
 declare global {
   interface Window {
     chatwootSDK?: {
@@ -53,7 +55,7 @@ export default function ChatwootWidget() {
     window.chatwootSettings = {
       position: "right",
       type: "standard",
-      launcherTitle: "Chat with us",
+      launcherTitle: uiText("Chat with us"),
     };
 
     // Check if script is already loaded

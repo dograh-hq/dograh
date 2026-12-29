@@ -1,10 +1,11 @@
+import { uiText } from "@/lib/uiText";
 import { FilterAttribute } from "@/types/filters";
 
 // Shared filter attribute definitions
 export const baseFilterAttributes: Record<string, Omit<FilterAttribute, "id">> = {
   dateRange: {
     type: "dateRange",
-    label: "Date and Time Range",
+    label: uiText("Date and Time Range"),
     config: {
       maxRangeDays: 30,
       datePresets: ["today", "yesterday", "last7days", "last30days"],
@@ -12,7 +13,7 @@ export const baseFilterAttributes: Record<string, Omit<FilterAttribute, "id">> =
   },
   dispositionCode: {
     type: "multiSelect",
-    label: "Disposition Code",
+    label: uiText("Disposition Code"),
     config: {
       // Populated at runtime from the backend catalog — see
       // useDispositionCodes. Left empty here so no screen can ship a stale
@@ -24,41 +25,41 @@ export const baseFilterAttributes: Record<string, Omit<FilterAttribute, "id">> =
   },
   duration: {
     type: "numberRange",
-    label: "Call Duration",
+    label: uiText("Call Duration"),
     config: {
       min: 0,
       max: 86400,
       step: 1,
       unit: "seconds",
       numberPresets: [
-        { label: "< 1 min", min: 0, max: 60 },
-        { label: "1-5 min", min: 60, max: 300 },
-        { label: "> 5 min", min: 300, max: 86400 },
+        { label: uiText("< 1 min"), min: 0, max: 60 },
+        { label: uiText("1-5 min"), min: 60, max: 300 },
+        { label: uiText("> 5 min"), min: 300, max: 86400 },
       ],
     },
   },
   status: {
     type: "radio",
-    label: "Completion Status",
+    label: uiText("Completion Status"),
     config: {
       radioOptions: [
-        { label: "Completed", value: "completed" },
-        { label: "In Progress", value: "in_progress" },
-        { label: "All", value: "all" },
+        { label: uiText("Completed"), value: "completed" },
+        { label: uiText("In Progress"), value: "in_progress" },
+        { label: uiText("All"), value: "all" },
       ],
       defaultValue: "all",
     },
   },
   callTags: {
     type: "tags",
-    label: "Tags",
+    label: uiText("Tags"),
     config: {
-      placeholder: "Enter tags",
+      placeholder: uiText("Enter tags"),
     },
   },
   tokenUsage: {
     type: "numberRange",
-    label: "Token Usage",
+    label: uiText("Token Usage"),
     config: {
       min: 0,
       max: 10000,
@@ -68,9 +69,9 @@ export const baseFilterAttributes: Record<string, Omit<FilterAttribute, "id">> =
   },
   runId: {
     type: "number",
-    label: "Workflow Run ID",
+    label: uiText("Workflow Run ID"),
     config: {
-      placeholder: "Enter run ID",
+      placeholder: uiText("Enter run ID"),
       min: 1,
       max: 9999999,
       step: 1,
@@ -78,9 +79,9 @@ export const baseFilterAttributes: Record<string, Omit<FilterAttribute, "id">> =
   },
   workflowId: {
     type: "number",
-    label: "Workflow ID",
+    label: uiText("Workflow ID"),
     config: {
-      placeholder: "Enter workflow ID",
+      placeholder: uiText("Enter workflow ID"),
       min: 1,
       max: 999999,
       step: 1,
@@ -88,50 +89,50 @@ export const baseFilterAttributes: Record<string, Omit<FilterAttribute, "id">> =
   },
   callerNumber: {
     type: "text",
-    label: "Caller Number",
+    label: uiText("Caller Number"),
     config: {
-      placeholder: "Enter caller number (partial match)",
+      placeholder: uiText("Enter caller number (partial match)"),
       maxLength: 20,
     },
   },
   calledNumber: {
     type: "text",
-    label: "Called Number",
+    label: uiText("Called Number"),
     config: {
-      placeholder: "Enter called number (partial match)",
+      placeholder: uiText("Enter called number (partial match)"),
       maxLength: 20,
     },
   },
   callDirection: {
     type: "radio",
-    label: "Direction",
+    label: uiText("Direction"),
     config: {
       radioOptions: [
-        { label: "Inbound", value: "inbound" },
-        { label: "Outbound", value: "outbound" },
-        { label: "All", value: "all" },
+        { label: uiText("Inbound"), value: "inbound" },
+        { label: uiText("Outbound"), value: "outbound" },
+        { label: uiText("All"), value: "all" },
       ],
       defaultValue: "all",
     },
   },
   callChannel: {
     type: "radio",
-    label: "Type",
+    label: uiText("Type"),
     config: {
       radioOptions: [
-        { label: "Telephony", value: "telephony" },
-        { label: "Web call", value: "web" },
-        { label: "Text chat", value: "chat" },
-        { label: "All", value: "all" },
+        { label: uiText("Telephony"), value: "telephony" },
+        { label: uiText("Web call"), value: "web" },
+        { label: uiText("Text chat"), value: "chat" },
+        { label: uiText("All"), value: "all" },
       ],
       defaultValue: "all",
     },
   },
   campaignId: {
     type: "number",
-    label: "Campaign ID",
+    label: uiText("Campaign ID"),
     config: {
-      placeholder: "Enter campaign ID",
+      placeholder: uiText("Enter campaign ID"),
       min: 1,
       max: 9999999,
       step: 1,
@@ -206,38 +207,38 @@ export const usageFilterAttributes = createFilterAttributes(
   ],
   {
     runId: {
-      label: "Run ID",
+      label: uiText("Run ID"),
     },
     workflowId: {
-      label: "Agent ID",
+      label: uiText("Agent ID"),
     },
     dateRange: {
-      label: "Date Range",
+      label: uiText("Date Range"),
       config: {
         maxRangeDays: 90,
         datePresets: ["today", "yesterday", "last7days", "last30days"],
       },
     },
     dispositionCode: {
-      label: "Disposition",
+      label: uiText("Disposition"),
       config: {
         searchable: true,
         showSelectAll: true,
       },
     },
     duration: {
-      label: "Duration",
+      label: uiText("Duration"),
       config: {
         min: 0,
         max: 3600, // Up to 1 hour
         step: 1,
         unit: "seconds",
         numberPresets: [
-          { label: "< 30 sec", min: 0, max: 30 },
-          { label: "30 sec - 1 min", min: 30, max: 60 },
-          { label: "1-3 min", min: 60, max: 180 },
-          { label: "3-5 min", min: 180, max: 300 },
-          { label: "> 5 min", min: 300, max: 3600 },
+          { label: uiText("< 30 sec"), min: 0, max: 30 },
+          { label: uiText("30 sec - 1 min"), min: 30, max: 60 },
+          { label: uiText("1-3 min"), min: 60, max: 180 },
+          { label: uiText("3-5 min"), min: 180, max: 300 },
+          { label: uiText("> 5 min"), min: 300, max: 3600 },
         ],
       },
     },

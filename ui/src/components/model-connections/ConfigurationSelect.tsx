@@ -1,8 +1,9 @@
 "use client";
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { uiText } from "@/lib/uiText";
 
-export function ConfigurationSelect({ id, value, onValueChange, options, placeholder = "Select a value", required, disabled }: {
+export function ConfigurationSelect({ id, value, onValueChange, options, placeholder = uiText("Select a value"), required, disabled }: {
     id: string;
     value: string;
     onValueChange: (value: string) => void;

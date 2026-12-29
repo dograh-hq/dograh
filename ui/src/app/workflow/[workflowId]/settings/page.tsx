@@ -15,6 +15,7 @@ import { AGENT_SAVED_EVENT } from "@/components/workflow-builder/assistantContex
 import { UnsavedChangesProvider, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAuth } from "@/lib/auth";
 import logger from "@/lib/logger";
+import { uiText } from "@/lib/uiText";
 import { type WorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { useWorkflowState } from "../hooks/useWorkflowState";
@@ -46,7 +47,7 @@ export default function WorkflowSettingsPage() {
                 });
                 setWorkflow(response.data);
             } catch (err) {
-                setError("Failed to fetch workflow");
+                setError(uiText("Failed to fetch workflow"));
                 logger.error(`Error fetching workflow settings: ${err}`);
             } finally {
                 setLoading(false);
@@ -60,7 +61,7 @@ export default function WorkflowSettingsPage() {
     if (error || !workflow) {
         return (
             <div className="flex min-h-screen items-center justify-center">
-                <div className="text-lg text-destructive">{error || "Workflow not found"}</div>
+                <div className="text-lg text-destructive">{error || uiText("Workflow not found")}</div>
             </div>
         );
     }
@@ -146,7 +147,7 @@ function WorkflowSettingsInner({
             if ((event as CustomEvent<number>).detail !== workflowId) return;
             const response = await getWorkflowApiV1WorkflowFetchWorkflowIdGet({ path: { workflow_id: workflowId } });
             if (response.error || !response.data) {
-                toast.error("The assistant changed this agent, but this page could not load the change. Reload the page before saving here.");
+                toast.error(uiText("The assistant changed this agent, but this page could not load the change. Reload the page before saving here."));
                 return;
             }
             // Read before the saved values load. After that, a form nobody
@@ -157,7 +158,7 @@ function WorkflowSettingsInner({
                 count: count + 1,
                 kept: Object.fromEntries(editing.map(id => [id, kept[id] ?? count])),
             }));
-            if (editing.length) toast.info("The assistant changed this agent. Forms with unsaved edits were left as they are and may show older values.");
+            if (editing.length) toast.info(uiText("The assistant changed this agent. Forms with unsaved edits were left as they are and may show older values."));
         };
         window.addEventListener(AGENT_SAVED_EVENT, reload);
         return () => window.removeEventListener(AGENT_SAVED_EVENT, reload);
@@ -175,7 +176,7 @@ function WorkflowSettingsInner({
                     <ArrowLeft className="h-4 w-4" />
                 </Button>
                 <div>
-                    <p className="text-xs text-muted-foreground">Workflow Settings</p>
+                    <p className="text-xs text-muted-foreground">{uiText("Workflow Settings")}</p>
                     <h1 className="text-sm font-semibold">{workflowName}</h1>
                 </div>
             </header>

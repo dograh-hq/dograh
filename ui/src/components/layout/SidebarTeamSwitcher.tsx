@@ -5,6 +5,7 @@ import { Suspense } from "react";
 
 import { useAccess } from "@/context/AccessContext";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import { WorkspaceMenu } from "./WorkspaceSwitcher";
 
@@ -39,7 +40,7 @@ function TeamMenu({ user }: { user: CurrentUser }) {
             } catch (error) {
                 // The provider's error text is not written for end users.
                 console.error("Could not switch workspace", error);
-                throw new Error("Could not switch workspace. Please try again.");
+                throw new Error(uiText("Could not switch workspace. Please try again."));
             }
         }}
     />;

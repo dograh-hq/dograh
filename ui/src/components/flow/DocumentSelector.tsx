@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { KNOWLEDGE_BASE_DOC_URL } from "@/constants/documentation";
+import { uiText } from "@/lib/uiText";
 
 interface DocumentSelectorProps {
     value: string[];
@@ -25,8 +26,8 @@ export const DocumentSelector = ({
     onChange,
     documents,
     disabled = false,
-    label = "Knowledge Base Documents",
-    description = "Select documents that the agent can reference during conversations.",
+    label = uiText("Knowledge Base Documents"),
+    description = uiText("Select documents that the agent can reference during conversations."),
     showLabel = true,
 }: DocumentSelectorProps) => {
     // Only show completed documents
@@ -60,20 +61,20 @@ export const DocumentSelector = ({
                         {description && (
                             <Label className="text-xs text-muted-foreground">
                             {description}{" "}
-                            <a href={KNOWLEDGE_BASE_DOC_URL} target="_blank" rel="noopener noreferrer" className="underline">Learn more</a>
+                            <a href={KNOWLEDGE_BASE_DOC_URL} target="_blank" rel="noopener noreferrer" className="underline">{uiText("Learn more")}</a>
                         </Label>
                         )}
                     </>
                 )}
                 <div className="border rounded-md p-4 space-y-3">
                     <div className="text-sm text-muted-foreground text-center">
-                        No documents available. Upload documents to the knowledge base first.
+                        {uiText("No documents available. Upload documents to the knowledge base first.")}
                     </div>
                     <div className="flex justify-center">
                         <Button variant="outline" size="sm" asChild>
                             <Link href="/files" target="_blank">
                                 <ExternalLink className="h-4 w-4 mr-2" />
-                                Upload Documents
+                                {uiText("Upload Documents")}
                             </Link>
                         </Button>
                     </div>
@@ -90,7 +91,7 @@ export const DocumentSelector = ({
                     {description && (
                         <Label className="text-xs text-muted-foreground">
                             {description}{" "}
-                            <a href={KNOWLEDGE_BASE_DOC_URL} target="_blank" rel="noopener noreferrer" className="underline">Learn more</a>
+                            <a href={KNOWLEDGE_BASE_DOC_URL} target="_blank" rel="noopener noreferrer" className="underline">{uiText("Learn more")}</a>
                         </Label>
                     )}
                 </>
@@ -123,7 +124,7 @@ export const DocumentSelector = ({
                                             {doc.filename}
                                         </div>
                                         <div className="text-xs text-muted-foreground">
-                                            {formatFileSize(doc.file_size_bytes)} • {doc.retrieval_mode === 'full_document' ? 'Full Document' : `${doc.total_chunks} chunks`}
+                                            {formatFileSize(doc.file_size_bytes)} • {doc.retrieval_mode === 'full_document' ? uiText("Full Document") : `${doc.total_chunks} chunks`}
                                         </div>
                                     </div>
                                 </label>
@@ -133,7 +134,7 @@ export const DocumentSelector = ({
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 aria-label={`Open ${doc.filename} details`}
-                                title="Open document details"
+                                title={uiText("Open document details")}
                                 className="shrink-0 self-center p-1 rounded text-muted-foreground hover:text-foreground"
                             >
                                 <ExternalLink className="h-3.5 w-3.5" />
@@ -148,14 +149,14 @@ export const DocumentSelector = ({
                         className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
                     >
                         <ExternalLink className="h-4 w-4" />
-                        Manage Documents
+                        {uiText("Manage Documents")}
                     </Link>
                 </div>
             </div>
 
             {value.length > 0 && (
                 <p className="text-xs text-muted-foreground">
-                    {value.length} {value.length === 1 ? "document" : "documents"} selected
+                    {value.length} {value.length === 1 ? uiText("document") : uiText("documents")} {uiText("selected")}
                 </p>
             )}
         </div>

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { cancelBuilderRunApiV1WorkflowBuilderSessionIdRunsRunIdCancelPost, getBuilderRunEventsApiV1WorkflowBuilderSessionIdRunsRunIdEventsGet, sendBuilderTurnApiV1WorkflowBuilderSessionIdTurnPost } from '@/client/sdk.gen';
 import type { BuilderSession, BuilderTurnRequest } from '@/client/types.gen';
 import { detailFromError } from '@/lib/apiError';
+import { uiText } from "@/lib/uiText";
 
 export type BuilderError = { message: string; code?: string };
 
@@ -65,7 +66,7 @@ export function useBuilderExecution(callbacks: Callbacks) {
                 if (event.seq != null) run.after = event.seq;
                 if (event.type === 'error') {
                     terminal = true;
-                    latest.current.onError({ message: event.message ?? 'Builder failed.', code: event.error_code });
+                    latest.current.onError({ message: event.message ?? uiText("Builder failed."), code: event.error_code });
                     return;
                 }
                 if (event.type === 'done' || event.type === 'cancelled') { terminal = true; break; }
@@ -77,7 +78,7 @@ export function useBuilderExecution(callbacks: Callbacks) {
             if (!terminal) throw new Error('Connection interrupted. Your agent is still being built. Reconnect to see progress.');
         } catch (err) {
             if (!controller.signal.aborted) {
-                latest.current.onError({ message: err instanceof Error ? err.message : 'Could not connect to the builder.' });
+                latest.current.onError({ message: err instanceof Error ? err.message : uiText("Could not connect to the builder.") });
                 if (!terminal) setDisconnected(true);
             }
         } finally {
@@ -96,10 +97,10 @@ export function useBuilderExecution(callbacks: Callbacks) {
         try {
             const token = await latest.current.getAccessToken();
             const result = await cancelBuilderRunApiV1WorkflowBuilderSessionIdRunsRunIdCancelPost({ path: { session_id: run.sessionId, run_id: run.id }, headers: { Authorization: `Bearer ${token}` } });
-            if (result.error) throw new Error(detailFromError(result.error, 'Could not stop the builder.'));
+            if (result.error) throw new Error(detailFromError(result.error, uiText("Could not stop the builder.")));
             latest.current.onStatus('Stopping…');
             if (disconnected) reconnect();
-        } catch (err) { setStopping(false); latest.current.onError({ message: err instanceof Error ? err.message : 'Could not stop the builder.' }); }
+        } catch (err) { setStopping(false); latest.current.onError({ message: err instanceof Error ? err.message : uiText("Could not stop the builder.") }); }
     };
     return { busy, disconnected, stopping, start, restore, reconnect, stop, detach };
 }

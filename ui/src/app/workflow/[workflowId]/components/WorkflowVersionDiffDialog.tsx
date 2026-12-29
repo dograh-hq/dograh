@@ -12,6 +12,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 import {
@@ -156,7 +157,7 @@ export const WorkflowVersionDiffDialog = ({
                 <DialogHeader className="border-b px-5 py-4 pr-14">
                     <div className="flex items-center justify-between gap-4">
                         <DialogTitle className="text-base">
-                            Changes {versionLabel(previousVersion)} → {versionLabel(selectedVersion)}
+                            {uiText("Changes")} {versionLabel(previousVersion)} → {versionLabel(selectedVersion)}
                         </DialogTitle>
                         {hasChanges && (
                             <div className="flex shrink-0 items-center gap-2">
@@ -173,7 +174,7 @@ export const WorkflowVersionDiffDialog = ({
                                         type="button"
                                         variant="outline"
                                         size="icon"
-                                        aria-label="Go to previous change"
+                                        aria-label={uiText("Go to previous change")}
                                         onClick={handlePreviousChange}
                                         className="h-7 w-7"
                                     >
@@ -183,7 +184,7 @@ export const WorkflowVersionDiffDialog = ({
                                         type="button"
                                         variant="outline"
                                         size="icon"
-                                        aria-label="Go to next change"
+                                        aria-label={uiText("Go to next change")}
                                         onClick={handleNextChange}
                                         className="h-7 w-7"
                                     >
@@ -194,7 +195,7 @@ export const WorkflowVersionDiffDialog = ({
                         )}
                     </div>
                     <DialogDescription className="sr-only">
-                        Differences between workflow versions {versionLabel(previousVersion)} and {versionLabel(selectedVersion)}.
+                        {uiText("Differences between workflow versions")} {versionLabel(previousVersion)} {uiText("and")} {versionLabel(selectedVersion)}.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -247,7 +248,7 @@ export const WorkflowVersionDiffDialog = ({
                             })}
                         </div>
                     ) : (
-                        <p className="py-12 text-center text-sm text-muted-foreground">No changes</p>
+                        <p className="py-12 text-center text-sm text-muted-foreground">{uiText("No changes")}</p>
                     )}
                 </div>
             </DialogContent>

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 import type { WorkflowConfigurationDefaults } from "@/types/workflow-configurations";
 
 import { buildPublishChanges, type PublishDraft, publishModelWarning, type ReviewModelConnections } from "../utils/publishReview";
@@ -82,12 +83,12 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                 if (controller.signal.aborted) return;
                 const version = response.data?.[0];
                 if (response.error || version?.status !== "published" || version.version_number >= draft.version_number) {
-                    setLoadError(detailFromError(response.error, "Could not find the live version for this draft."));
+                    setLoadError(detailFromError(response.error, uiText("Could not find the live version for this draft.")));
                     return;
                 }
                 setLive(version);
             } catch {
-                if (!controller.signal.aborted) setLoadError("Could not load the live version.");
+                if (!controller.signal.aborted) setLoadError(uiText("Could not load the live version."));
             }
         };
         void load();
@@ -129,16 +130,16 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
             });
             if (response.error) {
                 if (response.response?.status === 409) setStaleRevision(draft.draft_revision ?? null);
-                else setError(detailFromError(response.error, "Failed to publish workflow"));
+                else setError(detailFromError(response.error, uiText("Failed to publish workflow")));
                 return;
             }
-            toast.success("Workflow published successfully");
+            toast.success(uiText("Workflow published successfully"));
             setVersionName("");
             setDescription("");
             setOpen(false);
             onPublished();
         } catch {
-            setError("Could not publish the workflow. Please try again.");
+            setError(uiText("Could not publish the workflow. Please try again."));
         } finally {
             submitting.current = false;
             setPublishing(false);
@@ -157,15 +158,15 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                     title={changes.length ? count : undefined}
                     className={highlight && ready ? "cta-pulse" : undefined}>
                     {reviewOnly ? <FileDiff aria-hidden /> : <Rocket aria-hidden />}
-                    {reviewOnly ? "Review" : "Publish"}
+                    {reviewOnly ? uiText("Review") : uiText("Publish")}
                 </Button>
             </DialogTrigger>
             <DialogContent className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden bg-card p-0 text-card-foreground sm:max-w-xl"
                 onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus(); }}>
                 <DialogHeader className="border-b p-5 pr-10 text-left">
-                    <DialogTitle ref={title} tabIndex={-1} className="outline-none">{reviewOnly ? "Unpublished changes" : "Publish version"}</DialogTitle>
+                    <DialogTitle ref={title} tabIndex={-1} className="outline-none">{reviewOnly ? uiText("Unpublished changes") : uiText("Publish version")}</DialogTitle>
                     <DialogDescription>
-                        {baseline && <>Live <strong className="text-foreground">v{baseline.version_number}</strong> → Draft <strong className="text-amber-800 dark:text-amber-400">v{draft.version_number}</strong> · {count}</>}
+                        {baseline && <>{uiText("Live")} <strong className="text-foreground">v{baseline.version_number}</strong> {uiText("→ Draft")} <strong className="text-amber-800 dark:text-amber-400">v{draft.version_number}</strong> · {count}</>}
                     </DialogDescription>
                 </DialogHeader>
                 <form onSubmit={handlePublish} className="flex min-h-0 flex-col">
@@ -175,14 +176,14 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                             <Button type="button" size="sm" variant="ghost" onClick={() => {
                                 if (loadError) setRetry(value => value + 1);
                                 else void modelConnections?.reload?.();
-                            }}>Retry</Button>
+                            }}>{uiText("Retry")}</Button>
                         </div> : baseline
                             ? <PublishChanges key={draft.draft_revision} changes={changes} modelWarning={publishModelWarning(draft, configurationDefaults)}
                                 onEditModels={onEditModels && canPublish && !publishing ? () => {
                                     setOpen(false);
                                     onEditModels();
                                 } : undefined} />
-                            : <p role="status" className="text-sm text-muted-foreground">Comparing with the live version…</p>}
+                            : <p role="status" className="text-sm text-muted-foreground">{uiText("Comparing with the live version…")}</p>}
                         {!reviewOnly && <div className="space-y-3 border-t pt-4">
                             <VersionMetadataFields
                                 versionName={versionName}
@@ -195,18 +196,18 @@ export function PublishWorkflowPopover({ workflowId, draft, configurationDefault
                     </div>
                     <div className="space-y-3 border-t p-4">
                         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-                        {!canPublish && <p className="text-sm text-amber-800 dark:text-amber-400">Save your draft and resolve validation errors before publishing.</p>}
+                        {!canPublish && <p className="text-sm text-amber-800 dark:text-amber-400">{uiText("Save your draft and resolve validation errors before publishing.")}</p>}
                         {stale && <p role="alert" className="text-sm text-amber-800 dark:text-amber-400">
-                            This draft is out of date. Reload the editor to review the latest changes.
+                            {uiText("This draft is out of date. Reload the editor to review the latest changes.")}
                         </p>}
                         <div className="flex flex-wrap items-center justify-end gap-2">
                             <span className="mr-auto text-xs text-muted-foreground">
-                                {reviewOnly ? "Someone with publish access can make these changes live." : "New calls will use this version."}
+                                {reviewOnly ? uiText("Someone with publish access can make these changes live.") : uiText("New calls will use this version.")}
                             </span>
-                            <Button type="button" size="sm" variant="ghost" disabled={publishing} onClick={() => setOpen(false)}>{reviewOnly ? "Close" : "Cancel"}</Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={publishing} onClick={() => setOpen(false)}>{reviewOnly ? uiText("Close") : uiText("Cancel")}</Button>
                             {!reviewOnly && <Button type="submit" size="sm" variant="cta" disabled={publishing || !ready}>
                                 {publishing ? <LoaderCircle className="animate-spin" /> : <Rocket />}
-                                {publishing ? "Publishing…" : "Publish"}
+                                {publishing ? uiText("Publishing…") : uiText("Publish")}
                             </Button>}
                         </div>
                     </div>

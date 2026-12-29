@@ -6,6 +6,7 @@ import { createWorkflowApiV1WorkflowCreateDefinitionPost } from '@/client/sdk.ge
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 import { getRandomId } from '@/lib/utils';
 
 const BLANK_WORKFLOW_DEFINITION = {
@@ -57,14 +58,14 @@ export function useCreateBlankWorkflow() {
             });
 
             if (response.error || !response.data?.id) {
-                toast.error(detailFromError(response.error, 'Failed to create workflow'));
+                toast.error(detailFromError(response.error, uiText("Failed to create workflow")));
                 return;
             }
             const workflowId = response.data.id;
             startOpening(() => router.push(`/workflow/${workflowId}`));
         } catch (err) {
             logger.error(`Error creating blank workflow: ${err}`);
-            toast.error('Failed to create workflow');
+            toast.error(uiText("Failed to create workflow"));
         } finally {
             setIsCreating(false);
         }

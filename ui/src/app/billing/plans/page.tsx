@@ -15,6 +15,7 @@ import { useOrgConfig } from "@/context/OrgConfigContext";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { formatPrice, formatRoundingPolicy } from "@/lib/billingDisplay";
+import { uiText } from "@/lib/uiText";
 
 const CONTACT_EMAIL = "founders@dograh.com";
 
@@ -88,12 +89,12 @@ export default function PlansPage() {
                     signal: controller.signal,
                 });
                 if (response.error || !response.data) {
-                    throw new Error(detailFromError(response.error, "Could not load prices"));
+                    throw new Error(detailFromError(response.error, uiText("Could not load prices")));
                 }
                 if (!controller.signal.aborted) setRates(response.data);
             } catch (err) {
                 if (controller.signal.aborted) return;
-                setError(err instanceof Error ? err.message : "Could not load prices");
+                setError(err instanceof Error ? err.message : uiText("Could not load prices"));
             }
         })();
         return () => controller.abort();
@@ -104,11 +105,11 @@ export default function PlansPage() {
     const aiMessage = rates?.ai_message;
 
     return (
-        <PageLayout title="Plans & pricing" description="What this workspace pays for calls and text chats."
+        <PageLayout title={uiText("Plans & pricing")} description={uiText("What this workspace pays for calls and text chats.")}
             actions={<Button variant="outline" asChild>
                 <Link href="/billing">
                     <ArrowLeft className="h-4 w-4 mr-2" />
-                    Billing
+                    {uiText("Billing")}
                 </Link>
             </Button>}>
             {failure ? (
@@ -121,32 +122,32 @@ export default function PlansPage() {
             ) : !platformFee && !dograhModels && !aiMessage ? (
                 <p className="rounded-lg border p-4 text-sm text-muted-foreground">
                     {isOssMode
-                        ? <>Connect a Dograh account in <Link href="/billing" className="font-medium underline underline-offset-2">Billing</Link> to see its prices.</>
-                        : "Prices are not available right now."}
+                        ? <>{uiText("Connect a Dograh account in")} <Link href="/billing" className="font-medium underline underline-offset-2">{uiText("Billing")}</Link> {uiText("to see its prices.")}</>
+                        : uiText("Prices are not available right now.")}
                 </p>
             ) : (
                 <>
                     <Card>
                         <CardHeader>
-                            <p className="text-sm text-muted-foreground">Your plan</p>
-                            <CardTitle className="text-2xl">Pay as you go</CardTitle>
+                            <p className="text-sm text-muted-foreground">{uiText("Your plan")}</p>
+                            <CardTitle className="text-2xl">{uiText("Pay as you go")}</CardTitle>
                             <p className="text-sm text-muted-foreground">
-                                No monthly fee. Usage comes out of your credits, and 1 credit = USD $0.01.
+                                {uiText("No monthly fee. Usage comes out of your credits, and 1 credit = USD $0.01.")}
                             </p>
                         </CardHeader>
                     </Card>
 
                     {(platformFee || dograhModels) && (
-                        <Section icon={<Phone className="h-5 w-5 text-muted-foreground" />} title="Voice calls">
+                        <Section icon={<Phone className="h-5 w-5 text-muted-foreground" />} title={uiText("Voice calls")}>
                             {platformFee && (
-                                <MinuteRow label="Platform fee" detail="Every voice call." rate={platformFee} />
+                                <MinuteRow label={uiText("Platform fee")} detail={uiText("Every voice call.")} rate={platformFee} />
                             )}
                             {dograhModels && (
                                 <MinuteRow
-                                    label="Dograh models"
+                                    label={uiText("Dograh models")}
                                     detail={isOssMode
-                                        ? "Calls that use Dograh models. AI replies are included when Dograh does the speech recognition."
-                                        : "Added when a call uses Dograh models. AI replies are included when Dograh does the speech recognition."}
+                                        ? uiText("Calls that use Dograh models. AI replies are included when Dograh does the speech recognition.")
+                                        : uiText("Added when a call uses Dograh models. AI replies are included when Dograh does the speech recognition.")}
                                     rate={dograhModels}
                                 />
                             )}
@@ -154,9 +155,9 @@ export default function PlansPage() {
                     )}
 
                     {aiMessage && (
-                        <Section icon={<MessageSquare className="h-5 w-5 text-muted-foreground" />} title="Text chats">
+                        <Section icon={<MessageSquare className="h-5 w-5 text-muted-foreground" />} title={uiText("Text chats")}>
                             <PriceRow
-                                label="AI messages"
+                                label={uiText("AI messages")}
                                 price={formatPrice(aiMessage.price_per_message, aiMessage.currency)}
                                 unit="message"
                                 detail="Per AI response, including tool calls. Your customers' messages are free."
@@ -165,12 +166,12 @@ export default function PlansPage() {
                     )}
 
                     {aiMessage && (
-                        <Section icon={<Gauge className="h-5 w-5 text-muted-foreground" />} title="Limits">
+                        <Section icon={<Gauge className="h-5 w-5 text-muted-foreground" />} title={uiText("Limits")}>
                             <PriceRow
-                                label="Text requests at once"
+                                label={uiText("Text requests at once")}
                                 price={String(aiMessage.concurrent_requests)}
                                 unit="workspace"
-                                detail={<p>Need more? Write to {CONTACT_EMAIL} to reserve extra capacity.</p>}
+                                detail={<p>{uiText("Need more? Write to")} {CONTACT_EMAIL} {uiText("to reserve extra capacity.")}</p>}
                             />
                         </Section>
                     )}

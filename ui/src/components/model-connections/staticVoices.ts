@@ -1,4 +1,5 @@
 import type { VoiceInfo } from "@/client/types.gen";
+import { uiText } from "@/lib/uiText";
 
 const SARVAM_LANG_NAMES: Record<string, [string, string]> = {
     as: ["Assamese", "as"],
@@ -35,7 +36,7 @@ export function getStaticVoices(provider: string, options?: string[], model?: st
         return options.map((name) => ({
             voice_id: name,
             name: capitalize(name),
-            description: "Multilingual",
+            description: uiText("Multilingual"),
             language: "multilingual",
         }));
     }

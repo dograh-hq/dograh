@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { detailFromError } from "@/lib/apiError";
+import { uiText } from "@/lib/uiText";
 
 type Props = {
     initialEmail: string;
@@ -66,7 +67,7 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
         setVerifiedTeam(null);
         setExpiresAt(0);
         setStep("email");
-        setError("Your verification code has expired. Request a new code.");
+        setError(uiText("Your verification code has expired. Request a new code."));
     }, [expiresAt, now, step]);
 
     const reset = () => {
@@ -89,7 +90,7 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
         setError(null);
         try { await action(id, abort.current.signal); }
         catch (cause) {
-            if (id === generation.current) setError(cause instanceof Error ? cause.message : "Unable to connect. Please retry.");
+            if (id === generation.current) setError(cause instanceof Error ? cause.message : uiText("Unable to connect. Please retry."));
         } finally {
             if (id === generation.current) setBusy(false);
         }
@@ -105,7 +106,7 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
         setStep("email");
         const response = await startDograhEmailConnect({ body: { email: email.trim(), install_url: window.location.origin }, signal });
         if (id !== generation.current) return;
-        if (response.error || !response.data) throw new Error(detailFromError(response.error, "Unable to send a verification code. Please try again."));
+        if (response.error || !response.data) throw new Error(detailFromError(response.error, uiText("Unable to send a verification code. Please try again.")));
         setRequest(response.data);
         setVerifiedTeam(null);
         setCode("");
@@ -121,14 +122,14 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
         if (!teamId) {
             const verification = await verifyDograhEmailConnect({ body: { device_code: request.device_code, code: code.trim() }, signal });
             if (id !== generation.current) return;
-            if (verification.error || !verification.data) throw new Error(detailFromError(verification.error, "Unable to verify the code."));
+            if (verification.error || !verification.data) throw new Error(detailFromError(verification.error, uiText("Unable to verify the code.")));
             teamId = verification.data.selected_team?.id ?? null;
-            if (!teamId) throw new Error("Unable to find your selected Dograh account. Please try again.");
+            if (!teamId) throw new Error(uiText("Unable to find your selected Dograh account. Please try again."));
             setVerifiedTeam(teamId);
         }
         const response = await confirmDograhEmailConnect({ body: { device_code: request.device_code, team_id: teamId }, signal });
         if (id !== generation.current) return;
-        if (response.error || !response.data) throw new Error(detailFromError(response.error, "Unable to finish connecting. Please try again."));
+        if (response.error || !response.data) throw new Error(detailFromError(response.error, uiText("Unable to finish connecting. Please try again.")));
         if (response.data.status !== "connected") throw new Error("This connection request has ended. Request a new code.");
         setResult(response.data);
         setRequest(null);
@@ -136,7 +137,7 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
         await onConnected();
     });
 
-    if (step === "connected") return <p role="status" className="text-sm">Connected to {result?.team_name || "your Dograh account"}. Dograh models will use this account&apos;s credits.</p>;
+    if (step === "connected") return <p role="status" className="text-sm">{uiText("Connected to")} {result?.team_name || uiText("your Dograh account")}{uiText(". Dograh models will use this account's credits.")}</p>;
 
     const enteringCode = step === "code" && !verifiedTeam;
     return <form className="@container max-w-xl space-y-3" onSubmit={event => {
@@ -145,20 +146,20 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
         else void verify();
     }}>
         {enteringCode && <p id={`${fieldId}-destination`} className="text-sm">
-            We sent a 6-digit code to <span className="font-medium [overflow-wrap:anywhere]">{email.trim()}</span>.
+            {uiText("We sent a 6-digit code to")} <span className="font-medium [overflow-wrap:anywhere]">{email.trim()}</span>.
         </p>}
         {verifiedTeam && <p role="status" className="text-sm">
-            {busy ? "Email verified. Connecting your Dograh account…" : "Your email is verified. Retry to finish connecting."}
+            {busy ? uiText("Email verified. Connecting your Dograh account…") : uiText("Your email is verified. Retry to finish connecting.")}
         </p>}
         <div className="flex flex-col gap-3 @md:flex-row @md:items-end">
             {step === "email" && <div className="min-w-0 space-y-2 @md:flex-1">
-                <Label htmlFor={`${fieldId}-email`}>Email address</Label>
+                <Label htmlFor={`${fieldId}-email`}>{uiText("Email address")}</Label>
                 <Input id={`${fieldId}-email`} type="email" required maxLength={254} autoComplete="email"
                     placeholder="you@example.com" value={email} disabled={busy || !ready} className="h-10"
                     onChange={event => { setEmail(event.target.value); setError(null); }} />
             </div>}
             {enteringCode && <div className="min-w-0 space-y-2 @md:flex-1">
-                <Label htmlFor={`${fieldId}-code`}>Verification code</Label>
+                <Label htmlFor={`${fieldId}-code`}>{uiText("Verification code")}</Label>
                 <Input ref={codeInput} id={`${fieldId}-code`} aria-describedby={`${fieldId}-destination`}
                     aria-invalid={Boolean(error)} autoComplete="one-time-code"
                     inputMode="numeric" autoFocus pattern="[0-9]{6}" required value={code} disabled={busy}
@@ -167,19 +168,19 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
             </div>}
             <Button type="submit" className="h-10" disabled={busy || !ready || (enteringCode && code.length !== 6)}>
                 {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
-                {step === "email" ? (busy ? "Sending…" : "Send verification code")
-                    : verifiedTeam ? (busy ? "Connecting…" : "Retry connection")
-                    : (busy ? "Verifying…" : "Verify email")}
+                {step === "email" ? (busy ? uiText("Sending…") : uiText("Send verification code"))
+                    : verifiedTeam ? (busy ? uiText("Connecting…") : uiText("Retry connection"))
+                    : (busy ? uiText("Verifying…") : uiText("Verify email"))}
             </Button>
         </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {enteringCode ? <div className="flex flex-wrap items-center justify-between gap-x-3">
-            <Button type="button" variant="link" className="px-0" onClick={reset}>Change email</Button>
+            <Button type="button" variant="link" className="px-0" onClick={reset}>{uiText("Change email")}</Button>
             <Button type="button" variant="link" className="px-0" disabled={busy || now < resendAt} onClick={() => void send()}>
-                Resend code{now < resendAt ? ` (${Math.ceil((resendAt - now) / 1000)}s)` : ""}
+                {uiText("Resend code")}{now < resendAt ? ` (${Math.ceil((resendAt - now) / 1000)}s)` : ""}
             </Button>
         </div> : (busy || verifiedTeam) && <Button type="button" variant="link" className="px-0" onClick={reset}>
-            Cancel
+            {uiText("Cancel")}
         </Button>}
     </form>;
 }

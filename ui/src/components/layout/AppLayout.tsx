@@ -15,6 +15,7 @@ import { PostHogEvent } from "@/constants/posthog-events";
 import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { LeadFormsProvider } from "@/context/LeadFormsContext";
+import { uiText } from "@/lib/uiText";
 
 import { AppSidebar } from "./AppSidebar";
 import { GitHubStarBadge } from "./GitHubStarBadge";
@@ -26,7 +27,7 @@ function AppHeader() {
   return (
     <header className="sticky top-[var(--event-banner-h,0px)] z-50 flex items-center justify-between border-b border-border/60 bg-background/70 px-4 py-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/55">
       <div className="flex items-center gap-3">
-        <Button variant="ghost" size="icon" onClick={toggleSidebar} aria-label="Open menu" className="md:hidden">
+        <Button variant="ghost" size="icon" onClick={toggleSidebar} aria-label={uiText("Open menu")} className="md:hidden">
           <Menu className="h-5 w-5" />
         </Button>
         <Link href="/" className="text-lg font-bold md:hidden">Dograh</Link>
@@ -44,7 +45,7 @@ function AppHeader() {
             <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
               <path d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zm1.271 0a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zm0 1.271a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zm10.122 2.521a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zm-1.268 0a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zm-2.523 10.122a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zm0-1.268a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z" />
             </svg>
-            <span className="hidden sm:inline">Join Slack</span>
+            <span className="hidden sm:inline">{uiText("Join Slack")}</span>
           </a>
         </Button>
         <GitHubStarBadge source="app_header" />
@@ -74,7 +75,7 @@ function BackendStatusBanner() {
         <div className="flex min-w-0 items-start gap-3">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
           <div className="min-w-0">
-            <p className="text-sm font-semibold">Backend connection failed</p>
+            <p className="text-sm font-semibold">{uiText("Backend connection failed")}</p>
             <p className="break-words text-sm">{message}</p>
           </div>
         </div>
@@ -86,7 +87,7 @@ function BackendStatusBanner() {
           className="h-8 shrink-0 border-amber-400 bg-transparent text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-100 dark:hover:bg-amber-900/40"
         >
           <RefreshCw className="h-4 w-4" />
-          Retry
+          {uiText("Retry")}
         </Button>
       </div>
     </div>

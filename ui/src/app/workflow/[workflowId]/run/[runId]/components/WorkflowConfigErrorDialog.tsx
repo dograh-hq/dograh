@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { uiText } from "@/lib/uiText";
 
 interface WorkflowConfigErrorProps {
     open: boolean;
@@ -18,14 +19,14 @@ export const WorkflowConfigErrorDialog = ({
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent>
                 <DialogHeader>
-                    <DialogTitle>Workflow Error</DialogTitle>
+                    <DialogTitle>{uiText("Workflow Error")}</DialogTitle>
                     <DialogDescription className="text-red-500 whitespace-pre-line">
                         {error}
                     </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
                     <Button onClick={onNavigateToWorkflow}>
-                        Go to Workflow
+                        {uiText("Go to Workflow")}
                     </Button>
                 </DialogFooter>
             </DialogContent>

@@ -4,6 +4,7 @@ import { useId } from "react";
 import type { ProductUpdate } from "@/client/types.gen";
 import { BrandLogo } from "@/components/BrandLogo";
 import { ENTERPRISE_UPGRADE_DOC_URL } from "@/constants/documentation";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 const categoryStyles = {
@@ -48,7 +49,7 @@ function VideoPoster({ title, play }: { title: string; play: () => void }) {
             <span className="relative grid size-14 place-items-center rounded-full bg-white text-neutral-950 shadow-xl motion-safe:transition-transform group-hover:scale-105 sm:size-16">
                 <Play className="ml-1 size-6 fill-current" aria-hidden />
             </span>
-            <span className="absolute bottom-[8%] left-[5%] text-xs font-medium tracking-wide sm:text-sm">Watch demo</span>
+            <span className="absolute bottom-[8%] left-[5%] text-xs font-medium tracking-wide sm:text-sm">{uiText("Watch demo")}</span>
         </button>
     );
 }
@@ -64,13 +65,13 @@ export function UpdateContent({ post, playing, onPlay, isNew, actions }: {
         <div className="min-w-0">
             <div className="mb-3 flex flex-wrap items-center gap-2">
                 <span className={cn("rounded-md px-2 py-1 text-xs font-medium", categoryStyles[post.category])}>{post.category}</span>
-                {post.locked && <span className="rounded-md border px-2 py-1 text-xs font-medium">Enterprise</span>}
-                {isNew && <span className="text-xs font-semibold text-amber-700 dark:text-cta">New</span>}
+                {post.locked && <span className="rounded-md border px-2 py-1 text-xs font-medium">{uiText("Enterprise")}</span>}
+                {isNew && <span className="text-xs font-semibold text-amber-700 dark:text-cta">{uiText("New")}</span>}
                 {actions && <div className="ml-auto flex items-center gap-2">{actions}</div>}
             </div>
             {(actions || isNew === undefined) && (
                 <p className="mb-2 text-xs text-muted-foreground">
-                    {post.audience === "cloud" ? "Dograh Cloud" : post.audience === "self_hosted" ? "Self-hosted" : "All deployments"}
+                    {post.audience === "cloud" ? "Dograh Cloud" : post.audience === "self_hosted" ? uiText("Self-hosted") : uiText("All deployments")}
                     {post.min_version && ` · v${post.min_version}+`}
                     {post.required_feature && ` · ${post.required_feature.replaceAll("_", " ")}`}
                     {post.notify === false && " · Feed only"}
@@ -90,13 +91,13 @@ export function UpdateContent({ post, playing, onPlay, isNew, actions }: {
             )}
             <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-medium empty:hidden">
                 {post.locked && <a className="inline-flex items-center gap-1 underline-offset-4 hover:underline" href={ENTERPRISE_UPGRADE_DOC_URL} target="_blank" rel="noopener noreferrer">
-                    Learn about Enterprise <ArrowUpRight className="size-4" aria-hidden />
+                    {uiText("Learn about Enterprise")} <ArrowUpRight className="size-4" aria-hidden />
                 </a>}
                 {post.docs_url && !(post.locked && post.docs_url === ENTERPRISE_UPGRADE_DOC_URL) && <a className="inline-flex items-center gap-1 underline-offset-4 hover:underline" href={post.docs_url} target="_blank" rel="noopener noreferrer">
-                    Read the guide <ArrowUpRight className="size-4" aria-hidden />
+                    {uiText("Read the guide")} <ArrowUpRight className="size-4" aria-hidden />
                 </a>}
                 {playing && post.youtube_id && <a className="inline-flex items-center gap-1 text-muted-foreground underline-offset-4 hover:underline" href={`https://www.youtube.com/watch?v=${post.youtube_id}`} target="_blank" rel="noopener noreferrer">
-                    Open on YouTube <ArrowUpRight className="size-4" aria-hidden />
+                    {uiText("Open on YouTube")} <ArrowUpRight className="size-4" aria-hidden />
                 </a>}
             </div>
         </div>

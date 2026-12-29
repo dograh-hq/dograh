@@ -15,6 +15,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDispositionCodes } from "@/hooks/useDispositionCodes";
+import { uiText } from "@/lib/uiText";
 
 type Row = {
   /** The Dograh disposition being translated. Fixed for a built-in row. */
@@ -136,24 +137,21 @@ export function DispositionMappingDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Configure disposition mapping</DialogTitle>
+          <DialogTitle>{uiText("Configure disposition mapping")}</DialogTitle>
           <DialogDescription>
-            Each Dograh disposition is sent as your own code wherever a call
-            outcome is reported &mdash; webhooks, run filters, reports, and
-            external PBX write-backs. Leave a row unchanged to send the
-            disposition as-is. Saving here applies the mapping immediately.
+            {uiText("Each Dograh disposition is sent as your own code wherever a call outcome is reported — webhooks, run filters, reports, and external PBX write-backs. Leave a row unchanged to send the disposition as-is. Saving here applies the mapping immediately.")}
           </DialogDescription>
         </DialogHeader>
 
         {isLoading ? (
           <p className="text-sm text-muted-foreground">
-            Loading dispositions...
+            {uiText("Loading dispositions...")}
           </p>
         ) : (
           <>
             <div className="grid grid-cols-[1fr_1fr_auto] items-center gap-x-3 gap-y-1 px-1 text-xs font-medium text-muted-foreground">
-              <span>Dograh disposition</span>
-              <span>Your code</span>
+              <span>{uiText("Dograh disposition")}</span>
+              <span>{uiText("Your code")}</span>
               <span className="w-8" />
             </div>
 
@@ -177,7 +175,7 @@ export function DispositionMappingDialog({
                       </Label>
                     ) : (
                       <Input
-                        aria-label="Dograh disposition"
+                        aria-label={uiText("Dograh disposition")}
                         value={row.source}
                         disabled={isSaving}
                         onChange={(event) =>
@@ -195,7 +193,7 @@ export function DispositionMappingDialog({
                       onChange={(event) =>
                         updateRow(index, { target: event.target.value })
                       }
-                      placeholder={row.source || "Your code"}
+                      placeholder={row.source || uiText("Your code")}
                       className="font-mono text-xs"
                     />
                     {row.builtIn ? (
@@ -208,11 +206,11 @@ export function DispositionMappingDialog({
                         // reflow as rows are edited.
                         disabled={isSaving || !changed}
                         onClick={() => updateRow(index, { target: row.source })}
-                        title="Reset to the Dograh disposition"
+                        title={uiText("Reset to the Dograh disposition")}
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         <span className="sr-only">
-                          Reset {row.source} to its default
+                          {uiText("Reset")} {row.source} {uiText("to its default")}
                         </span>
                       </Button>
                     ) : (
@@ -223,11 +221,11 @@ export function DispositionMappingDialog({
                         className="h-8 w-8"
                         disabled={isSaving}
                         onClick={() => removeRow(index)}
-                        title="Remove this disposition"
+                        title={uiText("Remove this disposition")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span className="sr-only">
-                          Remove {row.source || "this disposition"}
+                          {uiText("Remove")} {row.source || uiText("this disposition")}
                         </span>
                       </Button>
                     )}
@@ -245,11 +243,11 @@ export function DispositionMappingDialog({
                 onClick={addRow}
               >
                 <Plus className="mr-2 h-3.5 w-3.5" />
-                Add disposition
+                {uiText("Add disposition")}
               </Button>
               <p className="text-xs text-muted-foreground">
                 {overrideCount === 0
-                  ? "No overrides — every disposition is sent as-is."
+                  ? uiText("No overrides — every disposition is sent as-is.")
                   : `${overrideCount} override${overrideCount === 1 ? "" : "s"}`}
               </p>
             </div>
@@ -263,14 +261,14 @@ export function DispositionMappingDialog({
             disabled={isSaving}
             onClick={() => onOpenChange(false)}
           >
-            Cancel
+            {uiText("Cancel")}
           </Button>
           <Button
             type="button"
             onClick={handleSave}
             disabled={isLoading || isSaving}
           >
-            {isSaving ? "Saving..." : "Save mapping"}
+            {isSaving ? uiText("Saving...") : uiText("Save mapping")}
           </Button>
         </DialogFooter>
       </DialogContent>

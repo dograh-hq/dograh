@@ -3,6 +3,7 @@
 import { MessageSquare, Mic, MicOff } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 import type { ConversationStatus } from "./types";
@@ -17,17 +18,17 @@ interface ConversationContainerProps {
 const STATUS_CONFIG = {
     ready: {
         icon: MicOff,
-        label: "Ready",
+        label: uiText("Ready"),
         className: "bg-muted text-muted-foreground",
     },
     live: {
         icon: Mic,
-        label: "Live",
+        label: uiText("Live"),
         className: "bg-green-500/10 text-green-600 dark:text-green-400",
     },
     ended: {
         icon: MicOff,
-        label: "Ended",
+        label: uiText("Ended"),
         className: "bg-muted text-muted-foreground",
     },
 } satisfies Record<ConversationStatus, { icon: typeof Mic; label: string; className: string }>;
@@ -51,7 +52,7 @@ export function ConversationContainer({
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                         {messageCount !== undefined && messageCount > 0 ? (
-                            <span className="text-xs text-muted-foreground">{messageCount} messages</span>
+                            <span className="text-xs text-muted-foreground">{messageCount} {uiText("messages")}</span>
                         ) : null}
                         <div
                             className={cn(

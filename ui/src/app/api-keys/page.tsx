@@ -28,6 +28,7 @@ import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 export default function APIKeysPage() {
     const { user, getAccessToken, redirectToLogin, loading } = useAuth();
@@ -102,7 +103,7 @@ export default function APIKeysPage() {
                 setApiKeys(response.data);
             }
         } catch (err) {
-            setError('Failed to fetch API keys');
+            setError(uiText("Failed to fetch API keys"));
             console.error('Error fetching API keys:', err);
         } finally {
             setIsLoading(false);
@@ -142,7 +143,7 @@ export default function APIKeysPage() {
                 setServiceKeys(response.data);
             }
         } catch (err) {
-            setError('Failed to fetch service keys');
+            setError(uiText("Failed to fetch service keys"));
             console.error('Error fetching service keys:', err);
         } finally {
             setIsServiceKeysLoading(false);
@@ -161,7 +162,7 @@ export default function APIKeysPage() {
 
     const handleCreateKey = async () => {
         if (!newKeyName.trim()) {
-            setError('Please enter a name for the API key');
+            setError(uiText("Please enter a name for the API key"));
             return;
         }
 
@@ -186,7 +187,7 @@ export default function APIKeysPage() {
                 fetchApiKeys();
             }
         } catch (err) {
-            setError('Failed to create API key');
+            setError(uiText("Failed to create API key"));
             console.error('Error creating API key:', err);
         }
     };
@@ -199,7 +200,7 @@ export default function APIKeysPage() {
     const handleCreateServiceKey = async () => {
         if (!canManageServiceKeys) return;
         if (!newServiceKeyName.trim()) {
-            setCreateServiceKeyError('Please enter a name for the service key');
+            setCreateServiceKeyError(uiText("Please enter a name for the service key"));
             return;
         }
 
@@ -218,7 +219,7 @@ export default function APIKeysPage() {
             });
 
             if (response.error) {
-                setCreateServiceKeyError(detailFromError(response.error, 'Failed to create service key'));
+                setCreateServiceKeyError(detailFromError(response.error, uiText("Failed to create service key")));
                 return;
             }
 
@@ -230,7 +231,7 @@ export default function APIKeysPage() {
                 fetchServiceKeys();
             }
         } catch (err) {
-            setCreateServiceKeyError('Failed to create service key');
+            setCreateServiceKeyError(uiText("Failed to create service key"));
             console.error('Error creating service key:', err);
         }
     };
@@ -251,7 +252,7 @@ export default function APIKeysPage() {
 
             fetchApiKeys();
         } catch (err) {
-            setError('Failed to archive API key');
+            setError(uiText("Failed to archive API key"));
             console.error('Error archiving API key:', err);
         }
     };
@@ -273,7 +274,7 @@ export default function APIKeysPage() {
 
             fetchServiceKeys();
         } catch (err) {
-            setError('Failed to archive service key');
+            setError(uiText("Failed to archive service key"));
             console.error('Error archiving service key:', err);
         }
     };
@@ -296,7 +297,7 @@ export default function APIKeysPage() {
 
             fetchApiKeys();
         } catch (err) {
-            setError('Failed to reactivate API key');
+            setError(uiText("Failed to reactivate API key"));
             console.error('Error reactivating API key:', err);
         }
     };
@@ -305,10 +306,10 @@ export default function APIKeysPage() {
     const copyToClipboard = async (text: string) => {
         try {
             await copyTextToClipboard(text);
-            toast.success('Key copied to clipboard');
+            toast.success(uiText("Key copied to clipboard"));
         } catch (err) {
             console.error('Failed to copy to clipboard:', err);
-            toast.error('Failed to copy key');
+            toast.error(uiText("Failed to copy key"));
         }
     };
 
@@ -320,7 +321,7 @@ export default function APIKeysPage() {
     // Don't render content until auth is loaded
     if (loading || !user) {
         return (
-            <PageLayout title="Developer Portal">
+            <PageLayout title={uiText("Developer Portal")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
                     <Skeleton className="h-64 w-full" />
@@ -331,9 +332,9 @@ export default function APIKeysPage() {
 
     return (
         <>
-            <PageLayout title="Developer Portal" description={isOSS
-                ? "Manage API keys for accessing this Dograh installation."
-                : "Manage your API keys to access Dograh services programmatically"}>
+            <PageLayout title={uiText("Developer Portal")} description={isOSS
+                ? uiText("Manage API keys for accessing this Dograh installation.")
+                : uiText("Manage your API keys to access Dograh services programmatically")}>
 
                 {error && (
                     <div className="mb-4 p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
@@ -341,22 +342,22 @@ export default function APIKeysPage() {
                     </div>
                 )}
 
-                <PageSection title="API Keys"
-                    description="Create and manage API keys for your organization"
+                <PageSection title={uiText("API Keys")}
+                    description={uiText("Create and manage API keys for your organization")}
                     actions={<><Button
                         variant="outline"
                         size="sm"
                         onClick={() => setShowArchived(!showArchived)}
                     >
                         {showArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
-                        {showArchived ? 'Hide' : 'Show'} Archived
+                        {showArchived ? uiText("Hide") : uiText("Show")} {uiText("Archived")}
                     </Button>
                         <Button
                             onClick={() => setIsCreateDialogOpen(true)}
                             size="sm"
                         >
                             <Plus className="w-4 h-4 mr-2" />
-                            Create New Key
+                            {uiText("Create New Key")}
                         </Button></>}>
                     {isLoading ? (
                         <div className="space-y-4">
@@ -373,9 +374,9 @@ export default function APIKeysPage() {
                     ) : apiKeys.length === 0 ? (
                         <div className="text-center py-12">
                             <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                            <p className="text-muted-foreground mb-4">No API keys found</p>
+                            <p className="text-muted-foreground mb-4">{uiText("No API keys found")}</p>
                             <Button onClick={() => setIsCreateDialogOpen(true)}>
-                                Create Your First API Key
+                                {uiText("Create Your First API Key")}
                             </Button>
                         </div>
                     ) : (
@@ -390,22 +391,21 @@ export default function APIKeysPage() {
                                         <div className="flex items-center gap-2 mb-1">
                                             <span className="font-medium">{key.name}</span>
                                             {key.archived_at ? (
-                                                <Badge variant="secondary">Archived</Badge>
+                                                <Badge variant="secondary">{uiText("Archived")}</Badge>
                                             ) : key.is_active ? (
-                                                <Badge variant="default">Active</Badge>
+                                                <Badge variant="default">{uiText("Active")}</Badge>
                                             ) : (
-                                                <Badge variant="destructive">Inactive</Badge>
+                                                <Badge variant="destructive">{uiText("Inactive")}</Badge>
                                             )}
                                         </div>
                                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                                             <span className="font-mono bg-muted px-2 py-1 rounded">{key.key_prefix}...</span>
                                             <span className="text-xs text-muted-foreground/70">
-                                                (Full key hidden for security)
+                                                {uiText("(Full key hidden for security)")}
                                             </span>
                                         </div>
                                         <div className="mt-2 text-xs text-muted-foreground">
-                                            Created: {formatDate(key.created_at)} •
-                                            Last used: {formatDate(key.last_used_at ?? null)}
+                                            {uiText("Created:")} {formatDate(key.created_at)} {uiText("• Last used:")} {formatDate(key.last_used_at ?? null)}
                                         </div>
                                     </div>
                                     <div className="flex gap-2">
@@ -416,7 +416,7 @@ export default function APIKeysPage() {
                                                 onClick={() => handleReactivateKey(key.id)}
                                             >
                                                 <RefreshCw className="w-4 h-4 mr-1" />
-                                                Reactivate
+                                                {uiText("Reactivate")}
                                             </Button>
                                         ) : (
                                             <Button
@@ -436,8 +436,8 @@ export default function APIKeysPage() {
                 </PageSection>
 
                 {/* Dograh Service Keys Section */}
-                {canManageServiceKeys && <PageSection title="Dograh Service Keys"
-                    description="Manage service keys for accessing Dograh AI services (LLM, TTS, STT)"
+                {canManageServiceKeys && <PageSection title={uiText("Dograh Service Keys")}
+                    description={uiText("Manage service keys for accessing Dograh AI services (LLM, TTS, STT)")}
                     actions={<>
                         <Button
                             variant="outline"
@@ -445,14 +445,14 @@ export default function APIKeysPage() {
                             onClick={() => setShowServiceArchived(!showServiceArchived)}
                         >
                             {showServiceArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
-                            {showServiceArchived ? 'Hide' : 'Show'} Archived
+                            {showServiceArchived ? uiText("Hide") : uiText("Show")} {uiText("Archived")}
                         </Button>
                         <Button
                             onClick={() => handleCreateServiceDialogOpenChange(true)}
                             size="sm"
                         >
                             <Plus className="w-4 h-4 mr-2" />
-                            Create Service Key
+                            {uiText("Create Service Key")}
                         </Button>
                     </>}>
                     {isServiceKeysLoading ? (
@@ -470,9 +470,9 @@ export default function APIKeysPage() {
                     ) : serviceKeys.length === 0 ? (
                         <div className="text-center py-12">
                             <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                            <p className="text-muted-foreground mb-4">No service keys found</p>
+                            <p className="text-muted-foreground mb-4">{uiText("No service keys found")}</p>
                             <Button onClick={() => handleCreateServiceDialogOpenChange(true)}>
-                                Create Your First Service Key
+                                {uiText("Create Your First Service Key")}
                             </Button>
                         </div>
                     ) : (
@@ -487,27 +487,26 @@ export default function APIKeysPage() {
                                         <div className="flex items-center gap-2 mb-1">
                                             <span className="font-medium">{key.name}</span>
                                             {key.archived_at ? (
-                                                <Badge variant="secondary">Archived</Badge>
+                                                <Badge variant="secondary">{uiText("Archived")}</Badge>
                                             ) : key.is_active ? (
-                                                <Badge variant="default">Active</Badge>
+                                                <Badge variant="default">{uiText("Active")}</Badge>
                                             ) : (
-                                                <Badge variant="destructive">Inactive</Badge>
+                                                <Badge variant="destructive">{uiText("Inactive")}</Badge>
                                             )}
                                             {key.expires_at && new Date(key.expires_at) > new Date() && (
                                                 <Badge variant="outline">
-                                                    Expires: {formatDate(key.expires_at)}
+                                                    {uiText("Expires:")} {formatDate(key.expires_at)}
                                                 </Badge>
                                             )}
                                         </div>
                                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                                             <span className="font-mono bg-muted px-2 py-1 rounded">{key.key_prefix}...</span>
                                             <span className="text-xs text-muted-foreground/70">
-                                                (Full key hidden for security)
+                                                {uiText("(Full key hidden for security)")}
                                             </span>
                                         </div>
                                         <div className="mt-2 text-xs text-muted-foreground">
-                                            Created: {formatDate(key.created_at)} •
-                                            Last used: {formatDate(key.last_used_at ?? null)}
+                                            {uiText("Created:")} {formatDate(key.created_at)} {uiText("• Last used:")} {formatDate(key.last_used_at ?? null)}
                                         </div>
                                     </div>
                                     <div className="flex gap-2">
@@ -530,8 +529,7 @@ export default function APIKeysPage() {
 
                 <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
                     <p className="text-sm text-yellow-600 dark:text-yellow-500">
-                        <strong>Important:</strong> Keep your API keys secure. Never share them publicly or commit them to version control.
-                        API keys provide full access to your organization&apos;s resources.
+                        <strong>{uiText("Important:")}</strong> {uiText("Keep your API keys secure. Never share them publicly or commit them to version control. API keys provide full access to your organization's resources.")}
                     </p>
                 </div>
             </PageLayout>
@@ -540,28 +538,28 @@ export default function APIKeysPage() {
             <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>Create New API Key</DialogTitle>
+                        <DialogTitle>{uiText("Create New API Key")}</DialogTitle>
                         <DialogDescription>
-                            Enter a descriptive name for your API key to help you identify it later.
+                            {uiText("Enter a descriptive name for your API key to help you identify it later.")}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="grid gap-4 py-4">
                         <div className="grid gap-2">
-                            <Label htmlFor="name">Key Name</Label>
+                            <Label htmlFor="name">{uiText("Key Name")}</Label>
                             <Input
                                 id="name"
                                 value={newKeyName}
                                 onChange={(e) => setNewKeyName(e.target.value)}
-                                placeholder="e.g., Production Server, Development Environment"
+                                placeholder={uiText("e.g., Production Server, Development Environment")}
                             />
                         </div>
                     </div>
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)}>
-                            Cancel
+                            {uiText("Cancel")}
                         </Button>
                         <Button onClick={handleCreateKey}>
-                            Create Key
+                            {uiText("Create Key")}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -571,15 +569,15 @@ export default function APIKeysPage() {
             <Dialog open={showCreatedKeyDialog} onOpenChange={setShowCreatedKeyDialog}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>API Key Created Successfully</DialogTitle>
+                        <DialogTitle>{uiText("API Key Created Successfully")}</DialogTitle>
                         <DialogDescription>
-                            Make sure to copy your API key now. You won&apos;t be able to see it again!
+                            {uiText("Make sure to copy your API key now. You won't be able to see it again!")}
                         </DialogDescription>
                     </DialogHeader>
                     {createdKey && (
                         <div className="space-y-4">
                             <div className="p-4 bg-muted rounded-lg">
-                                <p className="text-sm text-muted-foreground mb-2">Your API Key:</p>
+                                <p className="text-sm text-muted-foreground mb-2">{uiText("Your API Key:")}</p>
                                 <div className="flex items-center gap-2">
                                     <code className="flex-1 p-2 bg-background rounded text-sm font-mono break-all">
                                         {createdKey.api_key}
@@ -595,7 +593,7 @@ export default function APIKeysPage() {
                             </div>
                             <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
                                 <p className="text-sm text-yellow-600 dark:text-yellow-500">
-                                    Store this key securely. It will only be shown once and cannot be retrieved later.
+                                    {uiText("Store this key securely. It will only be shown once and cannot be retrieved later.")}
                                 </p>
                             </div>
                         </div>
@@ -605,7 +603,7 @@ export default function APIKeysPage() {
                             setShowCreatedKeyDialog(false);
                             setCreatedKey(null);
                         }}>
-                            Done
+                            {uiText("Done")}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -615,19 +613,19 @@ export default function APIKeysPage() {
             <Dialog open={canManageServiceKeys && isCreateServiceDialogOpen} onOpenChange={handleCreateServiceDialogOpenChange}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>Create New Service Key</DialogTitle>
+                        <DialogTitle>{uiText("Create New Service Key")}</DialogTitle>
                         <DialogDescription>
-                            Create a service key to access Dograh AI services (LLM, TTS, STT)
+                            {uiText("Create a service key to access Dograh AI services (LLM, TTS, STT)")}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="grid gap-4 py-4">
                         <div className="grid gap-2">
-                            <Label htmlFor="service-name">Service Key Name</Label>
+                            <Label htmlFor="service-name">{uiText("Service Key Name")}</Label>
                             <Input
                                 id="service-name"
                                 value={newServiceKeyName}
                                 onChange={(e) => setNewServiceKeyName(e.target.value)}
-                                placeholder="e.g., Production AI Services, Development LLM Access"
+                                placeholder={uiText("e.g., Production AI Services, Development LLM Access")}
                             />
                         </div>
                     </div>
@@ -638,10 +636,10 @@ export default function APIKeysPage() {
                     )}
                     <DialogFooter>
                         <Button variant="outline" onClick={() => handleCreateServiceDialogOpenChange(false)}>
-                            Cancel
+                            {uiText("Cancel")}
                         </Button>
                         <Button onClick={handleCreateServiceKey}>
-                            Create Service Key
+                            {uiText("Create Service Key")}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -651,15 +649,15 @@ export default function APIKeysPage() {
             <Dialog open={canManageServiceKeys && showCreatedServiceKeyDialog} onOpenChange={setShowCreatedServiceKeyDialog}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>Service Key Created Successfully</DialogTitle>
+                        <DialogTitle>{uiText("Service Key Created Successfully")}</DialogTitle>
                         <DialogDescription>
-                            Make sure to copy your service key now. You won&apos;t be able to see it again!
+                            {uiText("Make sure to copy your service key now. You won't be able to see it again!")}
                         </DialogDescription>
                     </DialogHeader>
                     {createdServiceKey && (
                         <div className="space-y-4">
                             <div className="p-4 bg-muted rounded-lg">
-                                <p className="text-sm text-muted-foreground mb-2">Your Service Key:</p>
+                                <p className="text-sm text-muted-foreground mb-2">{uiText("Your Service Key:")}</p>
                                 <div className="flex items-center gap-2">
                                     <code className="flex-1 p-2 bg-background rounded text-sm font-mono break-all">
                                         {createdServiceKey.service_key}
@@ -675,17 +673,17 @@ export default function APIKeysPage() {
                             </div>
                             <div className="p-4 bg-blue-500/10 border border-blue-500/20 rounded-lg">
                                 <p className="text-sm text-blue-600 dark:text-blue-500">
-                                    This key provides access to Dograh AI services including LLM, Text-to-Speech, and Speech-to-Text.
+                                    {uiText("This key provides access to Dograh AI services including LLM, Text-to-Speech, and Speech-to-Text.")}
                                     {createdServiceKey.expires_at && (
                                         <span className="block mt-1">
-                                            Expires on: {formatDate(createdServiceKey.expires_at)}
+                                            {uiText("Expires on:")} {formatDate(createdServiceKey.expires_at)}
                                         </span>
                                     )}
                                 </p>
                             </div>
                             <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
                                 <p className="text-sm text-yellow-600 dark:text-yellow-500">
-                                    Store this key securely. It will only be shown once and cannot be retrieved later.
+                                    {uiText("Store this key securely. It will only be shown once and cannot be retrieved later.")}
                                 </p>
                             </div>
                         </div>
@@ -695,7 +693,7 @@ export default function APIKeysPage() {
                             setShowCreatedServiceKeyDialog(false);
                             setCreatedServiceKey(null);
                         }}>
-                            Done
+                            {uiText("Done")}
                         </Button>
                     </DialogFooter>
                 </DialogContent>

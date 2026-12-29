@@ -6,6 +6,7 @@ import { getDefaultModelConfiguration, getModelConnectionCatalog, listNamedModel
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import type { ModelConnectionCatalog, NamedModelConfiguration, ProviderConnection } from "./types";
 
@@ -31,7 +32,7 @@ export function useModelConnections({ includeArchived = false, includeLegacy = f
         if (!enabled || waitingForContext) return;
         if (!userId || organizationId == null) {
             setLoading(false);
-            setError(!userId ? "Sign in to manage model configurations." : "Select an organization to manage model configurations.");
+            setError(!userId ? uiText("Sign in to manage model configurations.") : uiText("Select an organization to manage model configurations."));
             return;
         }
         const currentRequest = ++request.current;
@@ -46,15 +47,15 @@ export function useModelConnections({ includeArchived = false, includeLegacy = f
             ]);
             if (currentRequest !== request.current) return;
             for (const response of [catalogResult, connectionsResult, configurationsResult, defaultResult]) {
-                if (response?.error) throw new Error(detailFromError(response.error, "Failed to load model configurations"));
+                if (response?.error) throw new Error(detailFromError(response.error, uiText("Failed to load model configurations")));
             }
-            if (!catalogResult.data || !connectionsResult.data || (includeLegacy && (!configurationsResult?.data || !defaultResult?.data))) throw new Error("Failed to load model configurations");
+            if (!catalogResult.data || !connectionsResult.data || (includeLegacy && (!configurationsResult?.data || !defaultResult?.data))) throw new Error(uiText("Failed to load model configurations"));
             setCatalog(catalogResult.data as unknown as ModelConnectionCatalog);
             setConnections(connectionsResult.data as ProviderConnection[]);
             setConfigurations((configurationsResult?.data ?? []) as NamedModelConfiguration[]);
             setDefaultUuid(defaultResult?.data?.model_configuration_uuid ?? null);
         } catch (cause) {
-            if (currentRequest === request.current) setError(cause instanceof Error ? cause.message : "Failed to load model configurations");
+            if (currentRequest === request.current) setError(cause instanceof Error ? cause.message : uiText("Failed to load model configurations"));
         } finally {
             if (currentRequest === request.current) setLoading(false);
         }

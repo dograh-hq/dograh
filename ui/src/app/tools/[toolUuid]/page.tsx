@@ -48,6 +48,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { TOOL_DOCUMENTATION_URLS } from "@/constants/documentation";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import {
     type ContextDestinationRuleRow,
@@ -224,7 +225,7 @@ export default function ToolDetailPage() {
                 populateFormFromTool(response.data);
             }
         } catch (err) {
-            setError("Failed to fetch tool");
+            setError(uiText("Failed to fetch tool"));
             console.error("Error fetching tool:", err);
         } finally {
             setIsLoading(false);
@@ -475,25 +476,25 @@ export default function ToolDetailPage() {
             // No validation needed for built-in tools
         } else if (tool.category === "transfer_agent") {
             if (!transferAgentWorkflowId) {
-                setError("Choose the agent to transfer to");
+                setError(uiText("Choose the agent to transfer to"));
                 return;
             }
             if (
                 transferAgentGreetingMode === "introduce_and_continue" &&
                 !transferAgentIntroduction.trim()
             ) {
-                setError("Enter what the destination agent should say when it picks up");
+                setError(uiText("Enter what the destination agent should say when it picks up"));
                 return;
             }
         } else if (tool.category === "transfer_call") {
             if (transferDestinationSource === "static" && !normalizedTransferDestination) {
-                setError("Please enter a transfer destination");
+                setError(uiText("Please enter a transfer destination"));
                 return;
             }
             if (transferDestinationSource === "dynamic") {
                 const resolverUrlValidation = validateUrl(transferResolverUrl);
                 if (!resolverUrlValidation.valid) {
-                    setError(resolverUrlValidation.error || "Invalid resolver URL");
+                    setError(resolverUrlValidation.error || uiText("Invalid resolver URL"));
                     return;
                 }
 
@@ -501,34 +502,34 @@ export default function ToolDetailPage() {
                     (p) => !p.name.trim() || !p.description.trim()
                 );
                 if (invalidTransferParams.length > 0) {
-                    setError("All resolver arguments must have a name and description");
+                    setError(uiText("All resolver arguments must have a name and description"));
                     return;
                 }
                 const transferParamNames = transferParameters
                     .map((p) => p.name.trim())
                     .filter(Boolean);
                 if (new Set(transferParamNames).size !== transferParamNames.length) {
-                    setError("Resolver argument names must be unique");
+                    setError(uiText("Resolver argument names must be unique"));
                     return;
                 }
                 const invalidPresetTransferParams = transferPresetParameters.filter(
                     (p) => !p.name.trim() || !p.valueTemplate.trim()
                 );
                 if (invalidPresetTransferParams.length > 0) {
-                    setError("All resolver preset parameters must have a name and a value");
+                    setError(uiText("All resolver preset parameters must have a name and a value"));
                     return;
                 }
                 const transferPresetParamNames = transferPresetParameters
                     .map((p) => p.name.trim())
                     .filter(Boolean);
                 if (new Set(transferPresetParamNames).size !== transferPresetParamNames.length) {
-                    setError("Resolver preset parameter names must be unique");
+                    setError(uiText("Resolver preset parameter names must be unique"));
                     return;
                 }
             }
             if (transferDestinationSource === "context_mapping") {
                 if (transferContextDestinationRules.length === 0) {
-                    setError("Add at least one context routing rule");
+                    setError(uiText("Add at least one context routing rule"));
                     return;
                 }
                 for (const [index, rule] of transferContextDestinationRules.entries()) {
@@ -560,7 +561,7 @@ export default function ToolDetailPage() {
         } else if (tool.category === "mcp") {
             // Validate MCP server URL (must be http(s))
             if (!mcpUrl.trim()) {
-                setError("Please enter the MCP server URL");
+                setError(uiText("Please enter the MCP server URL"));
                 return;
             }
             if (!MCP_URL_PATTERN.test(mcpUrl.trim())) {
@@ -571,19 +572,19 @@ export default function ToolDetailPage() {
             // Validate URL for HTTP API tools
             const urlValidation = validateUrl(url);
             if (!urlValidation.valid) {
-                setError(urlValidation.error || "Invalid URL");
+                setError(urlValidation.error || uiText("Invalid URL"));
                 return;
             }
 
             // Validate parameters have names
             const invalidParams = parameters.filter((p) => !p.name.trim());
             if (invalidParams.length > 0) {
-                setError("All parameters must have a name");
+                setError(uiText("All parameters must have a name"));
                 return;
             }
             const paramNames = parameters.map((p) => p.name.trim()).filter(Boolean);
             if (new Set(paramNames).size !== paramNames.length) {
-                setError("Parameter names must be unique");
+                setError(uiText("Parameter names must be unique"));
                 return;
             }
 
@@ -591,7 +592,7 @@ export default function ToolDetailPage() {
                 (p) => !p.name.trim() || !p.valueTemplate.trim()
             );
             if (invalidPresetParams.length > 0) {
-                setError("All preset parameters must have a name and a value");
+                setError(uiText("All preset parameters must have a name and a value"));
                 return;
             }
             if (
@@ -599,7 +600,7 @@ export default function ToolDetailPage() {
                 bodyTemplateEnabled &&
                 (!isBodyTemplateValid || bodyTemplate === null)
             ) {
-                setError("Body template must be a valid JSON object");
+                setError(uiText("Body template must be a valid JSON object"));
                 return;
             }
         }
@@ -790,7 +791,7 @@ export default function ToolDetailPage() {
             });
 
             if (response.error) {
-                setError(detailFromError(response.error, "Failed to save tool"));
+                setError(detailFromError(response.error, uiText("Failed to save tool")));
                 return;
             }
 
@@ -819,7 +820,7 @@ export default function ToolDetailPage() {
                 }
             }
         } catch (err) {
-            setError("Failed to save tool");
+            setError(uiText("Failed to save tool"));
             console.error("Error saving tool:", err);
         } finally {
             setIsSaving(false);
@@ -868,7 +869,7 @@ export default function ToolDetailPage() {
                 : parameters.length > 0 || presetParameters.length > 0);
 
         return `// ${tool.name}
-// ${tool.description || "HTTP API Tool"}
+// ${tool.description || uiText("HTTP API Tool")}
 
 const response = await fetch("${url}", {
     method: "${httpMethod}",
@@ -902,10 +903,10 @@ const data = await response.json();`;
     if (!tool) {
         return (
             <PageShell className="text-center">
-                <h1 className="text-2xl font-bold mb-4">Tool not found</h1>
+                <h1 className="text-2xl font-bold mb-4">{uiText("Tool not found")}</h1>
                 <Button onClick={() => router.push("/tools")}>
                     <ArrowLeft className="w-4 h-4 mr-2" />
-                    Back to Tools
+                    {uiText("Back to Tools")}
                 </Button>
             </PageShell>
         );
@@ -949,7 +950,7 @@ const data = await response.json();`;
                             onClick={() => router.push("/tools")}
                         >
                             <ArrowLeft className="w-4 h-4 mr-2" />
-                            Back
+                            {uiText("Back")}
                         </Button>
                         <div className="flex items-center gap-3">
                             <div
@@ -975,7 +976,7 @@ const data = await response.json();`;
                                 onClick={() => setShowCodeDialog(true)}
                             >
                                 <Code className="w-4 h-4 mr-2" />
-                                View Code
+                                {uiText("View Code")}
                             </Button>
                         )}
                         {TOOL_DOCUMENTATION_URLS[tool.category] && (
@@ -985,7 +986,7 @@ const data = await response.json();`;
                                 rel="noopener noreferrer"
                                 className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors"
                             >
-                                Docs
+                                {uiText("Docs")}
                                 <ExternalLink className="h-3.5 w-3.5" />
                             </a>
                         )}
@@ -998,8 +999,8 @@ const data = await response.json();`;
                         onNameChange={setName}
                         description={description}
                         onDescriptionChange={setDescription}
-                        title="Calculator Configuration"
-                        subtitle="Built-in calculator for arithmetic operations. No additional configuration needed."
+                        title={uiText("Calculator Configuration")}
+                        subtitle={uiText("Built-in calculator for arithmetic operations. No additional configuration needed.")}
                     />
                 ) : isEndCallTool ? (
                     <EndCallToolConfig
@@ -1083,38 +1084,38 @@ const data = await response.json();`;
                 ) : isMcpTool ? (
                     <Card>
                         <CardHeader>
-                            <CardTitle>MCP Server Configuration</CardTitle>
+                            <CardTitle>{uiText("MCP Server Configuration")}</CardTitle>
                             <CardDescription>
-                                Configure the MCP server endpoint. Its tools become available to the agent.
+                                {uiText("Configure the MCP server endpoint. Its tools become available to the agent.")}
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-6">
                             <div className="space-y-2">
-                                <Label htmlFor="mcp-name">Tool Name</Label>
+                                <Label htmlFor="mcp-name">{uiText("Tool Name")}</Label>
                                 <Input
                                     id="mcp-name"
                                     value={name}
                                     onChange={(e) => setName(e.target.value)}
-                                    placeholder="e.g., Customer MCP Server"
+                                    placeholder={uiText("e.g., Customer MCP Server")}
                                 />
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="mcp-description">Description</Label>
+                                <Label htmlFor="mcp-description">{uiText("Description")}</Label>
                                 <p className="text-xs text-muted-foreground">
-                                    Provide a description which makes it easy for LLM to understand what this tool does
+                                    {uiText("Provide a description which makes it easy for LLM to understand what this tool does")}
                                 </p>
                                 <Textarea
                                     id="mcp-description"
                                     value={description}
                                     onChange={(e) => setDescription(e.target.value)}
-                                    placeholder="What does this MCP server provide?"
+                                    placeholder={uiText("What does this MCP server provide?")}
                                     rows={3}
                                 />
                             </div>
 
                             <div className="space-y-2">
-                                <Label htmlFor="mcp-url">MCP Server URL</Label>
+                                <Label htmlFor="mcp-url">{uiText("MCP Server URL")}</Label>
                                 <Input
                                     id="mcp-url"
                                     value={mcpUrl}
@@ -1124,7 +1125,7 @@ const data = await response.json();`;
                             </div>
 
                             <div className="space-y-2">
-                                <Label>Transport</Label>
+                                <Label>{uiText("Transport")}</Label>
                                 <Input
                                     value="Streamable HTTP"
                                     disabled
@@ -1135,12 +1136,12 @@ const data = await response.json();`;
                             <CredentialSelector
                                 value={mcpCredentialUuid}
                                 onChange={setMcpCredentialUuid}
-                                label="Credential (Optional)"
-                                description="Select a credential for authenticating with the MCP server, or leave empty for no auth."
+                                label={uiText("Credential (Optional)")}
+                                description={uiText("Select a credential for authenticating with the MCP server, or leave empty for no auth.")}
                             />
 
                             <div className="space-y-2">
-                                <Label htmlFor="mcp-tools-filter">Tools Filter (Optional)</Label>
+                                <Label htmlFor="mcp-tools-filter">{uiText("Tools Filter (Optional)")}</Label>
                                 <Input
                                     id="mcp-tools-filter"
                                     value={mcpToolsFilter}
@@ -1148,7 +1149,7 @@ const data = await response.json();`;
                                     placeholder="e.g., tool_one, tool_two"
                                 />
                                 <p className="text-xs text-muted-foreground">
-                                    Comma-separated list of tool names to allow. Leave empty to expose all tools from the server.
+                                    {uiText("Comma-separated list of tool names to allow. Leave empty to expose all tools from the server.")}
                                 </p>
                             </div>
                         </CardContent>
@@ -1208,7 +1209,7 @@ const data = await response.json();`;
 
                 {saveSuccess && (
                     <div className="mt-4 p-4 bg-green-500/10 border border-green-500/20 rounded-lg text-green-600">
-                        Tool saved successfully!
+                        {uiText("Tool saved successfully!")}
                     </div>
                 )}
 
@@ -1220,14 +1221,14 @@ const data = await response.json();`;
                                     <span className="inline-flex" tabIndex={0}>
                                         <Button type="button" variant="outline" disabled>
                                             <FlaskConical className="w-4 h-4 mr-2" />
-                                            Test Tool
+                                            {uiText("Test Tool")}
                                         </Button>
                                     </span>
                                 </TooltipTrigger>
                                 <TooltipContent side="top">
                                     {tool.status === "archived"
-                                        ? "Restore this tool from the tools list before testing."
-                                        : "Save the tool before testing."}
+                                        ? uiText("Restore this tool from the tools list before testing.")
+                                        : uiText("Save the tool before testing.")}
                                 </TooltipContent>
                             </Tooltip>
                         ) : (
@@ -1238,7 +1239,7 @@ const data = await response.json();`;
                                 disabled={isSaving}
                             >
                                 <FlaskConical className="w-4 h-4 mr-2" />
-                                Test Tool
+                                {uiText("Test Tool")}
                             </Button>
                         )
                     )}
@@ -1246,12 +1247,12 @@ const data = await response.json();`;
                         {isSaving ? (
                             <>
                                 <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                Saving...
+                                {uiText("Saving...")}
                             </>
                         ) : (
                             <>
                                 <Save className="w-4 h-4 mr-2" />
-                                Save
+                                {uiText("Save")}
                             </>
                         )}
                     </Button>
@@ -1262,9 +1263,9 @@ const data = await response.json();`;
             <Dialog open={showCodeDialog} onOpenChange={setShowCodeDialog}>
                 <DialogContent className="max-w-2xl">
                     <DialogHeader>
-                        <DialogTitle>Code Preview</DialogTitle>
+                        <DialogTitle>{uiText("Code Preview")}</DialogTitle>
                         <DialogDescription>
-                            JavaScript code to make this API call
+                            {uiText("JavaScript code to make this API call")}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="bg-muted rounded-lg p-4 font-mono text-sm overflow-auto max-h-96">

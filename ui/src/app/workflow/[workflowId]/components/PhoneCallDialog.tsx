@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/select";
 import { useUserConfig } from "@/context/UserConfigContext";
 import { detailFromError } from "@/lib/apiError";
+import { uiText } from "@/lib/uiText";
 
 interface PhoneCallDialogProps {
     open: boolean;
@@ -90,7 +91,7 @@ export const PhoneCallDialog = ({
         const result =
             await getPreferencesApiV1OrganizationsPreferencesGet();
         if (result.error) {
-            throw new Error(detailFromError(result.error, "Failed to load phone preferences"));
+            throw new Error(detailFromError(result.error, uiText("Failed to load phone preferences")));
         }
         return result.data || {};
     }, []);
@@ -163,7 +164,7 @@ export const PhoneCallDialog = ({
             } catch (err) {
                 if (cancelled) return;
                 applyPreferences({});
-                setCallError(err instanceof Error ? err.message : "Failed to load phone preferences");
+                setCallError(err instanceof Error ? err.message : uiText("Failed to load phone preferences"));
             }
         };
 
@@ -270,10 +271,10 @@ export const PhoneCallDialog = ({
             });
 
         if (result.error) {
-            throw new Error(detailFromError(result.error, "Failed to save phone preferences"));
+            throw new Error(detailFromError(result.error, uiText("Failed to save phone preferences")));
         }
         if (!result.data) {
-            throw new Error("Failed to save phone preferences");
+            throw new Error(uiText("Failed to save phone preferences"));
         }
 
         setPreferences(result.data);
@@ -302,7 +303,7 @@ export const PhoneCallDialog = ({
             });
 
             if (response.error) {
-                let errMsg = "Failed to initiate call";
+                let errMsg = uiText("Failed to initiate call");
                 if (typeof response.error === "string") {
                     errMsg = response.error;
                 } else if (response.error && typeof response.error === "object") {
@@ -310,11 +311,11 @@ export const PhoneCallDialog = ({
                 }
                 setCallError(errMsg);
             } else {
-                const msg = response.data && (response.data as unknown as { message: string }).message || "Call initiated successfully!";
+                const msg = response.data && (response.data as unknown as { message: string }).message || uiText("Call initiated successfully!");
                 setCallSuccessMsg(typeof msg === "string" ? msg : JSON.stringify(msg));
             }
         } catch (err: unknown) {
-            setCallError(err instanceof Error ? err.message : "Failed to initiate call");
+            setCallError(err instanceof Error ? err.message : uiText("Failed to initiate call"));
         } finally {
             setCallLoading(false);
         }
@@ -346,7 +347,7 @@ export const PhoneCallDialog = ({
     const renderLoading = () => (
         <>
             <DialogHeader>
-                <DialogTitle>Phone Call</DialogTitle>
+                <DialogTitle>{uiText("Phone Call")}</DialogTitle>
             </DialogHeader>
             <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -374,10 +375,9 @@ export const PhoneCallDialog = ({
         return (
             <>
                 <DialogHeader>
-                    <DialogTitle>Connect phone service</DialogTitle>
+                    <DialogTitle>{uiText("Connect phone service")}</DialogTitle>
                     <DialogDescription>
-                        Dograh doesn&apos;t sell phone numbers or minutes. Choose how
-                        this agent should place and receive calls.
+                        {uiText("Dograh doesn't sell phone numbers or minutes. Choose how this agent should place and receive calls.")}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -386,32 +386,29 @@ export const PhoneCallDialog = ({
                         <div className="space-y-1">
                             <div className="flex items-center gap-2">
                                 <h3 className="text-sm font-medium">
-                                    Use a telephony provider
+                                    {uiText("Use a telephony provider")}
                                 </h3>
                                 <span className="rounded-full bg-teal-600/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-teal-700 dark:text-teal-400">
-                                    Recommended
+                                    {uiText("Recommended")}
                                 </span>
                             </div>
                             <p className="text-sm text-muted-foreground">
-                                Open an account with {joinNames(apiProviderNames)}, paste
-                                the credentials here, and call using their numbers.
-                                Quickest way to get started.
+                                {uiText("Open an account with")} {joinNames(apiProviderNames)}{uiText(", paste the credentials here, and call using their numbers. Quickest way to get started.")}
                             </p>
                         </div>
                         <Button
                             size="sm"
                             onClick={() => goToConfiguration({ add: true })}
                         >
-                            Add provider
+                            {uiText("Add provider")}
                         </Button>
                     </div>
 
                     <div className="rounded-lg border p-4 space-y-3">
                         <div className="space-y-1">
-                            <h3 className="text-sm font-medium">Bring your own SIP</h3>
+                            <h3 className="text-sm font-medium">{uiText("Bring your own SIP")}</h3>
                             <p className="text-sm text-muted-foreground">
-                                Already have a SIP trunk or a PBX? Point it at Dograh and
-                                keep your existing carrier and numbers.
+                                {uiText("Already have a SIP trunk or a PBX? Point it at Dograh and keep your existing carrier and numbers.")}
                                 {sipConfig
                                     ? ` “${sipConfig.name}” is provisioned and waiting for your carrier details.`
                                     : ""}
@@ -431,14 +428,14 @@ export const PhoneCallDialog = ({
                                 )
                             }
                         >
-                            {sipConfig ? "Set up SIP" : "Add SIP connection"}
+                            {sipConfig ? uiText("Set up SIP") : uiText("Add SIP connection")}
                         </Button>
                     </div>
                 </div>
 
                 <DialogFooter>
                     <Button variant="ghost" onClick={() => onOpenChange(false)}>
-                        Do it Later
+                        {uiText("Do it Later")}
                     </Button>
                 </DialogFooter>
             </>
@@ -449,24 +446,24 @@ export const PhoneCallDialog = ({
     const renderPhoneCallForm = () => (
         <>
             <DialogHeader>
-                <DialogTitle>Phone Call</DialogTitle>
+                <DialogTitle>{uiText("Phone Call")}</DialogTitle>
                 <DialogDescription>
-                    Enter the phone number or SIP endpoint to call. The number will be saved automatically.
+                    {uiText("Enter the phone number or SIP endpoint to call. The number will be saved automatically.")}
                 </DialogDescription>
             </DialogHeader>
             {telephonyConfigs.length > 0 && (
                 <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="telephony-config">Telephony configuration</Label>
+                    <Label htmlFor="telephony-config">{uiText("Telephony configuration")}</Label>
                     <Select value={selectedConfigId} onValueChange={setSelectedConfigId}>
                         <SelectTrigger id="telephony-config" className="w-full">
-                            <SelectValue placeholder="Select a configuration" />
+                            <SelectValue placeholder={uiText("Select a configuration")} />
                         </SelectTrigger>
                         <SelectContent>
                             {telephonyConfigs.map((config) => (
                                 <SelectItem key={config.id} value={String(config.id)}>
                                     {config.name} ({config.provider})
-                                    {config.is_default_outbound ? " - default" : ""}
-                                    {!isCallable(config) ? " - setup incomplete" : ""}
+                                    {config.is_default_outbound ? uiText(" - default") : ""}
+                                    {!isCallable(config) ? uiText(" - setup incomplete") : ""}
                                 </SelectItem>
                             ))}
                         </SelectContent>
@@ -474,9 +471,9 @@ export const PhoneCallDialog = ({
                     {selectedConfigBlocked && (
                         <p className="text-xs text-amber-600 dark:text-amber-500">
                             {selectedConfig?.inactive
-                                ? "This configuration is disabled after repeated connection failures."
+                                ? uiText("This configuration is disabled after repeated connection failures.")
                                 : selectedConfig?.outbound_blocked_reason ??
-                                  "This configuration is not ready for outbound calls."}{" "}
+                                  uiText("This configuration is not ready for outbound calls.")}{" "}
                             <button
                                 type="button"
                                 className="underline"
@@ -484,7 +481,7 @@ export const PhoneCallDialog = ({
                                     goToConfiguration({ configId: selectedConfig?.id })
                                 }
                             >
-                                {selectedConfig?.inactive ? "Open configuration" : "Finish setup"}
+                                {selectedConfig?.inactive ? uiText("Open configuration") : uiText("Finish setup")}
                             </button>
                         </p>
                     )}
@@ -492,11 +489,11 @@ export const PhoneCallDialog = ({
             )}
             {selectedConfigId && (
                 <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="from-phone-number">Caller ID (from)</Label>
+                    <Label htmlFor="from-phone-number">{uiText("Caller ID (from)")}</Label>
                     {loadingPhoneNumbers ? (
                         <div className="flex items-center text-sm text-muted-foreground">
                             <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                            Loading phone numbers...
+                            {uiText("Loading phone numbers...")}
                         </div>
                     ) : fromPhoneNumbers.length > 0 ? (
                         <Select
@@ -504,13 +501,13 @@ export const PhoneCallDialog = ({
                             onValueChange={setSelectedFromPhoneNumberId}
                         >
                             <SelectTrigger id="from-phone-number" className="w-full">
-                                <SelectValue placeholder="Select a phone number" />
+                                <SelectValue placeholder={uiText("Select a phone number")} />
                             </SelectTrigger>
                             <SelectContent>
                                 {fromPhoneNumbers.map((phone) => (
                                     <SelectItem key={phone.id} value={String(phone.id)}>
                                         {phone.label ? `${phone.label} - ${phone.address}` : phone.address}
-                                        {phone.is_default_caller_id ? " - default" : ""}
+                                        {phone.is_default_caller_id ? uiText(" - default") : ""}
                                     </SelectItem>
                                 ))}
                             </SelectContent>
@@ -519,11 +516,11 @@ export const PhoneCallDialog = ({
                         // Never claim a fallback here: providers that require a
                         // caller ID reject the call outright when none exists.
                         <div className="text-xs text-amber-600 dark:text-amber-500">
-                            No phone numbers in this configuration.
+                            {uiText("No phone numbers in this configuration.")}
                         </div>
                     ) : (
                         <div className="text-xs text-muted-foreground">
-                            No phone numbers in this configuration. The provider will pick one automatically.
+                            {uiText("No phone numbers in this configuration. The provider will pick one automatically.")}
                         </div>
                     )}
                 </div>
@@ -532,7 +529,7 @@ export const PhoneCallDialog = ({
                 <Input
                     value={phoneNumber}
                     onChange={(e) => handlePhoneInputChange(e.target.value)}
-                    placeholder="PJSIP/1234 or SIP/1234"
+                    placeholder={uiText("PJSIP/1234 or SIP/1234")}
                 />
             ) : (
                 <PhoneInput
@@ -546,7 +543,7 @@ export const PhoneCallDialog = ({
                 className="text-xs text-muted-foreground hover:text-foreground underline"
                 onClick={() => { setSipMode(!sipMode); setPhoneNumber(""); setPhoneChanged(true); }}
             >
-                {sipMode ? "Use phone number instead" : "Use SIP endpoint instead"}
+                {sipMode ? uiText("Use phone number instead") : uiText("Use SIP endpoint instead")}
             </button>
             <DialogFooter className="flex-col sm:flex-row gap-2">
                 <Button
@@ -556,26 +553,26 @@ export const PhoneCallDialog = ({
                         router.push('/telephony-configurations');
                     }}
                 >
-                    Configure Telephony
+                    {uiText("Configure Telephony")}
                 </Button>
                 <div className="flex gap-2 flex-1 justify-end">
                     <DialogClose asChild>
-                        <Button variant="outline">Cancel</Button>
+                        <Button variant="outline">{uiText("Cancel")}</Button>
                     </DialogClose>
                     {!callSuccessMsg ? (
                         <Button
                             onClick={handleStartCall}
                             disabled={callLoading || checkingModelSetup || !phoneNumber || selectedConfigBlocked}
                         >
-                            {callLoading ? "Calling..." : "Start Call"}
+                            {callLoading ? uiText("Calling...") : uiText("Start Call")}
                         </Button>
                     ) : (
                         <>
                             <Button variant="outline" onClick={() => { setCallSuccessMsg(null); setCallError(null); }}>
-                                Call Again
+                                {uiText("Call Again")}
                             </Button>
                             <Button onClick={() => onOpenChange(false)}>
-                                Close
+                                {uiText("Close")}
                             </Button>
                         </>
                     )}

@@ -2,6 +2,7 @@
 
 import { useWorkflow } from "@/app/workflow/[workflowId]/contexts/WorkflowContext";
 import { Badge } from "@/components/ui/badge";
+import { uiText } from "@/lib/uiText";
 
 interface DocumentBadgesProps {
     documentUuids: string[];
@@ -18,14 +19,14 @@ export const DocumentBadges = ({ documentUuids }: DocumentBadgesProps) => {
 
     // Show loading while data hasn't loaded yet
     if (documents === undefined) {
-        return <Badge variant="outline">Loading...</Badge>;
+        return <Badge variant="outline">{uiText("Loading...")}</Badge>;
     }
 
     return (
         <>
             {documentUuids.map((uuid) => (
                 <Badge key={uuid} variant="outline" title={uuid}>
-                    {documentNames.get(uuid) || 'Document unavailable'}
+                    {documentNames.get(uuid) || uiText("Document unavailable")}
                 </Badge>
             ))}
         </>

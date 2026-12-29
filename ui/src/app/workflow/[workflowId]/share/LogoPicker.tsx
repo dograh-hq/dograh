@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { getShareLogoApiV1WorkflowWorkflowIdShareLinksLogosLogoIdGet as getLogo } from "@/client/sdk.gen";
 import { Button } from "@/components/ui/button";
+import { uiText } from "@/lib/uiText";
 
 export type Logo = File | string | null;
 
@@ -30,11 +31,11 @@ export function LogoPicker({ workflowId, logo, onChange, busy }: {
         getLogo({ path: { workflow_id: workflowId, logo_id: logo }, signal, cache: "no-store" })
             .then(({ data, error }) => {
                 if (signal.aborted) return;
-                if (error || !data) setError("Couldn’t load the saved logo.");
+                if (error || !data) setError(uiText("Couldn’t load the saved logo."));
                 else setPreview(data);
             })
             .catch(() => {
-                if (!signal.aborted) setError("Couldn’t load the saved logo.");
+                if (!signal.aborted) setError(uiText("Couldn’t load the saved logo."));
             });
         return () => controller.abort();
     }, [logo, workflowId]);
@@ -42,9 +43,9 @@ export function LogoPicker({ workflowId, logo, onChange, busy }: {
     function select(file?: File) {
         if (!file) return;
         if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-            return setError("Choose a PNG, JPEG or WebP image.");
+            return setError(uiText("Choose a PNG, JPEG or WebP image."));
         }
-        if (file.size > 2 * 1024 * 1024) return setError("Choose a logo up to 2 MB.");
+        if (file.size > 2 * 1024 * 1024) return setError(uiText("Choose a logo up to 2 MB."));
         onChange(file);
     }
 
@@ -52,7 +53,7 @@ export function LogoPicker({ workflowId, logo, onChange, busy }: {
         <div className="flex items-center gap-3">
             <Image
                 src={preview || "/dograh-mark.png"}
-                alt={preview ? "Logo preview" : "Default Dograh logo"}
+                alt={preview ? uiText("Logo preview") : uiText("Default Dograh logo")}
                 width={64}
                 height={64}
                 unoptimized
@@ -63,7 +64,7 @@ export function LogoPicker({ workflowId, logo, onChange, busy }: {
                     type="file"
                     hidden
                     ref={input}
-                    aria-label="Logo file"
+                    aria-label={uiText("Logo file")}
                     disabled={busy}
                     accept="image/png,image/jpeg,image/webp"
                     onChange={(event) => {
@@ -73,11 +74,11 @@ export function LogoPicker({ workflowId, logo, onChange, busy }: {
                 />
                 <div className="flex flex-wrap gap-1">
                     <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => input.current?.click()}>
-                        {logo ? "Replace logo" : "Upload logo"}
+                        {logo ? uiText("Replace logo") : uiText("Upload logo")}
                     </Button>
                     {logo && (
                         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => onChange(null)}>
-                            Remove logo
+                            {uiText("Remove logo")}
                         </Button>
                     )}
                 </div>
@@ -85,7 +86,7 @@ export function LogoPicker({ workflowId, logo, onChange, busy }: {
                 {error ? (
                     <p role="alert" className="text-xs text-destructive">{error}</p>
                 ) : (
-                    <p className="text-xs text-muted-foreground">Optional · PNG, JPEG or WebP up to 2 MB</p>
+                    <p className="text-xs text-muted-foreground">{uiText("Optional · PNG, JPEG or WebP up to 2 MB")}</p>
                 )}
             </div>
         </div>

@@ -1,6 +1,7 @@
 import { Code2, GitBranch, Info, PenLine, Repeat, Sparkles, Split } from "lucide-react";
 import React, { useMemo } from "react";
 
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 export interface MarkdownBlock {
@@ -450,7 +451,7 @@ export function PromptPreview({ value, className, onSwitchToWrite }: PromptPrevi
                     className
                 )}
             >
-                <span>No prompt content to preview.</span>
+                <span>{uiText("No prompt content to preview.")}</span>
                 {onSwitchToWrite && (
                     <button
                         type="button"
@@ -458,7 +459,7 @@ export function PromptPreview({ value, className, onSwitchToWrite }: PromptPrevi
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline not-italic cursor-pointer"
                     >
                         <PenLine className="h-3 w-3" />
-                        Click to write prompt
+                        {uiText("Click to write prompt")}
                     </button>
                 )}
             </div>
@@ -490,18 +491,18 @@ export function PromptPreview({ value, className, onSwitchToWrite }: PromptPrevi
                 >
                     <div className="flex items-center gap-1.5">
                         <Info className="h-3.5 w-3.5 text-primary shrink-0" />
-                        <span>Preview is read-only. Click anywhere to edit.</span>
+                        <span>{uiText("Preview is read-only. Click anywhere to edit.")}</span>
                     </div>
                     <span className="inline-flex items-center gap-1 font-medium text-primary text-[11px] group-hover:underline shrink-0">
                         <PenLine className="h-3 w-3" />
-                        Switch to Write
+                        {uiText("Switch to Write")}
                     </span>
                 </div>
             )}
 
             <div
                 onClick={handleContainerClick}
-                title={onSwitchToWrite ? "Click anywhere to edit in Write mode" : undefined}
+                title={onSwitchToWrite ? uiText("Click anywhere to edit in Write mode") : undefined}
                 className={cn(
                     "min-h-[100px] max-h-[300px] overflow-y-auto rounded-md border border-input bg-card/60 p-3 text-xs leading-relaxed font-sans space-y-2 select-text",
                     onSwitchToWrite && "cursor-pointer hover:border-primary/40 transition-colors",
@@ -527,7 +528,7 @@ export function PromptPreview({ value, className, onSwitchToWrite }: PromptPrevi
                                     {branch.kind === "if" && (
                                         <div className="flex items-center gap-1.5 bg-purple-500/10 px-2.5 py-1 text-[11px] font-mono font-medium text-purple-700 dark:text-purple-300 border-b border-purple-500/20">
                                             <GitBranch className="h-3 w-3 shrink-0" />
-                                            <span>IF: {branch.condition}</span>
+                                            <span>{uiText("IF:")} {branch.condition}</span>
                                         </div>
                                     )}
                                     {branch.kind === "elif" && (
@@ -539,7 +540,7 @@ export function PromptPreview({ value, className, onSwitchToWrite }: PromptPrevi
                                     {branch.kind === "else" && (
                                         <div className="flex items-center gap-1.5 bg-muted/60 px-2.5 py-1 text-[11px] font-mono font-medium text-muted-foreground border-b border-border/40">
                                             <Split className="h-3 w-3 shrink-0" />
-                                            <span>ELSE (Fallback)</span>
+                                            <span>{uiText("ELSE (Fallback)")}</span>
                                         </div>
                                     )}
                                     <div className={cn("p-2.5", branch.kind === "else" && "bg-muted/15")}>
@@ -570,7 +571,7 @@ export function PromptPreview({ value, className, onSwitchToWrite }: PromptPrevi
                                 <div className="border-t border-border/40">
                                     <div className="flex items-center gap-1.5 bg-muted/60 px-2.5 py-1 text-[11px] font-mono font-medium text-muted-foreground border-b border-border/40">
                                         <Split className="h-3 w-3 shrink-0" />
-                                        <span>ELSE (If empty)</span>
+                                        <span>{uiText("ELSE (If empty)")}</span>
                                     </div>
                                     <div className="p-2.5 bg-muted/15">
                                         <MarkdownSection content={block.elseContent} />

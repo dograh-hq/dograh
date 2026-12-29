@@ -22,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 interface LeadModalShellProps {
@@ -118,7 +119,7 @@ export function LeadModalShell({
               variant="cta"
               className="shadow-md shadow-cta/25 hover:shadow-cta/35"
             >
-              {primary.loading ? "Submitting…" : primary.label}
+              {primary.loading ? uiText("Submitting…") : primary.label}
             </Button>
           </div>
           {helper && <div className="text-center text-xs text-muted-foreground">{helper}</div>}

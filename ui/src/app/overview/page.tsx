@@ -7,6 +7,7 @@ import { PageLayout } from '@/components/layout/PageLayout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 
 export default function OverviewPage() {
     const { user, provider } = useAuth();
@@ -14,22 +15,22 @@ export default function OverviewPage() {
 
     return (
         <PageLayout
-            title={isOSSMode ? "Welcome to Dograh" : `Welcome${user?.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}!`}
-            description={isOSSMode ? "Open source alternative to Vapi. Help us support the project by giving us a star on GitHub." : "Get started with building voice AI workflows"}
-            actions={isOSSMode && <GitHubStarBadge label="Star us on GitHub" showCount source="overview_page" />}>
+            title={isOSSMode ? uiText("Welcome to Dograh") : `Welcome${user?.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}!`}
+            description={isOSSMode ? uiText("Open source alternative to Vapi. Help us support the project by giving us a star on GitHub.") : uiText("Get started with building voice AI workflows")}
+            actions={isOSSMode && <GitHubStarBadge label={uiText("Star us on GitHub")} showCount source="overview_page" />}>
             {/* Quick Actions */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <Card>
                     <CardHeader>
-                        <CardTitle>Create and Manage your Voice Agents</CardTitle>
+                        <CardTitle>{uiText("Create and Manage your Voice Agents")}</CardTitle>
                         <CardDescription>
-                            Build powerful AI Voice Agents with our visual editor
+                            {uiText("Build powerful AI Voice Agents with our visual editor")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
                         <Button asChild>
                             <Link href="/workflow">
-                                Go to Agents
+                                {uiText("Go to Agents")}
                             </Link>
                         </Button>
                     </CardContent>
@@ -37,15 +38,15 @@ export default function OverviewPage() {
 
                 <Card>
                     <CardHeader>
-                        <CardTitle>Configure Services</CardTitle>
+                        <CardTitle>{uiText("Configure Services")}</CardTitle>
                         <CardDescription>
-                            Set up your AI services like LLM, TTS, and STT providers
+                            {uiText("Set up your AI services like LLM, TTS, and STT providers")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
                         <Button asChild variant="outline">
                             <Link href="/provider-connections">
-                                Manage Providers
+                                {uiText("Manage Providers")}
                             </Link>
                         </Button>
                     </CardContent>
@@ -55,9 +56,9 @@ export default function OverviewPage() {
             {/* Resources Section */}
             <Card>
                 <CardHeader>
-                    <CardTitle>Resources</CardTitle>
+                    <CardTitle>{uiText("Resources")}</CardTitle>
                     <CardDescription>
-                        Get help and learn more about Dograh
+                        {uiText("Get help and learn more about Dograh")}
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -68,7 +69,7 @@ export default function OverviewPage() {
                                 target="_blank"
                                 rel="noopener noreferrer"
                             >
-                                Documentation
+                                {uiText("Documentation")}
                             </a>
                         </Button>
                         <Button asChild variant="outline">
@@ -77,7 +78,7 @@ export default function OverviewPage() {
                                 target="_blank"
                                 rel="noopener noreferrer"
                             >
-                                Report an Issue
+                                {uiText("Report an Issue")}
                             </a>
                         </Button>
                     </div>

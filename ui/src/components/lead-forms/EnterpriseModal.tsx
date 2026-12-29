@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAppConfig } from "@/context/AppConfigContext";
+import { uiText } from "@/lib/uiText";
 
 import { CaptchaChallenge } from "./CaptchaChallenge";
 import {
@@ -82,7 +83,7 @@ export function EnterpriseModal({ open, onOpenChange, source, prefill }: Enterpr
     const err = validateWorkEmail(value.workEmail);
     if (err) { setEmailError(err); return; }
     if (!value.name.trim() || !value.company.trim() || !value.jobTitle.trim() || !value.phone.trim() || !value.volume) {
-      toast.error("Please fill in all required fields");
+      toast.error(uiText("Please fill in all required fields"));
       return;
     }
     setCaptchaActive(true);
@@ -115,12 +116,12 @@ export function EnterpriseModal({ open, onOpenChange, source, prefill }: Enterpr
         setSubmitting(false);
         setCalLink(result.cal_link);
       } else {
-        toast.success("Check your inbox - we just emailed you the next steps (give it a minute).");
+        toast.success(uiText("Check your inbox - we just emailed you the next steps (give it a minute)."));
         reset();
         onOpenChange(false);
       }
     } catch {
-      toast.error("Something went wrong. Please try again.");
+      toast.error(uiText("Something went wrong. Please try again."));
       setSubmitting(false);
     }
   };
@@ -133,9 +134,9 @@ export function EnterpriseModal({ open, onOpenChange, source, prefill }: Enterpr
         onOpenChange={(o) => { if (!o) reset(); onOpenChange(o); }}
         icon={ShieldCheck}
         eyebrow="Enterprise"
-        title="Book a Strategy Call"
-        description="Pick a time that works for you."
-        primary={{ label: "Done", onClick: () => { reset(); onOpenChange(false); } }}
+        title={uiText("Book a Strategy Call")}
+        description={uiText("Pick a time that works for you.")}
+        primary={{ label: uiText("Done"), onClick: () => { reset(); onOpenChange(false); } }}
       >
         {/* Compact, zoomed-out calendar: render it larger, scale to 0.8, and clip the layout box left behind. */}
         <div className="overflow-hidden" style={{ height: "440px" }}>
@@ -155,10 +156,10 @@ export function EnterpriseModal({ open, onOpenChange, source, prefill }: Enterpr
       onOpenChange={(o) => { if (!o) reset(); onOpenChange(o); }}
       icon={ShieldCheck}
       eyebrow="Enterprise"
-      title="Book a Strategy Call"
-      description="SSO, on-prem, data residency, committed volume. Tell us about your environment."
-      primary={{ label: "Submit", onClick: handleSubmit, disabled: !canSubmit, loading: submitting }}
-      secondary={{ label: "Cancel", onClick: () => onOpenChange(false), disabled: submitting }}
+      title={uiText("Book a Strategy Call")}
+      description={uiText("SSO, on-prem, data residency, committed volume. Tell us about your environment.")}
+      primary={{ label: uiText("Submit"), onClick: handleSubmit, disabled: !canSubmit, loading: submitting }}
+      secondary={{ label: uiText("Cancel"), onClick: () => onOpenChange(false), disabled: submitting }}
       trustLine={<FormTrustLine />}
       overlay={captchaActive ? <CaptchaChallenge onVerified={doSubmit} onCancel={() => setCaptchaActive(false)} /> : undefined}
     >

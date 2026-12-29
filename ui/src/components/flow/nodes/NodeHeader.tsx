@@ -9,6 +9,7 @@ import {
     DropdownMenuContent,
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 /* NODE HEADER -------------------------------------------------------------- */
@@ -184,7 +185,7 @@ export const NodeHeaderDeleteAction = () => {
     }, [id, setNodes]);
 
     return (
-        <NodeHeaderAction onClick={handleClick} label="Delete node">
+        <NodeHeaderAction onClick={handleClick} label={uiText("Delete node")}>
             <Trash />
         </NodeHeaderAction>
     );

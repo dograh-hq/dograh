@@ -14,6 +14,7 @@ import type {
   TelephonyConfigurationDetail,
   TelephonyProviderMetadata,
 } from "@/client/types.gen";
+import { uiText } from "@/lib/uiText";
 
 type TelephonyConfigPayload = TelephonyConfigurationCreateRequest["config"];
 import { Button } from "@/components/ui/button";
@@ -188,7 +189,7 @@ export function ConfigFormDialog({
   const handleSubmit = async () => {
     if (!currentProvider) return;
     if (!isEdit && !name.trim()) {
-      toast.error("Name is required");
+      toast.error(uiText("Name is required"));
       return;
     }
 
@@ -210,8 +211,8 @@ export function ConfigFormDialog({
             body: { name: name || undefined, config: configPayload },
           },
         );
-        if (res.error) throw new Error(detailFromError(res.error, "Failed to save configuration"));
-        toast.success("Configuration updated");
+        if (res.error) throw new Error(detailFromError(res.error, uiText("Failed to save configuration")));
+        toast.success(uiText("Configuration updated"));
       } else {
         const res = await createTelephonyConfigurationApiV1OrganizationsTelephonyConfigsPost(
           {
@@ -226,13 +227,13 @@ export function ConfigFormDialog({
             },
           },
         );
-        if (res.error) throw new Error(detailFromError(res.error, "Failed to save configuration"));
-        toast.success("Configuration created");
+        if (res.error) throw new Error(detailFromError(res.error, uiText("Failed to save configuration")));
+        toast.success(uiText("Configuration created"));
       }
       onOpenChange(false);
       onSaved();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save");
+      toast.error(err instanceof Error ? err.message : uiText("Failed to save"));
     } finally {
       setSubmitting(false);
     }
@@ -243,27 +244,27 @@ export function ConfigFormDialog({
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
-            {isEdit ? "Edit telephony configuration" : "Add telephony configuration"}
+            {isEdit ? uiText("Edit telephony configuration") : uiText("Add telephony configuration")}
           </DialogTitle>
           <DialogDescription>
             {isEdit
-              ? "Update credentials for this configuration. Phone numbers are managed separately."
-              : "Connect a telephony provider account. Phone numbers are added after the configuration is created."}
+              ? uiText("Update credentials for this configuration. Phone numbers are managed separately.")
+              : uiText("Connect a telephony provider account. Phone numbers are added after the configuration is created.")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
           {isEdit && existing && (
             <div className="space-y-1">
-              <Label>Configuration ID</Label>
+              <Label>{uiText("Configuration ID")}</Label>
               <button
                 type="button"
                 onClick={() => {
                   copyTextToClipboard(String(existing.id))
-                    .then(() => toast.success("Configuration ID copied"))
-                    .catch(() => toast.error("Failed to copy ID"));
+                    .then(() => toast.success(uiText("Configuration ID copied")))
+                    .catch(() => toast.error(uiText("Failed to copy ID")));
                 }}
-                title="Click to copy"
+                title={uiText("Click to copy")}
                 className="group flex w-full items-center gap-2 rounded-md border bg-muted/20 p-2 text-left font-mono text-xs transition-colors hover:bg-muted/40"
               >
                 <code className="flex-1 truncate">{existing.id}</code>
@@ -273,24 +274,24 @@ export function ConfigFormDialog({
           )}
 
           <div className="space-y-2">
-            <Label htmlFor="cfg-name">Name</Label>
+            <Label htmlFor="cfg-name">{uiText("Name")}</Label>
             <Input
               id="cfg-name"
-              placeholder="e.g. Twilio US prod"
+              placeholder={uiText("e.g. Twilio US prod")}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="cfg-provider">Provider</Label>
+            <Label htmlFor="cfg-provider">{uiText("Provider")}</Label>
             <Select
               value={providerName}
               onValueChange={setProviderName}
               disabled={lockedProvider || providers.length === 0}
             >
               <SelectTrigger id="cfg-provider">
-                <SelectValue placeholder="Select a provider" />
+                <SelectValue placeholder={uiText("Select a provider")} />
               </SelectTrigger>
               <SelectContent>
                 {providers.map((p) => (
@@ -302,7 +303,7 @@ export function ConfigFormDialog({
             </Select>
             {lockedProvider && (
               <p className="text-xs text-muted-foreground">
-                Provider cannot be changed after creation.
+                {uiText("Provider cannot be changed after creation.")}
               </p>
             )}
             {currentProvider?.docs_url && (
@@ -312,7 +313,7 @@ export function ConfigFormDialog({
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-blue-600 underline"
               >
-                {currentProvider.display_name} docs <ExternalLink className="h-3 w-3" />
+                {currentProvider.display_name} {uiText("docs")} <ExternalLink className="h-3 w-3" />
               </a>
             )}
           </div>
@@ -320,11 +321,11 @@ export function ConfigFormDialog({
           {!isEdit && currentProvider?.supports_outbound !== false && (
             <div className="flex items-center justify-between rounded border p-3">
               <div>
-                <Label className="text-sm">Set as default for outbound calls</Label>
+                <Label className="text-sm">{uiText("Set as default for outbound calls")}</Label>
                 <p className="text-xs text-muted-foreground">
-                  Used by test calls and campaigns when no specific config is selected.
+                  {uiText("Used by test calls and campaigns when no specific config is selected.")}
                   {suggestDefaultOutbound
-                    ? " Your organization has no default yet."
+                    ? uiText(" Your organization has no default yet.")
                     : ""}
                 </p>
               </div>
@@ -345,7 +346,7 @@ export function ConfigFormDialog({
                     {field.label}
                     {!field.required && field.type !== "readonly" && (
                       <span className="ml-1 text-xs text-muted-foreground">
-                        (optional)
+                        {uiText("(optional)")}
                       </span>
                     )}
                   </Label>
@@ -366,10 +367,10 @@ export function ConfigFormDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
-            Cancel
+            {uiText("Cancel")}
           </Button>
           <Button onClick={handleSubmit} disabled={submitting || !currentProvider}>
-            {submitting ? "Saving..." : isEdit ? "Save changes" : "Create"}
+            {submitting ? uiText("Saving...") : isEdit ? uiText("Save changes") : uiText("Create")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -390,14 +391,14 @@ function FieldInput({ field, value, onChange, isEdit }: FieldInputProps) {
   if (field.name === "from_numbers") {
     return (
       <p className="text-xs text-muted-foreground">
-        Phone numbers are managed separately on the configuration page.
+        {uiText("Phone numbers are managed separately on the configuration page.")}
       </p>
     );
   }
 
   const placeholder =
     field.placeholder ??
-    (field.sensitive && isEdit ? "Leave masked to keep existing" : "");
+    (field.sensitive && isEdit ? uiText("Leave masked to keep existing") : "");
 
   // Server-generated and not editable. Shown because the customer has to copy
   // it into configuration we do not control, so it cannot be hidden the way
@@ -411,9 +412,9 @@ function FieldInput({ field, value, onChange, isEdit }: FieldInputProps) {
         onClick={() => {
           copyTextToClipboard(generated)
             .then(() => toast.success(`${field.label} copied`))
-            .catch(() => toast.error("Failed to copy"));
+            .catch(() => toast.error(uiText("Failed to copy")));
         }}
-        title="Click to copy"
+        title={uiText("Click to copy")}
         className="group flex w-full items-center gap-2 rounded-md border bg-muted/20 p-2 text-left font-mono text-xs transition-colors hover:bg-muted/40"
       >
         <code className="flex-1 truncate">{generated}</code>
@@ -460,10 +461,10 @@ function FieldInput({ field, value, onChange, isEdit }: FieldInputProps) {
         onValueChange={(next) => onChange(next === "__none__" ? undefined : next)}
       >
         <SelectTrigger id={`cfg-field-${field.name}`}>
-          <SelectValue placeholder={placeholder || "Select an option"} />
+          <SelectValue placeholder={placeholder || uiText("Select an option")} />
         </SelectTrigger>
         <SelectContent>
-          {!field.required && <SelectItem value="__none__">Not configured</SelectItem>}
+          {!field.required && <SelectItem value="__none__">{uiText("Not configured")}</SelectItem>}
           {(field.options ?? []).map((option) => (
             <SelectItem key={option.value} value={option.value}>
               {option.label}

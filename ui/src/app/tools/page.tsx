@@ -36,6 +36,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import {
     createHttpApiDefinition,
@@ -106,7 +107,7 @@ export default function ToolsPage() {
                 setTools(response.data);
             }
         } catch (err) {
-            setError("Failed to fetch tools");
+            setError(uiText("Failed to fetch tools"));
             console.error("Error fetching tools:", err);
         } finally {
             setIsLoading(false);
@@ -160,25 +161,25 @@ export default function ToolsPage() {
         if (pending) return;
 
         if (!newToolName.trim()) {
-            setCreateError("Please enter a name for the tool");
+            setCreateError(uiText("Please enter a name for the tool"));
             return;
         }
 
         if (newToolCategory === "http_api") {
             const validation = validateUrl(httpUrl);
             if (!validation.valid) {
-                setCreateError(validation.error || "Invalid URL");
+                setCreateError(validation.error || uiText("Invalid URL"));
                 return;
             }
         }
 
         if (newToolCategory === "transfer_agent" && !newTransferAgentWorkflowId) {
-            setCreateError("Choose the agent to transfer to");
+            setCreateError(uiText("Choose the agent to transfer to"));
             return;
         }
 
         if (newToolCategory === "mcp" && !mcpUrl.trim()) {
-            setCreateError("Please enter the MCP server URL");
+            setCreateError(uiText("Please enter the MCP server URL"));
             return;
         }
 
@@ -224,7 +225,7 @@ export default function ToolsPage() {
             });
 
             if (response.error || !response.data?.tool_uuid) {
-                setCreateError(detailFromError(response.error, "Failed to create tool"));
+                setCreateError(detailFromError(response.error, uiText("Failed to create tool")));
                 return;
             }
 
@@ -239,7 +240,7 @@ export default function ToolsPage() {
                 setNewTransferAgentWorkflowId("");
             });
         } catch (err: unknown) {
-            let errorMessage = "Failed to create tool";
+            let errorMessage = uiText("Failed to create tool");
             if (err && typeof err === "object") {
                 const errObj = err as Record<string, unknown>;
                 // Handle API client error response
@@ -263,7 +264,7 @@ export default function ToolsPage() {
 
     const handleDeleteTool = async (toolUuid: string, e: React.MouseEvent) => {
         e.stopPropagation();
-        if (!confirm("Are you sure you want to archive this tool?")) return;
+        if (!confirm(uiText("Are you sure you want to archive this tool?"))) return;
 
         try {
             setError(null);
@@ -280,7 +281,7 @@ export default function ToolsPage() {
 
             fetchTools();
         } catch (err) {
-            setError("Failed to archive tool");
+            setError(uiText("Failed to archive tool"));
             console.error("Error archiving tool:", err);
         }
     };
@@ -303,7 +304,7 @@ export default function ToolsPage() {
 
             fetchTools();
         } catch (err) {
-            setError("Failed to unarchive tool");
+            setError(uiText("Failed to unarchive tool"));
             console.error("Error unarchiving tool:", err);
         }
     };
@@ -322,13 +323,13 @@ export default function ToolsPage() {
             case "http_api":
                 return <Badge variant="default">HTTP API</Badge>;
             case "end_call":
-                return <Badge variant="destructive">End Call</Badge>;
+                return <Badge variant="destructive">{uiText("End Call")}</Badge>;
             case "calculator":
-                return <Badge variant="secondary">Calculator</Badge>;
+                return <Badge variant="secondary">{uiText("Calculator")}</Badge>;
             case "native":
-                return <Badge variant="secondary">Native</Badge>;
+                return <Badge variant="secondary">{uiText("Native")}</Badge>;
             case "integration":
-                return <Badge variant="outline">Integration</Badge>;
+                return <Badge variant="outline">{uiText("Integration")}</Badge>;
             case "mcp":
                 return <Badge variant="outline">MCP</Badge>;
             default:
@@ -339,11 +340,11 @@ export default function ToolsPage() {
     const getStatusBadge = (status: string) => {
         switch (status) {
             case "active":
-                return <Badge className="bg-green-500">Active</Badge>;
+                return <Badge className="bg-green-500">{uiText("Active")}</Badge>;
             case "draft":
-                return <Badge variant="secondary">Draft</Badge>;
+                return <Badge variant="secondary">{uiText("Draft")}</Badge>;
             case "archived":
-                return <Badge variant="destructive">Archived</Badge>;
+                return <Badge variant="destructive">{uiText("Archived")}</Badge>;
             default:
                 return <Badge variant="outline">{status}</Badge>;
         }
@@ -351,7 +352,7 @@ export default function ToolsPage() {
 
     if (loading || !user) {
         return (
-            <PageLayout title="Tools">
+            <PageLayout title={uiText("Tools")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
                     <Skeleton className="h-64 w-full" />
@@ -362,9 +363,9 @@ export default function ToolsPage() {
 
     return (
         <>
-            <PageLayout title="Tools" description={<>Manage reusable tools that can be used across your workflows.{" "}
+            <PageLayout title={uiText("Tools")} description={<>{uiText("Manage reusable tools that can be used across your workflows.")}{" "}
                 <a href="https://docs.dograh.com/voice-agent/tools/introduction" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">
-                    Learn more <ExternalLink className="h-3 w-3" />
+                    {uiText("Learn more")} <ExternalLink className="h-3 w-3" />
                 </a></>}>
 
                 {error && (
@@ -373,16 +374,16 @@ export default function ToolsPage() {
                     </div>
                 )}
 
-                <PageSection title="Your Tools"
-                    description="Create and manage tools for your organization"
+                <PageSection title={uiText("Your Tools")}
+                    description={uiText("Create and manage tools for your organization")}
                     actions={<Button onClick={() => setIsCreateDialogOpen(true)}>
                         <Plus className="w-4 h-4 mr-2" />
-                        Create Tool
+                        {uiText("Create Tool")}
                     </Button>}
                     toolbar={<div className="relative">
                         <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                         <Input
-                            placeholder="Search tools..."
+                            placeholder={uiText("Search tools...")}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             className="pl-10"
@@ -408,12 +409,12 @@ export default function ToolsPage() {
                             {renderToolIcon("http_api", "w-12 h-12 text-muted-foreground mx-auto mb-4")}
                             <p className="text-muted-foreground mb-4">
                                 {searchQuery
-                                    ? "No tools match your search"
-                                    : "No tools found"}
+                                    ? uiText("No tools match your search")
+                                    : uiText("No tools found")}
                             </p>
                             {!searchQuery && (
                                 <Button onClick={() => setIsCreateDialogOpen(true)}>
-                                    Create Your First Tool
+                                    {uiText("Create Your First Tool")}
                                 </Button>
                             )}
                         </div>
@@ -470,10 +471,10 @@ export default function ToolsPage() {
                             ) : !searchQuery ? (
                                 <div className="text-center py-8">
                                     <p className="text-muted-foreground mb-4">
-                                        No active tools
+                                        {uiText("No active tools")}
                                     </p>
                                     <Button onClick={() => setIsCreateDialogOpen(true)}>
-                                        Create Your First Tool
+                                        {uiText("Create Your First Tool")}
                                     </Button>
                                 </div>
                             ) : null}
@@ -482,7 +483,7 @@ export default function ToolsPage() {
                             {archivedTools.length > 0 && (
                                 <div className="mt-8">
                                     <h3 className="text-lg font-semibold text-muted-foreground mb-4">
-                                        Archived Tools
+                                        {uiText("Archived Tools")}
                                     </h3>
                                     <div className="space-y-4">
                                         {archivedTools.map((tool) => (
@@ -525,7 +526,7 @@ export default function ToolsPage() {
                                                         handleUnarchiveTool(tool.tool_uuid, e)
                                                     }
                                                     className="text-primary hover:text-primary/90"
-                                                    title="Restore tool"
+                                                    title={uiText("Restore tool")}
                                                 >
                                                     <RotateCcw className="w-4 h-4" />
                                                 </Button>
@@ -546,14 +547,14 @@ export default function ToolsPage() {
                     className="max-h-[90dvh] overflow-y-auto data-[pending=true]:[&>button]:hidden"
                 >
                     <DialogHeader>
-                        <DialogTitle>Create New Tool</DialogTitle>
+                        <DialogTitle>{uiText("Create New Tool")}</DialogTitle>
                         <DialogDescription>
-                            Create a new tool that can be used in your workflows.
+                            {uiText("Create a new tool that can be used in your workflows.")}
                         </DialogDescription>
                     </DialogHeader>
                     <fieldset disabled={pending} className="grid min-w-0 gap-4 py-4">
                         <div className="grid gap-2">
-                            <Label>Tool Type</Label>
+                            <Label>{uiText("Tool Type")}</Label>
                             <Select
                                 value={newToolCategory}
                                 onValueChange={(v) => {
@@ -587,20 +588,20 @@ export default function ToolsPage() {
                             </p>
                         </div>
                         <div className="grid gap-2">
-                            <Label htmlFor="name">Tool Name</Label>
+                            <Label htmlFor="name">{uiText("Tool Name")}</Label>
                             <Label className="text-xs text-muted-foreground">
-                                Use a descriptive name, like &quot;Get Weather using API&quot; for a tool that fetches weather
+                                {uiText("Use a descriptive name, like \"Get Weather using API\" for a tool that fetches weather")}
                             </Label>
                             <Input
                                 id="name"
                                 value={newToolName}
                                 onChange={(e) => setNewToolName(e.target.value)}
-                                placeholder="e.g., Book Appointment, Check Inventory"
+                                placeholder={uiText("e.g., Book Appointment, Check Inventory")}
                             />
                         </div>
                         {newToolCategory === "http_api" && (
                             <div className="grid gap-2">
-                                <Label htmlFor="http-url">API URL</Label>
+                                <Label htmlFor="http-url">{uiText("API URL")}</Label>
                                 <Input
                                     id="http-url"
                                     inputMode="url"
@@ -615,33 +616,32 @@ export default function ToolsPage() {
                             </div>
                         )}
                         <div className="grid gap-2">
-                            <Label htmlFor="description">Description (Optional)</Label>
+                            <Label htmlFor="description">{uiText("Description (Optional)")}</Label>
                             <Label className="text-xs text-muted-foreground">
-                                Provide a description which makes it easy for LLM to understand what this tool does
+                                {uiText("Provide a description which makes it easy for LLM to understand what this tool does")}
                             </Label>
                             <Input
                                 id="description"
                                 value={newToolDescription}
                                 onChange={(e) => setNewToolDescription(e.target.value)}
-                                placeholder="What does this tool do?"
+                                placeholder={uiText("What does this tool do?")}
                             />
                         </div>
 
                         {newToolCategory === "transfer_agent" && (
                             <div className="grid gap-2">
                                 <Label htmlFor="transfer-agent-workflow">
-                                    Transfer to agent
+                                    {uiText("Transfer to agent")}
                                 </Label>
                                 <Label className="text-xs text-muted-foreground">
-                                    The agent this tool hands the caller to. For more
-                                    than one destination, create a tool per agent.
+                                    {uiText("The agent this tool hands the caller to. For more than one destination, create a tool per agent.")}
                                 </Label>
                                 <Select
                                     value={newTransferAgentWorkflowId}
                                     onValueChange={setNewTransferAgentWorkflowId}
                                 >
                                     <SelectTrigger id="transfer-agent-workflow">
-                                        <SelectValue placeholder="Select an agent" />
+                                        <SelectValue placeholder={uiText("Select an agent")} />
                                     </SelectTrigger>
                                     <SelectContent>
                                         {agentOptions.map((agent) => (
@@ -660,7 +660,7 @@ export default function ToolsPage() {
                         {newToolCategory === "mcp" && (
                             <>
                                 <div className="grid gap-2">
-                                    <Label htmlFor="mcp-url">MCP Server URL</Label>
+                                    <Label htmlFor="mcp-url">{uiText("MCP Server URL")}</Label>
                                     <Input
                                         id="mcp-url"
                                         value={mcpUrl}
@@ -669,7 +669,7 @@ export default function ToolsPage() {
                                     />
                                 </div>
                                 <div className="grid gap-2">
-                                    <Label>Transport</Label>
+                                    <Label>{uiText("Transport")}</Label>
                                     <Input
                                         value="Streamable HTTP"
                                         disabled
@@ -679,11 +679,11 @@ export default function ToolsPage() {
                                 <CredentialSelector
                                     value={mcpCredentialUuid}
                                     onChange={setMcpCredentialUuid}
-                                    label="Credential (Optional)"
-                                    description="Select a credential for authenticating with the MCP server, or leave empty for no auth."
+                                    label={uiText("Credential (Optional)")}
+                                    description={uiText("Select a credential for authenticating with the MCP server, or leave empty for no auth.")}
                                 />
                                 <div className="grid gap-2">
-                                    <Label htmlFor="mcp-tools-filter">Tools Filter (Optional)</Label>
+                                    <Label htmlFor="mcp-tools-filter">{uiText("Tools Filter (Optional)")}</Label>
                                     <Input
                                         id="mcp-tools-filter"
                                         value={mcpToolsFilter}
@@ -691,7 +691,7 @@ export default function ToolsPage() {
                                         placeholder="e.g., tool_one, tool_two"
                                     />
                                     <p className="text-xs text-muted-foreground">
-                                        Comma-separated list of tool names to allow. Leave empty to expose all tools from the server.
+                                        {uiText("Comma-separated list of tool names to allow. Leave empty to expose all tools from the server.")}
                                     </p>
                                 </div>
                             </>
@@ -708,11 +708,11 @@ export default function ToolsPage() {
                             disabled={pending}
                             onClick={() => handleCreateDialogChange(false)}
                         >
-                            Cancel
+                            {uiText("Cancel")}
                         </Button>
                         <Button onClick={handleCreateTool} disabled={pending} aria-live="polite">
                             {pending && <Loader2 className="animate-spin" aria-hidden />}
-                            {isCreating ? "Creating tool…" : isOpening ? "Opening editor…" : "Create Tool"}
+                            {isCreating ? uiText("Creating tool…") : isOpening ? uiText("Opening editor…") : uiText("Create Tool")}
                         </Button>
                     </DialogFooter>
                 </DialogContent>

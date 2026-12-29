@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth";
+import { uiText } from "@/lib/uiText";
 
 import DocumentList from "./DocumentList";
 import DocumentUpload from "./DocumentUpload";
@@ -37,7 +38,7 @@ export default function FilesPage() {
 
     if (loading || !user) {
         return (
-            <PageLayout title="Knowledge Base Files">
+            <PageLayout title={uiText("Knowledge Base Files")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
                     <Skeleton className="h-64 w-full" />
@@ -47,16 +48,16 @@ export default function FilesPage() {
     }
 
     return (
-        <PageLayout title="Knowledge Base Files" description={<>Upload and manage documents for your voice agents to reference.{" "}
+        <PageLayout title={uiText("Knowledge Base Files")} description={<>{uiText("Upload and manage documents for your voice agents to reference.")}{" "}
             <a href="https://docs.dograh.com/voice-agent/knowledge-base" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">
-                Learn more <ExternalLink className="h-3 w-3" />
+                {uiText("Learn more")} <ExternalLink className="h-3 w-3" />
             </a></>}>
 
-            <PageSection title="Your Documents"
-                description="Documents shared across all agents in your organization"
+            <PageSection title={uiText("Your Documents")}
+                description={uiText("Documents shared across all agents in your organization")}
                 actions={<Button onClick={() => setIsUploadOpen(true)}>
                     <Upload className="w-4 h-4 mr-2" />
-                    Upload Document
+                    {uiText("Upload Document")}
                 </Button>}>
                 <DocumentList refreshTrigger={refreshKey} />
             </PageSection>
@@ -64,9 +65,9 @@ export default function FilesPage() {
             <Dialog open={isUploadOpen} onOpenChange={setIsUploadOpen}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>Upload Document</DialogTitle>
+                        <DialogTitle>{uiText("Upload Document")}</DialogTitle>
                         <DialogDescription>
-                            Upload a PDF or document file to add to your knowledge base
+                            {uiText("Upload a PDF or document file to add to your knowledge base")}
                         </DialogDescription>
                     </DialogHeader>
                     <DocumentUpload onUploadSuccess={handleUploadSuccess} />

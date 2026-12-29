@@ -41,6 +41,7 @@ import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
 import { downloadFile, getSignedUrl } from '@/lib/files';
+import { uiText } from "@/lib/uiText";
 import { cn } from '@/lib/utils';
 
 interface WorkflowRunResponse {
@@ -164,7 +165,7 @@ function buildWaveformPeaks(audioBuffer: AudioBuffer) {
 
 async function fetchTrack(url: string, signal: AbortSignal) {
     const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error('Recording download failed');
+    if (!response.ok) throw new Error(uiText("Recording download failed"));
     return response.blob();
 }
 
@@ -517,18 +518,18 @@ function SplitTracksSection({
                 onDurationChange={updateTimeline}
             />
             <CardHeader className="pb-3">
-                <CardTitle className="text-lg">Split Tracks</CardTitle>
+                <CardTitle className="text-lg">{uiText("Split Tracks")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2" role="group" aria-label="Playback tracks">
+                    <div className="flex items-center gap-2" role="group" aria-label={uiText("Playback tracks")}>
                         <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             disabled={!playbackUrls[playbackMode === 'user' ? 'bot' : 'user']}
                             aria-pressed={userTrackActive}
-                            aria-label={playbackMode === 'user' ? 'Play both tracks' : 'Play user track only'}
+                            aria-label={playbackMode === 'user' ? uiText("Play both tracks") : uiText("Play user track only")}
                             onClick={() => handleTrackButtonClick('user')}
                             className={cn(
                                 'gap-1.5',
@@ -538,7 +539,7 @@ function SplitTracksSection({
                             )}
                         >
                             <UserRound className="h-4 w-4" />
-                            User
+                            {uiText("User")}
                         </Button>
                         <span className="h-4 w-px bg-border" />
                         <Button
@@ -547,7 +548,7 @@ function SplitTracksSection({
                             size="sm"
                             disabled={!playbackUrls[playbackMode === 'bot' ? 'user' : 'bot']}
                             aria-pressed={botTrackActive}
-                            aria-label={playbackMode === 'bot' ? 'Play both tracks' : 'Play bot track only'}
+                            aria-label={playbackMode === 'bot' ? uiText("Play both tracks") : uiText("Play bot track only")}
                             onClick={() => handleTrackButtonClick('bot')}
                             className={cn(
                                 'gap-1.5',
@@ -569,7 +570,7 @@ function SplitTracksSection({
                             className="gap-2"
                         >
                             <Download className="h-4 w-4" />
-                            User
+                            {uiText("User")}
                         </Button>
                         <Button
                             type="button"
@@ -599,7 +600,7 @@ function SplitTracksSection({
                         {isLoading && (
                             <div className="absolute inset-0 flex items-center justify-center bg-background/70 text-xs text-muted-foreground">
                                 <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
-                                Loading
+                                {uiText("Loading")}
                             </div>
                         )}
                     </div>
@@ -615,7 +616,7 @@ function SplitTracksSection({
                             value={currentTime}
                             onChange={(event) => void seekTo(Number(event.target.value))}
                             disabled={!canSeek}
-                            aria-label="Playback position"
+                            aria-label={uiText("Playback position")}
                             aria-valuetext={`${formatPlaybackTime(currentTime)} of ${formatPlaybackTime(timeline.duration)}`}
                             className="h-5 min-w-0 flex-1 cursor-pointer accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
                         />
@@ -623,7 +624,7 @@ function SplitTracksSection({
                             {formatPlaybackTime(timeline.duration)}
                         </span>
                     </div>
-                    <div className="flex items-center justify-center gap-3" role="group" aria-label="Playback controls">
+                    <div className="flex items-center justify-center gap-3" role="group" aria-label={uiText("Playback controls")}>
                         <Button
                             type="button"
                             variant="ghost"
@@ -682,14 +683,14 @@ function RunMetricsSection({
     return (
         <Card className="border-border">
             <CardHeader className="pb-3">
-                <CardTitle className="text-lg">Run Metrics</CardTitle>
+                <CardTitle className="text-lg">{uiText("Run Metrics")}</CardTitle>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                <MetricCard label="Duration" value={formatDuration(costInfo?.call_duration_seconds)} />
-                <MetricCard label="User Turns" value={String(metrics.userTurns)} />
-                <MetricCard label="Bot Turns" value={String(metrics.botTurns)} />
-                <MetricCard label="Tool Calls" value={String(metrics.toolCalls)} />
-                <MetricCard label="Nodes Visited" value={String(metrics.visitedNodes)} />
+                <MetricCard label={uiText("Duration")} value={formatDuration(costInfo?.call_duration_seconds)} />
+                <MetricCard label={uiText("User Turns")} value={String(metrics.userTurns)} />
+                <MetricCard label={uiText("Bot Turns")} value={String(metrics.botTurns)} />
+                <MetricCard label={uiText("Tool Calls")} value={String(metrics.toolCalls)} />
+                <MetricCard label={uiText("Nodes Visited")} value={String(metrics.visitedNodes)} />
             </CardContent>
         </Card>
     );
@@ -705,7 +706,7 @@ function ContextDisplay({ title, context }: { title: string; context: Record<str
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
         } catch {
-            toast.error('Failed to copy context');
+            toast.error(uiText("Failed to copy context"));
         }
     };
 
@@ -716,7 +717,7 @@ function ContextDisplay({ title, context }: { title: string; context: Record<str
                     <CardTitle className="text-lg">{title}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <p className="text-sm text-muted-foreground">No data available</p>
+                    <p className="text-sm text-muted-foreground">{uiText("No data available")}</p>
                 </CardContent>
             </Card>
         );
@@ -728,7 +729,7 @@ function ContextDisplay({ title, context }: { title: string; context: Record<str
                 <CardTitle className="text-lg">{title}</CardTitle>
                 <Button variant="ghost" size="sm" onClick={handleCopy} className="gap-2">
                     {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                    {copied ? 'Copied' : 'Copy'}
+                    {copied ? uiText("Copied") : uiText("Copy")}
                 </Button>
             </CardHeader>
             <CardContent>
@@ -882,7 +883,7 @@ export default function WorkflowRunPage() {
                                         </div>
                                         <div className="min-w-0">
                                             <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-foreground">
-                                                Agent
+                                                {uiText("Agent")}
                                             </p>
                                             <p className="truncate text-xl font-semibold text-foreground">
                                                 {workflowName}
@@ -891,12 +892,12 @@ export default function WorkflowRunPage() {
                                     </div>
                                 )}
                                 <div className="flex flex-wrap gap-2 pt-1">
-                                    <CopyDebugIdButton label="Agent ID" value={workflowId} />
-                                    <CopyDebugIdButton label="Run ID" value={runId} />
+                                    <CopyDebugIdButton label={uiText("Agent ID")} value={workflowId} />
+                                    <CopyDebugIdButton label={uiText("Run ID")} value={runId} />
                                 </div>
                                 <div className="flex min-w-0 items-center gap-4 pt-1">
                                     <CardTitle className="min-w-0 text-2xl">
-                                        {isTextChatRun ? 'Text Chat Session' : 'Agent Run Completed'}
+                                        {isTextChatRun ? uiText("Text Chat Session") : uiText("Agent Run Completed")}
                                     </CardTitle>
                                     <div className={`h-8 w-8 rounded-full flex items-center justify-center ${isTextChatRun ? 'bg-sky-500/15' : 'bg-emerald-500/20'}`}>
                                         {isTextChatRun ? (
@@ -911,7 +912,7 @@ export default function WorkflowRunPage() {
                                 {workflowRun?.created_at && (
                                     <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                                         <Clock className="h-4 w-4" />
-                                        Call time: {formatDateTime(workflowRun.created_at, organizationTimezone)}
+                                        {uiText("Call time:")} {formatDateTime(workflowRun.created_at, organizationTimezone)}
                                     </p>
                                 )}
                             </div>
@@ -924,7 +925,7 @@ export default function WorkflowRunPage() {
                                         <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                         </svg>
-                                        Customize Agent
+                                        {uiText("Customize Agent")}
                                     </Button>
                                 </Link>
                             </div>
@@ -932,15 +933,15 @@ export default function WorkflowRunPage() {
                         <CardContent>
                             <p className="text-muted-foreground mb-8">
                                 {isTextChatRun
-                                    ? 'Review the conversation history, metrics, and context captured for this text session.'
-                                    : 'Your voice agent run has been completed successfully. You can preview or download the transcript and recording.'}
+                                    ? uiText("Review the conversation history, metrics, and context captured for this text session.")
+                                    : uiText("Your voice agent run has been completed successfully. You can preview or download the transcript and recording.")}
                             </p>
 
                             <div className="flex flex-wrap gap-4">
                                 {!isTextChatRun && (
                                     <>
                                         <div className="flex items-center gap-2">
-                                            <span className="text-sm text-muted-foreground">Preview:</span>
+                                            <span className="text-sm text-muted-foreground">{uiText("Preview:")}</span>
                                             <MediaPreviewButton
                                                 recordingUrl={workflowRun?.recording_url}
                                                 transcriptUrl={workflowRun?.transcript_url}
@@ -949,7 +950,7 @@ export default function WorkflowRunPage() {
                                             />
                                         </div>
                                         <div className="flex items-center gap-2 border-l border-border pl-4">
-                                            <span className="text-sm text-muted-foreground">Download:</span>
+                                            <span className="text-sm text-muted-foreground">{uiText("Download:")}</span>
                                             <Button
                                                 onClick={() => downloadFile(workflowRun?.transcript_url ?? null)}
                                                 disabled={!workflowRun?.transcript_url || !auth.isAuthenticated}
@@ -957,7 +958,7 @@ export default function WorkflowRunPage() {
                                                 className="gap-2"
                                             >
                                                 <FileText className="h-4 w-4" />
-                                                Transcript
+                                                {uiText("Transcript")}
                                             </Button>
                                             <Button
                                                 onClick={() => downloadFile(workflowRun?.recording_url ?? null)}
@@ -966,14 +967,14 @@ export default function WorkflowRunPage() {
                                                 className="gap-2"
                                             >
                                                 <Video className="h-4 w-4" />
-                                                Recording
+                                                {uiText("Recording")}
                                             </Button>
                                         </div>
                                     </>
                                 )}
                                 {typeof traceUrl === 'string' && traceUrl && (
                                     <div className={`flex items-center gap-2 ${isTextChatRun ? '' : 'border-l border-border pl-4'}`}>
-                                        <span className="text-sm text-muted-foreground">Trace:</span>
+                                        <span className="text-sm text-muted-foreground">{uiText("Trace:")}</span>
                                         <Button
                                             asChild
                                             size="sm"
@@ -986,7 +987,7 @@ export default function WorkflowRunPage() {
                                                 rel="noopener noreferrer"
                                             >
                                                 <ExternalLink className="h-4 w-4" />
-                                                View Trace
+                                                {uiText("View Trace")}
                                             </a>
                                         </Button>
                                     </div>
@@ -1010,18 +1011,18 @@ export default function WorkflowRunPage() {
 
                         <div className="grid gap-6 md:grid-cols-2">
                             <ContextDisplay
-                                title="Initial Context"
+                                title={uiText("Initial Context")}
                                 context={workflowRun?.initial_context ?? null}
                             />
                             <ContextDisplay
-                                title="Gathered Context"
+                                title={uiText("Gathered Context")}
                                 context={workflowRun?.gathered_context ?? null}
                             />
                         </div>
 
                         {workflowRun?.annotations && Object.keys(workflowRun.annotations).length > 0 && (
                             <ContextDisplay
-                                title="QA Results"
+                                title={uiText("QA Results")}
                                 context={workflowRun.annotations as Record<string, string | number | boolean | object>}
                             />
                         )}
@@ -1042,8 +1043,8 @@ export default function WorkflowRunPage() {
     }
     else {
         const loadErrorTitles = {
-            'not-found': 'Workflow run not found',
-            'request-failed': 'Could not load run details',
+            'not-found': uiText("Workflow run not found"),
+            'request-failed': uiText("Could not load run details"),
         };
 
         returnValue = (
@@ -1051,28 +1052,28 @@ export default function WorkflowRunPage() {
                 <Card className="w-full max-w-xl border-border">
                     <CardHeader className="space-y-2" role={loadError ? 'alert' : undefined}>
                         <CardTitle className="text-2xl">
-                            {loadError ? loadErrorTitles[loadError.kind] : 'Run Details Unavailable'}
+                            {loadError ? loadErrorTitles[loadError.kind] : uiText("Run Details Unavailable")}
                         </CardTitle>
                         {loadError?.detail && (
                             <p className="whitespace-pre-line text-sm text-muted-foreground">{loadError.detail}</p>
                         )}
                         {!loadError && (
                             <p className="text-sm text-muted-foreground">
-                                This run does not have a details view yet. Go back to the workflow to continue testing or make changes.
+                                {uiText("This run does not have a details view yet. Go back to the workflow to continue testing or make changes.")}
                             </p>
                         )}
                     </CardHeader>
                     <CardFooter>
                         {loadError?.kind === 'request-failed' ? (
                             <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
-                                Try Again
+                                {uiText("Try Again")}
                             </Button>
                         ) : (
                             <Button asChild className="gap-2">
                                 {loadError?.kind === 'not-found' ? (
-                                    <Link href={`/workflow/${workflowId}/runs`}>Back to Runs</Link>
+                                    <Link href={`/workflow/${workflowId}/runs`}>{uiText("Back to Runs")}</Link>
                                 ) : (
-                                    <Link href={`/workflow/${workflowId}`}>Customize Agent</Link>
+                                    <Link href={`/workflow/${workflowId}`}>{uiText("Customize Agent")}</Link>
                                 )}
                             </Button>
                         )}
@@ -1091,9 +1092,9 @@ export default function WorkflowRunPage() {
             {showRunDetailsView && (
                 <OnboardingTooltip
                     tooltipKey="customize_workflow"
-                    title='Customize Your Workflow'
+                    title={uiText("Customize Your Workflow")}
                     targetRef={customizeButtonRef}
-                    message="Edit your workflow to adjust the voice agent's behavior, add new steps, or modify the conversation flow."
+                    message={uiText("Edit your workflow to adjust the voice agent's behavior, add new steps, or modify the conversation flow.")}
                     showNext={false}
                 />
             )}

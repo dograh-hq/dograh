@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { changePasswordApiV1AuthChangePasswordPost } from '@/client/sdk.gen';
 import { detailFromError } from '@/lib/apiError';
 import logger from '@/lib/logger';
+import { uiText } from "@/lib/uiText";
 
 import type { AuthUser, LocalUser } from '../types';
 import { AuthContext } from './AuthProvider';
@@ -66,7 +67,7 @@ export function LocalProviderWrapper({ children }: { children: React.ReactNode }
       body: { current_password: currentPassword, new_password: newPassword },
     });
     if (error || !data) {
-      return { error: detailFromError(error, 'Could not change your password. Please try again.') };
+      return { error: detailFromError(error, uiText("Could not change your password. Please try again.")) };
     }
 
     // The old token is already invalid. Replace it for both API calls and page reloads.

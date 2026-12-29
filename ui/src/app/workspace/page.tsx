@@ -43,6 +43,7 @@ import { Feature, Perm, roleLabel } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { reloadApp, restartApp } from "@/lib/browserReload";
+import { uiText } from "@/lib/uiText";
 
 import { DeleteWorkspaceSection } from "./DeleteWorkspaceSection";
 
@@ -81,7 +82,7 @@ export default function WorkspacePage() {
     const loadMembers = useCallback(async () => {
         const res = await listMembersApiV1OrganizationsMembersGet().catch(() => null);
         if (!res || res.error || !res.data) {
-            setLoadError(detailFromError(res?.error, "Could not load members"));
+            setLoadError(detailFromError(res?.error, uiText("Could not load members")));
             return;
         }
         setLoadError(null);
@@ -105,11 +106,11 @@ export default function WorkspacePage() {
         }).catch(() => null);
         setSavingName(false);
         if (!res || res.error || !res.data) {
-            toast.error(detailFromError(res?.error, "Could not rename the workspace"));
+            toast.error(detailFromError(res?.error, uiText("Could not rename the workspace")));
             return;
         }
         setDraftName(res.data.name);
-        toast.success("Workspace renamed");
+        toast.success(uiText("Workspace renamed"));
         if (access?.auth_provider === "stack") {
             // Stack caches team names in its client SDK. Fetch them again after the server rename.
             reloadApp();
@@ -124,7 +125,7 @@ export default function WorkspacePage() {
         const res = await changeMemberRole(member.user_id, role).catch(() => null);
         setBusyMemberId(null);
         if (!res || res.error) {
-            toast.error(detailFromError(res?.error, "Could not change the role"));
+            toast.error(detailFromError(res?.error, uiText("Could not change the role")));
             return;
         }
         toast.success(`${member.email ?? "Member"} is now ${roleLabel(role)}`);
@@ -140,7 +141,7 @@ export default function WorkspacePage() {
         if (action.kind === "leave") {
             const res = await leaveWorkspaceApiV1OrganizationsLeavePost().catch(() => null);
             if (!res || res.error) {
-                toast.error(detailFromError(res?.error, "Could not leave the workspace"));
+                toast.error(detailFromError(res?.error, uiText("Could not leave the workspace")));
                 return;
             }
             restartApp();
@@ -150,7 +151,7 @@ export default function WorkspacePage() {
             path: { user_id: action.member.user_id },
         }).catch(() => null);
         if (!res || res.error) {
-            toast.error(detailFromError(res?.error, "Could not remove the member"));
+            toast.error(detailFromError(res?.error, uiText("Could not remove the member")));
             return;
         }
         toast.success(`${action.member.email ?? "Member"} removed`);
@@ -158,28 +159,28 @@ export default function WorkspacePage() {
     };
 
     if (authLoading || !user || !ready || (accessLoading && !access)) {
-        return <SpinLoader label="Loading workspace…" />;
+        return <SpinLoader label={uiText("Loading workspace…")} />;
     }
 
     if (!access) {
         return (
-            <PageLayout title="Workspace" width="narrow">
-                <p role="alert" className="text-sm text-destructive">Could not load this workspace.</p>
-                <Button variant="outline" onClick={() => void refresh()}>Try again</Button>
+            <PageLayout title={uiText("Workspace")} width="narrow">
+                <p role="alert" className="text-sm text-destructive">{uiText("Could not load this workspace.")}</p>
+                <Button variant="outline" onClick={() => void refresh()}>{uiText("Try again")}</Button>
             </PageLayout>
         );
     }
 
     if (!workspace) {
         return (
-            <PageLayout title="Workspace" width="narrow">
-                <PageSection title="No workspace">
+            <PageLayout title={uiText("Workspace")} width="narrow">
+                <PageSection title={uiText("No workspace")}>
                     <p className="text-sm text-muted-foreground">
-                        Select a workspace from the sidebar, or ask a workspace admin for an invitation.
+                        {uiText("Select a workspace from the sidebar, or ask a workspace admin for an invitation.")}
                     </p>
                     {canAddWorkspace && (
                         <>
-                            <Button onClick={() => setCreateOpen(true)}>Add a workspace</Button>
+                            <Button onClick={() => setCreateOpen(true)}>{uiText("Add a workspace")}</Button>
                             <CreateWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} />
                         </>
                     )}
@@ -190,11 +191,11 @@ export default function WorkspacePage() {
 
     return (
         <PageLayout
-            title="Workspace"
-            description="The people in this workspace and what each of them can do."
+            title={uiText("Workspace")}
+            description={uiText("The people in this workspace and what each of them can do.")}
             actions={canManageMembers && invitationsEnabled && (
                 <Button asChild>
-                    <a href="#invitations"><UserPlus aria-hidden />Invite members</a>
+                    <a href="#invitations"><UserPlus aria-hidden />{uiText("Invite members")}</a>
                 </Button>
             )}
         >
@@ -203,14 +204,14 @@ export default function WorkspacePage() {
                 description={`Your role: ${roleLabel(workspace.role)}`}
                 actions={
                     <Button variant="outline" onClick={() => { setPending({ kind: "leave" }); setConfirmOpen(true); }}>
-                        Leave workspace
+                        {uiText("Leave workspace")}
                     </Button>
                 }
             >
                 {canRename ? (
                     <form onSubmit={handleRename} className="flex flex-wrap items-end gap-3">
                         <div className="min-w-56 flex-1 space-y-2">
-                            <Label htmlFor="workspace-name">Workspace name</Label>
+                            <Label htmlFor="workspace-name">{uiText("Workspace name")}</Label>
                             <Input
                                 id="workspace-name"
                                 value={name}
@@ -224,7 +225,7 @@ export default function WorkspacePage() {
                             variant="outline"
                             disabled={savingName || !name.trim() || name.trim() === workspace.name}
                         >
-                            {savingName ? "Saving..." : "Rename"}
+                            {savingName ? uiText("Saving...") : uiText("Rename")}
                         </Button>
                     </form>
                 ) : null}
@@ -235,8 +236,8 @@ export default function WorkspacePage() {
                     {invitationsEnabled || access.deployment_mode === "oss" ? (
                         <InvitationsSection roles={roles} />
                     ) : (
-                        <PageSection title="Invitations">
-                            <p className="text-sm text-muted-foreground">Invitations are unavailable on this deployment. Contact your administrator.</p>
+                        <PageSection title={uiText("Invitations")}>
+                            <p className="text-sm text-muted-foreground">{uiText("Invitations are unavailable on this deployment. Contact your administrator.")}</p>
                         </PageSection>
                     )}
                 </div>
@@ -244,8 +245,8 @@ export default function WorkspacePage() {
 
             {(canAddWorkspace || access.deployment_mode === "oss") && (
                 <PageSection
-                    title="Multiple workspaces"
-                    description="Keep agents, call history and members separate for each team or client. Switch between your workspaces from the sidebar."
+                    title={uiText("Multiple workspaces")}
+                    description={uiText("Keep agents, call history and members separate for each team or client. Switch between your workspaces from the sidebar.")}
                 >
                     {!canAddWorkspace ? (
                         <EnterpriseNotice>
@@ -253,7 +254,7 @@ export default function WorkspacePage() {
                         </EnterpriseNotice>
                     ) : (
                         <>
-                            <Button onClick={() => setCreateOpen(true)}>Add another workspace</Button>
+                            <Button onClick={() => setCreateOpen(true)}>{uiText("Add another workspace")}</Button>
                             <CreateWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} />
                         </>
                     )}
@@ -262,21 +263,21 @@ export default function WorkspacePage() {
 
             {canReadMembers && (
                 <PageSection
-                    title="Members"
+                    title={uiText("Members")}
                     description={members && `${members.length} ${members.length === 1 ? "person has" : "people have"} access to this workspace.`}
                 >
                     {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
                     {canManageMembers && !hasFeature(Feature.ROLE_ASSIGNMENT) && members && members.length > 1 && (
                         <EnterpriseNotice>
-                            {featureAvailability(Feature.ROLE_ASSIGNMENT)} The roles below stay in effect.
+                            {featureAvailability(Feature.ROLE_ASSIGNMENT)} {uiText("The roles below stay in effect.")}
                         </EnterpriseNotice>
                     )}
                     <Table>
                         <TableHeader>
                             <TableRow>
-                                <TableHead>Member</TableHead>
-                                <TableHead>Role</TableHead>
-                                <TableHead>Joined</TableHead>
+                                <TableHead>{uiText("Member")}</TableHead>
+                                <TableHead>{uiText("Role")}</TableHead>
+                                <TableHead>{uiText("Joined")}</TableHead>
                                 {canManageMembers && <TableHead className="w-12" />}
                             </TableRow>
                         </TableHeader>
@@ -284,7 +285,7 @@ export default function WorkspacePage() {
                             {!members && !loadError && (
                                 <TableRow>
                                     <TableCell colSpan={canManageMembers ? 4 : 3}>
-                                        <SpinLoader inline label="Loading members…" />
+                                        <SpinLoader inline label={uiText("Loading members…")} />
                                     </TableCell>
                                 </TableRow>
                             )}
@@ -295,7 +296,7 @@ export default function WorkspacePage() {
                                 <TableRow key={member.user_id}>
                                     <TableCell className="font-medium">
                                         {member.email ?? member.display_name ?? `User ${member.user_id}`}
-                                        {member.is_you && <Badge variant="outline" className="ml-2">You</Badge>}
+                                        {member.is_you && <Badge variant="outline" className="ml-2">{uiText("You")}</Badge>}
                                     </TableCell>
                                     <TableCell>
                                         {canAssignRoles && roles && roles.length > 0 && manageable ? (
@@ -349,14 +350,14 @@ export default function WorkspacePage() {
                         </AlertDialogTitle>
                         <AlertDialogDescription>
                             {pending?.kind === "leave"
-                                ? "You will lose access to its agents, calls and settings until someone invites you again."
-                                : "They lose access to this workspace immediately, and API keys they created here stop working."}
+                                ? uiText("You will lose access to its agents, calls and settings until someone invites you again.")
+                                : uiText("They lose access to this workspace immediately, and API keys they created here stop working.")}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
-                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogCancel>{uiText("Cancel")}</AlertDialogCancel>
                         <AlertDialogAction onClick={confirmPending}>
-                            {pending?.kind === "leave" ? "Leave workspace" : "Remove member"}
+                            {pending?.kind === "leave" ? uiText("Leave workspace") : uiText("Remove member")}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

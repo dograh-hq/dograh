@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 import { MultiSelectValue } from "@/types/filters";
 
@@ -58,7 +59,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
 
   return (
     <div className="space-y-2">
-      <Label>Select Options</Label>
+      <Label>{uiText("Select Options")}</Label>
       <Popover open={isOpen} onOpenChange={setIsOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -80,7 +81,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
               <div className="relative">
                 <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
-                  placeholder="Search options..."
+                  placeholder={uiText("Search options...")}
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="pl-8"
@@ -96,7 +97,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
                   onClick={handleSelectAll}
                   className="flex-1"
                 >
-                  Select All
+                  {uiText("Select All")}
                 </Button>
                 <Button
                   variant="outline"
@@ -104,7 +105,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
                   onClick={handleSelectNone}
                   className="flex-1"
                 >
-                  Select None
+                  {uiText("Select None")}
                 </Button>
               </div>
             )}
@@ -112,7 +113,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
             <div className="max-h-[200px] overflow-auto space-y-1">
               {filteredOptions.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-2">
-                  No options found
+                  {uiText("No options found")}
                 </p>
               ) : (
                 filteredOptions.map((option) => (
@@ -139,7 +140,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
 
             <div className="pt-2 border-t">
               <p className="text-xs text-muted-foreground">
-                {value.codes.length} selected
+                {value.codes.length} {uiText("selected")}
               </p>
             </div>
           </div>

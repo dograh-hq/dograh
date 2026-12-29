@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { formatDateRange, formatNumberRange, getDefaultValue, resolveFilterAttributes, validateFilter } from "@/lib/filters";
+import { uiText } from "@/lib/uiText";
 import { ActiveFilter, DateRangeValue, FilterAttribute, FilterTemplate, filterTemplates, FilterValue, MultiSelectValue, NumberRangeValue, NumberValue, RadioValue, TextValue } from "@/types/filters";
 
 interface FilterBuilderProps {
@@ -222,7 +223,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
       }
       case "text": {
         const value = filter.value as TextValue;
-        return value.value || "No value";
+        return value.value || uiText("No value");
       }
     }
   };
@@ -329,20 +330,20 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
       <CardHeader>
         <div className="flex items-center justify-between">
           <div>
-            <CardTitle>Filter Workflow Runs</CardTitle>
+            <CardTitle>{uiText("Filter Workflow Runs")}</CardTitle>
             <CardDescription>
-              Build custom filters to find specific workflow runs
+              {uiText("Build custom filters to find specific workflow runs")}
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm">
-                  Templates
+                  {uiText("Templates")}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-[250px]">
-                <DropdownMenuLabel>Filter Templates</DropdownMenuLabel>
+                <DropdownMenuLabel>{uiText("Filter Templates")}</DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 {filterTemplates.map((template) => (
                   <DropdownMenuItem
@@ -370,7 +371,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
               addFilter(value);
             }}>
               <SelectTrigger className="flex-1">
-                <SelectValue placeholder="Select attribute to filter by" />
+                <SelectValue placeholder={uiText("Select attribute to filter by")} />
               </SelectTrigger>
               <SelectContent>
                 {availableAttributesForAdding.map((attr) => (
@@ -389,14 +390,14 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           {resolvedActiveFilters.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-sm font-medium">Active Filters</h4>
+                <h4 className="text-sm font-medium">{uiText("Active Filters")}</h4>
                 {resolvedActiveFilters.length > 1 && (
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={clearAllFilters}
                   >
-                    Clear All
+                    {uiText("Clear All")}
                   </Button>
                 )}
               </div>
@@ -457,7 +458,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                     id="auto-refresh"
                   />
                   <label htmlFor="auto-refresh" className="text-sm font-medium cursor-pointer">
-                    Auto-refresh every 5s
+                    {uiText("Auto-refresh every 5s")}
                   </label>
                   {autoRefresh && (
                     <RefreshCw className="h-4 w-4 text-gray-500 animate-spin" />
@@ -471,14 +472,14 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                   variant="outline"
                   onClick={clearAllFilters}
                 >
-                  Clear All
+                  {uiText("Clear All")}
                 </Button>
                 <Button
                   onClick={onApplyFilters}
                   disabled={(resolvedActiveFilters.length > 0 && !allFiltersValid) || isExecuting}
-                  title={"Apply filters"}
+                  title={uiText("Apply filters")}
                 >
-                  {isExecuting ? "Applying..." : `Apply (${navigator.userAgent.toUpperCase().indexOf('MAC') >= 0 ? '⌘' : 'Ctrl'}+Enter)`}
+                  {isExecuting ? uiText("Applying...") : `Apply (${navigator.userAgent.toUpperCase().indexOf('MAC') >= 0 ? '⌘' : 'Ctrl'}+Enter)`}
                 </Button>
               </div>
             </div>

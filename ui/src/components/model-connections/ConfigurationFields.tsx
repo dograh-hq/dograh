@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { uiText } from "@/lib/uiText";
 import { cn } from "@/lib/utils";
 
 import { compatibleConnections, configurationForMode, configurationMode, dograhConfiguration, resetDependentFields, selectionForConnection } from "./configuration";
@@ -20,9 +21,9 @@ export type ConfigurationFieldsDensity = "full" | "compact";
 // listed in the order they are shown.
 const DOGRAH_FIELDS: [ServiceRole, string[]][] = [["tts", ["voice", "speed"]], ["stt", ["language", "language_hints"]], ["llm", ["model", "temperature"]]];
 const MODES: { value: ConfigurationEditorMode; description: string }[] = [
-    { value: "realtime", description: "One speech-to-speech model listens and replies." },
-    { value: "dograh", description: "Dograh runs the transcriber, LLM and voice for you." },
-    { value: "cascade", description: "Pick your own LLM, STT and TTS providers." },
+    { value: "realtime", description: uiText("One speech-to-speech model listens and replies.") },
+    { value: "dograh", description: uiText("Dograh runs the transcriber, LLM and voice for you.") },
+    { value: "cascade", description: uiText("Pick your own LLM, STT and TTS providers.") },
 ];
 const SERVICE_TAB = "-mb-px h-auto min-w-0 flex-1 flex-col items-start gap-0.5 rounded-none border-0 border-b-2 border-transparent px-3 py-2.5 text-left sm:px-4 text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-[state=active]:border-primary dark:data-[state=active]:bg-transparent";
 
@@ -47,7 +48,7 @@ function listNames(names: string[]): string | undefined {
 
 function ModeChoice({ value, onChange }: { value: ConfigurationEditorMode; onChange: (value: string) => void }) {
     const id = useId();
-    return <RadioGroupPrimitive.Root aria-label="Mode" value={value} onValueChange={onChange} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+    return <RadioGroupPrimitive.Root aria-label={uiText("Mode")} value={value} onValueChange={onChange} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {MODES.map(option => <RadioGroupPrimitive.Item key={option.value} value={option.value} aria-labelledby={`${id}-${option.value}`} aria-describedby={`${id}-${option.value}-description`}
             className="group flex items-start gap-3 rounded-lg border bg-card p-3 text-left outline-none transition-[color,border-color,box-shadow] hover:border-foreground/25 focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=checked]:border-primary data-[state=checked]:ring-1 data-[state=checked]:ring-primary">
             <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input group-data-[state=checked]:border-primary">
@@ -167,7 +168,7 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
         // is never read without it.
         onConnectionAdded?.(connection);
         setAdding(null);
-        toast.success("Provider connection saved");
+        toast.success(uiText("Provider connection saved"));
         if (target === "dograh") onChange(dograhConfiguration(catalog, connection, configuration, connections));
         else if (target) changeSelection(target, selectionForConnection(catalog, target, connection, configuration[target], connections));
     };
@@ -192,10 +193,10 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
         })}
         <div className="space-y-1.5">
             <div className="flex min-h-6 items-center justify-between gap-2">
-                <Label htmlFor="dograh-provider-connection">Dograh account</Label>
+                <Label htmlFor="dograh-provider-connection">{uiText("Dograh account")}</Label>
             </div>
             <ProviderSelect id="dograh-provider-connection" required value={dograhValue} onValueChange={changeDograhConnection}
-                placeholder="Choose an account" addLabel="Add a Dograh account" onAdd={() => setAdding("dograh")}
+                placeholder={uiText("Choose an account")} addLabel={uiText("Add a Dograh account")} onAdd={() => setAdding("dograh")}
                 options={dograhConnections.map(connection => ({ value: connection.uuid, label: connection.name }))} />
         </div>
     </div>;
@@ -209,19 +210,19 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
         const schema = restrictSchema(fullSchema, fields);
         const isEmbedding = role === "embeddings";
         return <div className="space-y-4">
-            {role === "llm" && mode === "realtime" && <p className="text-xs text-muted-foreground">The realtime model holds the conversation. This text LLM handles variable extraction and other background tasks.</p>}
+            {role === "llm" && mode === "realtime" && <p className="text-xs text-muted-foreground">{uiText("The realtime model holds the conversation. This text LLM handles variable extraction and other background tasks.")}</p>}
             {isEmbedding && <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={Boolean(selection)} onChange={event => changeSelection(role,
                     event.target.checked ? (options[0] ? selectionForConnection(catalog, role, options[0]) : { provider_connection_uuid: "", settings: {} }) : null)} />
-                Enable embeddings
+                {uiText("Enable embeddings")}
             </label>}
             {(!isEmbedding || selection) && <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                     <div className="flex min-h-6 items-center justify-between gap-2">
-                        <Label htmlFor={`connection-${role}`}>Provider</Label>
+                        <Label htmlFor={`connection-${role}`}>{uiText("Provider")}</Label>
                     </div>
-                    <ProviderSelect id={`connection-${role}`} required value={connection?.uuid || ""} placeholder="Choose a provider"
-                        options={options.map(item => providerOption(role, item))} addLabel="Add a provider" addHint={addHint(role)} onAdd={() => setAdding(role)}
+                    <ProviderSelect id={`connection-${role}`} required value={connection?.uuid || ""} placeholder={uiText("Choose a provider")}
+                        options={options.map(item => providerOption(role, item))} addLabel={uiText("Add a provider")} addHint={addHint(role)} onAdd={() => setAdding(role)}
                         onValueChange={value => {
                             const next = connections.find(item => item.uuid === value);
                             if (next) changeSelection(role, selectionForConnection(catalog, role, next, selection, connections));
@@ -230,7 +231,7 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
                 {schema && selection && <SchemaFields key={`${connection?.uuid}:${connection?.revision}`} className="contents" provider={connection?.provider} providerConnectionUuid={connection?.uuid} connectionRevision={connection?.revision} role={role} schema={schema}
                     values={selection.settings} context={connection?.connection_settings} onChange={(name, value) => changeSetting(role, name, value, fullSchema)} />}
             </div>}
-            {isEmbedding && <p className="text-xs text-muted-foreground">Use the embedding model that indexed this workflow’s knowledge base. Changing it does not reindex documents.</p>}
+            {isEmbedding && <p className="text-xs text-muted-foreground">{uiText("Use the embedding model that indexed this workflow’s knowledge base. Changing it does not reindex documents.")}</p>}
             {role === "llm" && llmActions && connection?.provider !== "dograh" && <div className="flex justify-end border-t pt-4">{llmActions}</div>}
         </div>;
     };
@@ -240,13 +241,13 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
         const selection = configuration[role];
         if (role === "embeddings" && !selection) return { text: "Off", missing: false };
         const connection = serviceOptions(role).find(item => item.uuid === selection?.provider_connection_uuid);
-        return connection ? { text: providerTitle(role, connection.provider), missing: false } : { text: "Choose a provider", missing: true };
+        return connection ? { text: providerTitle(role, connection.provider), missing: false } : { text: uiText("Choose a provider"), missing: true };
     };
 
     return <div ref={root} className={compact ? "space-y-3" : "space-y-4"}>
         <ModeChoice value={mode} onChange={changeMode} />
         {mode === "dograh" ? dograhPanel : <Tabs value={currentRole} onValueChange={value => setActiveRole(value as ServiceRole)} className="gap-0 overflow-hidden rounded-lg border bg-card">
-            <TabsList aria-label="Services" className="flex h-auto w-full justify-start rounded-none border-b bg-transparent p-0">
+            <TabsList aria-label={uiText("Services")} className="flex h-auto w-full justify-start rounded-none border-b bg-transparent p-0">
                 {roles.map(role => {
                     const summary = tabSummary(role);
                     return <TabsTrigger key={role} value={role} className={SERVICE_TAB} aria-labelledby={`${id}-${role}`} aria-describedby={`${id}-${role}-summary`}>
@@ -260,7 +261,7 @@ export function ConfigurationFields({ configuration, catalog, connections, modeD
             </TabsContent>)}
         </Tabs>}
         {adding && <AddProviderDialog open onOpenChange={open => { if (!open) setAdding(null); }} catalog={catalog}
-            title={adding === "dograh" ? "Add a Dograh account" : `Add ${ROLE_ARTICLES[adding]} ${ROLE_LABELS[adding]} provider`}
+            title={adding === "dograh" ? uiText("Add a Dograh account") : `Add ${ROLE_ARTICLES[adding]} ${ROLE_LABELS[adding]} provider`}
             providerKeys={addProviderKeys(adding)} role={adding === "dograh" ? undefined : adding} onSaved={connectionAdded} />}
     </div>;
 }

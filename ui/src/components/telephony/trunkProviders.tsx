@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { uiText } from "@/lib/uiText";
 
 /**
  * Per-provider pieces of the trunk editor.
@@ -68,7 +69,7 @@ function CloudonixTrunkFields({
   return (
     <>
       <div className="space-y-2">
-        <Label htmlFor="trunk-sip-domain">SIP domain</Label>
+        <Label htmlFor="trunk-sip-domain">{uiText("SIP domain")}</Label>
         <Input
           id="trunk-sip-domain"
           value={sipDomain}
@@ -77,19 +78,18 @@ function CloudonixTrunkFields({
           disabled={disabled}
         />
         <p className="text-xs text-muted-foreground">
-          Your carrier or PBX. Used for both the SIP To header and the
-          Request-URI.
+          {uiText("Your carrier or PBX. Used for both the SIP To header and the Request-URI.")}
         </p>
       </div>
       <div className="space-y-2">
-        <Label htmlFor="trunk-region">Region</Label>
+        <Label htmlFor="trunk-region">{uiText("Region")}</Label>
         <Select
           value={region}
           onValueChange={(next) => onChange({ region: next })}
           disabled={disabled}
         >
-          <SelectTrigger id="trunk-region" aria-label="Trunk region">
-            <SelectValue placeholder="Select a region" />
+          <SelectTrigger id="trunk-region" aria-label={uiText("Trunk region")}>
+            <SelectValue placeholder={uiText("Select a region")} />
           </SelectTrigger>
           <SelectContent>
             {regions.map((candidate) => (
@@ -100,7 +100,7 @@ function CloudonixTrunkFields({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          Sets the remote peer Dograh dials for this trunk.
+          {uiText("Sets the remote peer Dograh dials for this trunk.")}
           {originIp
             ? ` Calls leave from ${originIp} — allow it on your side.`
             : ""}
@@ -121,10 +121,10 @@ const CLOUDONIX: TrunkProviderUi = {
   Fields: CloudonixTrunkFields,
   validate: (name, settings) => {
     if (!CLOUDONIX_TRUNK_NAME_PATTERN.test(name)) {
-      return "Trunk name may only contain letters, digits and hyphens";
+      return uiText("Trunk name may only contain letters, digits and hyphens");
     }
-    if (!settings.sip_domain) return "SIP domain is required";
-    if (!settings.region) return "Region is required";
+    if (!settings.sip_domain) return uiText("SIP domain is required");
+    if (!settings.region) return uiText("Region is required");
     return null;
   },
   summarize: (settings) =>

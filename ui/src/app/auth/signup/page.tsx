@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { detailFromError } from "@/lib/apiError";
+import { uiText } from "@/lib/uiText";
 
 export default function SignupPage() {
   const [email, setEmail] = useState("");
@@ -25,12 +26,12 @@ export default function SignupPage() {
     setError("");
 
     if (password.length < 8) {
-      setError("Password must be at least 8 characters");
+      setError(uiText("Password must be at least 8 characters"));
       return;
     }
 
     if (password !== confirmPassword) {
-      setError("Passwords do not match");
+      setError(uiText("Passwords do not match"));
       return;
     }
 
@@ -43,7 +44,7 @@ export default function SignupPage() {
 
       if (res.error || !res.data) {
         if (res.response?.status === 409) setEmailTaken(true);
-        else setError(detailFromError(res.error, "Signup failed"));
+        else setError(detailFromError(res.error, uiText("Signup failed")));
         return;
       }
 
@@ -56,7 +57,7 @@ export default function SignupPage() {
 
       window.location.href = "/after-sign-in";
     } catch {
-      setError("An error occurred. Please try again.");
+      setError(uiText("An error occurred. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -65,8 +66,8 @@ export default function SignupPage() {
   return (
     <AuthShell enterpriseSlot={<AuthEnterpriseCTA />}>
       <div className="space-y-1.5 text-center">
-        <h1 className="text-2xl font-semibold tracking-tight">Create an account</h1>
-        <p className="text-sm text-muted-foreground">Enter your details to get started</p>
+        <h1 className="text-2xl font-semibold tracking-tight">{uiText("Create an account")}</h1>
+        <p className="text-sm text-muted-foreground">{uiText("Enter your details to get started")}</p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -88,19 +89,19 @@ export default function SignupPage() {
           />
           {emailTaken && (
             <p id="email-error" role="alert" className="text-sm text-destructive">
-              An account with this email already exists.{" "}
+              {uiText("An account with this email already exists.")}{" "}
               <Link href="/auth/login" className="font-medium underline underline-offset-4">
-                Sign in instead
+                {uiText("Sign in instead")}
               </Link>
             </p>
           )}
         </div>
         <div className="space-y-2">
-          <Label htmlFor="password">Password</Label>
+          <Label htmlFor="password">{uiText("Password")}</Label>
           <Input
             id="password"
             type="password"
-            placeholder="At least 8 characters"
+            placeholder={uiText("At least 8 characters")}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -108,11 +109,11 @@ export default function SignupPage() {
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="confirmPassword">Confirm password</Label>
+          <Label htmlFor="confirmPassword">{uiText("Confirm password")}</Label>
           <Input
             id="confirmPassword"
             type="password"
-            placeholder="Confirm your password"
+            placeholder={uiText("Confirm your password")}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             required
@@ -121,14 +122,14 @@ export default function SignupPage() {
         </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" className="w-full" disabled={loading}>
-          {loading ? "Creating account..." : "Create account"}
+          {loading ? uiText("Creating account...") : uiText("Create account")}
         </Button>
       </form>
 
       <p className="text-center text-sm text-muted-foreground">
-        Already have an account?{" "}
+        {uiText("Already have an account?")}{" "}
         <Link href="/auth/login" className="text-primary underline-offset-4 hover:underline">
-          Sign in
+          {uiText("Sign in")}
         </Link>
       </p>
     </AuthShell>

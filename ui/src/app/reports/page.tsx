@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { uiText } from "@/lib/uiText";
 
 import { DispositionChart } from './components/DispositionChart';
 import { DurationChart } from './components/DurationChart';
@@ -155,14 +156,14 @@ export default function ReportsPage() {
 
         if (signal.aborted) return;
         if (response.error || !response.data) {
-          setError(detailFromError(response.error, 'Failed to load report data'));
+          setError(detailFromError(response.error, uiText("Failed to load report data")));
           return;
         }
         setReport(response.data as DailyReport);
       } catch (err) {
         if (signal.aborted) return;
         console.error('Failed to fetch report:', err);
-        setError('Failed to load report data');
+        setError(uiText("Failed to load report data"));
       } finally {
         if (!signal.aborted) setLoading(false);
       }
@@ -197,7 +198,7 @@ export default function ReportsPage() {
 
       if (response.data && response.data.length > 0) {
         // Prepare CSV content
-        const headers = ['Phone Number', 'Disposition', 'Duration (seconds)', 'Workflow Run URL'];
+        const headers = [uiText("Phone Number"), 'Disposition', uiText("Duration (seconds)"), uiText("Workflow Run URL")];
         const rows = response.data.map((run: WorkflowRunDetail) => {
           const url = `${window.location.origin}/workflow/${run.workflow_id}/run/${run.run_id}`;
           return [
@@ -230,26 +231,26 @@ export default function ReportsPage() {
         link.click();
         document.body.removeChild(link);
       } else {
-        alert('No data available for download');
+        alert(uiText("No data available for download"));
       }
     } catch (err) {
       console.error('Failed to download CSV:', err);
-      alert('Failed to download CSV data');
+      alert(uiText("Failed to download CSV data"));
     }
   };
 
   const latestDaySelected = dateStr >= format(today, 'yyyy-MM-dd');
 
   return (
-    <PageLayout title="Daily Reports" description="Review daily call outcomes and activity across your voice agents."
+    <PageLayout title={uiText("Daily Reports")} description={uiText("Review daily call outcomes and activity across your voice agents.")}
       actions={<div className="flex flex-wrap items-center gap-4">
         {/* Workflow Selector */}
         <Select value={selectedWorkflow} onValueChange={setSelectedWorkflow}>
           <SelectTrigger className="w-[200px]">
-            <SelectValue placeholder="Select workflow" />
+            <SelectValue placeholder={uiText("Select workflow")} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Workflows</SelectItem>
+            <SelectItem value="all">{uiText("All Workflows")}</SelectItem>
             {workflows.map((workflow) => (
               <SelectItem key={workflow.id} value={workflow.id.toString()}>
                 {workflow.name}
@@ -273,7 +274,7 @@ export default function ReportsPage() {
             <PopoverTrigger asChild>
               <Button variant="outline" className="w-[200px]" disabled={!timezone}>
                 <Calendar className="mr-2 h-4 w-4" />
-                {format(selectedDate, 'MMM dd, yyyy')}
+                {format(selectedDate, uiText("MMM dd, yyyy"))}
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-auto p-0">
@@ -300,9 +301,9 @@ export default function ReportsPage() {
       {/* Timezone Display and Download Button */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
         <div className="text-sm text-muted-foreground">
-          {timezone && <>Showing data for {timezone} timezone</>}
+          {timezone && <>{uiText("Showing data for")} {timezone} {uiText("timezone")}</>}
           {selectedWorkflow !== 'all' && (
-            <span> • Filtered by: {workflows.find(w => w.id.toString() === selectedWorkflow)?.name}</span>
+            <span> {uiText("• Filtered by:")} {workflows.find(w => w.id.toString() === selectedWorkflow)?.name}</span>
           )}
         </div>
 
@@ -315,7 +316,7 @@ export default function ReportsPage() {
             className="flex items-center gap-2"
           >
             <Download className="h-4 w-4" />
-            Download CSV
+            {uiText("Download CSV")}
           </Button>
         )}
       </div>
@@ -357,7 +358,7 @@ export default function ReportsPage() {
           {report.metrics.total_runs === 0 && (
             <Card className="p-6">
               <p className="text-center text-muted-foreground">
-                No workflow runs found for {format(selectedDate, 'MMMM dd, yyyy')}
+                {uiText("No workflow runs found for")} {format(selectedDate, uiText("MMMM dd, yyyy"))}
                 {selectedWorkflow !== 'all' && ' for the selected workflow'}
               </p>
             </Card>

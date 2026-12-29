@@ -6,6 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { uiText } from "@/lib/uiText";
 import type { NumberFilterOption, NumberValue } from "@/types/filters";
 
 interface NumberSelectFilterProps {
@@ -23,7 +24,7 @@ export const NumberSelectFilter: React.FC<NumberSelectFilterProps> = ({
   onChange,
   error,
   label = "Option",
-  placeholder = "Select an option",
+  placeholder = uiText("Select an option"),
   options,
   isLoading = false,
 }) => {
@@ -46,7 +47,7 @@ export const NumberSelectFilter: React.FC<NumberSelectFilterProps> = ({
           disabled={isLoading || options.length === 0}
         >
           <SelectTrigger className={error ? "border-red-500" : ""}>
-            <SelectValue placeholder={isLoading ? "Loading options..." : placeholder} />
+            <SelectValue placeholder={isLoading ? uiText("Loading options...") : placeholder} />
           </SelectTrigger>
           <SelectContent>
             {unavailableSelection && (
@@ -56,7 +57,7 @@ export const NumberSelectFilter: React.FC<NumberSelectFilterProps> = ({
             )}
             {options.length === 0 ? (
               <div className="px-2 py-1.5 text-sm text-muted-foreground">
-                No options found
+                {uiText("No options found")}
               </div>
             ) : (
               options.map((option) => (

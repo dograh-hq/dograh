@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/table";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
 import { formatDateTime } from "@/lib/dateTime";
+import { uiText } from "@/lib/uiText";
 import { ActiveFilter, FilterAttribute } from "@/types/filters";
 
 export interface WorkflowRunsTableProps {
@@ -69,7 +70,7 @@ function ShareSource({ run }: { run: WorkflowRunResponseSchema }) {
     const name = "link_name" in embed && typeof embed.link_name === "string" ? embed.link_name : undefined;
     return (
         <div className="mt-1 max-w-48 truncate text-xs text-muted-foreground" title={name}>
-            {name ? `Share · ${name}` : "Shared link"}
+            {name ? `Share · ${name}` : uiText("Shared link")}
         </div>
     );
 }
@@ -93,11 +94,11 @@ export function WorkflowRunsTable({
     sortOrder = 'desc',
     onSort,
     onReload,
-    title = "Workflow Run History",
+    title = uiText("Workflow Run History"),
     subtitle,
     showFilters = true,
     showAgentVersion = false,
-    emptyMessage = "No workflow runs found",
+    emptyMessage = uiText("No workflow runs found"),
 }: WorkflowRunsTableProps) {
     const [selectedRowId, setSelectedRowId] = useState<number | null>(null);
     const organizationTimezone = useOrganizationTimezone();
@@ -130,7 +131,7 @@ export function WorkflowRunsTable({
             {/* Loading State */}
             {loading ? (
                 <div className="flex justify-center">
-                    <div className="animate-pulse">Loading workflow runs...</div>
+                    <div className="animate-pulse">{uiText("Loading workflow runs...")}</div>
                 </div>
             ) : error ? (
                 <div className="bg-destructive/10 border border-destructive/30 text-destructive px-4 py-3 rounded">
@@ -145,7 +146,7 @@ export function WorkflowRunsTable({
                     <CardHeader>
                         <div className="flex items-center justify-between">
                             <div>
-                                <CardTitle>Workflow Runs</CardTitle>
+                                <CardTitle>{uiText("Workflow Runs")}</CardTitle>
                                 <CardDescription>
                                     {subtitle || `Showing ${runs.length} of ${totalCount} total runs`}
                                 </CardDescription>
@@ -156,7 +157,7 @@ export function WorkflowRunsTable({
                                     size="icon"
                                     onClick={onReload}
                                     disabled={loading}
-                                    title="Reload"
+                                    title={uiText("Reload")}
                                 >
                                     <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
                                 </Button>
@@ -169,19 +170,19 @@ export function WorkflowRunsTable({
                                 <TableHeader>
                                     <TableRow className="bg-muted/50">
                                         <TableHead className="font-semibold">ID</TableHead>
-                                        {showAgentVersion && <TableHead>Agent / version</TableHead>}
-                                        <TableHead className="font-semibold">Status</TableHead>
-                                        <TableHead className="font-semibold">Created At</TableHead>
-                                        <TableHead className="font-semibold">Call Type</TableHead>
+                                        {showAgentVersion && <TableHead>{uiText("Agent / version")}</TableHead>}
+                                        <TableHead className="font-semibold">{uiText("Status")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Created At")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Call Type")}</TableHead>
                                         <SortableTableHead
                                             className="font-semibold"
                                             order={sortBy === 'duration' ? sortOrder : undefined}
                                             onSort={onSort && (() => onSort('duration'))}
                                         >
-                                            Duration
+                                            {uiText("Duration")}
                                         </SortableTableHead>
-                                        <TableHead className="font-semibold">Disposition</TableHead>
-                                        <TableHead className="font-semibold">Actions</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Disposition")}</TableHead>
+                                        <TableHead className="font-semibold">{uiText("Actions")}</TableHead>
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
@@ -192,10 +193,10 @@ export function WorkflowRunsTable({
                                             onClick={() => handleRowClick(run)}
                                         >
                                             <TableCell className="font-mono text-sm">#{run.id}</TableCell>
-                                            {showAgentVersion && <TableCell><div>{run.workflow_name ?? `Agent #${run.workflow_id}`}</div><div className="text-xs text-muted-foreground">{run.version_number != null ? `Version ${run.version_number}` : run.definition_id != null ? `Definition #${run.definition_id}` : 'Unversioned'}</div></TableCell>}
+                                            {showAgentVersion && <TableCell><div>{run.workflow_name ?? `Agent #${run.workflow_id}`}</div><div className="text-xs text-muted-foreground">{run.version_number != null ? `Version ${run.version_number}` : run.definition_id != null ? `Definition #${run.definition_id}` : uiText("Unversioned")}</div></TableCell>}
                                             <TableCell>
                                                 <Badge variant={run.is_completed ? "default" : "secondary"}>
-                                                    {run.is_completed ? "Completed" : "In Progress"}
+                                                    {run.is_completed ? uiText("Completed") : uiText("In Progress")}
                                                 </Badge>
                                             </TableCell>
                                             <TableCell className="text-sm">

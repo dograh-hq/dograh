@@ -27,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uiText } from "@/lib/uiText";
 
 interface SipConnectivityCardProps {
   details: SipConnectivityDetails;
@@ -79,15 +80,14 @@ export function SipConnectivityCard({
       <Card>
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div className="space-y-1">
-            <CardTitle>SIP connectivity</CardTitle>
+            <CardTitle>{uiText("SIP connectivity")}</CardTitle>
             <CardDescription>
-              The endpoints to give your SIP carrier or PBX. Pick a region to see
-              the addresses that region uses.
+              {uiText("The endpoints to give your SIP carrier or PBX. Pick a region to see the addresses that region uses.")}
             </CardDescription>
           </div>
           <CollapsibleTrigger asChild>
             <Button variant="outline" size="sm" className="shrink-0">
-              {open ? "Hide details" : "View details"}
+              {open ? uiText("Hide details") : uiText("View details")}
               <ChevronDown
                 className={`ml-2 h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
               />
@@ -99,7 +99,7 @@ export function SipConnectivityCard({
           <CardContent className="space-y-6 border-t pt-6">
             <div className="max-w-xs space-y-2">
               <p className="flex items-center gap-2 text-sm font-medium">
-                Select Region
+                {uiText("Select Region")}
                 {/* Every endpoint below is region-specific, so the picker is
                     easy to walk past and read the wrong hostnames from. */}
                 <span aria-hidden className="relative flex h-3 w-3 shrink-0">
@@ -108,7 +108,7 @@ export function SipConnectivityCard({
                 </span>
               </p>
               <Select value={region.region} onValueChange={setSelectedRegion}>
-                <SelectTrigger aria-label="SIP region">
+                <SelectTrigger aria-label={uiText("SIP region")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -123,21 +123,21 @@ export function SipConnectivityCard({
 
             <section className="overflow-hidden rounded-md border">
               <div className="border-b bg-muted/20 p-4">
-                <h3 className="font-semibold">Inbound</h3>
+                <h3 className="font-semibold">{uiText("Inbound")}</h3>
                 <p className="text-sm text-muted-foreground">
-                  Route calls to {details.provider_display_name}/Dograh using this
+                  {uiText("Route calls to")} {details.provider_display_name}/Dograh using this
                   SIP endpoint.
                 </p>
               </div>
               <div className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/30 px-3 py-2 text-sm">
-                  <span className="text-muted-foreground">Hostname</span>
+                  <span className="text-muted-foreground">{uiText("Hostname")}</span>
                   {inboundHostname ? (
                     <button
                       type="button"
                       onClick={() => copyValue(inboundHostname, "Hostname")}
-                      title="Copy inbound hostname"
-                      aria-label="Copy inbound hostname"
+                      title={uiText("Copy inbound hostname")}
+                      aria-label={uiText("Copy inbound hostname")}
                       className="inline-flex items-center gap-2 rounded font-mono hover:text-foreground"
                     >
                       {inboundHostname}
@@ -146,7 +146,7 @@ export function SipConnectivityCard({
                   ) : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="text-muted-foreground">Ports</span>
+                  <span className="text-muted-foreground">{uiText("Ports")}</span>
                   {portGroups.map((group) => (
                     <Badge
                       key={group.port}
@@ -162,22 +162,22 @@ export function SipConnectivityCard({
 
             <section className="overflow-hidden rounded-md border">
               <div className="border-b bg-muted/20 p-4">
-                <h3 className="font-semibold">Outbound</h3>
+                <h3 className="font-semibold">{uiText("Outbound")}</h3>
                 <p className="text-sm text-muted-foreground">
-                  Send calls from {details.provider_display_name}/Dograh to your SIP
+                  {uiText("Send calls from")} {details.provider_display_name}/Dograh to your SIP
                   carrier or PBX.
                 </p>
               </div>
               <div className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/30 px-3 py-2 text-sm">
-                  <span className="text-muted-foreground">Origin IP address</span>
+                  <span className="text-muted-foreground">{uiText("Origin IP address")}</span>
                   <button
                     type="button"
                     onClick={() =>
-                      copyValue(region.outbound_origin_ip, "Origin IP address")
+                      copyValue(region.outbound_origin_ip, uiText("Origin IP address"))
                     }
-                    title="Copy outbound origin IP address"
-                    aria-label="Copy outbound origin IP address"
+                    title={uiText("Copy outbound origin IP address")}
+                    aria-label={uiText("Copy outbound origin IP address")}
                     className="inline-flex items-center gap-2 rounded font-mono hover:text-foreground"
                   >
                     {region.outbound_origin_ip}

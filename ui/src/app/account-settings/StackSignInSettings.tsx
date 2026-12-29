@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { PageSection } from "@/components/layout/PageLayout";
 import SpinLoader from "@/components/SpinLoader";
 import { Button } from "@/components/ui/button";
+import { uiText } from "@/lib/uiText";
 
 import { AuthenticatorSetup } from "./AuthenticatorSetup";
 import { PasswordForm } from "./PasswordForm";
@@ -19,40 +20,40 @@ export function StackSignInSettings({ user }: { user: CurrentUser }) {
         (verified && user.otpAuthEnabled && project.config.magicLinkEnabled);
 
     return <>
-        <PageSection title="Password">
+        <PageSection title={uiText("Password")}>
             {passwordEmail ? (
                 <PasswordForm email={passwordEmail.value} hasPassword={user.hasPassword} />
             ) : (
                 <p className="text-sm text-muted-foreground">
-                    Password sign-in is unavailable for this account. Continue using your usual sign-in method.
+                    {uiText("Password sign-in is unavailable for this account. Continue using your usual sign-in method.")}
                 </p>
             )}
         </PageSection>
 
         {project.config.passkeyEnabled && (
-            <PageSection title="Passkey" description="Sign in with your fingerprint, face, device PIN or security key.">
+            <PageSection title={uiText("Passkey")} description={uiText("Sign in with your fingerprint, face, device PIN or security key.")}>
                 {user.passkeyAuthEnabled ? (
                     <>
-                        <p role="status" className="text-sm">A passkey is registered for your account.</p>
+                        <p role="status" className="text-sm">{uiText("A passkey is registered for your account.")}</p>
                         <RemovePasskey user={user} config={project.config} canSignInWithEmail={canSignInWithEmail} />
                     </>
                 ) : verified ? (
                     <AddPasskey user={user} />
                 ) : emails.length > 0 ? (
-                    <p className="text-sm">Verify a sign-in email address before adding a passkey.</p>
+                    <p className="text-sm">{uiText("Verify a sign-in email address before adding a passkey.")}</p>
                 ) : (
-                    <p className="text-sm">You need an email address enabled for sign-in to add a passkey.</p>
+                    <p className="text-sm">{uiText("You need an email address enabled for sign-in to add a passkey.")}</p>
                 )}
             </PageSection>
         )}
 
-        <PageSection title="Two-factor authentication" description="Use a six-digit code from your authenticator app when you sign in.">
+        <PageSection title={uiText("Two-factor authentication")} description={uiText("Use a six-digit code from your authenticator app when you sign in.")}>
             {user.isMultiFactorRequired ? (
                 <>
-                    <p role="status" className="text-sm">Two-factor authentication is on.</p>
+                    <p role="status" className="text-sm">{uiText("Two-factor authentication is on.")}</p>
                     <ConfirmDisable
-                        label="Turn off two-factor authentication"
-                        warning="You will no longer need an authenticator code to sign in."
+                        label={uiText("Turn off two-factor authentication")}
+                        warning={uiText("You will no longer need an authenticator code to sign in.")}
                         onConfirm={() => user.update({ totpMultiFactorSecret: null })}
                     />
                 </>
@@ -69,7 +70,7 @@ function AddPasskey({ user }: { user: CurrentUser }) {
 
     async function register() {
         if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials?.create) {
-            setError("Open this page over HTTPS in a browser that supports passkeys.");
+            setError(uiText("Open this page over HTTPS in a browser that supports passkeys."));
             return;
         }
         setPending(true);
@@ -77,10 +78,10 @@ function AddPasskey({ user }: { user: CurrentUser }) {
         try {
             const result = await user.registerPasskey();
             if (result.status === "error") {
-                setError(result.error.humanReadableMessage || "Passkey setup did not finish. Please try again.");
+                setError(result.error.humanReadableMessage || uiText("Passkey setup did not finish. Please try again."));
             }
         } catch {
-            setError("Could not add a passkey. Please try again.");
+            setError(uiText("Could not add a passkey. Please try again."));
         } finally {
             setPending(false);
         }
@@ -88,7 +89,7 @@ function AddPasskey({ user }: { user: CurrentUser }) {
 
     return <>
         <Button type="button" disabled={pending} onClick={register}>
-            {pending ? "Waiting for your device…" : "Add passkey"}
+            {pending ? uiText("Waiting for your device…") : uiText("Add passkey")}
         </Button>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </>;
@@ -119,17 +120,17 @@ function RemovePasskey({ user, config, canSignInWithEmail }: {
         return () => { active = false; };
     }, [checkOAuth, config.oauthProviders, user]);
 
-    if (checkOAuth && oauth === "checking") return <SpinLoader inline label="Checking other sign-in methods…" />;
+    if (checkOAuth && oauth === "checking") return <SpinLoader inline label={uiText("Checking other sign-in methods…")} />;
     if (checkOAuth && oauth === "error") {
-        return <p role="alert" className="text-sm text-destructive">Could not check other sign-in methods. Refresh to try again.</p>;
+        return <p role="alert" className="text-sm text-destructive">{uiText("Could not check other sign-in methods. Refresh to try again.")}</p>;
     }
     const canSignInWithOAuth = checkOAuth && oauth === "available";
     if (!canSignInWithEmail && !canSignInWithOAuth) {
-        return <p className="text-sm text-muted-foreground">Set up another sign-in method before removing your passkey.</p>;
+        return <p className="text-sm text-muted-foreground">{uiText("Set up another sign-in method before removing your passkey.")}</p>;
     }
     return <ConfirmDisable
-        label="Remove passkey"
-        warning="You will need another sign-in method. You can also delete the saved passkey from your device or password manager."
+        label={uiText("Remove passkey")}
+        warning={uiText("You will need another sign-in method. You can also delete the saved passkey from your device or password manager.")}
         onConfirm={() => user.update({ passkeyAuthEnabled: false })}
     />;
 }
@@ -153,10 +154,10 @@ function ConfirmDisable({ label, warning, onConfirm }: { label: string; warning:
     return <fieldset disabled={state === "saving"} className="space-y-3 text-sm">
         <legend className="font-medium">{label}?</legend>
         <p>{warning}</p>
-        {state === "error" && <p role="alert" className="text-destructive">Could not save this change. Please try again.</p>}
+        {state === "error" && <p role="alert" className="text-destructive">{uiText("Could not save this change. Please try again.")}</p>}
         <div className="flex flex-wrap gap-2">
-            <Button variant="destructive" onClick={disable}>{state === "saving" ? "Saving…" : "Confirm"}</Button>
-            <Button variant="outline" onClick={() => setState("idle")}>Cancel</Button>
+            <Button variant="destructive" onClick={disable}>{state === "saving" ? uiText("Saving…") : uiText("Confirm")}</Button>
+            <Button variant="outline" onClick={() => setState("idle")}>{uiText("Cancel")}</Button>
         </div>
     </fieldset>;
 }

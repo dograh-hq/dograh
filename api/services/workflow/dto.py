@@ -244,6 +244,7 @@ DEFAULT_PRE_CALL_FETCH_BODY: Dict[str, Any] = {
         "greeting_recording_id",
         "allow_greeting_interrupt",
         "greeting_interrupt_min_words",
+        "ignore_greeting_speech",
         "prompt",
         "allow_interrupt",
         "add_global_prompt",
@@ -454,6 +455,19 @@ class StartCallNodeData(
         renderer_options=PropertyRendererOptions(
             number_input=NumberInputOptions(fractional=False)
         ),
+    )
+    ignore_greeting_speech: bool = spec_field(
+        default=False,
+        ui_type=PropertyType.boolean,
+        display_name="Ignore Caller Speech During Greeting",
+        description=(
+            "When the greeting cannot be interrupted, drop what the caller said "
+            "before and during it instead of answering it once the greeting ends. "
+            "Useful for outbound calls, where the caller's first words "
+            '("Hello?") are not an answer to the greeting. The dropped speech '
+            "is not transcribed."
+        ),
+        display_options=DisplayOptions(show={"allow_greeting_interrupt": [False]}),
     )
     delayed_start: bool = spec_field(default=False, ui_type=PropertyType.boolean)
     delayed_start_duration: Optional[float] = spec_field(

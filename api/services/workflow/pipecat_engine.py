@@ -1463,6 +1463,9 @@ class PipecatEngine:
             speech.log_context.update(node_id=node.id, node_name=node.name)
         speech.allow_interrupt = getattr(node, "allow_greeting_interrupt", True)
         speech.interrupt_min_words = getattr(node, "greeting_interrupt_min_words", 2)
+        speech.ignore_caller_speech = not speech.allow_interrupt and getattr(
+            node, "ignore_greeting_speech", False
+        )
         speech.log_context["pipeline_type"] = (
             "realtime" if self._is_realtime else "cascade"
         )
@@ -1530,10 +1533,14 @@ class PipecatEngine:
                 service = self.active_agent.llm
                 async with asyncio.timeout(INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS):
                     await service.wait_for_input_ready()
+            discard = False
             if speech is not None and not speech.allow_interrupt:
                 await speech.wait()
+                # Everything retained so far was said before or during the
+                # protected greeting; the node may ask for it to be dropped.
+                discard = speech.ignore_caller_speech
             if not self.is_call_disposed():
-                await gate.release()
+                await gate.release(discard=discard)
         except Exception:  # noqa: BLE001 - failed readiness must terminate the call
             logger.exception("Could not release opening caller input")
             if not self.is_call_disposed():

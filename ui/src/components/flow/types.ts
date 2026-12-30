@@ -28,6 +28,7 @@ export type FlowNodeData = {
     greeting_recording_id?: string;
     allow_greeting_interrupt?: boolean;
     greeting_interrupt_min_words?: number;
+    ignore_greeting_speech?: boolean;
     delayed_start?: boolean;
     delayed_start_duration?: number;
     // Pre-call data fetch (StartCall only)

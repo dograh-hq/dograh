@@ -78,6 +78,14 @@ def test_greeting_policy_spec_order_and_visibility():
     assert threshold.min_value == 1
     assert threshold.renderer_options.number_input.fractional is False
     assert threshold.display_options.show == {"allow_greeting_interrupt": [True]}
+    ignore = next(
+        prop for prop in spec.properties if prop.name == "ignore_greeting_speech"
+    )
+    assert names.index("greeting_interrupt_min_words") < names.index(
+        "ignore_greeting_speech"
+    )
+    assert ignore.default is False
+    assert ignore.display_options.show == {"allow_greeting_interrupt": [False]}
 
 
 def test_greeting_recording_is_not_globally_required_by_sdk_specs():
@@ -356,6 +364,7 @@ def test_all_registered_node_models_inherit_base_node_data():
                 "greeting_recording_id",
                 "allow_greeting_interrupt",
                 "greeting_interrupt_min_words",
+                "ignore_greeting_speech",
                 "prompt",
                 "allow_interrupt",
                 "add_global_prompt",

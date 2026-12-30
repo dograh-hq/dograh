@@ -85,6 +85,8 @@ class SpeechPlayback:
         self.started = False
         self.allow_interrupt = True
         self.interrupt_min_words = 2
+        # Drop caller input retained until a protected greeting finishes.
+        self.ignore_caller_speech = False
         # Generated realtime text remains owned by the provider aggregator.
         self.manage_text = True
         self.text: str | None = None

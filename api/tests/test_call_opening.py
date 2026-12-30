@@ -368,6 +368,50 @@ async def test_realtime_protected_greeting_can_drop_speech_heard_until_it_ends(
         await engine.opening.close()
 
 
+def protected_realtime_opening():
+    engine = PipecatEngine(workflow=None, call_context_vars={}, is_realtime=True)
+    engine.active_agent.llm = SimpleNamespace(wait_for_input_ready=AsyncMock())
+    engine.wait_for_generation_ready = AsyncMock(return_value=True)
+    engine.opening.input_gate = retained = gate()
+    speech = engine.speech_playback.create(greeting=True)
+    engine._configure_greeting(speech, greeting_node())
+    return engine, retained, speech
+
+
+@pytest.mark.asyncio
+async def test_reply_survives_when_greeting_ends_before_release_starts():
+    # A recorded greeting can finish while queue_node_opening still waits for
+    # generation, so release_opening_input only starts after the reply.
+    engine, retained, speech = protected_realtime_opening()
+    hello = InputAudioRawFrame(b"\x01\x02" * 320, 16000, 1)
+    reply = InputAudioRawFrame(b"\x05\x06" * 320, 16000, 1)
+    await retained.process_frame(hello, D)
+    speech.finish(PlaybackOutcome.PLAYED)
+    await asyncio.sleep(0)
+    await retained.process_frame(reply, D)
+    await asyncio.wait_for(engine.release_opening_input(speech), 1)
+    retained.push_frame.assert_awaited_once_with(reply, D)
+    await engine.opening.close()
+
+
+@pytest.mark.asyncio
+async def test_later_protected_greeting_does_not_drop_live_input():
+    engine, retained, speech = protected_realtime_opening()
+    speech.finish(PlaybackOutcome.PLAYED)
+    await engine.release_opening_input(speech)
+    later = engine.speech_playback.create(greeting=True)
+    engine._configure_greeting(later, greeting_node())
+    live = InputAudioRawFrame(bytes(640), 16000, 1)
+    async with retained._lock:
+        processing = asyncio.create_task(retained.process_frame(live, D))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        later.finish(PlaybackOutcome.PLAYED)
+    await asyncio.wait_for(processing, 1)
+    retained.push_frame.assert_awaited_once_with(live, D)
+    await engine.opening.close()
+
+
 @pytest.mark.parametrize(
     ("realtime", "allow_interrupt"), [(True, True), (False, False)]
 )

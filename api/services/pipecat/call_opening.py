@@ -130,7 +130,19 @@ class OpeningInputGate(FrameProcessor):
             self._frames.append((frame, direction))
 
     def discard_retained(self) -> None:
-        """Switch buffers synchronously at the playback boundary."""
+        """Switch buffers synchronously at the playback boundary.
+
+        A no-op once the gate is released: a later greeting, such as one after
+        an agent transfer, must not drop live input.
+        """
+        if not self._holding:
+            return
+        if self._frames:
+            logger.info(
+                "Discarding {} retained opening input frames ({:.1f}s of audio)",
+                len(self._frames),
+                self._audio_seconds,
+            )
         self._frames = deque()
         self._audio_seconds = 0.0
 

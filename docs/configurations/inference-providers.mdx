@@ -54,7 +54,7 @@ A provider's realtime and standard services may require separate connection type
 | **BYOK** | Separate compatible external connections for LLM, STT/transcriber, and TTS/voice. |
 | **Realtime** | An external realtime speech-to-speech connection and a separate external LLM for tasks such as extraction and QA. |
 
-In BYOK and Realtime modes, you can also select an external embedding connection on the **Embedding** tab. Its model must match the indexes of the knowledge-base documents you use. Changing the configuration does not rebuild existing indexes. Dograh mode manages embeddings automatically and has no separate embedding controls. Dograh connections are selected only through Dograh mode in the editor.
+In BYOK and Realtime modes, you can also select an external embedding connection on the **Embedding** tab. OpenAI embedding connections accept an optional base URL. Its model must match the indexes of the knowledge-base documents you use. Changing the configuration does not rebuild existing indexes. Dograh mode manages embeddings automatically and has no separate embedding controls. Dograh connections are selected only through Dograh mode in the editor.
 
 In Dograh mode, choose the managed tier under **LLM model**, and click **Voice** to browse, filter, and play voice samples before selecting **Use this voice**. For Dograh's Flux-supported languages and Deepgram Flux multilingual, select **Language hints** with the language checkboxes. Model and language dropdowns offer **Enter Custom Value** where the provider supports it.
 

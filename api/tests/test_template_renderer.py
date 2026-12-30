@@ -1,5 +1,9 @@
+from datetime import UTC, datetime
+
+import pytest
+
 from api.services.workflow.workflow_graph import extract_template_variables
-from api.utils.template_renderer import render_template
+from api.utils.template_renderer import render_template, template_clock
 
 
 def test_initial_context_prefix_resolves_against_flat_context():
@@ -61,6 +65,30 @@ def test_clock_variables_still_render():
 
     assert rendered != "It is "
     assert "{{" not in rendered
+
+
+@pytest.mark.parametrize("clock", ["current_time", "current_weekday"])
+def test_invalid_timezone_suffix_does_not_break_the_prompt(clock):
+    """A name that is not a real timezone must not set the zone for others."""
+    text = f"Help {{{{name}}}}. Now {{{{current_time_IST}}}} {{{{{clock}}}}}"
+    conditional = "{% if name %}" + text + "{% endif %}"
+    context = {"name": "Asha"}
+
+    with template_clock(datetime(2000, 1, 1, 12, tzinfo=UTC)):
+        now = render_template(f"{{{{{clock}}}}}", {})
+
+        assert render_template(text, context) == f"Help Asha. Now  {now}"
+        assert render_template(conditional, context) == f"Help Asha. Now  {now}"
+
+
+def test_bare_clock_variable_uses_the_first_valid_timezone():
+    template = "{{current_time_slot}} {{current_time_Asia/Kolkata}} {{current_weekday}}"
+
+    with template_clock(datetime(2000, 1, 1, 20, tzinfo=UTC)):
+        assert (
+            render_template(template, {"current_time_slot": "5 PM"})
+            == "5 PM 2000-01-02 01:30:00 IST Sunday"
+        )
 
 
 def test_template_renderer_security_error_blocks_exploit():
@@ -243,10 +271,6 @@ def test_legacy_punctuation_and_literal_caller_data():
 
 
 def test_jinja_uses_replay_clock():
-    from datetime import UTC, datetime
-
-    from api.utils.template_renderer import template_clock
-
     with template_clock(datetime(2000, 1, 1, 12, tzinfo=UTC)):
         assert (
             render_template(

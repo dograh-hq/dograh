@@ -65,6 +65,9 @@ class OpeningInputGate(FrameProcessor):
         self._lock = asyncio.Lock()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
+        # Playback can finish while this frame waits for the lock, capture
+        # or VAD. Keep it associated with the buffer it arrived in.
+        frames = self._frames
         await super().process_frame(frame, direction)
         if isinstance(frame, (CancelFrame, EndFrame, StopFrame)):
             self.close()
@@ -91,20 +94,20 @@ class OpeningInputGate(FrameProcessor):
         async with self._lock:
             if self._closed:
                 return
-            if not self._holding:
+            if not self._holding and frames is self._frames:
                 await self.push_frame(frame, direction)
                 return
+            if isinstance(frame, InputAudioRawFrame) and self._capture_audio:
+                await self._capture_audio(frame)
+            if self._closed or frames is not self._frames:
+                return
             if isinstance(frame, InputAudioRawFrame):
-                if self._capture_audio:
-                    await self._capture_audio(frame)
-                    if self._closed:
-                        return
                 self._audio_seconds += len(frame.audio) / (
                     frame.sample_rate * frame.num_channels * 2
                 )
                 if self._vad and not self.heard_speech:
                     state = await self._vad.analyze_audio(frame.audio)
-                    if self._closed:
+                    if self._closed or frames is not self._frames:
                         return
                     self.heard_speech = state in (VADState.SPEAKING, VADState.STOPPING)
             elif isinstance(
@@ -126,17 +129,10 @@ class OpeningInputGate(FrameProcessor):
                 return
             self._frames.append((frame, direction))
 
-    async def discard_retained(self) -> None:
-        """Drop the input retained so far; later input is still retained."""
-        async with self._lock:
-            if self._frames:
-                logger.info(
-                    "Discarding {} retained opening input frames ({:.1f}s of audio)",
-                    len(self._frames),
-                    self._audio_seconds,
-                )
-                self._frames.clear()
-            self._audio_seconds = 0.0
+    def discard_retained(self) -> None:
+        """Switch buffers synchronously at the playback boundary."""
+        self._frames = deque()
+        self._audio_seconds = 0.0
 
     async def release(self) -> None:
         async with self._lock:

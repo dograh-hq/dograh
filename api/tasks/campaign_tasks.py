@@ -1,9 +1,10 @@
 import asyncio
-from typing import Dict
+from typing import Dict, Optional
 
 from loguru import logger
 
 from api.db import db_client
+from api.db.campaign_client import BATCH_FAILURE_COUNT_KEY
 from api.services.campaign.campaign_call_dispatcher import campaign_call_dispatcher
 from api.services.campaign.campaign_event_publisher import (
     get_campaign_event_publisher,
@@ -97,6 +98,50 @@ async def _report_interrupted_batch(
         )
 
 
+async def _fail_campaign(campaign_id: int, error: Exception) -> None:
+    """Stop a campaign whose batch hit an error that waiting cannot heal."""
+    try:
+        await db_client.update_campaign(campaign_id=campaign_id, state="failed")
+        await db_client.append_campaign_log(
+            campaign_id=campaign_id,
+            level="error",
+            event="batch_failed",
+            message=f"Batch processing failed: {error}",
+            details={"error": str(error)},
+        )
+    except Exception as e:
+        logger.error(f"Could not mark campaign {campaign_id} as failed: {e}")
+
+
+async def _report_failed_batch(
+    campaign_id: int, error: Exception, batch_id: Optional[str]
+) -> None:
+    """Tell the orchestrator, which retries the batch or pauses the campaign.
+
+    If the event cannot be sent, the orchestrator's stale check resumes the campaign.
+    """
+    try:
+        publisher = await get_campaign_event_publisher()
+        await publisher.publish_batch_failed(
+            campaign_id=campaign_id,
+            error=str(error),
+            processed_count=0,
+            metadata={"batch_id": batch_id},
+        )
+    except Exception as e:
+        logger.error(f"Could not report failed batch of campaign {campaign_id}: {e}")
+
+
+async def _reset_batch_failures(campaign_id: int) -> None:
+    """Forget earlier failed batches, even if the completion event gets lost."""
+    try:
+        await db_client.reset_campaign_metadata_counter(
+            campaign_id, BATCH_FAILURE_COUNT_KEY
+        )
+    except Exception as e:
+        logger.error(f"Could not reset batch failures of campaign {campaign_id}: {e}")
+
+
 async def process_campaign_batch(
     ctx: Dict, campaign_id: int, batch_size: int = 20
 ) -> None:
@@ -108,19 +153,21 @@ async def process_campaign_batch(
     - Updates queued_run state to 'processed'
     - Updates campaign.processed_rows counter
     - Publishes batch_completed event for orchestrator
-
-    # TODO: May be not fail the campaign immediately on a single batch failure
-    # and propagate the error to campaign orchestrator which can fail the campaign
-    # on some consecutive batch failures.
+    - On an error that may pass, publishes batch_failed and leaves the campaign
+      running; the orchestrator retries, and pauses it after repeated failures
     """
     logger.info(f"Processing batch for campaign {campaign_id}, batch_size={batch_size}")
 
     failed_count = 0
+    batch_finished = False
     try:
         try:
             result = await campaign_call_dispatcher.process_batch_result(
                 campaign_id=campaign_id, batch_size=batch_size
             )
+            batch_finished = True
+            if result.processed:
+                await _reset_batch_failures(campaign_id)
             publisher = await get_campaign_event_publisher()
         except asyncio.CancelledError:
             # The job was cancelled (deadline or worker shutdown) before it
@@ -152,21 +199,16 @@ async def process_campaign_batch(
     except Exception as e:
         logger.error(f"Error processing batch for campaign {campaign_id}: {e}")
 
-        # Publish batch failed event
-        publisher = await get_campaign_event_publisher()
-        await publisher.publish_batch_failed(
-            campaign_id=campaign_id,
-            error=str(e),
-            processed_count=0,
-        )
+        if batch_finished:
+            # Only the completion event was lost. The contacts are handled, so this
+            # is no batch failure: the orchestrator's stale check schedules the next.
+            raise
 
-        # Update campaign state to failed
-        await db_client.update_campaign(campaign_id=campaign_id, state="failed")
-        await db_client.append_campaign_log(
-            campaign_id=campaign_id,
-            level="error",
-            event="batch_failed",
-            message=f"Batch processing failed: {e}",
-            details={"error": str(e)},
-        )
+        # ValueError means a missing campaign or unusable telephony settings.
+        # Waiting does not heal those. Save the state before the event goes out,
+        # so that the orchestrator does not retry the batch.
+        if isinstance(e, ValueError):
+            await _fail_campaign(campaign_id, e)
+        await _report_failed_batch(campaign_id, e, (ctx or {}).get("job_id"))
+
         raise

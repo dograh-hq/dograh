@@ -289,12 +289,28 @@ async def test_discarding_retained_input_keeps_input_that_arrives_later():
         ProposedUserStoppedSpeakingFrame(),
     ):
         await retained.process_frame(frame, D)
-    await retained.discard_retained()
+    retained.discard_retained()
     later = InputAudioRawFrame(bytes(640), 16000, 1)
     await retained.process_frame(later, D)
     retained.push_frame.assert_not_awaited()
     await retained.release()
     retained.push_frame.assert_awaited_once_with(later, D)
+
+
+@pytest.mark.asyncio
+async def test_discard_during_capture_keeps_only_later_audio():
+    async def capture(frame):
+        if frame is early:
+            retained.discard_retained()
+
+    retained = OpeningInputGate(capture_audio=capture)
+    retained.push_frame = AsyncMock()
+    early = InputAudioRawFrame(bytes(640), 16000, 1)
+    reply = InputAudioRawFrame(bytes(640), 16000, 1)
+    await retained.process_frame(early, D)
+    await retained.process_frame(reply, D)
+    await retained.release()
+    retained.push_frame.assert_awaited_once_with(reply, D)
 
 
 def greeting_node(*, allow_interrupt=False, ignore=True):
@@ -327,7 +343,7 @@ async def test_realtime_protected_greeting_can_drop_speech_heard_until_it_ends(
     await retained.process_frame(before, D)
     speech = engine.speech_playback.create(greeting=True)
     engine._configure_greeting(speech, greeting_node(ignore=ignore))
-    assert speech.ignore_caller_speech is ignore
+    assert (speech.discard_greeting_input is not None) is ignore
     release = asyncio.create_task(engine.release_opening_input(speech))
     try:
         await asyncio.sleep(0)
@@ -336,8 +352,7 @@ async def test_realtime_protected_greeting_can_drop_speech_heard_until_it_ends(
         # The greeting ends while the provider is still starting up; the
         # caller's reply in that gap must survive.
         speech.finish(PlaybackOutcome.PLAYED)
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        # No event-loop yield between playback completion and the reply.
         reply = InputAudioRawFrame(b"\x05\x06" * 320, 16000, 1)
         await retained.process_frame(reply, D)
         retained.push_frame.assert_not_awaited()
@@ -365,7 +380,7 @@ async def test_ignoring_greeting_speech_needs_a_protected_realtime_greeting(
     engine._configure_greeting(
         speech, greeting_node(allow_interrupt=allow_interrupt, ignore=True)
     )
-    assert speech.ignore_caller_speech is False
+    assert speech.discard_greeting_input is None
     engine.speech_playback.cancel_all()
 
 

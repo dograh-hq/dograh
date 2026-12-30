@@ -279,6 +279,155 @@ async def test_cascade_retains_turn_boundaries_with_their_transcript():
     assert [call.args[0] for call in retained.push_frame.await_args_list] == frames
 
 
+@pytest.mark.asyncio
+async def test_discarding_retained_input_keeps_input_that_arrives_later():
+    retained = gate()
+    for frame in (
+        ProposedUserStartedSpeakingFrame(),
+        InputAudioRawFrame(bytes(640), 16000, 1),
+        TranscriptionFrame("Hello?", "caller", ""),
+        ProposedUserStoppedSpeakingFrame(),
+    ):
+        await retained.process_frame(frame, D)
+    retained.discard_retained()
+    later = InputAudioRawFrame(bytes(640), 16000, 1)
+    await retained.process_frame(later, D)
+    retained.push_frame.assert_not_awaited()
+    await retained.release()
+    retained.push_frame.assert_awaited_once_with(later, D)
+
+
+@pytest.mark.asyncio
+async def test_discard_during_capture_keeps_only_later_audio():
+    async def capture(frame):
+        if frame is early:
+            retained.discard_retained()
+
+    retained = OpeningInputGate(capture_audio=capture)
+    retained.push_frame = AsyncMock()
+    early = InputAudioRawFrame(bytes(640), 16000, 1)
+    reply = InputAudioRawFrame(bytes(640), 16000, 1)
+    await retained.process_frame(early, D)
+    await retained.process_frame(reply, D)
+    await retained.release()
+    retained.push_frame.assert_awaited_once_with(reply, D)
+
+
+def greeting_node(*, allow_interrupt=False, ignore=True):
+    return SimpleNamespace(
+        id="start",
+        name="Start",
+        allow_greeting_interrupt=allow_interrupt,
+        greeting_interrupt_min_words=2,
+        ignore_greeting_speech=ignore,
+    )
+
+
+@pytest.mark.parametrize("ignore", [False, True])
+@pytest.mark.asyncio
+async def test_realtime_protected_greeting_can_drop_speech_heard_until_it_ends(
+    ignore,
+):
+    engine = PipecatEngine(workflow=None, call_context_vars={}, is_realtime=True)
+    input_ready = asyncio.Event()
+
+    async def provider_input():
+        await input_ready.wait()
+
+    engine.active_agent.llm = SimpleNamespace(
+        wait_for_input_ready=AsyncMock(side_effect=provider_input)
+    )
+    engine.wait_for_generation_ready = AsyncMock(return_value=True)
+    engine.opening.input_gate = retained = gate()
+    before = InputAudioRawFrame(b"\x01\x02" * 320, 16000, 1)
+    await retained.process_frame(before, D)
+    speech = engine.speech_playback.create(greeting=True)
+    engine._configure_greeting(speech, greeting_node(ignore=ignore))
+    assert (speech.discard_greeting_input is not None) is ignore
+    release = asyncio.create_task(engine.release_opening_input(speech))
+    try:
+        await asyncio.sleep(0)
+        during = InputAudioRawFrame(b"\x03\x04" * 320, 16000, 1)
+        await retained.process_frame(during, D)
+        # The greeting ends while the provider is still starting up; the
+        # caller's reply in that gap must survive.
+        speech.finish(PlaybackOutcome.PLAYED)
+        # No event-loop yield between playback completion and the reply.
+        reply = InputAudioRawFrame(b"\x05\x06" * 320, 16000, 1)
+        await retained.process_frame(reply, D)
+        retained.push_frame.assert_not_awaited()
+        input_ready.set()
+        await asyncio.wait_for(release, 1)
+        pushed = [call.args[0] for call in retained.push_frame.await_args_list]
+        assert pushed == ([reply] if ignore else [before, during, reply])
+    finally:
+        input_ready.set()
+        release.cancel()
+        await asyncio.gather(release, return_exceptions=True)
+        engine.speech_playback.cancel_all()
+        await engine.opening.close()
+
+
+def protected_realtime_opening():
+    engine = PipecatEngine(workflow=None, call_context_vars={}, is_realtime=True)
+    engine.active_agent.llm = SimpleNamespace(wait_for_input_ready=AsyncMock())
+    engine.wait_for_generation_ready = AsyncMock(return_value=True)
+    engine.opening.input_gate = retained = gate()
+    speech = engine.speech_playback.create(greeting=True)
+    engine._configure_greeting(speech, greeting_node())
+    return engine, retained, speech
+
+
+@pytest.mark.asyncio
+async def test_reply_survives_when_greeting_ends_before_release_starts():
+    # A recorded greeting can finish while queue_node_opening still waits for
+    # generation, so release_opening_input only starts after the reply.
+    engine, retained, speech = protected_realtime_opening()
+    hello = InputAudioRawFrame(b"\x01\x02" * 320, 16000, 1)
+    reply = InputAudioRawFrame(b"\x05\x06" * 320, 16000, 1)
+    await retained.process_frame(hello, D)
+    speech.finish(PlaybackOutcome.PLAYED)
+    await asyncio.sleep(0)
+    await retained.process_frame(reply, D)
+    await asyncio.wait_for(engine.release_opening_input(speech), 1)
+    retained.push_frame.assert_awaited_once_with(reply, D)
+    await engine.opening.close()
+
+
+@pytest.mark.asyncio
+async def test_later_protected_greeting_does_not_drop_live_input():
+    engine, retained, speech = protected_realtime_opening()
+    speech.finish(PlaybackOutcome.PLAYED)
+    await engine.release_opening_input(speech)
+    later = engine.speech_playback.create(greeting=True)
+    engine._configure_greeting(later, greeting_node())
+    live = InputAudioRawFrame(bytes(640), 16000, 1)
+    async with retained._lock:
+        processing = asyncio.create_task(retained.process_frame(live, D))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        later.finish(PlaybackOutcome.PLAYED)
+    await asyncio.wait_for(processing, 1)
+    retained.push_frame.assert_awaited_once_with(live, D)
+    await engine.opening.close()
+
+
+@pytest.mark.parametrize(
+    ("realtime", "allow_interrupt"), [(True, True), (False, False)]
+)
+@pytest.mark.asyncio
+async def test_ignoring_greeting_speech_needs_a_protected_realtime_greeting(
+    realtime, allow_interrupt
+):
+    engine = PipecatEngine(workflow=None, call_context_vars={}, is_realtime=realtime)
+    speech = engine.speech_playback.create(greeting=True)
+    engine._configure_greeting(
+        speech, greeting_node(allow_interrupt=allow_interrupt, ignore=True)
+    )
+    assert speech.discard_greeting_input is None
+    engine.speech_playback.cancel_all()
+
+
 @pytest.mark.parametrize("finalized", [False, True])
 @pytest.mark.asyncio
 async def test_buffered_transcript_survives_turn_start_interruption(finalized):

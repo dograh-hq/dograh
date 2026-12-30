@@ -1463,6 +1463,14 @@ class PipecatEngine:
             speech.log_context.update(node_id=node.id, node_name=node.name)
         speech.allow_interrupt = getattr(node, "allow_greeting_interrupt", True)
         speech.interrupt_min_words = getattr(node, "greeting_interrupt_min_words", 2)
+        # Only realtime openings retain caller input in the opening gate;
+        # cascade openings go through the answer supervisor.
+        if (
+            self._is_realtime
+            and not speech.allow_interrupt
+            and getattr(node, "ignore_greeting_speech", False)
+        ):
+            speech.discard_greeting_input = self._discard_greeting_input
         speech.log_context["pipeline_type"] = (
             "realtime" if self._is_realtime else "cascade"
         )
@@ -1538,6 +1546,10 @@ class PipecatEngine:
             logger.exception("Could not release opening caller input")
             if not self.is_call_disposed():
                 await self.end_call_with_reason(EndTaskReason.PIPELINE_ERROR.value)
+
+    def _discard_greeting_input(self) -> None:
+        if self.opening.input_gate is not None:
+            self.opening.input_gate.discard_retained()
 
     async def _handle_end_node(self, node: Node) -> None:
         """Handle end node execution."""

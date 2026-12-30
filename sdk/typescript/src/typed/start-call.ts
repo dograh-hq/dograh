@@ -69,6 +69,10 @@ export interface StartCall {
      */
     greeting_interrupt_min_words?: number;
     /**
+     * Realtime only: when the greeting cannot be interrupted, drop what the caller said before and during it instead of answering it once the greeting ends. Useful for outbound calls, where the caller's first words ("Hello?") are not an answer to the greeting. The dropped speech is not transcribed.
+     */
+    ignore_greeting_speech?: boolean;
+    /**
      * Agent system prompt for the opening turn. Supports {{template_variables}} from pre-call fetch and the initial context.
      */
     prompt: string;

@@ -85,6 +85,8 @@ class SpeechPlayback:
         self.started = False
         self.allow_interrupt = True
         self.interrupt_min_words = 2
+        # Drop caller input retained until a protected greeting finishes.
+        self.discard_greeting_input: Callable[[], None] | None = None
         # Generated realtime text remains owned by the provider aggregator.
         self.manage_text = True
         self.text: str | None = None
@@ -132,6 +134,9 @@ class SpeechPlayback:
             logger.warning(f"Speech {self.id} timed out; releasing its wait and mute")
         self.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
         self.delivered_text = self._delivered_text(outcome)
+        if self.discard_greeting_input is not None:
+            self.discard_greeting_input()
+            self.discard_greeting_input = None
         self._result.set_result(outcome)
         for observer in self._owner._observers:
             observer.on_speech_finished(self.id, outcome)

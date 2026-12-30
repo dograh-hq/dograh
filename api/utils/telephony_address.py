@@ -25,6 +25,23 @@ AddressType = Literal["pstn", "sip_uri", "sip_extension"]
 
 _PSTN_DIGITS_RE = re.compile(r"^\d{8,15}$")
 _PSTN_STRIP_RE = re.compile(r"[\s\-\(\)]")
+# National numbers that begin with their own country's dial code, such as the
+# Indian mobile 91234 56780. The length shows that the leading digits belong to
+# the number. Countries where the same digits can be read both ways (DE, AT, FI)
+# are left out, as are Italian numbers starting "390", which may be landlines
+# that already carry the country code.
+_NATIONAL_WITH_DIAL_CODE_RES = {
+    "BE": re.compile(r"32\d{6}"),
+    "BR": re.compile(r"55\d{8,9}"),
+    "CH": re.compile(r"41\d{7}"),
+    "DK": re.compile(r"45\d{6}"),
+    "FR": re.compile(r"33\d{7}"),
+    "IN": re.compile(r"91\d{8}"),
+    "IT": re.compile(r"39[1-9]\d{6,7}"),
+    "NL": re.compile(r"31\d{7}"),
+    "NO": re.compile(r"47\d{6}"),
+    "SE": re.compile(r"46\d{6}"),
+}
 # RFC 3261 SIP URI: sip:user@host[:port][;params][?headers]
 # We only normalize scheme, host, port, and the user part (preserving case).
 _SIP_URI_RE = re.compile(
@@ -61,16 +78,19 @@ def normalize_telephony_address(
         return _normalize_sip_uri(raw)
 
     digits = _PSTN_STRIP_RE.sub("", raw)
-    if digits.startswith("+"):
+    has_plus = digits.startswith("+")
+    if has_plus:
         digits = digits[1:]
     if _PSTN_DIGITS_RE.fullmatch(digits):
-        return _normalize_pstn(digits, country_hint)
+        return _normalize_pstn(digits, country_hint, has_plus=has_plus)
 
     # Anything else — short numeric extension, alphanumeric username, etc.
     return NormalizedAddress(canonical=raw.lower(), address_type="sip_extension")
 
 
-def _normalize_pstn(digits: str, country_hint: Optional[str]) -> NormalizedAddress:
+def _normalize_pstn(
+    digits: str, country_hint: Optional[str], *, has_plus: bool
+) -> NormalizedAddress:
     country_code: Optional[str] = None
 
     # If a country hint is given and the digits don't already start with that
@@ -80,7 +100,13 @@ def _normalize_pstn(digits: str, country_hint: Optional[str]) -> NormalizedAddre
         dial = get_country_code(country_hint)
         if dial:
             country_code = country_hint.upper()
-            if not digits.startswith(dial):
+            national_re = _NATIONAL_WITH_DIAL_CODE_RES.get(country_code)
+            is_national = (
+                not has_plus
+                and national_re is not None
+                and national_re.fullmatch(digits) is not None
+            )
+            if is_national or not digits.startswith(dial):
                 stripped = digits.lstrip("0")
                 # Only apply the hint if doing so yields a sane E.164 length.
                 candidate = f"{dial}{stripped}"

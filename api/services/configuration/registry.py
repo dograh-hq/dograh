@@ -132,6 +132,7 @@ class ServiceProviders(str, Enum):
     MURF = "murf"
     SPEECHIFY = "speechify"
     SONIOX = "soniox"
+    GNANI = "gnani"
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.MURF,
         ServiceProviders.SPEECHIFY,
         ServiceProviders.SONIOX,
+        ServiceProviders.GNANI,
     ]
     api_key: str | list[str]
 
@@ -464,6 +466,11 @@ SPEECHMATICS_PROVIDER = Provider("speechmatics", "Speechmatics")
 ASSEMBLYAI_PROVIDER = Provider("assemblyai", "AssemblyAI")
 GLADIA_PROVIDER = Provider("gladia", "Gladia")
 SONIOX_PROVIDER = Provider("soniox", "Soniox")
+GNANI_PROVIDER = Provider(
+    "gnani",
+    "Gnani",
+    provider_docs_url="https://docs.gnani.ai/api/introduction/introduction",
+)
 SPEACHES_PROVIDER = Provider(
     "speaches",
     "Local Models (Speaches)",
@@ -522,6 +529,11 @@ ATLASCLOUD_MODELS = [
 HOPPER_API_BASE_URL = "https://api.withhopper.com/v1"
 HOPPER_MODELS = [
     "gemma-4-31b",
+]
+
+GNANI_API_BASE_URL = "https://api.vachana.ai/v1"
+GNANI_LLM_MODELS = [
+    "evon-v3.5",
 ]
 
 GROQ_MODELS = [
@@ -591,6 +603,17 @@ class HopperLLMConfiguration(BaseChatLLMConfiguration):
         default="gemma-4-31b",
         description="Hopper chat model.",
         json_schema_extra={"examples": HOPPER_MODELS, "allow_custom_input": True},
+    )
+
+
+@register_llm(provider=GNANI_PROVIDER)
+class GnaniLLMConfiguration(BaseChatLLMConfiguration):
+    temperature: float | None = temperature_field("gnani", 0.1)
+    provider: Literal[ServiceProviders.GNANI] = ServiceProviders.GNANI
+    model: str = Field(
+        default="evon-v3.5",
+        description="Gnani Evon chat model.",
+        json_schema_extra={"examples": GNANI_LLM_MODELS, "allow_custom_input": True},
     )
 
 
@@ -1241,6 +1264,7 @@ LLMConfig = Annotated[
         OpenAILLMService,
         AtlasCloudLLMService,
         HopperLLMConfiguration,
+        GnaniLLMConfiguration,
         GoogleVertexLLMConfiguration,
         GroqLLMService,
         OpenRouterLLMConfiguration,

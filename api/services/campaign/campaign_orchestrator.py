@@ -454,8 +454,10 @@ class CampaignOrchestrator:
         campaign_id = event.campaign_id
         batch_id = (event.metadata or {}).get("batch_id")
         current_id = self._batch_job_ids.get(campaign_id)
+        # Workers from before this field was added send no batch id, which does not
+        # show that the current batch failed.
         if campaign_id in self._batch_retries or (
-            batch_id and current_id and batch_id != current_id
+            current_id and batch_id != current_id
         ):
             logger.info(
                 f"campaign_id: {campaign_id} - Ignoring repeated or outdated "

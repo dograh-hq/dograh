@@ -316,13 +316,16 @@ async def test_two_failure_events_start_one_batch(failing, together):
 
 
 @pytest.mark.asyncio
-async def test_late_failure_of_an_old_batch_leaves_the_running_one_alone(failing):
+@pytest.mark.parametrize("batch_id", ["job-1", None])
+async def test_late_failure_of_an_old_batch_leaves_the_running_one_alone(
+    failing, batch_id
+):
     s = failing
     await s.orchestrator._schedule_next_batch(48)
     s.orchestrator._clear_campaign_state(48)
     await s.orchestrator._schedule_next_batch(48)
 
-    await s.orchestrator._handle_event(failed("job-1"))
+    await s.orchestrator._handle_event(failed(batch_id))
     await asyncio.sleep(0.05)
 
     assert s.enqueue.await_count == 2

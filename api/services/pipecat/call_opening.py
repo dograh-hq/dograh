@@ -126,22 +126,20 @@ class OpeningInputGate(FrameProcessor):
                 return
             self._frames.append((frame, direction))
 
-    async def release(self, *, discard: bool = False) -> None:
-        """Open the gate, replaying retained input in arrival order.
-
-        Args:
-            discard: Drop the retained input instead of replaying it, so speech
-                heard before the gate opened never reaches recognition or the
-                model.
-        """
+    async def discard_retained(self) -> None:
+        """Drop the input retained so far; later input is still retained."""
         async with self._lock:
-            if discard and self._frames:
+            if self._frames:
                 logger.info(
                     "Discarding {} retained opening input frames ({:.1f}s of audio)",
                     len(self._frames),
                     self._audio_seconds,
                 )
                 self._frames.clear()
+            self._audio_seconds = 0.0
+
+    async def release(self) -> None:
+        async with self._lock:
             while self._frames and not self._closed:
                 frame, direction = self._frames.popleft()
                 if isinstance(frame, TranscriptionFrame):

@@ -111,8 +111,9 @@ class StartCall(TypedNode):
 
     ignore_greeting_speech: bool = False
     """
-    When the greeting cannot be interrupted, drop what the caller said
-    before and during it instead of answering it once the greeting ends.
+    Realtime only: when the greeting cannot be interrupted, drop what the
+    caller said before and during it instead of answering it once the
+    greeting ends.
     Useful for outbound calls, where the caller's first words ("Hello?") are
     not an answer to the greeting. The dropped speech is not transcribed.
     """

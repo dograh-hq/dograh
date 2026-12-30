@@ -461,11 +461,11 @@ class StartCallNodeData(
         ui_type=PropertyType.boolean,
         display_name="Ignore Caller Speech During Greeting",
         description=(
-            "When the greeting cannot be interrupted, drop what the caller said "
-            "before and during it instead of answering it once the greeting ends. "
-            "Useful for outbound calls, where the caller's first words "
-            '("Hello?") are not an answer to the greeting. The dropped speech '
-            "is not transcribed."
+            "Realtime only: when the greeting cannot be interrupted, drop what "
+            "the caller said before and during it instead of answering it once "
+            "the greeting ends. Useful for outbound calls, where the caller's "
+            'first words ("Hello?") are not an answer to the greeting. The '
+            "dropped speech is not transcribed."
         ),
         display_options=DisplayOptions(show={"allow_greeting_interrupt": [False]}),
     )

@@ -1463,8 +1463,12 @@ class PipecatEngine:
             speech.log_context.update(node_id=node.id, node_name=node.name)
         speech.allow_interrupt = getattr(node, "allow_greeting_interrupt", True)
         speech.interrupt_min_words = getattr(node, "greeting_interrupt_min_words", 2)
-        speech.ignore_caller_speech = not speech.allow_interrupt and getattr(
-            node, "ignore_greeting_speech", False
+        # Only realtime openings retain caller input in the opening gate;
+        # cascade openings go through the answer supervisor.
+        speech.ignore_caller_speech = (
+            self._is_realtime
+            and not speech.allow_interrupt
+            and getattr(node, "ignore_greeting_speech", False)
         )
         speech.log_context["pipeline_type"] = (
             "realtime" if self._is_realtime else "cascade"
@@ -1526,6 +1530,15 @@ class PipecatEngine:
         gate = self.opening.input_gate
         if gate is None:
             return
+        # Drop what was said before and during a protected greeting at the
+        # moment it ends, so a reply given while the provider is still
+        # starting up is kept.
+        discard = None
+        if speech is not None and not speech.allow_interrupt:
+            if speech.ignore_caller_speech:
+                discard = asyncio.create_task(
+                    self._discard_greeting_input(gate, speech)
+                )
         try:
             if not await self.wait_for_generation_ready():
                 return
@@ -1533,18 +1546,25 @@ class PipecatEngine:
                 service = self.active_agent.llm
                 async with asyncio.timeout(INITIAL_AGENT_STARTUP_TIMEOUT_SECONDS):
                     await service.wait_for_input_ready()
-            discard = False
             if speech is not None and not speech.allow_interrupt:
                 await speech.wait()
-                # Everything retained so far was said before or during the
-                # protected greeting; the node may ask for it to be dropped.
-                discard = speech.ignore_caller_speech
+            if discard is not None:
+                await discard
             if not self.is_call_disposed():
-                await gate.release(discard=discard)
+                await gate.release()
         except Exception:  # noqa: BLE001 - failed readiness must terminate the call
             logger.exception("Could not release opening caller input")
             if not self.is_call_disposed():
                 await self.end_call_with_reason(EndTaskReason.PIPELINE_ERROR.value)
+        finally:
+            if discard is not None and not discard.done():
+                discard.cancel()
+                await asyncio.gather(discard, return_exceptions=True)
+
+    @staticmethod
+    async def _discard_greeting_input(gate, speech: SpeechPlayback) -> None:
+        await speech.wait()
+        await gate.discard_retained()
 
     async def _handle_end_node(self, node: Node) -> None:
         """Handle end node execution."""

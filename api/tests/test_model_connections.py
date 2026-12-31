@@ -502,13 +502,15 @@ async def test_one_account_runs_standard_and_realtime_with_pinned_credentials(
 ):
     row = connection(realtime_provider if legacy else provider, keys=["one", "two"])
     row.connection_settings = connection_settings
+    # OpenAI's default model has no temperature setting to override below.
+    llm_settings = {"model": "gpt-6-luna"} if provider == "openai" else {}
     catalog(
         row,
         default=True,
         configuration={
             "version": 3,
             "mode": "realtime",
-            "llm": selection(row),
+            "llm": selection(row, **llm_settings),
             "realtime": selection(row),
         },
     )

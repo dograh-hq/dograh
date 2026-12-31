@@ -24,7 +24,11 @@ from api.schemas.workflow_configurations import (
 )
 from api.services.call_concurrency import call_concurrency
 from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
-from api.services.configuration.registry import ServiceProviders
+from api.services.configuration.registry import (
+    REGISTRY,
+    ServiceProviders,
+    ServiceType,
+)
 from api.services.enterprise import enterprise
 from api.services.integrations import (
     IntegrationRuntimeContext,
@@ -146,6 +150,13 @@ DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
 EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 
 
+def _default_llm_model(provider: str) -> str:
+    """The provider's own default model, for configurations that saved none."""
+    config_cls = REGISTRY[ServiceType.LLM].get(provider)
+    # The service factory rejects unknown providers with a clear error.
+    return config_cls.model_fields["model"].default if config_cls else ""
+
+
 def _create_answer_supervisor(
     voicemail_config,
     *,
@@ -173,9 +184,10 @@ def _create_answer_supervisor(
             usage_context="voicemail_detection",
         )
     else:
+        provider = voicemail_config.get("provider", "openai")
         classifier_llm = create_llm_service_from_provider(
-            provider=voicemail_config.get("provider", "openai"),
-            model=voicemail_config.get("model", "gpt-4.1"),
+            provider=provider,
+            model=voicemail_config.get("model") or _default_llm_model(provider),
             api_key=voicemail_config.get("api_key", ""),
             usage_context="voicemail_detection",
         )

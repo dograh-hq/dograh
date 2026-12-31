@@ -24,6 +24,7 @@ from api.mcp_server.tools.agent_settings import (
     update_agent_settings,
 )
 from api.schemas.voices import VoiceInfo, VoicesResponse
+from api.services.configuration.registry import OPENAI_DEFAULT_MODEL
 from api.services.workflow import agent_settings as service
 
 GRAPH = {
@@ -847,17 +848,17 @@ async def test_listing_covers_only_connected_providers(world, as_user):
     assert providers[("llm", "openai")]["connections"] == [
         {"uuid": world.openai.uuid, "name": "OpenAI main"}
     ]
-    assert providers[("llm", "openai")]["default_model"] == "gpt-4.1"
+    assert providers[("llm", "openai")]["default_model"] == OPENAI_DEFAULT_MODEL
     assert providers[("stt", "openai")]["languages"]
     models = {
         (item["kind"], item["provider"], item["model"]) for item in result["models"]
     }
-    assert ("llm", "openai", "gpt-4.1") in models
+    assert ("llm", "openai", OPENAI_DEFAULT_MODEL) in models
     assert ("tts", "elevenlabs", "eleven_flash_v2_5") in models
     assert {
         "kind": "llm",
         "provider": "openai",
-        "model": "gpt-4.1",
+        "model": OPENAI_DEFAULT_MODEL,
         "is_default": True,
     } in (result["models"])
     assert result["voices"] == []
@@ -869,13 +870,13 @@ async def test_listing_covers_only_connected_providers(world, as_user):
 async def test_listing_filters_by_kind_provider_query_and_limit(world, as_user):
     as_user(world.user)
 
-    llm = await list_voices_and_models(kind="llm", query="MINI")
+    llm = await list_voices_and_models(kind="llm", query="LUNA")
     eleven = await list_voices_and_models(kind="tts", provider="ElevenLabs")
     capped = await list_voices_and_models(kind="tts", limit=2)
     missing = await list_voices_and_models(kind="llm", provider="groq")
 
     assert {item["kind"] for item in llm["providers"]} == {"llm"}
-    assert llm["models"] and all("mini" in item["model"] for item in llm["models"])
+    assert llm["models"] and all("luna" in item["model"] for item in llm["models"])
     assert [item["provider"] for item in eleven["providers"]] == ["elevenlabs"]
     assert {item["provider"] for item in eleven["models"]} == {"elevenlabs"}
     assert len(capped["models"]) == 2

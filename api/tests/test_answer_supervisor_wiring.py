@@ -293,6 +293,39 @@ async def test_initial_response_respects_call_disposal(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "provider", "model"),
+    [
+        ({}, "openai", "gpt-5.4"),
+        ({"provider": "openai", "model": None}, "openai", "gpt-5.4"),
+        ({"provider": "groq"}, "groq", "openai/gpt-oss-120b"),
+        ({"provider": "groq", "model": "my-model"}, "groq", "my-model"),
+    ],
+)
+async def test_detector_without_a_saved_model_uses_its_providers_default(
+    monkeypatch, saved, provider, model
+):
+    from api.services.pipecat.run_pipeline import _create_answer_supervisor
+
+    provider_factory = Mock(return_value=SimpleNamespace(run_inference=AsyncMock()))
+    monkeypatch.setattr(
+        "api.services.pipecat.run_pipeline.create_llm_service_from_provider",
+        provider_factory,
+    )
+    supervisor = _create_answer_supervisor(
+        {"enabled": True, "use_workflow_llm": False, "api_key": "test-key", **saved},
+        is_realtime=False,
+        start_node=None,
+        context=None,
+        user_config=object(),
+        correlation_id="test-run",
+    )
+    await supervisor.close()
+    kwargs = provider_factory.call_args.kwargs
+    assert (kwargs["provider"], kwargs["model"]) == (provider, model)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("use_workflow_llm", [False, True])
 async def test_saved_detector_settings_build_a_private_classifier_with_saved_instructions(
     monkeypatch, use_workflow_llm

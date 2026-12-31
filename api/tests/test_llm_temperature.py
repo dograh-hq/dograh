@@ -26,6 +26,9 @@ from api.services.pipecat.service_factory import (
 )
 
 PROVIDERS = list(REGISTRY[ServiceType.LLM])
+# OpenAI's default model has no temperature setting, so the tests that need one
+# name a model that does.
+SAMPLING_MODEL = {"openai": {"model": "gpt-6-luna"}}
 
 
 def _config(provider, **overrides):
@@ -64,7 +67,9 @@ def _request_temperature(service):
 @pytest.mark.parametrize("provider", PROVIDERS)
 @pytest.mark.parametrize("temperature", [0.0, 0.73, None])
 def test_saved_temperature_reaches_provider_request(provider, temperature):
-    config = _config(provider, temperature=temperature)
+    config = _config(
+        provider, temperature=temperature, **SAMPLING_MODEL.get(provider, {})
+    )
     # Emulate persistence and reload through the discriminated request schema.
     saved = EffectiveAIModelConfiguration(llm=config).model_dump_json(exclude_none=True)
     reloaded = EffectiveAIModelConfiguration.model_validate_json(saved)
@@ -74,7 +79,7 @@ def test_saved_temperature_reaches_provider_request(provider, temperature):
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_omitted_temperature_preserves_existing_factory_defaults(provider):
-    config = _config(provider)
+    config = _config(provider, **SAMPLING_MODEL.get(provider, {}))
     service = create_llm_service_from_provider(
         provider,
         config.model,
@@ -137,7 +142,7 @@ def test_temperature_serialization_respects_explicit_field_filters():
         exclude_none=True, exclude={"temperature"}
     )
     assert config.model_dump(exclude_none=True, include={"model"}) == {
-        "model": "gpt-4.1"
+        "model": "gpt-5.4"
     }
 
 
@@ -243,7 +248,7 @@ def test_custom_openai_endpoint_preserves_server_defined_upper_bound(base_url):
 )
 def test_standard_openai_endpoint_enforces_upper_bound(base_url):
     with pytest.raises(ValidationError):
-        _config("openai", base_url=base_url, temperature=3)
+        _config("openai", model="gpt-6-luna", base_url=base_url, temperature=3)
     with pytest.raises(HTTPException) as exc:
         create_llm_service_from_provider(
             "openai", "gpt-4.1", "test-key", base_url=base_url, temperature=3
@@ -256,7 +261,7 @@ def test_standard_openai_endpoint_enforces_upper_bound(base_url):
 )
 def test_incomplete_openai_endpoint_does_not_relax_temperature_limit(base_url):
     with pytest.raises(ValidationError, match="between 0 and 2.0"):
-        _config("openai", base_url=base_url, temperature=3)
+        _config("openai", model="gpt-6-luna", base_url=base_url, temperature=3)
 
 
 @pytest.mark.parametrize("temperature", [0.0, 0.73, 1.0])

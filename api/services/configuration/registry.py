@@ -504,14 +504,8 @@ AWS_NOVA_SONIC_PROVIDER = Provider(
     ),
 )
 
-OPENAI_MODELS = [
-    "gpt-4.1",
-    "gpt-4.1-mini",
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-5-nano",
-    "gpt-6-luna",
-]
+OPENAI_DEFAULT_MODEL = "gpt-5.4"
+OPENAI_MODELS = [OPENAI_DEFAULT_MODEL, "gpt-6-luna"]
 
 ATLASCLOUD_API_BASE_URL = "https://api.atlascloud.ai/v1"
 ATLASCLOUD_MODELS = [
@@ -551,7 +545,7 @@ class OpenAILLMService(BaseChatLLMConfiguration):
     temperature: float | None = temperature_field("openai", 0.1)
     provider: Literal[ServiceProviders.OPENAI] = ServiceProviders.OPENAI
     model: str = Field(
-        default="gpt-4.1",
+        default=OPENAI_DEFAULT_MODEL,
         description="OpenAI chat model to use.",
         json_schema_extra={"examples": OPENAI_MODELS, "allow_custom_input": True},
     )

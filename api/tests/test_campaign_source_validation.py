@@ -216,3 +216,13 @@ def test_ambiguous_headers_rejected(headers):
     )
     assert not result.is_valid
     assert "Duplicate CSV column" in result.error.message
+
+
+def test_blank_header_cells_are_not_duplicates():
+    """Spreadsheet exports often end in blank header cells, e.g. `a,b,,`."""
+    result = CampaignSourceSyncService.validate_source_data(
+        ["phone_number", "first_name", "", " "],
+        [["+14155550100", "Alice", "", ""]],
+        require_e164=True,
+    )
+    assert result.is_valid, result.error

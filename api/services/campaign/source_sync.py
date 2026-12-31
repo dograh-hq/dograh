@@ -195,10 +195,20 @@ class CampaignSourceSyncService(ABC):
 
         # Check for empty values in required columns
         col_indices = {col: columns[col.casefold()] for col in required_columns}
+        phone_idx = columns.get("phone_number")
+
+        def is_dialled(row: list[str]) -> bool:
+            # Rows without a phone number are skipped by phone validation and
+            # by sync, so they never render a template.
+            if phone_idx is None:
+                return True
+            return len(row) > phone_idx and bool(row[phone_idx].strip())
 
         for col, idx in col_indices.items():
             empty_rows = []
             for row_idx, row in enumerate(rows, start=2):
+                if not is_dialled(row):
+                    continue
                 if len(row) <= idx or not row[idx].strip():
                     empty_rows.append(row_idx)
 

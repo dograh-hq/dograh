@@ -1160,6 +1160,12 @@ function DictionarySection({
 // Section: Voicemail & Screening
 // ---------------------------------------------------------------------------
 
+// A configuration saved without a model uses its provider's own default on the
+// server, so only OpenAI gets a name filled in here.
+function defaultVoicemailModel(provider: string): string {
+    return provider === "openai" ? DEFAULT_VOICEMAIL_MODEL : "";
+}
+
 function VoicemailSection({
     workflowConfigurations,
     defaultAnswerClassifierPrompt,
@@ -1179,7 +1185,9 @@ function VoicemailSection({
     const [enabled, setEnabled] = useState(getConfig().enabled);
     const [useWorkflowLlm, setUseWorkflowLlm] = useState(getConfig().use_workflow_llm);
     const [provider, setProvider] = useState(getConfig().provider || "openai");
-    const [model, setModel] = useState(getConfig().model || DEFAULT_VOICEMAIL_MODEL);
+    const [model, setModel] = useState(
+        getConfig().model || defaultVoicemailModel(getConfig().provider || "openai"),
+    );
     const [apiKey, setApiKey] = useState(getConfig().api_key || "");
     const savedPrompt = getConfig().system_prompt;
     const [systemPrompt, setSystemPrompt] = useState(savedPrompt || "");
@@ -1204,7 +1212,7 @@ function VoicemailSection({
             enabled !== init.enabled ||
             useWorkflowLlm !== init.use_workflow_llm ||
             provider !== (init.provider || "openai") ||
-            model !== (init.model || DEFAULT_VOICEMAIL_MODEL) ||
+            model !== (init.model || defaultVoicemailModel(init.provider || "openai")) ||
             apiKey !== (init.api_key || "") ||
             // Showing the built-in text is not a change; editing it is. Match the
             // prefill's truthiness test, or a stored "" reads as dirty on load.

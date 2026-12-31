@@ -138,10 +138,12 @@ class CSVSyncService(CampaignSourceSyncService):
         for idx, row_values in enumerate(rows, 1):
             context_vars = self._build_context_variables(headers, row_values)
 
-            # Skip if no phone number
-            if not context_vars.get("phone_number"):
+            # Validation strips the phone number, so dial the stripped value.
+            phone_number = context_vars.get("phone_number", "").strip()
+            if not phone_number:
                 logger.debug(f"Skipping row {idx}: no phone_number")
                 continue
+            context_vars["phone_number"] = phone_number
 
             # Generate unique source UUID: csv_{hash(source_id)}_row_{idx}
             source_uuid = f"csv_{file_hash}_row_{idx}"

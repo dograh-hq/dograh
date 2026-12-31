@@ -291,7 +291,7 @@ def _render_string(
         if value is None:
             return ""
         if isinstance(value, (dict, list)):
-            return json.dumps(value)
+            return json.dumps(value, ensure_ascii=False)
         return str(value)
 
     # Replace template variables

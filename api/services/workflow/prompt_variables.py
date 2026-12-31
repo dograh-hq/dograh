@@ -189,7 +189,7 @@ def resolve_call_variables(
             if value is None:
                 rendered = ""
             elif isinstance(value, (dict, list)):
-                rendered = json.dumps(value)
+                rendered = json.dumps(value, ensure_ascii=False)
             else:
                 rendered = str(value)
             tz = (

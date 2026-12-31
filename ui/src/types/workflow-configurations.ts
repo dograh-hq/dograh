@@ -78,7 +78,7 @@ export interface VoicemailDetectionConfiguration extends AnswerSupervisorSetting
 }
 
 // Keep in step with OPENAI_DEFAULT_MODEL in the API.
-export const DEFAULT_VOICEMAIL_MODEL = "gpt-6-luna";
+export const DEFAULT_VOICEMAIL_MODEL = "gpt-5.4";
 
 export const DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION: VoicemailDetectionConfiguration = {
     enabled: false,

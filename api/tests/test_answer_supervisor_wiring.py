@@ -296,8 +296,8 @@ async def test_initial_response_respects_call_disposal(
 @pytest.mark.parametrize(
     ("saved", "provider", "model"),
     [
-        ({}, "openai", "gpt-6-luna"),
-        ({"provider": "openai", "model": None}, "openai", "gpt-6-luna"),
+        ({}, "openai", "gpt-5.4"),
+        ({"provider": "openai", "model": None}, "openai", "gpt-5.4"),
         ({"provider": "groq"}, "groq", "openai/gpt-oss-120b"),
         ({"provider": "groq", "model": "my-model"}, "groq", "my-model"),
     ],

@@ -1,3 +1,5 @@
+import pytest
+
 from api.services import posthog_client
 
 
@@ -7,6 +9,23 @@ class FakePostHog:
 
     def group_identify(self, *args, **kwargs):
         self.group_identify_calls.append((args, kwargs))
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_client_is_only_created_when_telemetry_is_enabled(monkeypatch, enabled):
+    created = []
+    monkeypatch.setattr(posthog_client, "_posthog_client", None)
+    monkeypatch.setattr(posthog_client, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(posthog_client, "ENABLE_TELEMETRY", enabled)
+    monkeypatch.setattr(
+        posthog_client,
+        "Posthog",
+        lambda *args, **kwargs: created.append(args) or FakePostHog(),
+    )
+
+    assert (posthog_client.get_posthog() is not None) is enabled
+    assert posthog_client.group_identify("account", "team-1", {}) is enabled
+    assert len(created) == int(enabled)
 
 
 def test_group_identify_uses_stable_server_distinct_id(monkeypatch):

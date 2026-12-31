@@ -3,7 +3,7 @@ from typing import Any, Optional
 from loguru import logger
 from posthog import Posthog
 
-from api.constants import POSTHOG_API_KEY, POSTHOG_HOST
+from api.constants import ENABLE_TELEMETRY, POSTHOG_API_KEY, POSTHOG_HOST
 
 _posthog_client: Posthog | None = None
 POSTHOG_SERVER_GROUP_IDENTIFY_DISTINCT_ID = "server-group-identify"
@@ -15,9 +15,10 @@ POSTHOG_ACCOUNT_GROUP_TYPE = "account"
 
 
 def get_posthog() -> Posthog | None:
-    """Return the lazily-initialised PostHog client, or None if not configured."""
+    """Return the lazily-initialised PostHog client, or None if it is not
+    configured or telemetry is disabled."""
     global _posthog_client
-    if _posthog_client is None and POSTHOG_API_KEY:
+    if _posthog_client is None and POSTHOG_API_KEY and ENABLE_TELEMETRY:
         _posthog_client = Posthog(POSTHOG_API_KEY, host=POSTHOG_HOST)
     return _posthog_client
 

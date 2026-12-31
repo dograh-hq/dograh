@@ -8,14 +8,18 @@ Before creating a campaign, [upload your contacts CSV](/api-reference/campaigns/
 
 Set `telephony_configuration_id` to pin the campaign to a specific [telephony configuration](/api-reference/telephony-configs). If omitted, Dograh falls back to the organization's [default outbound configuration](/api-reference/telephony-configs/set-default-outbound) — supplying an id that doesn't exist in your organization returns `400 telephony_configuration_not_found`.
 
-The `time_slots` field controls when Dograh is allowed to place calls. If omitted, calls can be placed at any time. The `timezone` field applies to all time slot windows.
+The `schedule_config` field controls when Dograh is allowed to place calls. If omitted, calls can be placed at any time. `day_of_week` uses `0` for Monday through `6` for Sunday, and `timezone` applies to all slots in the list.
 
 ```json
 {
-  "time_slots": [
-    { "day": "monday", "start": "09:00", "end": "17:00" },
-    { "day": "tuesday", "start": "09:00", "end": "17:00" }
-  ]
+  "schedule_config": {
+    "enabled": true,
+    "timezone": "America/New_York",
+    "slots": [
+      { "day_of_week": 0, "start_time": "09:00", "end_time": "17:00" },
+      { "day_of_week": 1, "start_time": "09:00", "end_time": "17:00" }
+    ]
+  }
 }
 ```
 

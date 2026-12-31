@@ -195,6 +195,18 @@ The signed URL is a bearer credential, and it is not hidden: the token appears i
 
 ---
 
+## Product updates
+
+Controls the **What's new** announcements and the release check that tells self-hosted installations when an upgrade is available.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DOGRAH_UPDATES_MODE` | `online` | `online` fetches announcements from `https://app.dograh.com/api/updates/v1/feed` when the worker starts and twice a day, and the UI checks for new releases. `bundled` uses the announcements included in the API image and makes no outbound update checks. `disabled` hides announcements and skips both checks. Any other value is treated as `disabled` |
+
+Set the same value on the API, the ARQ worker and the UI. With Docker Compose, set it in your `.env` file and recreate the `api` and `ui` containers. Announcement sync sends no user or workspace details.
+
+---
+
 ## Logging
 
 | Variable | Default | Description |

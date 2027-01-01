@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api.constants import ENABLE_SIGNUP
 from api.db import db_client
@@ -20,6 +20,14 @@ from api.services.auth.depends import (
     require_local_auth,
 )
 from api.services.auth.password import change_local_password
+from api.services.auth.rate_limit import (
+    AuthRateLimiter,
+    client_ip,
+    enforce_login_rate_limit,
+    enforce_signup_rate_limit,
+    get_auth_rate_limiter,
+    reset_login_email_limit,
+)
 from api.services.authz.permissions import Role
 from api.services.membership.naming import default_workspace_name
 from api.services.organization_bootstrap import ensure_organization_bootstrapped
@@ -39,9 +47,15 @@ router = APIRouter(
     response_model=AuthResponse,
     dependencies=[Depends(require_local_auth)],
 )
-async def signup(request: SignupRequest):
+async def signup(
+    request: SignupRequest,
+    http_request: Request,
+    limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
+):
     if not ENABLE_SIGNUP:
         raise HTTPException(status_code=403, detail="Signup is disabled")
+
+    await enforce_signup_rate_limit(limiter, ip=client_ip(http_request))
 
     # Check if email is already taken
     existing_user = await db_client.get_user_by_email(request.email)
@@ -110,7 +124,15 @@ async def signup(request: SignupRequest):
     response_model=AuthResponse,
     dependencies=[Depends(require_local_auth)],
 )
-async def login(request: LoginRequest):
+async def login(
+    request: LoginRequest,
+    http_request: Request,
+    limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
+):
+    await enforce_login_rate_limit(
+        limiter, email=request.email, ip=client_ip(http_request)
+    )
+
     # Look up user by email
     user = await db_client.get_user_by_email(request.email)
     if not user or not user.password_hash:
@@ -119,6 +141,8 @@ async def login(request: LoginRequest):
     # Verify password
     if not verify_password(request.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    await reset_login_email_limit(limiter, email=request.email)
 
     capture_event(
         distinct_id=str(user.provider_id),

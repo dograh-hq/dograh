@@ -315,3 +315,21 @@ def test_text_that_is_not_valid_jinja_keeps_its_legacy_rendering():
     # A filter the sandbox does not allow renders as it did before Jinja.
     legacy = "{{items | default([]) | tojson}}"
     assert render_template({"v": legacy}, context) == {"v": '["a", "b"]'}
+
+
+def test_lists_and_objects_keep_non_latin_text():
+    """Prompts, greetings and webhooks must carry the text, not \\uXXXX escapes."""
+    context = {"items": ["चावल", "தயிர்"], "customer": {"name": "José"}}
+
+    assert render_template("Order: {{items}}", context) == 'Order: ["चावल", "தயிர்"]'
+    assert render_template({"customer": "{{customer}}"}, context) == {
+        "customer": '{"name": "José"}'
+    }
+
+
+def test_unpaired_surrogates_in_lists_stay_escaped():
+    """Half of a cut emoji must not make the rendered text impossible to encode."""
+    rendered = render_template("{{items}}", {"items": ["नमस्ते \ud83d", "😀"]})
+
+    assert rendered == '["नमस्ते \\ud83d", "😀"]'
+    assert rendered.encode("utf-8")

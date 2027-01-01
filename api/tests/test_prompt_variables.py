@@ -393,3 +393,23 @@ def test_call_context_renders_jinja_in_global_or_node_prompt(global_jinja):
             "Hi Ada",
             expected,
         }
+
+
+def test_call_context_keeps_non_latin_text_in_lists_and_objects():
+    context = {"items": ["चावल", "தயிர்"], "customer": {"name": "José"}}
+    values = resolve_call_variables([("n", "{{items}} {{customer}}")], context)
+
+    assert values == {
+        "items": '["चावल", "தயிர்"]',
+        "customer": '{"name": "José"}',
+    }
+    # The same values as inline rendering, and no escapes in the message itself.
+    assert render_template("{{items}}", context) == values["items"]
+    assert "\\u" not in CallContextMessage(values)["content"]
+
+
+def test_call_context_with_an_unpaired_surrogate_can_be_encoded():
+    values = resolve_call_variables([("n", "{{items}}")], {"items": ["नमस्ते \ud83d"]})
+
+    assert values == {"items": '["नमस्ते \\ud83d"]'}
+    assert CallContextMessage(values)["content"].encode("utf-8")

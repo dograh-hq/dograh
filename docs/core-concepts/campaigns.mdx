@@ -46,29 +46,32 @@ To override the Start node greeting for a row, set `greeting_override_type` to `
 
 **Concurrency** controls how many calls run simultaneously. It's capped by your telephony plan. Set it conservatively to start.
 
-**Time slots** restrict when Dograh is allowed to dial — useful for respecting business hours or regulations:
+**Schedule** (`schedule_config`) restricts when Dograh is allowed to dial — useful for respecting business hours or regulations. `day_of_week` uses `0` for Monday through `6` for Sunday:
 
 ```json
 {
-  "timezone": "America/New_York",
-  "time_slots": [
-    { "day": "monday", "start": "09:00", "end": "17:00" },
-    { "day": "tuesday", "start": "09:00", "end": "17:00" }
-  ]
+  "schedule_config": {
+    "enabled": true,
+    "timezone": "America/New_York",
+    "slots": [
+      { "day_of_week": 0, "start_time": "09:00", "end_time": "17:00" },
+      { "day_of_week": 1, "start_time": "09:00", "end_time": "17:00" }
+    ]
+  }
 }
 ```
 
-If no time slots are set, Dograh dials continuously once the campaign is started.
+If no schedule is set, Dograh dials continuously once the campaign is started.
 
 ## Retry behaviour
 
-Dograh can automatically retry contacts who didn't answer, were busy, or went to voicemail:
+Dograh can automatically retry contacts who didn't answer, were busy, or went to voicemail. Inside a supplied `retry_config`, `max_retries` accepts `0`–`10` (default `2`) and `retry_delay_seconds` accepts `30`–`3600` (default `120`); if `retry_config` is omitted entirely, `max_retries` defaults to `1`:
 
 ```json
 {
   "retry_config": {
-    "max_attempts": 3,
-    "retry_interval_minutes": 60
+    "max_retries": 2,
+    "retry_delay_seconds": 3600
   }
 }
 ```

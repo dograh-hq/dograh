@@ -72,6 +72,15 @@ def get_nested_value(obj: Any, path: str) -> Any:
     return current
 
 
+def json_text(value: Union[dict, list]) -> str:
+    """Serialize a list or object as readable text that can be encoded as UTF-8.
+
+    An unpaired surrogate, e.g. half of an emoji cut by the caller, stays escaped.
+    """
+    text = json.dumps(value, ensure_ascii=False)
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def render_template(
     template: Union[str, dict, list, None],
     context: Dict[str, Any],
@@ -291,7 +300,7 @@ def _render_string(
         if value is None:
             return ""
         if isinstance(value, (dict, list)):
-            return json.dumps(value, ensure_ascii=False)
+            return json_text(value)
         return str(value)
 
     # Replace template variables

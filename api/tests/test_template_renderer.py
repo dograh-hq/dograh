@@ -325,3 +325,11 @@ def test_lists_and_objects_keep_non_latin_text():
     assert render_template({"customer": "{{customer}}"}, context) == {
         "customer": '{"name": "José"}'
     }
+
+
+def test_unpaired_surrogates_in_lists_stay_escaped():
+    """Half of a cut emoji must not make the rendered text impossible to encode."""
+    rendered = render_template("{{items}}", {"items": ["नमस्ते \ud83d", "😀"]})
+
+    assert rendered == '["नमस्ते \\ud83d", "😀"]'
+    assert rendered.encode("utf-8")

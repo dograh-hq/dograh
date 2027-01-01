@@ -17,6 +17,7 @@ from api.utils.template_renderer import (
     TEMPLATE_VAR_PATTERN,
     _extract_timezone_from_template,
     _resolve_template_value,
+    json_text,
 )
 
 if TYPE_CHECKING:
@@ -189,7 +190,7 @@ def resolve_call_variables(
             if value is None:
                 rendered = ""
             elif isinstance(value, (dict, list)):
-                rendered = json.dumps(value, ensure_ascii=False)
+                rendered = json_text(value)
             else:
                 rendered = str(value)
             tz = (

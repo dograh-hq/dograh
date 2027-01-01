@@ -65,7 +65,7 @@ If no schedule is set, Dograh dials continuously once the campaign is started.
 
 ## Retry behaviour
 
-Dograh can automatically retry contacts who didn't answer, were busy, or went to voicemail (`max_retries`: `0`–`10`, default `2`; `retry_delay_seconds`: `30`–`3600`, default `120`):
+Dograh can automatically retry contacts who didn't answer, were busy, or went to voicemail. Inside a supplied `retry_config`, `max_retries` accepts `0`–`10` (default `2`) and `retry_delay_seconds` accepts `30`–`3600` (default `120`); if `retry_config` is omitted entirely, `max_retries` defaults to `1`:
 
 ```json
 {

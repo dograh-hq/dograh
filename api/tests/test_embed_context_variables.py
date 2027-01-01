@@ -121,3 +121,8 @@ def test_total_payload_is_capped_in_utf8_bytes():
 def test_unpaired_surrogate_does_not_stop_the_conversation():
     raw = {"note": "cut emoji \ud83d", "customer_name": "Ada"}
     assert sanitize_embed_context_variables(raw) == raw
+
+
+def test_unpaired_surrogate_counts_as_its_json_escape():
+    # JSON sends each one as a 6-byte escape, so this value is 12000 bytes.
+    assert sanitize_embed_context_variables({"note": "\ud83d" * 2000}) == {}

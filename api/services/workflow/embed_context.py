@@ -78,7 +78,7 @@ def sanitize_embed_context_variables(raw: dict[str, Any] | None) -> dict[str, An
         # An unpaired surrogate from the page cannot be encoded strictly.
         size = len(
             f"{name}{json.dumps(cleaned, default=str, ensure_ascii=False)}".encode(
-                "utf-8", "surrogatepass"
+                "utf-8", "backslashreplace"
             )
         )
         if total_bytes + size > MAX_TOTAL_BYTES:

@@ -39,7 +39,7 @@ def _clean_value(value: Any) -> Any:
         return value[:MAX_VALUE_LENGTH]
     if isinstance(value, (dict, list)):
         try:
-            encoded = json.dumps(value)
+            encoded = json.dumps(value, ensure_ascii=False)
         except (TypeError, ValueError):
             return _INVALID
         return value if len(encoded) <= MAX_VALUE_LENGTH else _INVALID
@@ -75,7 +75,12 @@ def sanitize_embed_context_variables(raw: dict[str, Any] | None) -> dict[str, An
             dropped.append(f"{name} (unsupported or oversized value)")
             continue
 
-        size = len(name) + len(json.dumps(cleaned, default=str))
+        # An unpaired surrogate from the page cannot be encoded strictly.
+        size = len(
+            f"{name}{json.dumps(cleaned, default=str, ensure_ascii=False)}".encode(
+                "utf-8", "surrogatepass"
+            )
+        )
         if total_bytes + size > MAX_TOTAL_BYTES:
             dropped.append(f"{name} (over {MAX_TOTAL_BYTES} bytes total)")
             continue

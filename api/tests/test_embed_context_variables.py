@@ -101,3 +101,23 @@ def test_total_payload_is_capped():
     raw = {f"key_{i}": "x" * MAX_VALUE_LENGTH for i in range(20)}
     result = sanitize_embed_context_variables(raw)
     assert 0 < len(result) < 20
+
+
+def test_limits_count_non_latin_text_as_sent():
+    """2000 characters per value and 8 KB in total, whatever the script."""
+    raw = {"note": "क" * MAX_VALUE_LENGTH, "items": ["चावल दाल सब्ज़ी"] * 30}
+    assert sanitize_embed_context_variables(raw) == raw
+
+    too_long = {"items": ["क" * 100] * 20}
+    assert sanitize_embed_context_variables(too_long) == {}
+
+
+def test_total_payload_is_capped_in_utf8_bytes():
+    raw = {f"key_{i}": "क" * MAX_VALUE_LENGTH for i in range(3)}
+    # Each value is 6000 bytes, so only the first fits in 8 KB.
+    assert list(sanitize_embed_context_variables(raw)) == ["key_0"]
+
+
+def test_unpaired_surrogate_does_not_stop_the_conversation():
+    raw = {"note": "cut emoji \ud83d", "customer_name": "Ada"}
+    assert sanitize_embed_context_variables(raw) == raw
